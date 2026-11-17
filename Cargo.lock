@@ -1001,6 +1001,7 @@ version = "0.1.0"
 dependencies = [
  "cairn-core",
  "rayon",
+ "tempfile",
  "thiserror 2.0.21",
  "tracing",
  "windows 0.62.2",
@@ -1025,6 +1026,7 @@ dependencies = [
  "cairn-core",
  "cairn-ntfs",
  "cairn-protocol",
+ "cairn-worker",
  "clap",
  "crc32fast",
  "memchr",
@@ -1081,14 +1083,19 @@ name = "cairn-worker"
 version = "0.1.0"
 dependencies = [
  "cairn-content",
+ "cairn-core",
  "cairn-protocol",
  "clap",
+ "lopdf",
+ "quick-xml 0.42.0",
  "serde",
  "serde_json",
  "tempfile",
+ "thiserror 2.0.21",
  "tracing",
  "tracing-subscriber",
  "winresource",
+ "zip",
 ]
 
 [[package]]
