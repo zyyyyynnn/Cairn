@@ -85,6 +85,15 @@ enum Commands {
         /// Run the fixed 100k fixture as the CI regression gate
         #[arg(long, default_value_t = false)]
         check: bool,
+        /// In-memory fixture size for report mode (the check gate stays at 100k)
+        #[arg(long, default_value_t = 100_000, conflicts_with = "check")]
+        records: usize,
+        /// Populate quick property side tables and report their memory and queries
+        #[arg(long, default_value_t = false, conflicts_with = "check")]
+        property_index: bool,
+        /// Fraction of eligible file records that carry a full property set
+        #[arg(long, default_value_t = 0.125, conflicts_with = "check")]
+        property_ratio: f64,
     },
 }
 
@@ -131,8 +140,18 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             corpus,
             runs,
             check,
+            records,
+            property_index,
+            property_ratio,
         } => {
-            bench::run_benchmark(&corpus, runs, check)?;
+            bench::run_benchmark(
+                &corpus,
+                runs,
+                check,
+                records,
+                property_index,
+                property_ratio,
+            )?;
         }
     }
 
