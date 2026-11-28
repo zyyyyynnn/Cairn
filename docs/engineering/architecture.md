@@ -16,6 +16,7 @@ graph TD
     CLI[cairn-cli 免提权命令行] --> Client
     CLI --> Protocol
     CLI --> Core
+    CLI --> NTFS
     SetupBin[cairn-setup-bin 安装/卸载/守卫入口] --> Setup[cairn-setup 安装逻辑]
     Setup --> UI
     Setup --> Protocol

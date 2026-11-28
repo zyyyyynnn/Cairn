@@ -19,7 +19,7 @@ pub use attribute::{NonResidentAttrSpan, ParsedAttributes, ParsedFileName, parse
 pub use boot_sector::NtfsBootSector;
 pub use file_id::directory_file_id;
 pub use fixup::{RECORD_FLAG_IN_USE, RECORD_FLAG_IS_DIR, apply_fixup};
-pub use mft::{ExtractedItem, MftError, parse_mft_record};
+pub use mft::{ExtractedItem, FRN_RECORD_NUMBER_MASK, MftError, parse_mft_record};
 pub use mft_reader::{
     BlockReader, FileBlockReader, MftScanOptions, MftScanResult, MftScanStats, SliceBlockReader,
     scan_mft_from_file, scan_mft_from_reader,

@@ -155,7 +155,7 @@
 - **Cairn 实现现状**：
   - `CairnService.exe` 服务具备 Win32 DACL 严格安全描述符与 `PIPE_REJECT_REMOTE_CLIENTS`，仅允许本地交互用户连接。
   - 管道显式校验协议版本，防止反序列化漏洞。
-  - 索引配置由本地已认证用户经管道提交，服务校验后以 SYSTEM/Administrators 描述符原子持久化并即时应用；配置、重扫、来源、属性索引与索引日志的管理请求 `GetConfig` / `SetConfig` / `ReloadConfig` / `Rescan` / `RescanSource` / `ClearContentIndex` / `GetContentIndexStatus` / `GetSources` / `AddFolderSource` / `RemoveFolderSource` / `GetPropertyIndexStatus` / `SetPropertyIndexEnabled` / `GetIndexJournal` / `SetIndexJournalEnabled` 均已实现于协议、服务与客户端；GUI“索引”菜单提供只读日志弹窗、文件夹源管理、重扫描（含各索引源）、内容索引与扩展属性管理，CLI `CairnCli` 提供 `sources` / `add-folder` / `remove-folder` / `rescan` / `rescan-source` / `reload-config` / `property-index` / `journal` 子命令；`admin_only_query` 只能由管理员修改。
+  - 索引配置由本地已认证用户经管道提交，服务校验后以 SYSTEM/Administrators 描述符原子持久化并即时应用；配置、重扫、来源、属性索引与索引日志的管理请求 `GetConfig` / `SetConfig` / `ReloadConfig` / `Rescan` / `RescanSource` / `ClearContentIndex` / `GetContentIndexStatus` / `GetSources` / `AddFolderSource` / `RemoveFolderSource` / `GetPropertyIndexStatus` / `SetPropertyIndexEnabled` / `GetIndexJournal` / `SetIndexJournalEnabled` 均已实现于协议、服务与客户端；GUI“索引”菜单提供只读日志弹窗、文件夹源管理、重扫描（含各索引源）、内容索引与扩展属性管理，CLI `CairnCli` 提供 `sources` / `add-folder` / `remove-folder` / `rescan` / `rescan-source` / `reload-config` / `property-index` / `journal` 子命令；CLI 另提供本地子命令 `import-mft` 直接解析 `$MFT` 镜像文件，不经服务管道；`admin_only_query` 只能由管理员修改。
 
 ### 3.9 本地化与偏好设置（Localization & Settings）
 - **同类基线**：完整的多语言国际化架构（非硬编码），偏好设置持久化。
@@ -172,7 +172,7 @@
 4. **表头显隐与多键排序**（已实现）：表头右键菜单与“查看 > 显示列”支持名称（固定锁定不可取消）、位置、大小、修改日期、创建日期、时长、作者、标签、尺寸、帧速率切换并持久化；隐藏当前排序列时回退名称序；支持表头 `Shift+Click`、`sort:` 语法与 CLI `--sort` 多键排序。列宽拖拽与持久化已实现。
 5. **全局热键**：`Ctrl+Alt+Space` 呼出/隐藏主窗口；组合键被占用时启动提示一次，托盘入口保持可用。
 6. **手动重扫与配置重载**（已实现）：协议、服务端 handler、鉴权、GUI“索引 > 重扫描”子菜单（含各索引源）、以及 CLI `rescan` / `rescan-source` / `reload-config` 子命令均已实现。
-7. **离线 MFT 镜像**（部分达标）：`cairn-ntfs::mft_reader` 已支持从独立 `$MFT` 镜像或内存流离线解析记录并有集成测试（`mft_reader_seam`）；CLI 暂未提供独立离线镜像文件导入子命令。
+7. **离线 MFT 镜像**（已实现）：`cairn-ntfs::mft_reader` 支持从独立 `$MFT` 镜像或内存流离线解析记录并有集成测试（`mft_reader_seam`）；CLI `import-mft` 子命令本地解析镜像文件，构建紧凑记录集与目录大小聚合，报告解析统计并支持记录 CSV 导出，无需服务与管理员权限。
 8. **Everything 1.5 索引平台对齐**（部分达标，P1）：任意文件夹索引源与 `IndexSource`（`IDX-11`）、5 个高频属性侧表与 `CairnWorker` 抽取（`IDX-12`）、有界只读索引日志与查看弹窗（`IDX-13`）、拼音/忽略标点空白/变音符号/长度与属性/层级与去重函数/多键排序（`QRY-10`）的语法与执行已在服务、CLI 与界面实现；界面“搜索”菜单提供区分大小写、全字匹配、匹配路径、正则、拼音、忽略标点、忽略空白与忽略变音符号的图形开关，以及隐藏项/系统项排除开关；属性索引开启后的 400 万条规模 release 常驻内存（≤160 B/条）与全量查询延迟待发布前单独实测。属性侧表在 USN 与文件夹变更后按记录增量重抽，文件夹源扫描完成与卷重扫后按来源补齐，并清理已删除或无属性记录的槽位。GUI 侧栏在“位置”之后提供“文件夹源”区，仅列出文件夹源并显示根路径与状态，点击源行把当前查询限定在该源，再次点击同一行或选择文件类型、回收站、清空查询都会清除作用域；“索引 > 文件夹源…”和侧栏区末“管理文件夹源…”打开同一管理弹窗，支持图形化添加、移除与逐源重扫描，添加/移除经服务管道异步执行；文本查询默认跨全部已索引来源合并。尚未完成的对标项：文件夹源预排序。设计见 [engineering/index-platform.md](engineering/index-platform.md)。
 9. **其余待补齐项**（未实现）：命名管道服务端主动广播推送（当前由 `Envelope.volumes` 与 `GetStatus` 轮询同步）、内置快速过滤宏的配置文件自定义扩展名（当前映射表固定）、全局排序快捷键 `Ctrl+1` ~ `Ctrl+6`。
 

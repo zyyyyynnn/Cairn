@@ -178,6 +178,9 @@ pub(super) fn execute_subcommand(
     err: &mut impl Write,
 ) -> ExitCode {
     match command {
+        CliCommand::ImportMft { image, export_csv } => {
+            super::import_mft::run_import(&image, export_csv.as_deref(), json, out, err)
+        }
         CliCommand::Sources | CliCommand::AddFolder { .. } | CliCommand::RemoveFolder { .. } => {
             let (context, res) = match &command {
                 CliCommand::Sources => ("Error listing sources", transport.get_sources()),
