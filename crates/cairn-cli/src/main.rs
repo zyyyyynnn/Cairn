@@ -17,6 +17,7 @@ use std::process::ExitCode;
 mod common;
 mod control;
 mod format;
+mod import_mft;
 #[cfg(test)]
 mod tests;
 

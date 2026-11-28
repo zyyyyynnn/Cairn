@@ -938,6 +938,7 @@ version = "0.1.0"
 dependencies = [
  "cairn-client",
  "cairn-core",
+ "cairn-ntfs",
  "cairn-protocol",
  "clap",
  "csv",

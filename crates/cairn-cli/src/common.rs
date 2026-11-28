@@ -126,4 +126,12 @@ pub(super) enum CliCommand {
         #[arg(long, value_name = "PATH", conflicts_with_all = ["enable", "disable", "json"])]
         export: Option<PathBuf>,
     },
+    /// Parse an offline `$MFT` image locally and report or export the extracted index
+    ImportMft {
+        /// Path to a standalone `$MFT` extract or an NTFS volume image file
+        image: PathBuf,
+        /// Write the extracted records to a CSV file
+        #[arg(long, value_name = "PATH")]
+        export_csv: Option<PathBuf>,
+    },
 }

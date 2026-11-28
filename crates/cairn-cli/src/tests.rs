@@ -767,3 +767,52 @@ fn execute_cli_dispatches_platform_subcommands_and_reports_refusals() {
     assert_eq!(status_json["volumes"][0]["drive_letter"], "C");
     assert_eq!(status_json["volumes"][0]["indexed_count"], 42);
 }
+
+#[test]
+fn cli_parses_import_mft_subcommand_with_local_export() {
+    let args = CliArgs::try_parse_from([
+        "CairnCli",
+        "import-mft",
+        "image.mft",
+        "--export-csv",
+        "records.csv",
+    ])
+    .expect("import-mft");
+
+    match args.command {
+        Some(CliCommand::ImportMft { image, export_csv }) => {
+            assert_eq!(image, PathBuf::from("image.mft"));
+            assert_eq!(export_csv, Some(PathBuf::from("records.csv")));
+        }
+        other => panic!("expected import-mft, got {other:?}"),
+    }
+}
+
+#[test]
+fn import_mft_runs_locally_without_touching_the_transport() {
+    let dir = tempfile::tempdir().expect("temp dir");
+    let missing = dir.path().join("missing-image.bin");
+    let transport = StubTransport::default();
+    let mut out = Vec::new();
+    let mut err = Vec::new();
+    let code = execute_cli(
+        CliArgs::try_parse_from([
+            "CairnCli".as_ref(),
+            "import-mft".as_ref(),
+            missing.as_os_str(),
+        ])
+        .unwrap(),
+        &transport,
+        &mut out,
+        &mut err,
+    );
+
+    assert_eq!(code, ExitCode::from(1), "a missing image fails the import");
+    let stderr = String::from_utf8(err).unwrap();
+    assert!(stderr.contains("Error reading"), "{stderr}");
+    assert!(
+        transport.recorded_queries.borrow().is_empty()
+            && transport.recorded_controls.borrow().is_empty(),
+        "the offline import must not reach the service"
+    );
+}
