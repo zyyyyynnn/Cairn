@@ -13,6 +13,7 @@ path = "src/main.rs"
 [dependencies]
 cairn-client.workspace = true
 cairn-core.workspace = true
+cairn-ntfs.workspace = true
 cairn-protocol.workspace = true
 clap.workspace = true
 serde_json.workspace = true

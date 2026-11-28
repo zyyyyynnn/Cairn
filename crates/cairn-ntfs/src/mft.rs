@@ -30,6 +30,10 @@ pub struct ExtractedItem {
     pub is_reparse_point: bool,
 }
 
+/// Low 48 bits of a file reference number: the MFT record number. The high 16 bits carry
+/// the sequence number.
+pub const FRN_RECORD_NUMBER_MASK: u64 = 0x0000_FFFF_FFFF_FFFF;
+
 /// Parses an MFT record buffer (e.g. 1024 bytes), applying USA fixup and returning
 /// all extracted items (one per valid non-DOS `$FILE_NAME`, supporting hard links).
 pub fn parse_mft_record(
@@ -65,7 +69,7 @@ pub fn parse_mft_record(
     };
 
     let sequence_number = u16::from_le_bytes([record_buf[0x10], record_buf[0x11]]) as u64;
-    let frn = (sequence_number << 48) | (record_num & 0x0000FFFFFFFFFFFF);
+    let frn = (sequence_number << 48) | (record_num & FRN_RECORD_NUMBER_MASK);
 
     let first_attr_offset = u16::from_le_bytes([record_buf[0x14], record_buf[0x15]]) as usize;
     let attrs: ParsedAttributes = parse_attributes(record_buf, first_attr_offset)?;
