@@ -3,11 +3,13 @@
 // SPDX-License-Identifier: Apache-2.0
 
 use super::{index_item, sized_item, sort};
+use crate::config::ServiceConfig;
 use crate::sync_engine::{MatchSet, MultiVolumeEngine, VolumeIndex};
 use cairn_core::engine::CancellationToken;
 use cairn_core::sort::SortColumn;
 use cairn_core::syntax::QueryDefaults;
 use cairn_ntfs::mft::ExtractedItem;
+use std::collections::BTreeMap;
 
 fn sorted_test_item(frn: u64, name: &str, created_ts: i64) -> ExtractedItem {
     ExtractedItem {
@@ -141,6 +143,72 @@ fn a_textless_folder_scope_browse_answers_from_the_presorted_view() {
         .collect();
     expected.sort_unstable();
     assert_eq!(viewed, expected, "both paths cover the same records");
+}
+
+#[test]
+fn a_quick_filter_macro_expands_through_the_service_configuration() {
+    let temp_dir = tempfile::tempdir().expect("tempdir");
+    let config = ServiceConfig {
+        quick_filter_extensions: BTreeMap::from([("audio".to_string(), "cstm".to_string())]),
+        ..Default::default()
+    };
+    let engine =
+        MultiVolumeEngine::with_index_dir_drives_and_config(temp_dir.path(), vec![], config);
+    let mut vol = VolumeIndex::new('C');
+    vol.ingest_items(vec![
+        sorted_test_item(1, "track.cstm", 100),
+        sorted_test_item(2, "song.mp3", 200),
+    ]);
+    engine.add_volume(vol);
+
+    let cancel = CancellationToken::new();
+    let overridden = engine.execute_search_multi(
+        "audio:",
+        &QueryDefaults::default(),
+        &sort(SortColumn::Name, true),
+        &cancel,
+    );
+    assert_eq!(
+        overridden.total, 1,
+        "the configured list replaces the built-in macro list"
+    );
+
+    let builtin_engine = MultiVolumeEngine::with_index_dir_and_drives(temp_dir.path(), vec![]);
+    let mut builtin_vol = VolumeIndex::new('C');
+    builtin_vol.ingest_items(vec![
+        sorted_test_item(1, "track.cstm", 100),
+        sorted_test_item(2, "song.mp3", 200),
+    ]);
+    builtin_engine.add_volume(builtin_vol);
+    let builtin = builtin_engine.execute_search_multi(
+        "audio:",
+        &QueryDefaults::default(),
+        &sort(SortColumn::Name, true),
+        &cancel,
+    );
+    assert_eq!(
+        builtin.total, 1,
+        "without configuration the built-in macro list answers"
+    );
+
+    let overridden_names = matched_names(&engine, overridden.rows);
+    let builtin_names = matched_names(&builtin_engine, builtin.rows);
+    assert_eq!(overridden_names, ["track.cstm"]);
+    assert_eq!(builtin_names, ["song.mp3"]);
+}
+
+fn matched_names(engine: &MultiVolumeEngine, rows: MatchSet) -> Vec<String> {
+    let items = engine.test_items(rows);
+    engine.with_volumes(|vols| {
+        let vol = &vols[&'C'];
+        items
+            .iter()
+            .map(|item| {
+                vol.record_name(&vol.records()[item.record_idx as usize])
+                    .to_string()
+            })
+            .collect()
+    })
 }
 
 #[test]
