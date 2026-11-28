@@ -215,8 +215,8 @@ pub fn key_bindings() -> Vec<KeyBindingEntry> {
         bind("alt-left", NavigateBack, WINDOW_CONTEXT),
         bind("alt-right", NavigateForward, WINDOW_CONTEXT),
         bind("ctrl-\\", ToggleSidebar, WINDOW_CONTEXT),
-        // One key per table column in display order: the same toggle a header click performs,
-        // reachable without leaving the keyboard flow (SPEC UI-03 §3.6).
+        // One key per sortable result key, in shortcut order: the same toggle a header click
+        // performs, reachable without leaving the keyboard flow (SPEC UI-03 §3.6).
         bind("ctrl-1", SortByName, WINDOW_CONTEXT),
         bind("ctrl-2", SortByLocation, WINDOW_CONTEXT),
         bind("ctrl-3", SortBySize, WINDOW_CONTEXT),
@@ -350,7 +350,7 @@ mod keymap_table {
     }
 
     #[test]
-    fn global_sort_shortcuts_map_display_order_columns() {
+    fn global_sort_shortcuts_map_the_sortable_keys() {
         let bindings = key_bindings();
         for (keystroke, action) in [
             ("ctrl-1", SortByName::name_for_type()),
