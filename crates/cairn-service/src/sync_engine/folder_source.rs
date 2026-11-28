@@ -9,9 +9,11 @@
 
 use super::index_journal::IndexJournal;
 use super::property_refresh::PropertyRefreshHandles;
+use super::volume_index::presort::PresortedCache;
 use super::volume_status::VolumeStatus;
 use crate::exclusion::{ExclusionPath, ExclusionRules};
 use crate::filetime::system_time_to_filetime;
+use cairn_core::DirectorySizeIndex;
 use cairn_core::arena::NamePool;
 use cairn_core::frn_index::{FrnLookup, IndexMemoryFootprint, hashmap_table_bytes};
 use cairn_core::model::{FLAG_REPARSE_POINT, FileRecord, flags_from_win32_attributes};
@@ -20,6 +22,7 @@ use cairn_core::path_cache::{DirectoryPathCache, normalize_root};
 use cairn_core::property_store::PropertySideTables;
 use cairn_core::property_store::SourceId;
 use cairn_core::query::SourceView;
+use cairn_core::sort::SortColumn;
 use cairn_protocol::status::{JournalChangeKind, SourceKind, SourceStatusSummary, VolumeState};
 use std::collections::{HashMap, HashSet};
 use std::fs::{self, Metadata};
@@ -237,6 +240,8 @@ pub struct FolderSource {
     path_to_idx: HashMap<String, u32>,
     excluded_paths: Vec<String>,
     exclusion_rules: ExclusionRules,
+    exclusion_epoch: u64,
+    presorted: PresortedCache,
     live_watch_enabled: bool,
     scan_pending: bool,
     pending_events: Vec<FolderWatchEvent>,
@@ -267,6 +272,8 @@ impl FolderSource {
             path_to_idx: HashMap::new(),
             excluded_paths: Vec::new(),
             exclusion_rules: ExclusionRules::default(),
+            exclusion_epoch: 0,
+            presorted: PresortedCache::default(),
             live_watch_enabled: false,
             scan_pending: false,
             pending_events: Vec::new(),
@@ -325,6 +332,44 @@ impl FolderSource {
         &self.frn_to_idx
     }
 
+    pub fn needs_presorted_column(&self, col: SortColumn) -> bool {
+        self.presorted.needs_column(self.records.len(), col)
+    }
+
+    pub fn ensure_presorted_column(&mut self, col: SortColumn) {
+        self.presorted.ensure_column(
+            col,
+            &self.records,
+            &self.arena,
+            &self.path_cache,
+            &self.root_prefix,
+        );
+    }
+
+    pub fn presorted_order(&self, col: SortColumn) -> Option<&[u32]> {
+        self.presorted.order(col)
+    }
+
+    pub fn presorted_order_snapshot(&self, col: SortColumn) -> Option<&[u32]> {
+        self.presorted.order_snapshot(col)
+    }
+
+    pub fn presorted_version(&self) -> u64 {
+        self.presorted.version()
+    }
+
+    pub fn exclusion_epoch(&self) -> u64 {
+        self.exclusion_epoch
+    }
+
+    pub(in crate::sync_engine) fn exclusion_rules(&self) -> &ExclusionRules {
+        &self.exclusion_rules
+    }
+
+    pub fn has_tombstones(&self) -> bool {
+        self.live_count < self.records.len() as u64
+    }
+
     pub fn view(&self) -> SourceView<'_> {
         SourceView {
             source_id: self.source_id,
@@ -379,8 +424,23 @@ impl FolderSource {
     }
 
     pub fn set_excluded_paths(&mut self, excluded_paths: &[String]) {
+        // Rule matching is per-rule, so the list order carries no meaning: only a differing
+        // rule set moves the epoch and invalidates live views.
+        let same_rules = {
+            let mut current = self.excluded_paths.clone();
+            current.sort();
+            current.dedup();
+            let mut next = excluded_paths.to_vec();
+            next.sort();
+            next.dedup();
+            current == next
+        };
+        if same_rules {
+            return;
+        }
         self.excluded_paths = excluded_paths.to_vec();
         self.exclusion_rules = ExclusionRules::parse(excluded_paths);
+        self.exclusion_epoch = self.exclusion_epoch.wrapping_add(1);
     }
 
     pub fn excluded_paths(&self) -> &[String] {
@@ -398,7 +458,7 @@ impl FolderSource {
             arena_bytes,
             folded_arena_bytes,
             frn_lookup_bytes: self.frn_to_idx.allocated_bytes(),
-            presorted_bytes: 0,
+            presorted_bytes: self.presorted.allocated_bytes(),
             property_store_bytes: 0,
             directory_sizes_bytes: 0,
             path_cache_bytes: self.path_cache.allocated_bytes() + path_map_bytes,
@@ -517,10 +577,13 @@ impl FolderSource {
             }
         }
 
+        DirectorySizeIndex::apply_directory_sizes(&mut records, &arena);
+
         self.records = records;
         self.arena = arena;
         self.frn_to_idx = frn_to_idx;
         self.path_to_idx = path_to_idx;
+        self.presorted.reset(false);
         self.path_cache.clear();
         self.live_count = live_count;
         self.generation = self.generation.wrapping_add(1);
@@ -559,6 +622,7 @@ impl FolderSource {
         if delta == 0 {
             return;
         }
+        let mut resized = Vec::new();
         let mut steps = 0usize;
         while parent_idx != FileRecord::ROOT_PARENT && (parent_idx as usize) < self.records.len() {
             steps += 1;
@@ -574,7 +638,12 @@ impl FolderSource {
             } else {
                 rec.size.saturating_sub((-delta) as u64)
             };
+            resized.push(parent_idx);
             parent_idx = rec.parent_idx;
+        }
+        if !resized.is_empty() {
+            self.presorted
+                .mark_repositioned(self.records.len(), resized, false, true, false);
         }
     }
 
@@ -606,6 +675,7 @@ impl FolderSource {
             }
             self.records[idx as usize].mark_tombstone();
             self.live_count = self.live_count.saturating_sub(1);
+            self.presorted.bump_version();
         }
         primary_frn
     }
@@ -645,6 +715,13 @@ impl FolderSource {
                         let delta = size as i128 - old_size as i128;
                         self.adjust_ancestors(parent_idx, delta);
                     }
+                    self.presorted.mark_repositioned(
+                        self.records.len(),
+                        [idx],
+                        false,
+                        !was_dir,
+                        true,
+                    );
                     return Some((frn, JournalChangeKind::Modified));
                 }
             }
@@ -672,6 +749,7 @@ impl FolderSource {
         if !is_dir {
             self.adjust_ancestors(parent_idx, size as i128);
         }
+        self.presorted.mark_appended(self.records.len(), [idx]);
         Some((key, JournalChangeKind::Created))
     }
 
@@ -1511,5 +1589,114 @@ mod tests {
             2,
         );
         assert!(renamed.needs_rescan);
+    }
+
+    fn live_names(source: &FolderSource, order: &[u32]) -> Vec<String> {
+        order
+            .iter()
+            .filter_map(|&idx| {
+                let record = &source.records()[idx as usize];
+                (!record.is_tombstone()).then(|| {
+                    source
+                        .arena()
+                        .get_name(record.name_offset, record.name_len)
+                        .to_string()
+                })
+            })
+            .collect()
+    }
+
+    #[test]
+    fn presorted_columns_follow_incremental_events_without_drift() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        fs::create_dir_all(root.join("sub")).unwrap();
+        fs::write(root.join("delta.txt"), "12345").unwrap();
+        fs::write(root.join("beta.log"), "12345678").unwrap();
+        fs::write(root.join("alpha.txt"), "123").unwrap();
+        let mut source = FolderSource::new(SourceId(2400), root).unwrap();
+        source.rescan(&[]).unwrap();
+
+        source.ensure_presorted_column(SortColumn::Name);
+        let names = live_names(&source, source.presorted_order(SortColumn::Name).unwrap());
+        assert_eq!(names, ["alpha.txt", "beta.log", "delta.txt", "sub"]);
+
+        fs::write(source.root_path.join("aaa.txt"), "x").unwrap();
+        fs::remove_file(source.root_path.join("delta.txt")).unwrap();
+        let outcome = source.apply_folder_events(
+            &[
+                FolderWatchEvent::Added(source.root_path.join("aaa.txt")),
+                FolderWatchEvent::Removed(source.root_path.join("delta.txt")),
+            ],
+            None,
+            0,
+        );
+        assert!(
+            !outcome.changed_records.is_empty(),
+            "events addressed under the canonical root must apply in place"
+        );
+        assert!(!outcome.needs_rescan);
+        source.ensure_presorted_column(SortColumn::Name);
+        let names = live_names(&source, source.presorted_order(SortColumn::Name).unwrap());
+        assert_eq!(names, ["aaa.txt", "alpha.txt", "beta.log", "sub"]);
+
+        source.ensure_presorted_column(SortColumn::Size);
+        fs::write(source.root_path.join("sub").join("inner.txt"), "abcdefgh").unwrap();
+        let outcome = source.apply_folder_events(
+            &[FolderWatchEvent::Added(
+                source.root_path.join("sub").join("inner.txt"),
+            )],
+            None,
+            1,
+        );
+        assert!(!outcome.changed_records.is_empty());
+        assert!(!outcome.needs_rescan);
+        source.ensure_presorted_column(SortColumn::Size);
+        let by_size: Vec<(u64, String)> = source
+            .presorted_order(SortColumn::Size)
+            .unwrap()
+            .iter()
+            .filter_map(|&idx| {
+                let record = &source.records()[idx as usize];
+                (!record.is_tombstone()).then(|| {
+                    (
+                        record.size,
+                        source
+                            .arena()
+                            .get_name(record.name_offset, record.name_len)
+                            .to_string(),
+                    )
+                })
+            })
+            .collect();
+        assert_eq!(
+            by_size,
+            [
+                (1, "aaa.txt".to_string()),
+                (3, "alpha.txt".to_string()),
+                (8, "beta.log".to_string()),
+                (8, "inner.txt".to_string()),
+                (8, "sub".to_string()),
+            ],
+            "the size column merges the appended file and its resized ancestor"
+        );
+    }
+
+    #[test]
+    fn rescan_aggregates_directory_sizes_like_the_volume_index() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        fs::create_dir_all(root.join("sub")).unwrap();
+        fs::write(root.join("sub").join("inner.txt"), "abcdefgh").unwrap();
+        fs::write(root.join("top.txt"), "123").unwrap();
+        let mut source = FolderSource::new(SourceId(2500), root).unwrap();
+        source.rescan(&[]).unwrap();
+
+        let sub = source
+            .records()
+            .iter()
+            .find(|record| source.arena().get_name(record.name_offset, record.name_len) == "sub")
+            .unwrap();
+        assert_eq!(sub.size, 8, "the directory aggregates its descendants");
     }
 }

@@ -4,8 +4,10 @@
 
 use super::folder_source::FolderSource;
 use super::path_exclusions::PathExclusions;
+use super::volume_index::presort::PresortedCache;
 use super::volume_index::{BitSet, SUBTREE_EXCLUDED, calculate_matched_bytes_for_records};
 use super::{MultiVolumeEngine, VolumeIndex};
+use crate::exclusion::{ExclusionPath, ExclusionRules};
 use cairn_content::{CONTENT_RESULT_TOP_K, ContentSearcher};
 use cairn_core::FileRecord;
 use cairn_core::engine::CancellationToken;
@@ -41,10 +43,26 @@ pub enum MatchSet {
     AllFiles(AllFilesView),
 }
 
-/// One volume's live records in presorted order, plus the exclusions the query applied.
+/// Which indexed source a whole-source presorted view reads.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum AllFilesOrigin {
+    Volume { drive_letter: char },
+    Folder,
+}
+
+/// The staleness anchors and ordered read a paged view consults on one source.
+struct SourceSnapshot<'a> {
+    generation: u64,
+    presorted_version: u64,
+    exclusion_epoch: u64,
+    column: Option<&'a [u32]>,
+    filter: VisibilityFilter<'a>,
+}
+
+/// One source's live records in presorted order, plus the exclusions the query applied.
 pub struct AllFilesView {
     pub(crate) source_id: SourceId,
-    pub(crate) drive_letter: char,
+    pub(crate) origin: AllFilesOrigin,
     pub(crate) sort_by: SortColumn,
     pub(crate) sort_asc: bool,
     pub(crate) generation: u64,
@@ -96,9 +114,30 @@ enum VisibilityFilter<'a> {
         view: SourceView<'a>,
         records: Option<&'a [FileRecord]>,
     },
+    FolderRules {
+        rules: &'a ExclusionRules,
+        view: SourceView<'a>,
+        records: Option<&'a [FileRecord]>,
+    },
 }
 
 impl<'a> VisibilityFilter<'a> {
+    fn for_folder(folder: &'a FolderSource) -> Self {
+        let records = folder.has_tombstones().then_some(folder.records());
+        let rules = folder.exclusion_rules();
+        if rules.is_empty() {
+            return match records {
+                Some(records) => Self::TombstonesOnly(records),
+                None => Self::None,
+            };
+        }
+        Self::FolderRules {
+            rules,
+            view: folder.view(),
+            records,
+        }
+    }
+
     fn new(view: &'a AllFilesView, volume: &'a VolumeIndex) -> Self {
         let records = volume.has_tombstones().then_some(volume.records());
         if view.exclusions.is_empty() {
@@ -146,6 +185,24 @@ impl<'a> VisibilityFilter<'a> {
                 }
                 !exclusions.excludes(&view, idx)
             }
+            Self::FolderRules {
+                rules,
+                view,
+                records,
+            } => {
+                if let Some(recs) = records
+                    && recs[idx as usize].is_tombstone()
+                {
+                    return false;
+                }
+                let path = view.path_cache.get_full_path_with_root(
+                    view.records,
+                    view.arena,
+                    view.root_prefix,
+                    idx,
+                );
+                !rules.excludes(&ExclusionPath::new(&path))
+            }
         }
     }
 }
@@ -161,13 +218,29 @@ impl AllFilesView {
             SourceId::for_drive(volume.drive_letter).expect("NTFS drive letter maps to a SourceId");
         Self {
             source_id,
-            drive_letter: volume.drive_letter,
+            origin: AllFilesOrigin::Volume {
+                drive_letter: volume.drive_letter,
+            },
             sort_by,
             sort_asc,
             generation: volume.generation(),
             presorted_version: volume.presorted_version(),
             exclusion_epoch: volume.exclusion_epoch(),
             exclusions,
+            block_prefix: OnceLock::new(),
+        }
+    }
+
+    pub(crate) fn for_folder(folder: &FolderSource, sort_by: SortColumn, sort_asc: bool) -> Self {
+        Self {
+            source_id: folder.source_id,
+            origin: AllFilesOrigin::Folder,
+            sort_by,
+            sort_asc,
+            generation: folder.generation(),
+            presorted_version: folder.presorted_version(),
+            exclusion_epoch: folder.exclusion_epoch(),
+            exclusions: PathExclusions::new(&HashMap::new(), &[]),
             block_prefix: OnceLock::new(),
         }
     }
@@ -182,28 +255,108 @@ impl AllFilesView {
         self.visit_visible_until(volume, offset, limit, || false, visit)
     }
 
+    /// Collects the visible record indices in column order and warms the view's block-prefix
+    /// table with their per-block counts. `None` means the query was cancelled.
+    fn materialize_visible(
+        &self,
+        column: &[u32],
+        filter: VisibilityFilter<'_>,
+        expected: usize,
+        cancel: &CancellationToken,
+    ) -> Option<Vec<u32>> {
+        let mut visible = Vec::with_capacity(expected);
+        let mut prefix = Vec::with_capacity(column.len().div_ceil(ALL_FILES_PREFIX_BLOCK_SIZE) + 1);
+        prefix.push(0);
+        let mut acc = 0u32;
+        for chunk in column.chunks(ALL_FILES_PREFIX_BLOCK_SIZE) {
+            if cancel.is_cancelled() {
+                return None;
+            }
+            for &idx in chunk {
+                if filter.is_visible(idx) {
+                    visible.push(idx);
+                    acc = acc.saturating_add(1);
+                }
+            }
+            prefix.push(acc);
+        }
+        let _ = self.block_prefix.set(prefix.into_boxed_slice());
+        Some(visible)
+    }
+
+    pub(crate) fn visit_visible_folder(
+        &self,
+        folder: &FolderSource,
+        offset: usize,
+        limit: usize,
+        visit: impl FnMut(u32),
+    ) -> bool {
+        self.visit_source(
+            offset,
+            limit,
+            || false,
+            visit,
+            SourceSnapshot {
+                generation: folder.generation(),
+                presorted_version: folder.presorted_version(),
+                exclusion_epoch: folder.exclusion_epoch(),
+                column: folder.presorted_order_snapshot(self.sort_by),
+                filter: VisibilityFilter::for_folder(folder),
+            },
+        )
+    }
+
     pub(crate) fn visit_visible_until(
         &self,
         volume: &VolumeIndex,
         offset: usize,
         limit: usize,
         stop: impl Fn() -> bool,
-        mut visit: impl FnMut(u32),
+        visit: impl FnMut(u32),
     ) -> bool {
-        if volume.generation() != self.generation
-            || volume.presorted_version() != self.presorted_version
-            || volume.exclusion_epoch() != self.exclusion_epoch
+        self.visit_source(
+            offset,
+            limit,
+            stop,
+            visit,
+            SourceSnapshot {
+                generation: volume.generation(),
+                presorted_version: volume.presorted_version(),
+                exclusion_epoch: volume.exclusion_epoch(),
+                column: volume.presorted_order_snapshot(self.sort_by),
+                filter: VisibilityFilter::new(self, volume),
+            },
+        )
+    }
+
+    fn visit_source(
+        &self,
+        offset: usize,
+        limit: usize,
+        stop: impl Fn() -> bool,
+        mut visit: impl FnMut(u32),
+        snapshot: SourceSnapshot<'_>,
+    ) -> bool {
+        let SourceSnapshot {
+            generation,
+            presorted_version,
+            exclusion_epoch,
+            column,
+            filter,
+        } = snapshot;
+        if generation != self.generation
+            || presorted_version != self.presorted_version
+            || exclusion_epoch != self.exclusion_epoch
         {
             return false;
         }
-        let Some(column) = volume.presorted_order_snapshot(self.sort_by) else {
+        let Some(column) = column else {
             return false;
         };
         if limit == 0 {
             return true;
         }
 
-        let filter = VisibilityFilter::new(self, volume);
         if matches!(filter, VisibilityFilter::None) {
             return visit_unfiltered_slice(column, self.sort_asc, offset, limit, stop, visit);
         }
@@ -410,19 +563,34 @@ impl MultiVolumeEngine {
     pub(crate) fn test_items(&self, rows: MatchSet) -> Vec<SearchResultItem> {
         match rows {
             MatchSet::Items(items) => items,
-            MatchSet::AllFiles(view) => {
-                let volumes = self.volumes.read().unwrap();
-                let volume = volumes.get(&view.drive_letter).expect("viewed volume");
-                let mut items = Vec::new();
-                let visible = view.visit_visible(volume, 0, usize::MAX, |idx| {
-                    items.push(SearchResultItem {
-                        source_id: view.source_id,
-                        record_idx: idx,
-                        generation: view.generation,
+            MatchSet::AllFiles(view) => match view.origin {
+                AllFilesOrigin::Volume { drive_letter } => {
+                    let volumes = self.volumes.read().unwrap();
+                    let volume = volumes.get(&drive_letter).expect("viewed volume");
+                    let mut items = Vec::new();
+                    let visible = view.visit_visible(volume, 0, usize::MAX, |idx| {
+                        items.push(SearchResultItem {
+                            source_id: view.source_id,
+                            record_idx: idx,
+                            generation: view.generation,
+                        });
                     });
-                });
-                if visible { items } else { Default::default() }
-            }
+                    if visible { items } else { Default::default() }
+                }
+                AllFilesOrigin::Folder => {
+                    let folders = self.folder_sources.read().unwrap();
+                    let folder = folders.get(&view.source_id).expect("viewed folder source");
+                    let mut items = Vec::new();
+                    let visible = view.visit_visible_folder(folder, 0, usize::MAX, |idx| {
+                        items.push(SearchResultItem {
+                            source_id: view.source_id,
+                            record_idx: idx,
+                            generation: view.generation,
+                        });
+                    });
+                    if visible { items } else { Default::default() }
+                }
+            },
         }
     }
 }
@@ -463,10 +631,7 @@ fn folder_is_on_drive(folder: &FolderSource, drive: char) -> bool {
 }
 
 fn supports_presorted_column(col: SortColumn) -> bool {
-    matches!(
-        col,
-        SortColumn::Name | SortColumn::Size | SortColumn::DateModified | SortColumn::Path
-    )
+    PresortedCache::supports_column(col)
 }
 
 fn group_frn_pairs_by_source(pairs: Vec<(u64, u64)>) -> HashMap<SourceId, Vec<u64>> {
@@ -616,6 +781,22 @@ impl MultiVolumeEngine {
         }
     }
 
+    fn ensure_folder_presorted_column_for(&self, scope: SourceId, col: SortColumn) {
+        let needs_work = self
+            .folder_sources
+            .read()
+            .unwrap()
+            .get(&scope)
+            .is_some_and(|folder| folder.needs_presorted_column(col));
+        if !needs_work {
+            return;
+        }
+        let mut folders = self.folder_sources.write().unwrap();
+        if let Some(folder) = folders.get_mut(&scope) {
+            folder.ensure_presorted_column(col);
+        }
+    }
+
     fn all_files_outcome(
         volume: &VolumeIndex,
         applied_sort: SortSpec,
@@ -661,25 +842,53 @@ impl MultiVolumeEngine {
                 return SearchOutcome::empty(highlight_terms, applied_sort, degraded);
             };
             let filter = VisibilityFilter::new(&view, volume);
-            let mut visible = Vec::with_capacity(volume.live_count() as usize);
-            let mut prefix =
-                Vec::with_capacity(column.len().div_ceil(ALL_FILES_PREFIX_BLOCK_SIZE) + 1);
-            prefix.push(0);
-            let mut acc = 0u32;
-            for chunk in column.chunks(ALL_FILES_PREFIX_BLOCK_SIZE) {
-                if cancel.is_cancelled() {
-                    return SearchOutcome::empty(highlight_terms, applied_sort, degraded);
-                }
-                for &idx in chunk {
-                    if filter.is_visible(idx) {
-                        visible.push(idx);
-                        acc = acc.saturating_add(1);
-                    }
-                }
-                prefix.push(acc);
-            }
-            let _ = view.block_prefix.set(prefix.into_boxed_slice());
+            let Some(visible) =
+                view.materialize_visible(column, filter, volume.live_count() as usize, cancel)
+            else {
+                return SearchOutcome::empty(highlight_terms, applied_sort, degraded);
+            };
             (visible.len(), volume.calculate_matched_bytes(&visible))
+        };
+        SearchOutcome {
+            rows: MatchSet::AllFiles(view),
+            total,
+            highlight_terms,
+            snippets: HashMap::new(),
+            total_bytes: view_bytes,
+            applied_sort,
+            degraded,
+        }
+    }
+
+    /// Answers a textless folder-scope browse from the source's presorted order, mirroring the
+    /// volume view: exact totals over the visible set and a warmed block-prefix table.
+    fn folder_all_files_outcome(
+        folder: &FolderSource,
+        applied_sort: SortSpec,
+        cancel: &CancellationToken,
+        highlight_terms: Vec<String>,
+        degraded: Option<QueryDegradedReason>,
+    ) -> SearchOutcome {
+        let primary = applied_sort.primary();
+        let view = AllFilesView::for_folder(
+            folder,
+            primary.column,
+            primary.direction == SortDirection::Ascending,
+        );
+        let (total, view_bytes) = {
+            let Some(column) = folder.presorted_order_snapshot(primary.column) else {
+                return SearchOutcome::empty(highlight_terms, applied_sort, degraded);
+            };
+            let filter = VisibilityFilter::for_folder(folder);
+            let Some(visible) =
+                view.materialize_visible(column, filter, folder.live_count() as usize, cancel)
+            else {
+                return SearchOutcome::empty(highlight_terms, applied_sort, degraded);
+            };
+            (
+                visible.len(),
+                calculate_matched_bytes_for_records(folder.records(), &visible),
+            )
         };
         SearchOutcome {
             rows: MatchSet::AllFiles(view),
@@ -705,8 +914,9 @@ impl MultiVolumeEngine {
     }
 
     /// Evaluates a query inside `source_scope` when one is given, or across every active source
-    /// otherwise. A source-scoped query never uses a volume's whole-all-files presorted view:
-    /// the view answers a whole-volume result, not a subset of the index.
+    /// otherwise. A textless folder-scope query answers from that source's presorted view; a
+    /// volume source scope never uses the volume's whole-all-files view, which is defined to
+    /// answer the whole index rather than a scoped subset.
     pub fn execute_search_multi_scoped(
         &self,
         raw_query: &str,
@@ -728,6 +938,15 @@ impl MultiVolumeEngine {
         let drive_scope = query_expr.drive_scope();
         let all_files_shape =
             source_scope.is_none() && (query_expr.is_empty() || drive_scope.is_some());
+        let folder_view_scope = if query_expr.is_empty()
+            && content_queries.is_empty()
+            && applied_sort.keys.len() == 1
+            && supports_presorted_column(applied_sort.primary().column)
+        {
+            source_scope.filter(|scope| scope.drive_letter().is_none())
+        } else {
+            None
+        };
         let view_drive = if all_files_shape && content_queries.is_empty() {
             self.all_files_view_drive(drive_scope, &applied_sort)
         } else {
@@ -735,6 +954,9 @@ impl MultiVolumeEngine {
         };
         if let Some(drive) = view_drive {
             self.ensure_presorted_column_for(drive, applied_sort.primary().column);
+        }
+        if let Some(scope) = folder_view_scope {
+            self.ensure_folder_presorted_column_for(scope, applied_sort.primary().column);
         }
 
         let (excluded_drives, excluded_paths) = {
@@ -818,6 +1040,25 @@ impl MultiVolumeEngine {
                         degraded,
                     );
                 }
+            }
+
+            if let Some(scope) = folder_view_scope
+                && degraded.is_none()
+                && let Some(folder) = active_folders
+                    .iter()
+                    .copied()
+                    .find(|folder| folder.source_id == scope)
+                && folder
+                    .presorted_order(applied_sort.primary().column)
+                    .is_some()
+            {
+                return Self::folder_all_files_outcome(
+                    folder,
+                    applied_sort,
+                    cancel,
+                    highlight_terms,
+                    degraded,
+                );
             }
 
             let mut sources: Vec<QuerySource<'_>> =

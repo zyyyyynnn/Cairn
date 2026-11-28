@@ -4,7 +4,7 @@
 
 //! Indexed record table of one volume: ingestion, journal changes, folder totals and compaction.
 
-mod presort;
+pub(in crate::sync_engine) mod presort;
 mod refresh;
 
 use self::presort::PresortedCache;
@@ -436,7 +436,7 @@ impl VolumeIndex {
             arena_bytes,
             folded_arena_bytes,
             frn_lookup_bytes: self.frn_to_idx.allocated_bytes(),
-            presorted_bytes: self.presorted.indices.allocated_bytes(),
+            presorted_bytes: self.presorted.allocated_bytes(),
             property_store_bytes: 0,
             directory_sizes_bytes: 0,
             path_cache_bytes: self.path_cache.allocated_bytes(),
