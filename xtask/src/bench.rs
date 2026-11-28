@@ -63,6 +63,30 @@ struct QueryMeasurement {
     p95: Duration,
 }
 
+/// Runs `probe` twice to warm caches, samples it `runs` times, and returns the sorted elapsed
+/// times. The median and P95 index arithmetic is shared by every latency table below.
+fn sample_latencies(runs: usize, mut probe: impl FnMut()) -> Vec<Duration> {
+    for _ in 0..2 {
+        probe();
+    }
+    let mut latencies = Vec::with_capacity(runs);
+    for _ in 0..runs {
+        let t0 = Instant::now();
+        probe();
+        latencies.push(t0.elapsed());
+    }
+    latencies.sort();
+    latencies
+}
+
+fn median(latencies: &[Duration]) -> Duration {
+    latencies[latencies.len() / 2]
+}
+
+fn p95(latencies: &[Duration]) -> Duration {
+    latencies[((latencies.len() as f64 * 0.95) as usize).min(latencies.len() - 1)]
+}
+
 fn ensure_dir_chain(
     dirs: &mut HashMap<String, u64>,
     items: &mut Vec<ExtractedItem>,
@@ -240,9 +264,7 @@ fn measure_property_index(
     cancel: &CancellationToken,
     property_ratio: f64,
 ) -> Result<(), Box<dyn std::error::Error>> {
-    let coverage_stride = (1.0 / property_ratio.clamp(0.000_001, 1.0))
-        .round()
-        .max(1.0) as u64;
+    let coverage_stride = (1.0 / property_ratio).round() as u64;
     let mut tables = PropertySideTables::new(true);
     let mut property_bytes = 0usize;
     let property_queries = [
@@ -263,7 +285,12 @@ fn measure_property_index(
         let covered = tables.record_count();
         println!(
             "Property coverage: {covered} of {} eligible records (1 in {coverage_stride})",
-            vol.records().iter().filter(|rec| !rec.is_dir()).count(),
+            vol.records()
+                .iter()
+                .filter(|rec| {
+                    !rec.is_dir() && !rec.is_tombstone() && !rec.is_reparse_point() && rec.size > 0
+                })
+                .count(),
         );
 
         let view = SourceView {
@@ -287,22 +314,16 @@ fn measure_property_index(
 
         for &q in &property_queries {
             let expr = parse_query_with(q, &defaults);
-            for _ in 0..2 {
-                let _ = execute_query(&view, &tables, &expr, &QueryPolicy::default(), cancel);
-            }
-            let mut latencies = Vec::with_capacity(runs);
             let mut matches = 0usize;
-            for _ in 0..runs {
-                let t0 = Instant::now();
+            let latencies = sample_latencies(runs, || {
                 let result = execute_query(&view, &tables, &expr, &QueryPolicy::default(), cancel);
-                latencies.push(t0.elapsed());
                 matches = result.rows.len();
-            }
-            latencies.sort();
-            let median = latencies[latencies.len() / 2];
-            let p95 =
-                latencies[((latencies.len() as f64 * 0.95) as usize).min(latencies.len() - 1)];
-            println!("{q:<28} {matches:<12} {median:<12?} {p95:<10?}");
+            });
+            println!(
+                "{q:<28} {matches:<12} {:<12?} {:<10?}",
+                median(&latencies),
+                p95(&latencies)
+            );
         }
 
         let expr = parse_query_with("", &defaults);
@@ -310,22 +331,15 @@ fn measure_property_index(
             sort: SortSpec::single(SortColumn::Author, SortDirection::Ascending),
             ..Default::default()
         };
-        for _ in 0..2 {
+        let latencies = sample_latencies(runs, || {
             let _ = execute_query(&view, &tables, &expr, &policy, cancel);
-        }
-        let mut latencies = Vec::with_capacity(runs);
-        for _ in 0..runs {
-            let t0 = Instant::now();
-            let _ = execute_query(&view, &tables, &expr, &policy, cancel);
-            latencies.push(t0.elapsed());
-        }
-        latencies.sort();
+        });
         println!(
             "{:<28} {:<12} {:<12?} {:<10?}",
             "<all sorted by author>",
             vol.live_count(),
-            latencies[latencies.len() / 2],
-            latencies[((latencies.len() as f64 * 0.95) as usize).min(latencies.len() - 1)],
+            median(&latencies),
+            p95(&latencies),
         );
     });
 
@@ -492,24 +506,13 @@ pub fn run_benchmark(
     let mut measurements = Vec::with_capacity(benchmark_queries.len());
 
     for &q in &benchmark_queries {
-        for _ in 0..2 {
-            let _ = engine.execute_search_multi(q, &defaults, &sort_spec, &cancel);
-        }
-
-        let mut latencies = Vec::with_capacity(effective_runs);
         let mut match_count = 0usize;
-
-        for _ in 0..effective_runs {
-            let t0 = Instant::now();
+        let latencies = sample_latencies(effective_runs, || {
             let outcome = engine.execute_search_multi(q, &defaults, &sort_spec, &cancel);
-            latencies.push(t0.elapsed());
             match_count = outcome.total;
-        }
-
-        latencies.sort();
-        let median = latencies[latencies.len() / 2];
-        let p95_idx = ((latencies.len() as f64 * 0.95) as usize).min(latencies.len() - 1);
-        let p95 = latencies[p95_idx];
+        });
+        let median = median(&latencies);
+        let p95 = p95(&latencies);
 
         let label = if q.is_empty() { "<all>" } else { q };
         println!("{label:<25} {match_count:<12} {median:<12?} {p95:<10?}");
@@ -541,6 +544,58 @@ pub fn run_benchmark(
 
     println!("\nBenchmark completed successfully.");
     Ok(())
+}
+
+#[cfg(test)]
+mod property_bench_tests {
+    use super::*;
+    use crate::parse_property_ratio;
+    use cairn_core::property_store::SourceId;
+
+    #[test]
+    fn the_ratio_boundary_refuses_zero_and_out_of_range_values() {
+        assert_eq!(
+            parse_property_ratio("0"),
+            Err("property_ratio must be within (0, 1], got 0".to_string())
+        );
+        assert_eq!(
+            parse_property_ratio("-0.5"),
+            Err("property_ratio must be within (0, 1], got -0.5".to_string())
+        );
+        assert_eq!(
+            parse_property_ratio("1.5"),
+            Err("property_ratio must be within (0, 1], got 1.5".to_string())
+        );
+        assert!(
+            parse_property_ratio("abc").is_err(),
+            "non-numeric input refused"
+        );
+        assert_eq!(parse_property_ratio("0.125"), Ok(0.125));
+        assert_eq!(parse_property_ratio("1"), Ok(1.0));
+    }
+
+    #[test]
+    fn property_slots_record_the_record_version_they_were_built_from() {
+        let items = build_fixture_items(None, 200).expect("fixture");
+        let mut vol = VolumeIndex::new('C');
+        vol.ingest_items(items);
+        let tables = build_property_tables(&vol, 8);
+        let source = SourceId::for_drive('C').expect("drive letter maps to a SourceId");
+        let sampled = vol
+            .records()
+            .iter()
+            .filter(|rec| {
+                !rec.is_dir() && !rec.is_tombstone() && !rec.is_reparse_point() && rec.size > 0
+            })
+            .find(|rec| rec.frn % 8 == 0)
+            .expect("the 1/8 fixture stride covers some records");
+        assert!(
+            tables
+                .get(source, sampled.frn, sampled.modified_ts)
+                .is_some(),
+            "a slot must read back at the record's own modified_ts"
+        );
+    }
 }
 
 #[cfg(test)]

@@ -27,6 +27,18 @@ struct Cli {
     command: Commands,
 }
 
+#[cfg(feature = "bench")]
+fn parse_property_ratio(value: &str) -> Result<f64, String> {
+    let ratio: f64 = value
+        .parse()
+        .map_err(|_| format!("`{value}` is not a number"))?;
+    if ratio > 0.0 && ratio <= 1.0 {
+        Ok(ratio)
+    } else {
+        Err(format!("property_ratio must be within (0, 1], got {ratio}"))
+    }
+}
+
 #[derive(Subcommand)]
 enum Commands {
     /// Run all fast repository gates (check-i18n, check-docs, check-size, check-hygiene, version governance)
@@ -92,7 +104,12 @@ enum Commands {
         #[arg(long, default_value_t = false, conflicts_with = "check")]
         property_index: bool,
         /// Fraction of eligible file records that carry a full property set
-        #[arg(long, default_value_t = 0.125, conflicts_with = "check")]
+        #[arg(
+            long,
+            default_value_t = 0.125,
+            conflicts_with = "check",
+            value_parser = parse_property_ratio
+        )]
         property_ratio: f64,
     },
 }
