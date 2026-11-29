@@ -123,6 +123,18 @@ actions!(
         ZoomOut,
         /// Reset the shell UI scale to standard (Ctrl+0).
         ResetZoom,
+        /// Sort results by name, toggling direction when already sorted by it (Ctrl+1).
+        SortByName,
+        /// Sort results by location, toggling direction when already sorted by it (Ctrl+2).
+        SortByLocation,
+        /// Sort results by size, toggling direction when already sorted by it (Ctrl+3).
+        SortBySize,
+        /// Sort results by modification date, toggling direction when already sorted by it (Ctrl+4).
+        SortByDateModified,
+        /// Sort results by creation date, toggling direction when already sorted by it (Ctrl+5).
+        SortByDateCreated,
+        /// Sort results by extension, toggling direction when already sorted by it (Ctrl+6).
+        SortByExtension,
     ]
 );
 
@@ -203,6 +215,14 @@ pub fn key_bindings() -> Vec<KeyBindingEntry> {
         bind("alt-left", NavigateBack, WINDOW_CONTEXT),
         bind("alt-right", NavigateForward, WINDOW_CONTEXT),
         bind("ctrl-\\", ToggleSidebar, WINDOW_CONTEXT),
+        // One key per sortable result key, in shortcut order: the same toggle a header click
+        // performs, reachable without leaving the keyboard flow (SPEC UI-03 §3.6).
+        bind("ctrl-1", SortByName, WINDOW_CONTEXT),
+        bind("ctrl-2", SortByLocation, WINDOW_CONTEXT),
+        bind("ctrl-3", SortBySize, WINDOW_CONTEXT),
+        bind("ctrl-4", SortByDateModified, WINDOW_CONTEXT),
+        bind("ctrl-5", SortByDateCreated, WINDOW_CONTEXT),
+        bind("ctrl-6", SortByExtension, WINDOW_CONTEXT),
         bind("ctrl-=", ZoomIn, WINDOW_CONTEXT),
         bind("ctrl-+", ZoomIn, WINDOW_CONTEXT),
         bind("ctrl--", ZoomOut, WINDOW_CONTEXT),
@@ -268,7 +288,8 @@ pub fn results_region_bindings() -> Vec<(&'static str, &'static str)> {
 #[cfg(test)]
 mod keymap_table {
     use super::{
-        KeyBindingEntry, RESULTS_CONTEXT, ResetZoom, ToggleSidebar, ToggleWholeWord,
+        KeyBindingEntry, RESULTS_CONTEXT, ResetZoom, SortByDateCreated, SortByDateModified,
+        SortByExtension, SortByLocation, SortByName, SortBySize, ToggleSidebar, ToggleWholeWord,
         WINDOW_CONTEXT, ZoomIn, ZoomOut, key_bindings, results_region_bindings,
     };
     use gpui_kit::gpui::Action;
@@ -324,6 +345,35 @@ mod keymap_table {
                 gpui_kit::gpui::Keystroke::parse(entry.shortcut).is_ok(),
                 "{shortcut} is not a keystroke the platform can read",
                 shortcut = entry.shortcut
+            );
+        }
+    }
+
+    #[test]
+    fn global_sort_shortcuts_map_the_sortable_keys() {
+        let bindings = key_bindings();
+        for (keystroke, action) in [
+            ("ctrl-1", SortByName::name_for_type()),
+            ("ctrl-2", SortByLocation::name_for_type()),
+            ("ctrl-3", SortBySize::name_for_type()),
+            ("ctrl-4", SortByDateModified::name_for_type()),
+            ("ctrl-5", SortByDateCreated::name_for_type()),
+            ("ctrl-6", SortByExtension::name_for_type()),
+        ] {
+            let matching: Vec<&KeyBindingEntry> = bindings
+                .iter()
+                .filter(|entry| entry.shortcut == keystroke)
+                .collect();
+            assert_eq!(
+                matching.len(),
+                1,
+                "{keystroke} must reach exactly one action, found {}",
+                matching.len()
+            );
+            assert_eq!(matching[0].action, action);
+            assert_eq!(
+                matching[0].context, WINDOW_CONTEXT,
+                "sorting answers wherever focus sits, like the header click it mirrors"
             );
         }
     }

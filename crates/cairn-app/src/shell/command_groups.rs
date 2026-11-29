@@ -16,7 +16,8 @@ use crate::search::{QueryToggle, TextModifier};
 use crate::shell::commands::{
     CopyFileNames, CopyFullPaths, CutQueryText, DeleteSelected, EscapeQuery, OpenSelected,
     PasteQueryText, RedoQueryText, RenameSelected, RestoreAll, RestoreSelected,
-    RevealSelectedLocation, SelectAll, ShowProperties, ToggleCaseSensitive, ToggleMatchPath,
+    RevealSelectedLocation, SelectAll, ShowProperties, SortByDateCreated, SortByDateModified,
+    SortByExtension, SortByLocation, SortByName, SortBySize, ToggleCaseSensitive, ToggleMatchPath,
     ToggleRegex, ToggleWholeWord, UndoQueryText,
 };
 use crate::shell::settings::{
@@ -379,6 +380,12 @@ impl GroupCommand {
     pub fn hint_action(self) -> Option<Box<dyn Action>> {
         match self {
             GroupCommand::ClearQuery => Some(Box::new(EscapeQuery)),
+            GroupCommand::SortBy(SortColumn::Name) => Some(Box::new(SortByName)),
+            GroupCommand::SortBy(SortColumn::Path) => Some(Box::new(SortByLocation)),
+            GroupCommand::SortBy(SortColumn::Size) => Some(Box::new(SortBySize)),
+            GroupCommand::SortBy(SortColumn::DateModified) => Some(Box::new(SortByDateModified)),
+            GroupCommand::SortBy(SortColumn::DateCreated) => Some(Box::new(SortByDateCreated)),
+            GroupCommand::SortBy(SortColumn::Extension) => Some(Box::new(SortByExtension)),
             _ => None,
         }
     }
