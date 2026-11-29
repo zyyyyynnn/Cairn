@@ -10,6 +10,7 @@ use cairn_core::sort::SortColumn;
 use cairn_core::syntax::QueryDefaults;
 use cairn_ntfs::mft::ExtractedItem;
 use std::collections::BTreeMap;
+use std::path::PathBuf;
 
 fn sorted_test_item(frn: u64, name: &str, created_ts: i64) -> ExtractedItem {
     ExtractedItem {
@@ -143,6 +144,41 @@ fn a_textless_folder_scope_browse_answers_from_the_presorted_view() {
         .collect();
     expected.sort_unstable();
     assert_eq!(viewed, expected, "both paths cover the same records");
+}
+
+#[cfg(windows)]
+#[test]
+fn equivalent_folder_root_spellings_share_one_source_identity() {
+    let temp_dir = tempfile::tempdir().expect("tempdir");
+    let root = temp_dir.path().join("Library");
+    std::fs::create_dir_all(&root).expect("mkdir");
+    std::fs::write(root.join("note.txt"), b"note").expect("write");
+    let engine = MultiVolumeEngine::with_index_dir_and_drives(temp_dir.path(), vec![]);
+
+    let first = engine
+        .add_folder_source(&root, false)
+        .expect("first source");
+    let aliases = [
+        root.join("."),
+        PathBuf::from(root.to_string_lossy().to_ascii_lowercase()),
+    ];
+    for alias in aliases {
+        let duplicate = engine
+            .add_folder_source(&alias, false)
+            .expect("equivalent root spelling");
+        assert_eq!(duplicate.source_id, first.source_id);
+        assert_eq!(duplicate.root_path, first.root_path);
+    }
+
+    let sources = engine.get_sources();
+    assert_eq!(sources.len(), 1);
+    assert_eq!(sources[0].source_id, first.source_id);
+    assert_eq!(engine.get_config().folder_sources, [first.root_path]);
+    assert!(
+        engine
+            .remove_folder_source(&root, false)
+            .expect("remove source")
+    );
 }
 
 #[test]

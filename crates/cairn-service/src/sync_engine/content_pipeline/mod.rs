@@ -14,6 +14,8 @@ use cairn_content::ContentSearcher;
 use cairn_protocol::status::{ContentIndexState, ContentIndexStatus, ContentIndexTask};
 use serde::{Deserialize, Serialize};
 use std::path::{Path, PathBuf};
+#[cfg(test)]
+use std::sync::Condvar;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, RwLock};
 
@@ -28,6 +30,10 @@ pub(in crate::sync_engine) struct ContentPipeline {
     dir: PathBuf,
     searcher: RwLock<Option<Arc<ContentSearcher>>>,
     status: RwLock<ContentIndexStatus>,
+    #[cfg(test)]
+    status_wait: Mutex<()>,
+    #[cfg(test)]
+    status_changed: Condvar,
     cancel: Arc<AtomicBool>,
     shutdown: Arc<AtomicBool>,
     cancel_lock: Mutex<()>,
@@ -56,6 +62,10 @@ impl ContentPipeline {
             dir: dir.to_path_buf(),
             searcher: RwLock::new(None),
             status: RwLock::new(status),
+            #[cfg(test)]
+            status_wait: Mutex::new(()),
+            #[cfg(test)]
+            status_changed: Condvar::new(),
             cancel: Arc::new(AtomicBool::new(false)),
             shutdown: Arc::new(AtomicBool::new(false)),
             cancel_lock: Mutex::new(()),
@@ -82,6 +92,12 @@ impl ContentPipeline {
 
     pub(in crate::sync_engine) fn status(&self) -> ContentIndexStatus {
         self.status.read().unwrap().clone()
+    }
+
+    #[cfg(test)]
+    fn notify_status_changed(&self) {
+        let _changed = self.status_wait.lock().unwrap();
+        self.status_changed.notify_all();
     }
 }
 

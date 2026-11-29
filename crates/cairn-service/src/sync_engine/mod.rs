@@ -59,13 +59,17 @@ fn log_safe(text: &str) -> String {
         .collect()
 }
 
-pub trait WorkerBinaryLocator: Send + Sync {
+pub trait WorkerProvider: Send + Sync {
     fn locate(&self) -> Result<PathBuf, String>;
+
+    fn property_worker(&self) -> Option<Arc<dyn property_pipeline::PropertyWorkerPort>> {
+        None
+    }
 }
 
-pub struct AdjacentWorkerBinaryLocator;
+pub struct AdjacentWorkerProvider;
 
-impl WorkerBinaryLocator for AdjacentWorkerBinaryLocator {
+impl WorkerProvider for AdjacentWorkerProvider {
     fn locate(&self) -> Result<PathBuf, String> {
         let exe = std::env::current_exe()
             .map_err(|err| format!("could not locate the service executable: {err}"))?;
@@ -85,9 +89,9 @@ impl WorkerBinaryLocator for AdjacentWorkerBinaryLocator {
     }
 }
 
-pub struct FixedWorkerBinaryLocator(pub PathBuf);
+pub struct FixedWorkerProvider(pub PathBuf);
 
-impl WorkerBinaryLocator for FixedWorkerBinaryLocator {
+impl WorkerProvider for FixedWorkerProvider {
     fn locate(&self) -> Result<PathBuf, String> {
         Ok(self.0.clone())
     }
@@ -111,7 +115,7 @@ pub struct MultiVolumeEngine {
     content_pipeline: content_pipeline::ContentPipeline,
     summary_cache: Mutex<Vec<VolumeStatusSummary>>,
     usn_read_buf: Mutex<Vec<u8>>,
-    worker_locator: Arc<dyn WorkerBinaryLocator>,
+    worker_provider: Arc<dyn WorkerProvider>,
     config_trusted: AtomicBool,
 }
 
@@ -126,8 +130,8 @@ impl MultiVolumeEngine {
         Self::with_config(ServiceConfig::default())
     }
 
-    pub fn with_worker_locator(mut self, locator: Arc<dyn WorkerBinaryLocator>) -> Self {
-        self.worker_locator = locator;
+    pub fn with_worker_provider(mut self, provider: Arc<dyn WorkerProvider>) -> Self {
+        self.worker_provider = provider;
         self
     }
 
@@ -480,7 +484,7 @@ impl MultiVolumeEngine {
             content_pipeline: content_pipeline::ContentPipeline::new(content_dir, content_enabled),
             summary_cache: Mutex::new(Vec::new()),
             usn_read_buf: Mutex::new(Vec::new()),
-            worker_locator: Arc::new(AdjacentWorkerBinaryLocator),
+            worker_provider: Arc::new(AdjacentWorkerProvider),
             config_trusted: AtomicBool::new(true),
         };
         engine.ensure_folder_sources_loaded();

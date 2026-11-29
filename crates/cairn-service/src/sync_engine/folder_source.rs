@@ -7,7 +7,7 @@
 //! Uses an iterative directory tree scan with symlink/junction loop protection and a bounded
 //! Win32 `ReadDirectoryChangesW` watcher that falls back cleanly to a full rescan on overflow.
 
-use super::index_journal::IndexJournal;
+use super::index_journal::{IndexJournal, IndexJournalChange};
 use super::property_refresh::PropertyRefreshHandles;
 use super::volume_index::presort::PresortedCache;
 use super::volume_status::VolumeStatus;
@@ -789,14 +789,14 @@ impl FolderSource {
             })
         {
             if let Some(ref mut j) = journal {
-                j.push(
-                    self.source_id,
-                    0,
-                    JournalChangeKind::OverflowRescan,
-                    self.display_root().to_string(),
-                    None,
-                    now_unix,
-                );
+                j.push(IndexJournalChange {
+                    source_id: self.source_id,
+                    frn: 0,
+                    kind: JournalChangeKind::OverflowRescan,
+                    path: self.display_root().to_string(),
+                    old_path: None,
+                    timestamp_ts: now_unix,
+                });
             }
             return FolderApplyOutcome {
                 needs_rescan: true,
@@ -820,14 +820,14 @@ impl FolderSource {
                         table_changed = true;
                         changed_records.push(frn);
                         if let Some(ref mut j) = journal {
-                            j.push(
-                                self.source_id,
+                            j.push(IndexJournalChange {
+                                source_id: self.source_id,
                                 frn,
                                 kind,
-                                path.to_string_lossy().into_owned(),
-                                None,
-                                now_unix,
-                            );
+                                path: path.to_string_lossy().into_owned(),
+                                old_path: None,
+                                timestamp_ts: now_unix,
+                            });
                         }
                     } else if self.relative_key(path).is_some()
                         && path.exists()
@@ -845,14 +845,14 @@ impl FolderSource {
                             .unwrap_or(0);
                         table_changed = true;
                         if let Some(ref mut j) = journal {
-                            j.push(
-                                self.source_id,
+                            j.push(IndexJournalChange {
+                                source_id: self.source_id,
                                 frn,
-                                JournalChangeKind::Deleted,
-                                path.to_string_lossy().into_owned(),
-                                None,
-                                now_unix,
-                            );
+                                kind: JournalChangeKind::Deleted,
+                                path: path.to_string_lossy().into_owned(),
+                                old_path: None,
+                                timestamp_ts: now_unix,
+                            });
                         }
                     }
                 }
@@ -881,14 +881,14 @@ impl FolderSource {
                     }
                     table_changed = true;
                     if let Some(ref mut j) = journal {
-                        j.push(
-                            self.source_id,
-                            moved_frn,
-                            JournalChangeKind::Renamed,
-                            new_path.to_string_lossy().into_owned(),
-                            Some(old_path.to_string_lossy().into_owned()),
-                            now_unix,
-                        );
+                        j.push(IndexJournalChange {
+                            source_id: self.source_id,
+                            frn: moved_frn,
+                            kind: JournalChangeKind::Renamed,
+                            path: new_path.to_string_lossy().into_owned(),
+                            old_path: Some(old_path.to_string_lossy().into_owned()),
+                            timestamp_ts: now_unix,
+                        });
                     }
                 }
             }
@@ -1062,14 +1062,14 @@ fn install_scanned_source(
                 source.overflow_retry_used = true;
                 retry_overflow = true;
                 let mut journal_lock = journal.lock().unwrap();
-                journal_lock.push(
+                journal_lock.push(IndexJournalChange {
                     source_id,
-                    0,
-                    JournalChangeKind::OverflowRescan,
-                    source.display_root().to_string(),
-                    None,
-                    now_unix,
-                );
+                    frn: 0,
+                    kind: JournalChangeKind::OverflowRescan,
+                    path: source.display_root().to_string(),
+                    old_path: None,
+                    timestamp_ts: now_unix,
+                });
             }
         } else {
             source.overflow_retry_used = false;

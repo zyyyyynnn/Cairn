@@ -324,7 +324,7 @@ fn clear_content_runs_even_after_business_cancel_and_stops_on_shutdown() {
         vec![],
         cfg,
     )
-    .with_worker_locator(Arc::new(crate::sync_engine::FixedWorkerBinaryLocator(
+    .with_worker_provider(Arc::new(crate::sync_engine::FixedWorkerProvider(
         fake_worker,
     )));
 
