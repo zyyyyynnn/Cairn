@@ -476,6 +476,12 @@ impl Render for CairnApp {
             .on_action(cx.listener(Self::zoom_in))
             .on_action(cx.listener(Self::zoom_out))
             .on_action(cx.listener(Self::reset_zoom))
+            .on_action(cx.listener(Self::sort_by_name_action))
+            .on_action(cx.listener(Self::sort_by_location_action))
+            .on_action(cx.listener(Self::sort_by_size_action))
+            .on_action(cx.listener(Self::sort_by_date_modified_action))
+            .on_action(cx.listener(Self::sort_by_date_created_action))
+            .on_action(cx.listener(Self::sort_by_extension_action))
             .on_mouse_down(
                 MouseButton::Left,
                 cx.listener(|this, _: &MouseDownEvent, _, cx| {

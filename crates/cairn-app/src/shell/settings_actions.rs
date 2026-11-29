@@ -11,7 +11,8 @@ use crate::search::filters::FilterCategory;
 use crate::search::{QueryToggle, ResultSetChange};
 use crate::shell::command_groups::ZoomPreset;
 use crate::shell::commands::{
-    CycleFilterCategory, ResetZoom, ToggleCaseSensitive, ToggleMatchPath, ToggleRegex,
+    CycleFilterCategory, ResetZoom, SortByDateCreated, SortByDateModified, SortByExtension,
+    SortByLocation, SortByName, SortBySize, ToggleCaseSensitive, ToggleMatchPath, ToggleRegex,
     ToggleSidebar, ToggleWholeWord, ZoomIn, ZoomOut,
 };
 use crate::shell::location::ActiveLocation;
@@ -53,6 +54,60 @@ impl CairnApp {
             ActiveLocation::Index => self.request_result_set(ResultSetChange::InPlace, cx),
         }
         cx.notify();
+    }
+
+    pub(crate) fn sort_by_name_action(
+        &mut self,
+        _: &SortByName,
+        _window: &mut Window,
+        cx: &mut Context<'_, Self>,
+    ) {
+        self.toggle_table_sort(SortColumn::Name, cx);
+    }
+
+    pub(crate) fn sort_by_location_action(
+        &mut self,
+        _: &SortByLocation,
+        _window: &mut Window,
+        cx: &mut Context<'_, Self>,
+    ) {
+        self.toggle_table_sort(SortColumn::Path, cx);
+    }
+
+    pub(crate) fn sort_by_size_action(
+        &mut self,
+        _: &SortBySize,
+        _window: &mut Window,
+        cx: &mut Context<'_, Self>,
+    ) {
+        self.toggle_table_sort(SortColumn::Size, cx);
+    }
+
+    pub(crate) fn sort_by_date_modified_action(
+        &mut self,
+        _: &SortByDateModified,
+        _window: &mut Window,
+        cx: &mut Context<'_, Self>,
+    ) {
+        self.toggle_table_sort(SortColumn::DateModified, cx);
+    }
+
+    pub(crate) fn sort_by_date_created_action(
+        &mut self,
+        _: &SortByDateCreated,
+        _window: &mut Window,
+        cx: &mut Context<'_, Self>,
+    ) {
+        self.toggle_table_sort(SortColumn::DateCreated, cx);
+    }
+
+    pub(crate) fn sort_by_extension_action(
+        &mut self,
+        _: &SortByExtension,
+        _window: &mut Window,
+        cx: &mut Context<'_, Self>,
+    ) {
+        self.toggle_table_sort(SortColumn::Extension, cx);
     }
 
     pub(crate) fn local_listing_is_busy(&self) -> bool {
