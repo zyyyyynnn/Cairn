@@ -14,12 +14,13 @@ use cairn_core::query::{QueryPolicy, SourceView, execute_query};
 use cairn_core::sort::{SortColumn, SortDirection, SortSpec};
 use cairn_core::syntax::{QueryDefaults, parse_query_with};
 use cairn_ntfs::mft::ExtractedItem;
+use cairn_service::persistence::load_volume_index;
 use cairn_service::sync_engine::{MultiVolumeEngine, VolumeIndex};
 use std::collections::HashMap;
 use std::fs::File;
 use std::io::{BufRead, BufReader};
 use std::path::Path;
-use std::time::{Duration, Instant};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 const CHECK_FIXTURE_COUNT: usize = 100_000;
 const MEMORY_BUDGET_BYTES_PER_RECORD: f64 = 125.0;
@@ -85,6 +86,16 @@ fn median(latencies: &[Duration]) -> Duration {
 
 fn p95(latencies: &[Duration]) -> Duration {
     latencies[((latencies.len() as f64 * 0.95) as usize).min(latencies.len() - 1)]
+}
+
+fn trace_stage(stage: &str) {
+    if std::env::var_os("CAIRN_BENCH_TRACE").is_some() {
+        let timestamp = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap_or_default()
+            .as_millis();
+        println!("STAGE {stage} {timestamp}");
+    }
 }
 
 fn ensure_dir_chain(
@@ -221,31 +232,52 @@ fn build_benchmark_engine(items: Vec<ExtractedItem>, index_dir: &Path) -> MultiV
 /// all five quick properties, mirroring a steady state where `CairnWorker` extracted the
 /// media/document subset of the corpus. Each slot records the record's own `modified_ts`, or
 /// reads would reject it as stale.
-fn build_property_tables(volume: &VolumeIndex, coverage_stride: u64) -> PropertySideTables {
+fn build_property_tables(
+    volume: &VolumeIndex,
+    coverage_stride: u64,
+    unique_strings: bool,
+) -> PropertySideTables {
     let mut tables = PropertySideTables::new(true);
     let source = SourceId::for_drive('C').expect("drive letter maps to a SourceId");
     let records = volume.records();
     let arena = volume.arena();
+    let mut eligible_by_extension: HashMap<&str, u64> = HashMap::new();
     for rec in records.iter().filter(|rec| {
-        !rec.is_dir()
-            && !rec.is_tombstone()
-            && !rec.is_reparse_point()
-            && rec.size > 0
-            && rec.frn % coverage_stride == 0
+        !rec.is_dir() && !rec.is_tombstone() && !rec.is_reparse_point() && rec.size > 0
     }) {
+        let extension = arena.get_ext(rec.name_offset, rec.name_len, rec.ext_offset);
+        let eligible_index = eligible_by_extension.entry(extension).or_default();
+        if !eligible_index.is_multiple_of(coverage_stride) {
+            *eligible_index += 1;
+            continue;
+        }
+        *eligible_index += 1;
         let name = arena.get_name(rec.name_offset, rec.name_len);
         let prefix_index = name
             .chars()
             .map(|ch| ch as usize)
             .fold(0usize, |acc, ch| acc.wrapping_add(ch as u32 as usize))
             % BENCHMARK_PREFIXES.len();
+        let author = if unique_strings {
+            format!(
+                "{} Author Name {}",
+                BENCHMARK_PREFIXES[prefix_index], rec.frn
+            )
+        } else {
+            format!("{} Author Name", BENCHMARK_PREFIXES[prefix_index])
+        };
+        let tags = if unique_strings {
+            format!("alpha;beta;gamma;delta;echo;{rec_frn}", rec_frn = rec.frn)
+        } else {
+            "alpha;beta;gamma;delta;echo".to_string()
+        };
         tables.upsert(
             source,
             rec.frn,
             &RecordPropertyData {
                 length_ms: Some(30_000 + rec.modified_ts.rem_euclid(3_600_000) as u64),
-                author: Some(format!("{} Author Name", BENCHMARK_PREFIXES[prefix_index])),
-                tags: Some("alpha;beta;gamma;delta;echo".to_string()),
+                author: Some(author),
+                tags: Some(tags),
                 dimensions: Some((3840, 2160)),
                 framerate_mfps: Some(29_970),
             },
@@ -256,6 +288,30 @@ fn build_property_tables(volume: &VolumeIndex, coverage_stride: u64) -> Property
     tables
 }
 
+fn measure_cache_load(
+    engine: &MultiVolumeEngine,
+    index_dir: &Path,
+) -> Result<(), Box<dyn std::error::Error>> {
+    let cache_dir = index_dir.join("cache-load");
+    trace_stage("cache-start");
+    let save_start = Instant::now();
+    let saved = engine.with_volumes(|volumes| volumes[&'C'].save_to_dir(&cache_dir))?;
+    let save_elapsed = save_start.elapsed();
+    let load_start = Instant::now();
+    let loaded = load_volume_index(&saved)?;
+    let mut restored = VolumeIndex::new('C');
+    restored.restore_from_loaded(loaded);
+    let load_elapsed = load_start.elapsed();
+    trace_stage("cache-end");
+    println!(
+        "Cache round trip (OS-warm): save {:?} | load + validate + FRN rebuild {:?} | {} records",
+        save_elapsed,
+        load_elapsed,
+        restored.records().len()
+    );
+    Ok(())
+}
+
 /// Measures property-memory and property-query costs at the same seam the service executes
 /// through: `cairn_core::query::execute_query` over the volume's `SourceView`.
 fn measure_property_index(
@@ -263,6 +319,7 @@ fn measure_property_index(
     runs: usize,
     cancel: &CancellationToken,
     property_ratio: f64,
+    unique_strings: bool,
 ) -> Result<(), Box<dyn std::error::Error>> {
     let coverage_stride = (1.0 / property_ratio).round() as u64;
     let mut tables = PropertySideTables::new(true);
@@ -273,16 +330,22 @@ fn measure_property_index(
         "length:>1m",
         "dimensions:3840x2160",
         "fps:>25",
-        "ext:rs author:cairn",
+        "ext:pdf author:cairn",
     ];
     let defaults = QueryDefaults::default();
     let root = root_path_for_drive('C');
 
-    engine.with_volumes(|vols| {
+    engine.with_volumes(|vols| -> Result<(), Box<dyn std::error::Error>> {
         let vol = &vols[&'C'];
-        tables = build_property_tables(vol, coverage_stride);
+        println!("--- Property Build ---");
+        trace_stage("property-build-start");
+        let property_build_start = Instant::now();
+        tables = build_property_tables(vol, coverage_stride, unique_strings);
+        let property_build_elapsed = property_build_start.elapsed();
+        trace_stage("property-build-end");
         property_bytes = tables.allocated_bytes();
         let covered = tables.record_count();
+        println!("Property build: {property_build_elapsed:?} | {covered} records");
         println!(
             "Property coverage: {covered} of {} eligible records (1 in {coverage_stride})",
             vol.records()
@@ -291,6 +354,10 @@ fn measure_property_index(
                     !rec.is_dir() && !rec.is_tombstone() && !rec.is_reparse_point() && rec.size > 0
                 })
                 .count(),
+        );
+        println!(
+            "Property string cardinality: {}",
+            if unique_strings { "unique" } else { "low" }
         );
 
         let view = SourceView {
@@ -319,6 +386,9 @@ fn measure_property_index(
                 let result = execute_query(&view, &tables, &expr, &QueryPolicy::default(), cancel);
                 matches = result.rows.len();
             });
+            if matches == 0 {
+                return Err(format!("property benchmark query {q:?} returned no matches").into());
+            }
             println!(
                 "{q:<28} {matches:<12} {:<12?} {:<10?}",
                 median(&latencies),
@@ -326,6 +396,8 @@ fn measure_property_index(
             );
         }
 
+        println!("--- Property Sort ---");
+        trace_stage("property-sort-start");
         let expr = parse_query_with("", &defaults);
         let policy = QueryPolicy {
             sort: SortSpec::single(SortColumn::Author, SortDirection::Ascending),
@@ -334,6 +406,7 @@ fn measure_property_index(
         let latencies = sample_latencies(runs, || {
             let _ = execute_query(&view, &tables, &expr, &policy, cancel);
         });
+        trace_stage("property-sort-end");
         println!(
             "{:<28} {:<12} {:<12?} {:<10?}",
             "<all sorted by author>",
@@ -341,7 +414,8 @@ fn measure_property_index(
             median(&latencies),
             p95(&latencies),
         );
-    });
+        Ok(())
+    })?;
 
     let fp = engine.memory_footprint();
     let per_record = (fp.total_bytes() + property_bytes) as f64 / fp.record_count.max(1) as f64;
@@ -448,6 +522,7 @@ pub fn run_benchmark(
     records: usize,
     property_index: bool,
     property_ratio: f64,
+    unique_property_strings: bool,
 ) -> Result<(), Box<dyn std::error::Error>> {
     let effective_runs = runs.max(1);
     let fixture_count = if check {
@@ -477,6 +552,7 @@ pub fn run_benchmark(
         idle_footprint.record_count, load_dur
     );
     print_footprint("Idle (Lazy Presort)", &idle_footprint);
+    measure_cache_load(&engine, temp_dir.path())?;
 
     let benchmark_queries = [
         "cairn",
@@ -527,7 +603,13 @@ pub fn run_benchmark(
     print_footprint("Warm (Post-Query + SortColumn::Name)", &warm_footprint);
 
     if property_index {
-        measure_property_index(&engine, effective_runs, &cancel, property_ratio)?;
+        measure_property_index(
+            &engine,
+            effective_runs,
+            &cancel,
+            property_ratio,
+            unique_property_strings,
+        )?;
     }
 
     if check {
@@ -579,21 +661,18 @@ mod property_bench_tests {
         let items = build_fixture_items(None, 200).expect("fixture");
         let mut vol = VolumeIndex::new('C');
         vol.ingest_items(items);
-        let tables = build_property_tables(&vol, 8);
+        let tables = build_property_tables(&vol, 8, false);
         let source = SourceId::for_drive('C').expect("drive letter maps to a SourceId");
         let sampled = vol
             .records()
             .iter()
-            .filter(|rec| {
-                !rec.is_dir() && !rec.is_tombstone() && !rec.is_reparse_point() && rec.size > 0
-            })
-            .find(|rec| rec.frn % 8 == 0)
-            .expect("the 1/8 fixture stride covers some records");
+            .find(|rec| tables.get(source, rec.frn, rec.modified_ts).is_some())
+            .expect("the 1/8 stratified fixture covers some records");
         assert!(
             tables
-                .get(source, sampled.frn, sampled.modified_ts)
-                .is_some(),
-            "a slot must read back at the record's own modified_ts"
+                .get(source, sampled.frn, sampled.modified_ts + 1)
+                .is_none(),
+            "a slot must reject a different record version"
         );
     }
 }
