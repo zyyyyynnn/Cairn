@@ -8,8 +8,11 @@
 use cairn_core::engine::CancellationToken;
 use cairn_core::frn_index::IndexMemoryFootprint;
 use cairn_core::model::{FLAG_DIRECTORY, FileRecord};
-use cairn_core::sort::SortSpec;
-use cairn_core::syntax::QueryDefaults;
+use cairn_core::path_cache::root_path_for_drive;
+use cairn_core::property_store::{PropertySideTables, RecordPropertyData, SourceId};
+use cairn_core::query::{QueryPolicy, SourceView, execute_query};
+use cairn_core::sort::{SortColumn, SortDirection, SortSpec};
+use cairn_core::syntax::{QueryDefaults, parse_query_with};
 use cairn_ntfs::mft::ExtractedItem;
 use cairn_service::sync_engine::{MultiVolumeEngine, VolumeIndex};
 use std::collections::HashMap;
@@ -20,6 +23,7 @@ use std::time::{Duration, Instant};
 
 const CHECK_FIXTURE_COUNT: usize = 100_000;
 const MEMORY_BUDGET_BYTES_PER_RECORD: f64 = 125.0;
+const PROPERTY_BUDGET_BYTES_PER_RECORD: f64 = 160.0;
 const CHECK_P95_BUDGET_MS: u64 = 250;
 const ROOT_FRN: u64 = 5;
 
@@ -57,6 +61,30 @@ struct QueryMeasurement {
     query: &'static str,
     matches: usize,
     p95: Duration,
+}
+
+/// Runs `probe` twice to warm caches, samples it `runs` times, and returns the sorted elapsed
+/// times. The median and P95 index arithmetic is shared by every latency table below.
+fn sample_latencies(runs: usize, mut probe: impl FnMut()) -> Vec<Duration> {
+    for _ in 0..2 {
+        probe();
+    }
+    let mut latencies = Vec::with_capacity(runs);
+    for _ in 0..runs {
+        let t0 = Instant::now();
+        probe();
+        latencies.push(t0.elapsed());
+    }
+    latencies.sort();
+    latencies
+}
+
+fn median(latencies: &[Duration]) -> Duration {
+    latencies[latencies.len() / 2]
+}
+
+fn p95(latencies: &[Duration]) -> Duration {
+    latencies[((latencies.len() as f64 * 0.95) as usize).min(latencies.len() - 1)]
 }
 
 fn ensure_dir_chain(
@@ -189,6 +217,155 @@ fn build_benchmark_engine(items: Vec<ExtractedItem>, index_dir: &Path) -> MultiV
     engine
 }
 
+/// Side-table population at the requested coverage: every Nth eligible file record carries
+/// all five quick properties, mirroring a steady state where `CairnWorker` extracted the
+/// media/document subset of the corpus. Each slot records the record's own `modified_ts`, or
+/// reads would reject it as stale.
+fn build_property_tables(volume: &VolumeIndex, coverage_stride: u64) -> PropertySideTables {
+    let mut tables = PropertySideTables::new(true);
+    let source = SourceId::for_drive('C').expect("drive letter maps to a SourceId");
+    let records = volume.records();
+    let arena = volume.arena();
+    for rec in records.iter().filter(|rec| {
+        !rec.is_dir()
+            && !rec.is_tombstone()
+            && !rec.is_reparse_point()
+            && rec.size > 0
+            && rec.frn % coverage_stride == 0
+    }) {
+        let name = arena.get_name(rec.name_offset, rec.name_len);
+        let prefix_index = name
+            .chars()
+            .map(|ch| ch as usize)
+            .fold(0usize, |acc, ch| acc.wrapping_add(ch as u32 as usize))
+            % BENCHMARK_PREFIXES.len();
+        tables.upsert(
+            source,
+            rec.frn,
+            &RecordPropertyData {
+                length_ms: Some(30_000 + rec.modified_ts.rem_euclid(3_600_000) as u64),
+                author: Some(format!("{} Author Name", BENCHMARK_PREFIXES[prefix_index])),
+                tags: Some("alpha;beta;gamma;delta;echo".to_string()),
+                dimensions: Some((3840, 2160)),
+                framerate_mfps: Some(29_970),
+            },
+            rec.modified_ts,
+        );
+    }
+    tables.compact_strings();
+    tables
+}
+
+/// Measures property-memory and property-query costs at the same seam the service executes
+/// through: `cairn_core::query::execute_query` over the volume's `SourceView`.
+fn measure_property_index(
+    engine: &MultiVolumeEngine,
+    runs: usize,
+    cancel: &CancellationToken,
+    property_ratio: f64,
+) -> Result<(), Box<dyn std::error::Error>> {
+    let coverage_stride = (1.0 / property_ratio).round() as u64;
+    let mut tables = PropertySideTables::new(true);
+    let mut property_bytes = 0usize;
+    let property_queries = [
+        "author:cairn",
+        "author:cairn tags:alpha",
+        "length:>1m",
+        "dimensions:3840x2160",
+        "fps:>25",
+        "ext:rs author:cairn",
+    ];
+    let defaults = QueryDefaults::default();
+    let root = root_path_for_drive('C');
+
+    engine.with_volumes(|vols| {
+        let vol = &vols[&'C'];
+        tables = build_property_tables(vol, coverage_stride);
+        property_bytes = tables.allocated_bytes();
+        let covered = tables.record_count();
+        println!(
+            "Property coverage: {covered} of {} eligible records (1 in {coverage_stride})",
+            vol.records()
+                .iter()
+                .filter(|rec| {
+                    !rec.is_dir() && !rec.is_tombstone() && !rec.is_reparse_point() && rec.size > 0
+                })
+                .count(),
+        );
+
+        let view = SourceView {
+            source_id: SourceId::for_drive('C').expect("drive letter maps to a SourceId"),
+            root_prefix: &root,
+            records: vol.records(),
+            arena: vol.arena(),
+            path_cache: vol.path_cache(),
+            generation: vol.generation(),
+        };
+
+        println!(
+            "
+--- Property Query Latency (Warmup 2x, Samples {runs}x) ---"
+        );
+        println!(
+            "{:<28} {:<12} {:<12} {:<10}",
+            "Query", "Matches", "Median", "P95"
+        );
+        println!("{}", "-".repeat(66));
+
+        for &q in &property_queries {
+            let expr = parse_query_with(q, &defaults);
+            let mut matches = 0usize;
+            let latencies = sample_latencies(runs, || {
+                let result = execute_query(&view, &tables, &expr, &QueryPolicy::default(), cancel);
+                matches = result.rows.len();
+            });
+            println!(
+                "{q:<28} {matches:<12} {:<12?} {:<10?}",
+                median(&latencies),
+                p95(&latencies)
+            );
+        }
+
+        let expr = parse_query_with("", &defaults);
+        let policy = QueryPolicy {
+            sort: SortSpec::single(SortColumn::Author, SortDirection::Ascending),
+            ..Default::default()
+        };
+        let latencies = sample_latencies(runs, || {
+            let _ = execute_query(&view, &tables, &expr, &policy, cancel);
+        });
+        println!(
+            "{:<28} {:<12} {:<12?} {:<10?}",
+            "<all sorted by author>",
+            vol.live_count(),
+            median(&latencies),
+            p95(&latencies),
+        );
+    });
+
+    let fp = engine.memory_footprint();
+    let per_record = (fp.total_bytes() + property_bytes) as f64 / fp.record_count.max(1) as f64;
+    println!(
+        "
+--- Property Memory Ledger ---"
+    );
+    println!(
+        "Base index {:.2} B/record | property tables {:.2} MB ({:.2} B/record at {property_ratio:.3} coverage) | combined {:.2} B/record vs {:.2} B/record budget",
+        fp.bytes_per_record(),
+        property_bytes as f64 / (1024.0 * 1024.0),
+        property_bytes as f64 / fp.record_count.max(1) as f64,
+        per_record,
+        PROPERTY_BUDGET_BYTES_PER_RECORD,
+    );
+    if per_record > PROPERTY_BUDGET_BYTES_PER_RECORD {
+        return Err(format!(
+            "Property budget exceeded: combined {per_record:.2} B/record > {PROPERTY_BUDGET_BYTES_PER_RECORD} B/record"
+        )
+        .into());
+    }
+    Ok(())
+}
+
 fn print_footprint(label: &str, fp: &IndexMemoryFootprint) {
     let mb = |bytes: usize| bytes as f64 / (1024.0 * 1024.0);
     println!("\n--- {label} Memory Ledger ---");
@@ -268,20 +445,28 @@ pub fn run_benchmark(
     corpus_path: &Path,
     runs: usize,
     check: bool,
+    records: usize,
+    property_index: bool,
+    property_ratio: f64,
 ) -> Result<(), Box<dyn std::error::Error>> {
     let effective_runs = runs.max(1);
+    let fixture_count = if check {
+        CHECK_FIXTURE_COUNT
+    } else {
+        records.max(1)
+    };
     let use_corpus = if check { None } else { Some(corpus_path) };
 
     println!("=== Cairn Engine Benchmark ===");
     match use_corpus.filter(|p| p.exists()) {
         Some(p) => println!("Loading synthetic corpus from {p:?}..."),
-        None => println!(
-            "Generating {CHECK_FIXTURE_COUNT} deterministic multi-level records in memory..."
-        ),
+        None => {
+            println!("Generating {fixture_count} deterministic multi-level records in memory...")
+        }
     }
 
     let start_load = Instant::now();
-    let items = build_fixture_items(use_corpus, CHECK_FIXTURE_COUNT)?;
+    let items = build_fixture_items(use_corpus, fixture_count)?;
     let temp_dir = tempfile::tempdir()?;
     let engine = build_benchmark_engine(items, temp_dir.path());
     let load_dur = start_load.elapsed();
@@ -321,24 +506,13 @@ pub fn run_benchmark(
     let mut measurements = Vec::with_capacity(benchmark_queries.len());
 
     for &q in &benchmark_queries {
-        for _ in 0..2 {
-            let _ = engine.execute_search_multi(q, &defaults, &sort_spec, &cancel);
-        }
-
-        let mut latencies = Vec::with_capacity(effective_runs);
         let mut match_count = 0usize;
-
-        for _ in 0..effective_runs {
-            let t0 = Instant::now();
+        let latencies = sample_latencies(effective_runs, || {
             let outcome = engine.execute_search_multi(q, &defaults, &sort_spec, &cancel);
-            latencies.push(t0.elapsed());
             match_count = outcome.total;
-        }
-
-        latencies.sort();
-        let median = latencies[latencies.len() / 2];
-        let p95_idx = ((latencies.len() as f64 * 0.95) as usize).min(latencies.len() - 1);
-        let p95 = latencies[p95_idx];
+        });
+        let median = median(&latencies);
+        let p95 = p95(&latencies);
 
         let label = if q.is_empty() { "<all>" } else { q };
         println!("{label:<25} {match_count:<12} {median:<12?} {p95:<10?}");
@@ -351,6 +525,10 @@ pub fn run_benchmark(
 
     let warm_footprint = engine.memory_footprint();
     print_footprint("Warm (Post-Query + SortColumn::Name)", &warm_footprint);
+
+    if property_index {
+        measure_property_index(&engine, effective_runs, &cancel, property_ratio)?;
+    }
 
     if check {
         validate_check_thresholds(&idle_footprint, &warm_footprint, &measurements)
@@ -366,6 +544,58 @@ pub fn run_benchmark(
 
     println!("\nBenchmark completed successfully.");
     Ok(())
+}
+
+#[cfg(test)]
+mod property_bench_tests {
+    use super::*;
+    use crate::parse_property_ratio;
+    use cairn_core::property_store::SourceId;
+
+    #[test]
+    fn the_ratio_boundary_refuses_zero_and_out_of_range_values() {
+        assert_eq!(
+            parse_property_ratio("0"),
+            Err("property_ratio must be within (0, 1], got 0".to_string())
+        );
+        assert_eq!(
+            parse_property_ratio("-0.5"),
+            Err("property_ratio must be within (0, 1], got -0.5".to_string())
+        );
+        assert_eq!(
+            parse_property_ratio("1.5"),
+            Err("property_ratio must be within (0, 1], got 1.5".to_string())
+        );
+        assert!(
+            parse_property_ratio("abc").is_err(),
+            "non-numeric input refused"
+        );
+        assert_eq!(parse_property_ratio("0.125"), Ok(0.125));
+        assert_eq!(parse_property_ratio("1"), Ok(1.0));
+    }
+
+    #[test]
+    fn property_slots_record_the_record_version_they_were_built_from() {
+        let items = build_fixture_items(None, 200).expect("fixture");
+        let mut vol = VolumeIndex::new('C');
+        vol.ingest_items(items);
+        let tables = build_property_tables(&vol, 8);
+        let source = SourceId::for_drive('C').expect("drive letter maps to a SourceId");
+        let sampled = vol
+            .records()
+            .iter()
+            .filter(|rec| {
+                !rec.is_dir() && !rec.is_tombstone() && !rec.is_reparse_point() && rec.size > 0
+            })
+            .find(|rec| rec.frn % 8 == 0)
+            .expect("the 1/8 fixture stride covers some records");
+        assert!(
+            tables
+                .get(source, sampled.frn, sampled.modified_ts)
+                .is_some(),
+            "a slot must read back at the record's own modified_ts"
+        );
+    }
 }
 
 #[cfg(test)]
