@@ -8,7 +8,7 @@ pub(in crate::sync_engine) mod presort;
 mod refresh;
 
 use self::presort::PresortedCache;
-use super::index_journal::IndexJournal;
+use super::index_journal::{IndexJournal, IndexJournalChange};
 use super::volume_status::VolumeStatus;
 use crate::persistence::{LoadedIndexData, headroom_for_arena, headroom_for_records};
 use cairn_core::DirectorySizeIndex;

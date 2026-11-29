@@ -144,40 +144,58 @@ impl ContentPipeline {
 
     pub(super) fn set_state(&self, state: ContentIndexState) {
         self.status.write().unwrap().state = state;
+        #[cfg(test)]
+        self.notify_status_changed();
     }
 
     pub(super) fn set_disabled(&self) {
         let bytes = content_dir_bytes(&self.dir);
-        let mut status = self.status.write().unwrap();
-        status.state = ContentIndexState::Disabled;
-        status.indexed_documents = 0;
-        status.index_bytes = bytes;
-        status.last_updated_ts = 0;
+        {
+            let mut status = self.status.write().unwrap();
+            status.state = ContentIndexState::Disabled;
+            status.indexed_documents = 0;
+            status.index_bytes = bytes;
+            status.last_updated_ts = 0;
+        }
+        #[cfg(test)]
+        self.notify_status_changed();
     }
 
     pub(super) fn clear_disabled(&self) {
-        let mut status = self.status.write().unwrap();
-        status.state = ContentIndexState::Disabled;
-        status.indexed_documents = 0;
-        status.index_bytes = 0;
-        status.last_updated_ts = 0;
+        {
+            let mut status = self.status.write().unwrap();
+            status.state = ContentIndexState::Disabled;
+            status.indexed_documents = 0;
+            status.index_bytes = 0;
+            status.last_updated_ts = 0;
+        }
+        #[cfg(test)]
+        self.notify_status_changed();
     }
 
     pub(super) fn set_progress(&self, processed: u64, total: u64) {
         self.status.write().unwrap().state = ContentIndexState::Backfilling { processed, total };
+        #[cfg(test)]
+        self.notify_status_changed();
     }
 
     pub(super) fn set_ready(&self, documents: u64, bytes: u64) {
-        let mut status = self.status.write().unwrap();
-        status.state = ContentIndexState::Ready;
-        status.indexed_documents = documents;
-        status.index_bytes = bytes;
-        status.last_updated_ts = unix_now();
+        {
+            let mut status = self.status.write().unwrap();
+            status.state = ContentIndexState::Ready;
+            status.indexed_documents = documents;
+            status.index_bytes = bytes;
+            status.last_updated_ts = unix_now();
+        }
+        #[cfg(test)]
+        self.notify_status_changed();
     }
 
     pub(super) fn set_error(&self, message: String) {
         self.remove_backfill_marker();
         self.status.write().unwrap().state = ContentIndexState::Error(message);
+        #[cfg(test)]
+        self.notify_status_changed();
     }
 
     pub(super) fn backfill_marker_path(&self) -> PathBuf {

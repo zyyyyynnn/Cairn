@@ -16,7 +16,7 @@ use cairn_core::sort::{SortColumn, SortDirection, SortSpec};
 use cairn_core::syntax::QueryDefaults;
 use cairn_ntfs::mft::ExtractedItem;
 use cairn_ntfs::usn::{FILE_ATTRIBUTE_REPARSE_POINT, UsnChange};
-use cairn_protocol::status::{ContentIndexState, ContentIndexTask};
+use cairn_protocol::status::{ContentIndexState, ContentIndexStatus, ContentIndexTask};
 use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 use std::time::{Duration, Instant, SystemTime};
@@ -28,6 +28,32 @@ pub(super) fn sort(column: SortColumn, asc: bool) -> SortSpec {
         SortDirection::Descending
     };
     SortSpec::single(column, dir)
+}
+
+pub(super) fn wait_for_content_status(
+    engine: &MultiVolumeEngine,
+    mut predicate: impl FnMut(&ContentIndexStatus) -> bool,
+    timeout: Duration,
+) -> ContentIndexStatus {
+    let deadline = Instant::now() + timeout;
+    let mut changed = engine.content_pipeline.status_wait.lock().unwrap();
+    loop {
+        let status = engine.content_pipeline.status.read().unwrap().clone();
+        if predicate(&status) {
+            return status;
+        }
+        let remaining = deadline.saturating_duration_since(Instant::now());
+        assert!(
+            !remaining.is_zero(),
+            "content status did not settle: {status:?}"
+        );
+        changed = engine
+            .content_pipeline
+            .status_changed
+            .wait_timeout(changed, remaining)
+            .expect("content status condvar")
+            .0;
+    }
 }
 
 pub(super) fn volume_with_files(files: &[(&[&str], u16)]) -> (VolumeIndex, Vec<u64>) {

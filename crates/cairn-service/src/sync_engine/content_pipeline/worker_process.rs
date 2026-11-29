@@ -69,7 +69,7 @@ impl WorkerProcessPort for SubprocessWorkerPort<'_> {
 
 impl MultiVolumeEngine {
     pub(crate) fn worker_path(&self) -> Result<PathBuf, String> {
-        self.worker_locator.locate()
+        self.worker_provider.locate()
     }
 
     pub(super) fn run_worker_batch(

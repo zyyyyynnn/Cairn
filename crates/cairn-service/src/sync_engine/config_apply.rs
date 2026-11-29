@@ -140,7 +140,7 @@ fn check_admin_only_query_change(
 
 #[cfg(test)]
 mod tests {
-    use super::check_admin_only_query_change;
+    use super::{MultiVolumeEngine, check_admin_only_query_change};
     use crate::config::ServiceConfig;
 
     fn config(admin_only_query: bool) -> ServiceConfig {
@@ -148,6 +148,56 @@ mod tests {
             admin_only_query,
             ..Default::default()
         }
+    }
+
+    #[test]
+    fn an_invalid_configuration_leaves_the_in_memory_config_unchanged() {
+        let temp = tempfile::tempdir().expect("tempdir");
+        let engine = MultiVolumeEngine::with_index_dir_and_drives(temp.path(), vec![]);
+        let before = engine.get_config();
+        let mut submitted = before.clone();
+        submitted.content_index_max_bytes = u64::MAX;
+        let serialized = toml::to_string_pretty(&submitted).expect("serialize config");
+
+        let error = engine
+            .apply_config_toml(&serialized, true)
+            .expect_err("an oversized content index must be rejected");
+        assert!(error.contains("content_index_max_bytes"), "{error}");
+
+        let after = engine.get_config();
+        assert_eq!(
+            toml::to_string(&after).expect("serialize current config"),
+            toml::to_string(&before).expect("serialize original config")
+        );
+    }
+
+    #[test]
+    fn a_persistence_failure_leaves_the_in_memory_config_unchanged() {
+        let temp = tempfile::tempdir().expect("tempdir");
+        let engine = MultiVolumeEngine::with_paths(
+            &temp.path().join("index"),
+            &temp.path().join("content"),
+            temp.path(),
+            vec![],
+            ServiceConfig::default(),
+        );
+        let before = engine.get_config();
+        let mut submitted = before.clone();
+        submitted.admin_only_query = true;
+        submitted.content_index_max_bytes = 2048;
+        let serialized = toml::to_string_pretty(&submitted).expect("serialize config");
+
+        let error = engine
+            .apply_config_toml(&serialized, true)
+            .expect_err("a directory cannot be replaced by the configuration file");
+        assert!(error.contains("could not persist"), "{error}");
+
+        let after = engine.get_config();
+        assert_eq!(
+            toml::to_string(&after).expect("serialize current config"),
+            toml::to_string(&before).expect("serialize original config")
+        );
+        assert!(temp.path().is_dir());
     }
 
     #[test]
