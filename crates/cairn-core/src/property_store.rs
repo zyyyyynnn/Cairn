@@ -5,19 +5,27 @@
 //! Sparse optional side tables for high-frequency extended file properties (`IDX-12`).
 //!
 //! When property indexing is disabled, [`PropertySideTables`] holds zero heap allocations (`0 B`).
-//! When enabled, records with extracted properties are indexed by `(SourceId, record_key)` with
-//! string values packed into a contiguous UTF-8 byte arena.
+//! Enabled stores group records by source and keep common values in packed column arrays. String
+//! values use a bounded direct-mapped reuse cache, and uncommon wide numeric values spill to a
+//! per-source overflow map so the common layout stays compact without truncating the public model.
 
 use crate::frn_index::hashmap_table_bytes;
 use serde::{Deserialize, Serialize};
+use std::cell::RefCell;
 use std::collections::{HashMap, HashSet};
 use std::mem::size_of;
+use std::sync::atomic::{AtomicU64, Ordering};
 
 const HAS_LENGTH: u8 = 1 << 0;
 const HAS_AUTHOR: u8 = 1 << 1;
 const HAS_TAGS: u8 = 1 << 2;
 const HAS_DIMENSIONS: u8 = 1 << 3;
 const HAS_FRAMERATE: u8 = 1 << 4;
+
+const PROPERTY_CHUNK_KEYS: usize = 1024;
+const PROPERTY_STRING_CACHE_KEYS: usize = 1 << 16;
+const PROPERTY_STRING_MAX_BYTES: usize = 4096;
+const INITIAL_COMPACT_BYTES: usize = 64 * 1024 * 1024;
 
 /// Extensions the extended-property pipeline can extract. Kept in one place so eligibility and
 /// the worker parser cannot drift into queueing formats no parser handles.
@@ -39,7 +47,7 @@ impl SourceId {
     /// Returns the deterministic identifier for an ASCII NTFS drive letter (`A` -> `0`, `C` -> `2`).
     pub const fn for_drive(drive_letter: char) -> Option<Self> {
         let upper = drive_letter.to_ascii_uppercase();
-        if upper.is_ascii_uppercase() {
+        if upper.is_ascii_alphabetic() {
             Some(Self((upper as u8 - b'A') as u32))
         } else {
             None
@@ -93,7 +101,7 @@ pub struct RecordPropertyData {
     pub author: Option<String>,
     pub tags: Option<String>,
     pub dimensions: Option<(u32, u32)>,
-    /// Framerate scaled by 1000 (`milli-fps`, e.g. `29.97 fps -> 29_970`).
+    /// Framerate scaled by 1000 (`milli-fps`, e.g. 29.97 fps -> `29_970`).
     pub framerate_mfps: Option<u32>,
 }
 
@@ -130,66 +138,475 @@ impl<'a> RecordPropertyView<'a> {
 }
 
 #[derive(Clone, Copy, Debug, Default)]
-struct PackedPropertySlot {
-    length_ms: u64,
-    width: u32,
-    height: u32,
-    framerate_mfps: u32,
-    author_off: u32,
-    tags_off: u32,
-    author_len: u16,
-    tags_len: u16,
+struct PropertyOverflow {
+    length_ms: Option<u64>,
+    dimensions: Option<(u32, u32)>,
+    framerate_mfps: Option<u32>,
+}
+
+impl PropertyOverflow {
+    fn is_empty(&self) -> bool {
+        self.length_ms.is_none() && self.dimensions.is_none() && self.framerate_mfps.is_none()
+    }
+}
+
+#[derive(Clone, Copy, Debug, Default)]
+struct PropertyEntry {
+    key: u64,
+    length_ms: u32,
+    dimensions: u32,
+    framerate_mfps: u16,
+    stamp: u32,
+    author_ref: u32,
+    tags_ref: u32,
     presence: u8,
-    /// Record modification timestamp fingerprint captured when the properties were extracted.
-    modified_ts: u32,
+}
+
+#[derive(Clone, Debug, Default)]
+struct PropertyChunk {
+    keys: Vec<u64>,
+    lengths: Vec<u32>,
+    dimensions: Vec<u32>,
+    framerates: Vec<u16>,
+    stamps: Vec<u32>,
+    author_refs: Vec<u32>,
+    tags_refs: Vec<u32>,
+    presence: Vec<u8>,
+}
+
+impl PropertyChunk {
+    fn with_capacity(capacity: usize) -> Self {
+        Self {
+            keys: Vec::with_capacity(capacity),
+            lengths: Vec::with_capacity(capacity),
+            dimensions: Vec::with_capacity(capacity),
+            framerates: Vec::with_capacity(capacity),
+            stamps: Vec::with_capacity(capacity),
+            author_refs: Vec::with_capacity(capacity),
+            tags_refs: Vec::with_capacity(capacity),
+            presence: Vec::with_capacity(capacity),
+        }
+    }
+
+    fn len(&self) -> usize {
+        self.keys.len()
+    }
+
+    fn first_key(&self) -> Option<u64> {
+        self.keys.first().copied()
+    }
+
+    fn last_key(&self) -> Option<u64> {
+        self.keys.last().copied()
+    }
+
+    fn entry_at(&self, position: usize) -> PropertyEntry {
+        PropertyEntry {
+            key: self.keys[position],
+            length_ms: self.lengths[position],
+            dimensions: self.dimensions[position],
+            framerate_mfps: self.framerates[position],
+            stamp: self.stamps[position],
+            author_ref: self.author_refs[position],
+            tags_ref: self.tags_refs[position],
+            presence: self.presence[position],
+        }
+    }
+
+    fn replace(&mut self, position: usize, entry: PropertyEntry) {
+        self.keys[position] = entry.key;
+        self.lengths[position] = entry.length_ms;
+        self.dimensions[position] = entry.dimensions;
+        self.framerates[position] = entry.framerate_mfps;
+        self.stamps[position] = entry.stamp;
+        self.author_refs[position] = entry.author_ref;
+        self.tags_refs[position] = entry.tags_ref;
+        self.presence[position] = entry.presence;
+    }
+
+    fn reserve_slot(&mut self) {
+        let missing = PROPERTY_CHUNK_KEYS.saturating_sub(self.len());
+        if missing == 0 {
+            return;
+        }
+        self.keys.reserve_exact(missing);
+        self.lengths.reserve_exact(missing);
+        self.dimensions.reserve_exact(missing);
+        self.framerates.reserve_exact(missing);
+        self.stamps.reserve_exact(missing);
+        self.author_refs.reserve_exact(missing);
+        self.tags_refs.reserve_exact(missing);
+        self.presence.reserve_exact(missing);
+    }
+
+    fn push(&mut self, entry: PropertyEntry) {
+        self.reserve_slot();
+        self.keys.push(entry.key);
+        self.lengths.push(entry.length_ms);
+        self.dimensions.push(entry.dimensions);
+        self.framerates.push(entry.framerate_mfps);
+        self.stamps.push(entry.stamp);
+        self.author_refs.push(entry.author_ref);
+        self.tags_refs.push(entry.tags_ref);
+        self.presence.push(entry.presence);
+    }
+
+    fn insert(&mut self, position: usize, entry: PropertyEntry) {
+        self.reserve_slot();
+        self.keys.insert(position, entry.key);
+        self.lengths.insert(position, entry.length_ms);
+        self.dimensions.insert(position, entry.dimensions);
+        self.framerates.insert(position, entry.framerate_mfps);
+        self.stamps.insert(position, entry.stamp);
+        self.author_refs.insert(position, entry.author_ref);
+        self.tags_refs.insert(position, entry.tags_ref);
+        self.presence.insert(position, entry.presence);
+    }
+
+    fn remove(&mut self, position: usize) {
+        self.keys.remove(position);
+        self.lengths.remove(position);
+        self.dimensions.remove(position);
+        self.framerates.remove(position);
+        self.stamps.remove(position);
+        self.author_refs.remove(position);
+        self.tags_refs.remove(position);
+        self.presence.remove(position);
+    }
+
+    fn split_off(&mut self, position: usize) -> Self {
+        let mut right = Self {
+            keys: self.keys.split_off(position),
+            lengths: self.lengths.split_off(position),
+            dimensions: self.dimensions.split_off(position),
+            framerates: self.framerates.split_off(position),
+            stamps: self.stamps.split_off(position),
+            author_refs: self.author_refs.split_off(position),
+            tags_refs: self.tags_refs.split_off(position),
+            presence: self.presence.split_off(position),
+        };
+        self.shrink_to_fit();
+        right.shrink_to_fit();
+        right
+    }
+
+    fn shrink_to_fit(&mut self) {
+        self.keys.shrink_to_fit();
+        self.lengths.shrink_to_fit();
+        self.dimensions.shrink_to_fit();
+        self.framerates.shrink_to_fit();
+        self.stamps.shrink_to_fit();
+        self.author_refs.shrink_to_fit();
+        self.tags_refs.shrink_to_fit();
+        self.presence.shrink_to_fit();
+    }
+
+    fn rewrite_string_refs(&mut self, old_refs: &[u32], new_refs: &[u32]) {
+        for position in 0..self.len() {
+            if self.presence[position] & HAS_AUTHOR != 0 {
+                self.author_refs[position] =
+                    remap_string_ref(self.author_refs[position], old_refs, new_refs);
+            }
+            if self.presence[position] & HAS_TAGS != 0 {
+                self.tags_refs[position] =
+                    remap_string_ref(self.tags_refs[position], old_refs, new_refs);
+            }
+        }
+    }
+
+    fn allocated_bytes(&self) -> usize {
+        self.keys.capacity() * size_of::<u64>()
+            + self.lengths.capacity() * size_of::<u32>()
+            + self.dimensions.capacity() * size_of::<u32>()
+            + self.framerates.capacity() * size_of::<u16>()
+            + self.stamps.capacity() * size_of::<u32>()
+            + self.author_refs.capacity() * size_of::<u32>()
+            + self.tags_refs.capacity() * size_of::<u32>()
+            + self.presence.capacity()
+    }
+}
+
+#[derive(Clone, Debug)]
+struct SourcePropertyTable {
+    chunks: Vec<PropertyChunk>,
+    len: usize,
+    overflow: HashMap<u64, PropertyOverflow>,
+    generation: u64,
+}
+
+static NEXT_PROPERTY_TABLE_GENERATION: AtomicU64 = AtomicU64::new(1);
+
+impl Default for SourcePropertyTable {
+    fn default() -> Self {
+        Self {
+            chunks: Vec::new(),
+            len: 0,
+            overflow: HashMap::new(),
+            generation: NEXT_PROPERTY_TABLE_GENERATION.fetch_add(1, Ordering::Relaxed),
+        }
+    }
+}
+
+impl SourcePropertyTable {
+    fn with_capacity(additional: usize) -> Self {
+        let chunk_count = additional.div_ceil(PROPERTY_CHUNK_KEYS);
+        let mut table = Self::default();
+        table.chunks.reserve(chunk_count);
+        if additional > 0 {
+            table.chunks.push(PropertyChunk::with_capacity(
+                additional.min(PROPERTY_CHUNK_KEYS),
+            ));
+        }
+        table
+    }
+
+    fn find(&self, key: u64) -> Option<(usize, usize)> {
+        let chunk_index = self
+            .chunks
+            .partition_point(|chunk| chunk.first_key().is_some_and(|first| first <= key));
+        if chunk_index == 0 {
+            return None;
+        }
+        let chunk = &self.chunks[chunk_index - 1];
+        let position = chunk.keys.binary_search(&key).ok()?;
+        Some((chunk_index - 1, position))
+    }
+
+    fn find_forward(
+        &self,
+        chunk_index: usize,
+        position: usize,
+        key: u64,
+    ) -> Option<(usize, usize)> {
+        for offset in 0..4 {
+            let Some(chunk) = self.chunks.get(chunk_index + offset) else {
+                break;
+            };
+            if chunk.first_key().is_some_and(|first| key < first) {
+                break;
+            }
+            if chunk.last_key().is_some_and(|last| key <= last) {
+                if offset == 0 && chunk.keys.get(position + 1) == Some(&key) {
+                    return Some((chunk_index, position + 1));
+                }
+                return chunk
+                    .keys
+                    .binary_search(&key)
+                    .ok()
+                    .map(|position| (chunk_index + offset, position));
+            }
+        }
+        None
+    }
+
+    fn lower_bound(&self, key: u64) -> (usize, usize) {
+        let chunk_index = self
+            .chunks
+            .partition_point(|chunk| chunk.first_key().is_some_and(|first| first <= key));
+        if chunk_index == 0 {
+            return (0, 0);
+        }
+        let chunk = &self.chunks[chunk_index - 1];
+        (
+            chunk_index - 1,
+            chunk.keys.partition_point(|candidate| *candidate < key),
+        )
+    }
+
+    fn append(&mut self, entry: PropertyEntry) {
+        if self
+            .chunks
+            .last()
+            .is_none_or(|chunk| chunk.len() == PROPERTY_CHUNK_KEYS)
+        {
+            self.chunks
+                .push(PropertyChunk::with_capacity(PROPERTY_CHUNK_KEYS));
+        }
+        self.chunks.last_mut().expect("chunk").push(entry);
+        self.len += 1;
+    }
+
+    fn split_chunk(&mut self, chunk_index: usize) {
+        let right = self.chunks[chunk_index].split_off(PROPERTY_CHUNK_KEYS / 2);
+        self.chunks.insert(chunk_index + 1, right);
+    }
+
+    fn upsert(&mut self, entry: PropertyEntry, overflow: PropertyOverflow) {
+        if let Some((chunk_index, position)) = self.find(entry.key) {
+            self.chunks[chunk_index].replace(position, entry);
+        } else if self
+            .chunks
+            .last()
+            .is_some_and(|chunk| chunk.last_key().is_some_and(|last| last < entry.key))
+        {
+            self.append(entry);
+        } else {
+            let (chunk_index, position) = self.lower_bound(entry.key);
+            if chunk_index == self.chunks.len() {
+                self.append(entry);
+            } else {
+                if self.chunks[chunk_index].len() == PROPERTY_CHUNK_KEYS {
+                    self.split_chunk(chunk_index);
+                    let (chunk_index, position) = self.lower_bound(entry.key);
+                    self.chunks[chunk_index].insert(position, entry);
+                } else {
+                    self.chunks[chunk_index].insert(position, entry);
+                }
+                self.len += 1;
+            }
+        }
+        if overflow.is_empty() {
+            self.overflow.remove(&entry.key);
+            self.shrink_overflow_if_sparse();
+        } else {
+            self.overflow.insert(entry.key, overflow);
+        }
+        debug_assert_eq!(
+            self.len,
+            self.chunks.iter().map(PropertyChunk::len).sum::<usize>()
+        );
+        self.generation = self.generation.wrapping_add(1);
+    }
+
+    fn remove(&mut self, key: u64) -> bool {
+        let Some((chunk_index, position)) = self.find(key) else {
+            return false;
+        };
+        self.chunks[chunk_index].remove(position);
+        self.len -= 1;
+        self.overflow.remove(&key);
+        self.shrink_overflow_if_sparse();
+        if self.chunks[chunk_index].len() == 0 {
+            self.chunks.remove(chunk_index);
+        }
+        debug_assert_eq!(
+            self.len,
+            self.chunks.iter().map(PropertyChunk::len).sum::<usize>()
+        );
+        self.generation = self.generation.wrapping_add(1);
+        true
+    }
+
+    fn retain_keys(&mut self, present: &HashSet<u64>) -> bool {
+        if self.entries().all(|entry| present.contains(&entry.key)) {
+            return false;
+        }
+        let retained_count = self
+            .entries()
+            .filter(|entry| present.contains(&entry.key))
+            .count();
+        let mut retained = Self::with_capacity(retained_count);
+        for chunk in &self.chunks {
+            for position in 0..chunk.len() {
+                let entry = chunk.entry_at(position);
+                if present.contains(&entry.key) {
+                    retained.append(entry);
+                }
+            }
+        }
+        for (&key, &overflow) in &self.overflow {
+            if present.contains(&key) {
+                retained.overflow.insert(key, overflow);
+            }
+        }
+        *self = retained;
+        true
+    }
+
+    fn shrink_overflow_if_sparse(&mut self) {
+        let capacity = self.overflow.capacity();
+        if capacity > 64 && self.overflow.len().saturating_mul(4) < capacity {
+            self.overflow.shrink_to_fit();
+        }
+    }
+
+    fn entries(&self) -> impl Iterator<Item = PropertyEntry> + '_ {
+        self.chunks
+            .iter()
+            .flat_map(|chunk| (0..chunk.len()).map(move |position| chunk.entry_at(position)))
+    }
+
+    fn allocated_bytes(&self) -> usize {
+        hashmap_table_bytes::<u64, PropertyOverflow>(self.overflow.capacity())
+            + self.chunks.capacity() * size_of::<PropertyChunk>()
+            + self
+                .chunks
+                .iter()
+                .map(PropertyChunk::allocated_bytes)
+                .sum::<usize>()
+    }
 }
 
 fn stamp_u32(timestamp: i64) -> u32 {
-    // The slot only needs to prove version equality, not to expose a date. XOR-folding mixes the
-    // high ticks into the low word so timestamps 2^32 ticks apart do not alias as they would under
-    // a plain truncation.
     let ticks = timestamp as u64;
     let folded = ticks ^ (ticks >> 32);
     (folded ^ (folded >> 16)) as u32
 }
 
-fn rewrite_string_offset(off: &mut u32, len: &mut u16, source: &[u8], target: &mut Vec<u8>) {
-    if *len == 0 {
-        return;
-    }
-    let start = *off as usize;
-    let end = start.saturating_add(*len as usize);
-    if end > source.len() {
-        *off = 0;
-        *len = 0;
-        return;
-    }
-    let new_off = target.len() as u32;
-    target.extend_from_slice(&source[start..end]);
-    *off = new_off;
+fn remap_string_ref(old_ref: u32, old_refs: &[u32], new_refs: &[u32]) -> u32 {
+    old_refs
+        .binary_search(&old_ref)
+        .map(|position| new_refs[position])
+        .unwrap_or(0)
 }
 
-const INITIAL_COMPACT_BYTES: usize = 64 * 1024 * 1024;
+fn string_hash(bytes: &[u8]) -> u64 {
+    let mut hash = 0xcbf2_9ce4_8422_2325u64;
+    for &byte in bytes {
+        hash ^= u64::from(byte);
+        hash = hash.wrapping_mul(0x100_0000_01b3);
+    }
+    hash
+}
+
+#[derive(Clone, Copy)]
+struct PropertyLookupHint {
+    instance_id: u64,
+    source_id: u32,
+    generation: u64,
+    key: u64,
+    chunk_index: usize,
+    position: usize,
+}
+
+thread_local! {
+    static PROPERTY_LOOKUP_HINT: RefCell<Option<PropertyLookupHint>> = const { RefCell::new(None) };
+}
 
 /// Sparse side-table storage for `length`, `author`, `tags`, `dimensions`, and `framerate`.
-#[derive(Clone, Debug)]
+#[derive(Debug)]
 pub struct PropertySideTables {
+    instance_id: u64,
     enabled: bool,
-    index: HashMap<(u32, u64), u32>,
-    slots: Vec<PackedPropertySlot>,
-    free_slots: Vec<u32>,
+    sources: HashMap<u32, SourcePropertyTable>,
     strings: Vec<u8>,
+    string_cache: Vec<u32>,
     next_compact_bytes: usize,
+}
+
+static NEXT_PROPERTY_STORE_ID: AtomicU64 = AtomicU64::new(1);
+
+impl Clone for PropertySideTables {
+    fn clone(&self) -> Self {
+        Self {
+            instance_id: NEXT_PROPERTY_STORE_ID.fetch_add(1, Ordering::Relaxed),
+            enabled: self.enabled,
+            sources: self.sources.clone(),
+            strings: self.strings.clone(),
+            string_cache: self.string_cache.clone(),
+            next_compact_bytes: self.next_compact_bytes,
+        }
+    }
 }
 
 impl Default for PropertySideTables {
     fn default() -> Self {
         Self {
+            instance_id: NEXT_PROPERTY_STORE_ID.fetch_add(1, Ordering::Relaxed),
             enabled: false,
-            index: HashMap::new(),
-            slots: Vec::new(),
-            free_slots: Vec::new(),
+            sources: HashMap::new(),
             strings: Vec::new(),
+            string_cache: Vec::new(),
             next_compact_bytes: INITIAL_COMPACT_BYTES,
         }
     }
@@ -222,15 +639,14 @@ impl PropertySideTables {
     }
 
     pub fn clear_and_shrink(&mut self) {
-        self.index = HashMap::new();
-        self.slots = Vec::new();
-        self.free_slots = Vec::new();
+        self.sources = HashMap::new();
         self.strings = Vec::new();
+        self.string_cache = Vec::new();
         self.next_compact_bytes = INITIAL_COMPACT_BYTES;
     }
 
     pub fn record_count(&self) -> usize {
-        self.index.len()
+        self.sources.values().map(|source| source.len).sum()
     }
 
     /// Inserts or updates extracted properties for `(source, record_key)`.
@@ -250,148 +666,132 @@ impl PropertySideTables {
             self.remove(source, record_key);
             return false;
         }
-        // Clear any prior slot strings before checking the threshold so an overwrite reclaims its
-        // previous strings and `intern_str` never compacts between `author` and `tags`.
-        if let Some(&idx) = self.index.get(&(source.0, record_key)) {
-            self.slots[idx as usize] = PackedPropertySlot::default();
-        }
         if self.strings.len() > self.next_compact_bytes {
             self.compact_strings();
         }
 
-        let mut slot = PackedPropertySlot {
-            modified_ts: stamp_u32(modified_ts),
-            ..PackedPropertySlot::default()
+        let mut entry = PropertyEntry {
+            key: record_key,
+            stamp: stamp_u32(modified_ts),
+            ..PropertyEntry::default()
         };
-        if let Some(ms) = data.length_ms {
-            slot.presence |= HAS_LENGTH;
-            slot.length_ms = ms;
+        let mut overflow = PropertyOverflow::default();
+        if let Some(length_ms) = data.length_ms {
+            entry.presence |= HAS_LENGTH;
+            if let Ok(common) = u32::try_from(length_ms) {
+                entry.length_ms = common;
+            } else {
+                overflow.length_ms = Some(length_ms);
+            }
         }
-        if let Some(ref author) = data.author
-            && !author.is_empty()
-        {
-            let (off, len) = self.intern_str(author);
-            slot.presence |= HAS_AUTHOR;
-            slot.author_off = off;
-            slot.author_len = len;
+        if let Some(author) = data.author.as_deref().filter(|value| !value.is_empty()) {
+            entry.presence |= HAS_AUTHOR;
+            entry.author_ref = self.intern_str(author);
         }
-        if let Some(ref tags) = data.tags
-            && !tags.is_empty()
-        {
-            let (off, len) = self.intern_str(tags);
-            slot.presence |= HAS_TAGS;
-            slot.tags_off = off;
-            slot.tags_len = len;
+        if let Some(tags) = data.tags.as_deref().filter(|value| !value.is_empty()) {
+            entry.presence |= HAS_TAGS;
+            entry.tags_ref = self.intern_str(tags);
         }
-        if let Some((w, h)) = data.dimensions {
-            slot.presence |= HAS_DIMENSIONS;
-            slot.width = w;
-            slot.height = h;
+        if let Some((width, height)) = data.dimensions {
+            entry.presence |= HAS_DIMENSIONS;
+            if let (Some(width), Some(height)) =
+                (u16::try_from(width).ok(), u16::try_from(height).ok())
+            {
+                entry.dimensions = (u32::from(width) << 16) | u32::from(height);
+            } else {
+                overflow.dimensions = Some((width, height));
+            }
         }
-        if let Some(fps) = data.framerate_mfps {
-            slot.presence |= HAS_FRAMERATE;
-            slot.framerate_mfps = fps;
+        if let Some(framerate_mfps) = data.framerate_mfps {
+            entry.presence |= HAS_FRAMERATE;
+            if let Ok(common) = u16::try_from(framerate_mfps) {
+                entry.framerate_mfps = common;
+            } else {
+                overflow.framerate_mfps = Some(framerate_mfps);
+            }
         }
 
-        if let Some(&idx) = self.index.get(&(source.0, record_key)) {
-            self.slots[idx as usize] = slot;
-        } else if let Some(free) = self.free_slots.pop() {
-            self.slots[free as usize] = slot;
-            self.index.insert((source.0, record_key), free);
-        } else {
-            let idx = self.slots.len() as u32;
-            self.slots.push(slot);
-            self.index.insert((source.0, record_key), idx);
-        }
+        self.sources
+            .entry(source.0)
+            .or_default()
+            .upsert(entry, overflow);
         true
     }
 
     pub fn remove(&mut self, source: SourceId, record_key: u64) -> bool {
-        let Some(slot_idx) = self.index.remove(&(source.0, record_key)) else {
+        let Some(table) = self.sources.get_mut(&source.0) else {
             return false;
         };
-        if let Some(slot) = self.slots.get_mut(slot_idx as usize) {
-            *slot = PackedPropertySlot::default();
-            self.free_slots.push(slot_idx);
+        let removed = table.remove(record_key);
+        if table.len == 0 {
+            self.sources.remove(&source.0);
         }
-        true
+        removed
     }
 
     pub fn clear_source(&mut self, source: SourceId) {
-        let keys: Vec<(u32, u64)> = self
-            .index
-            .keys()
-            .copied()
-            .filter(|&(sid, _)| sid == source.0)
-            .collect();
-        for (sid, rkey) in keys {
-            self.remove(SourceId(sid), rkey);
-        }
+        self.sources.remove(&source.0);
     }
 
     /// Drops entries for `source` whose record key is no longer present in the source.
-    pub fn retain_source_keys(&mut self, source: SourceId, present: &HashSet<u64>) {
-        let stale: Vec<u64> = self
-            .index
-            .keys()
-            .copied()
-            .filter(|&(sid, key)| sid == source.0 && !present.contains(&key))
-            .map(|(_, key)| key)
-            .collect();
-        if stale.is_empty() {
-            return;
+    pub fn retain_source_keys(&mut self, source: SourceId, present: &HashSet<u64>) -> bool {
+        let Some(table) = self.sources.get_mut(&source.0) else {
+            return false;
+        };
+        let changed = table.retain_keys(present);
+        if table.len == 0 {
+            self.sources.remove(&source.0);
         }
-        for key in stale {
-            self.remove(source, key);
-        }
-        self.compact_strings();
+        changed
     }
 
     /// Drops entries whose source is no longer indexed.
-    pub fn retain_sources(&mut self, present: &HashSet<u32>) {
-        let stale: Vec<(u32, u64)> = self
-            .index
-            .keys()
-            .copied()
-            .filter(|(source, _)| !present.contains(source))
-            .collect();
-        if stale.is_empty() {
-            return;
-        }
-        for (source, key) in stale {
-            self.remove(SourceId(source), key);
-        }
-        self.compact_strings();
+    pub fn retain_sources(&mut self, present: &HashSet<u32>) -> bool {
+        let before = self.sources.len();
+        self.sources.retain(|source, _| present.contains(source));
+        self.sources.len() != before
     }
 
     /// Rebuilds the string arena from live slots, dropping values no slot references. Called after
     /// full extractions and source pruning so repeated overwrites do not grow memory without bound.
     pub fn compact_strings(&mut self) {
         if self.strings.is_empty() {
+            self.string_cache.clear();
             self.next_compact_bytes = INITIAL_COMPACT_BYTES;
             return;
         }
-        let mut compacted = Vec::with_capacity(self.strings.len());
-        for slot in &mut self.slots {
-            rewrite_string_offset(
-                &mut slot.author_off,
-                &mut slot.author_len,
-                &self.strings,
-                &mut compacted,
-            );
-            rewrite_string_offset(
-                &mut slot.tags_off,
-                &mut slot.tags_len,
-                &self.strings,
-                &mut compacted,
-            );
+        let mut old_refs = Vec::new();
+        for source in self.sources.values() {
+            for entry in source.entries() {
+                if entry.presence & HAS_AUTHOR != 0 {
+                    old_refs.push(entry.author_ref);
+                }
+                if entry.presence & HAS_TAGS != 0 {
+                    old_refs.push(entry.tags_ref);
+                }
+            }
+        }
+        old_refs.sort_unstable();
+        old_refs.dedup();
+        let live_bytes: usize = old_refs
+            .iter()
+            .map(|&offset| self.string_record_len(offset) + 2)
+            .sum();
+        let mut compacted = Vec::with_capacity(live_bytes);
+        let mut new_refs = Vec::with_capacity(old_refs.len());
+        for &old_offset in &old_refs {
+            let new_offset = compacted.len() as u32;
+            self.copy_string_record(old_offset, &mut compacted);
+            new_refs.push(new_offset);
+        }
+        for source in self.sources.values_mut() {
+            for chunk in &mut source.chunks {
+                chunk.rewrite_string_refs(&old_refs, &new_refs);
+            }
         }
         self.strings = compacted;
-        self.next_compact_bytes = self
-            .strings
-            .len()
-            .saturating_mul(2)
-            .max(INITIAL_COMPACT_BYTES);
+        self.string_cache.fill(0);
+        self.next_compact_bytes = live_bytes.saturating_mul(2).max(INITIAL_COMPACT_BYTES);
     }
 
     #[inline]
@@ -404,45 +804,132 @@ impl PropertySideTables {
         if !self.enabled {
             return None;
         }
-        let &slot_idx = self.index.get(&(source.0, record_key))?;
-        let slot = self.slots.get(slot_idx as usize)?;
-        if slot.modified_ts != stamp_u32(modified_ts) {
+        let table = self.sources.get(&source.0)?;
+        let (chunk_index, position) = PROPERTY_LOOKUP_HINT.with(|hint| {
+            let hint = hint.borrow();
+            if let Some(hint) = *hint
+                && hint.instance_id == self.instance_id
+                && hint.source_id == source.0
+                && hint.generation == table.generation
+            {
+                if hint.key == record_key {
+                    return Some((hint.chunk_index, hint.position));
+                }
+                if record_key > hint.key {
+                    return table
+                        .find_forward(hint.chunk_index, hint.position, record_key)
+                        .or_else(|| table.find(record_key));
+                }
+            }
+            table.find(record_key)
+        })?;
+        PROPERTY_LOOKUP_HINT.with(|hint| {
+            *hint.borrow_mut() = Some(PropertyLookupHint {
+                instance_id: self.instance_id,
+                source_id: source.0,
+                generation: table.generation,
+                key: record_key,
+                chunk_index,
+                position,
+            });
+        });
+        let entry = table.chunks[chunk_index].entry_at(position);
+        if entry.stamp != stamp_u32(modified_ts) {
             return None;
         }
+        let overflow = if table.overflow.is_empty() {
+            None
+        } else {
+            table.overflow.get(&record_key)
+        };
         Some(RecordPropertyView {
-            length_ms: (slot.presence & HAS_LENGTH != 0).then_some(slot.length_ms),
-            author: (slot.presence & HAS_AUTHOR != 0)
-                .then(|| self.read_str(slot.author_off, slot.author_len)),
-            tags: (slot.presence & HAS_TAGS != 0)
-                .then(|| self.read_str(slot.tags_off, slot.tags_len)),
-            dimensions: (slot.presence & HAS_DIMENSIONS != 0).then_some((slot.width, slot.height)),
-            framerate_mfps: (slot.presence & HAS_FRAMERATE != 0).then_some(slot.framerate_mfps),
+            length_ms: (entry.presence & HAS_LENGTH != 0).then(|| {
+                overflow
+                    .and_then(|value| value.length_ms)
+                    .unwrap_or(u64::from(entry.length_ms))
+            }),
+            author: (entry.presence & HAS_AUTHOR != 0).then(|| self.read_str(entry.author_ref)),
+            tags: (entry.presence & HAS_TAGS != 0).then(|| self.read_str(entry.tags_ref)),
+            dimensions: (entry.presence & HAS_DIMENSIONS != 0).then(|| {
+                overflow
+                    .and_then(|value| value.dimensions)
+                    .unwrap_or((entry.dimensions >> 16, entry.dimensions & 0xffff))
+            }),
+            framerate_mfps: (entry.presence & HAS_FRAMERATE != 0).then(|| {
+                overflow
+                    .and_then(|value| value.framerate_mfps)
+                    .unwrap_or(u32::from(entry.framerate_mfps))
+            }),
         })
     }
 
-    /// Exact tracked heap allocation in bytes (`0` when disabled).
+    /// Tracked heap estimate in bytes (`0` when disabled).
     pub fn allocated_bytes(&self) -> usize {
-        hashmap_table_bytes::<(u32, u64), u32>(self.index.capacity())
-            + self.slots.capacity() * size_of::<PackedPropertySlot>()
-            + self.free_slots.capacity() * size_of::<u32>()
+        if !self.enabled {
+            return 0;
+        }
+        hashmap_table_bytes::<u32, SourcePropertyTable>(self.sources.capacity())
+            + self
+                .sources
+                .values()
+                .map(SourcePropertyTable::allocated_bytes)
+                .sum::<usize>()
             + self.strings.capacity()
+            + self.string_cache.capacity() * size_of::<u32>()
     }
 
-    fn intern_str(&mut self, s: &str) -> (u32, u16) {
-        let max_len = (4096usize).min(s.len());
-        let mut valid_len = max_len;
-        while valid_len > 0 && !s.is_char_boundary(valid_len) {
+    fn intern_str(&mut self, value: &str) -> u32 {
+        let mut valid_len = value.len().min(PROPERTY_STRING_MAX_BYTES);
+        while valid_len > 0 && !value.is_char_boundary(valid_len) {
             valid_len -= 1;
         }
-        let off = self.strings.len() as u32;
-        self.strings.extend_from_slice(&s.as_bytes()[..valid_len]);
-        (off, valid_len as u16)
+        if valid_len == 0 {
+            return 0;
+        }
+        let bytes = &value.as_bytes()[..valid_len];
+        if self.string_cache.is_empty() {
+            self.string_cache.resize(PROPERTY_STRING_CACHE_KEYS, 0);
+        }
+        let hash = string_hash(bytes);
+        let cache_index = (hash as usize) & (PROPERTY_STRING_CACHE_KEYS - 1);
+        let cached = self.string_cache[cache_index];
+        if cached != 0 {
+            let offset = cached - 1;
+            if self.read_str(offset) == &value[..valid_len] {
+                return offset;
+            }
+        }
+        let offset = self.strings.len() as u32;
+        self.strings
+            .extend_from_slice(&(valid_len as u16).to_le_bytes());
+        self.strings.extend_from_slice(bytes);
+        self.string_cache[cache_index] = offset + 1;
+        offset
+    }
+
+    fn string_record_len(&self, offset: u32) -> usize {
+        let start = offset as usize;
+        if start + 2 > self.strings.len() {
+            return 0;
+        }
+        let length = u16::from_le_bytes([self.strings[start], self.strings[start + 1]]);
+        usize::from(length)
+    }
+
+    fn copy_string_record(&self, offset: u32, target: &mut Vec<u8>) {
+        let length = self.string_record_len(offset);
+        let start = offset as usize;
+        let end = start.saturating_add(2).saturating_add(length);
+        if end <= self.strings.len() {
+            target.extend_from_slice(&self.strings[start..end]);
+        }
     }
 
     #[inline]
-    fn read_str(&self, off: u32, len: u16) -> &str {
-        let start = off as usize;
-        let end = start.saturating_add(len as usize);
+    fn read_str(&self, offset: u32) -> &str {
+        let length = self.string_record_len(offset);
+        let start = offset as usize + 2;
+        let end = start.saturating_add(length);
         if end <= self.strings.len() {
             std::str::from_utf8(&self.strings[start..end]).unwrap_or("")
         } else {
@@ -453,14 +940,6 @@ impl PropertySideTables {
 
 #[cfg(test)]
 mod tests {
-    use super::PackedPropertySlot;
-    use std::mem::size_of;
-
-    #[test]
-    fn a_property_slot_stays_within_forty_bytes() {
-        assert_eq!(size_of::<PackedPropertySlot>(), 40);
-    }
-
     #[test]
     fn property_stamps_keep_filetime_ticks_distinct() {
         let first = 133_800_000_000_000_000i64;
@@ -503,11 +982,10 @@ mod tests {
     #[test]
     fn compaction_on_upsert_preserves_both_author_and_tags() {
         let mut tables = super::PropertySideTables::new(true);
-        let pad = "a".repeat(4096);
         let total_entries = (64 * 1024 * 1024) / 4096;
         for i in 0..=total_entries as u64 {
             let entry = super::RecordPropertyData {
-                author: Some(pad.clone()),
+                author: Some(format!("{i:08}{}", "a".repeat(4088))),
                 ..Default::default()
             };
             assert!(tables.upsert(crate::property_store::SourceId(1), i, &entry, 10));
@@ -523,5 +1001,187 @@ mod tests {
         let view = tables.get(target, 99, 20).expect("stored slot");
         assert_eq!(view.author, Some("Alice Author"));
         assert_eq!(view.tags, Some("rust,windows"));
+    }
+
+    #[test]
+    fn unchanged_source_retention_does_not_rebuild_or_compact() {
+        let mut tables = super::PropertySideTables::new(true);
+        let source = crate::property_store::SourceId(2);
+        let data = super::RecordPropertyData {
+            author: Some("author".to_string()),
+            ..Default::default()
+        };
+        assert!(tables.upsert(source, 1, &data, 10));
+        let before = tables.allocated_bytes();
+
+        assert!(!tables.retain_source_keys(source, &std::collections::HashSet::from([1])));
+        assert_eq!(tables.allocated_bytes(), before);
+        assert_eq!(tables.get(source, 1, 10).unwrap().author, Some("author"));
+    }
+
+    #[test]
+    fn retaining_keys_preserves_wide_numeric_overflow_values() {
+        let mut tables = super::PropertySideTables::new(true);
+        let source = crate::property_store::SourceId(2);
+        let data = super::RecordPropertyData {
+            length_ms: Some(u64::MAX),
+            dimensions: Some((u32::MAX, u32::MAX)),
+            framerate_mfps: Some(u32::MAX),
+            ..Default::default()
+        };
+        for key in 1..=3 {
+            assert!(tables.upsert(source, key, &data, 10));
+        }
+
+        tables.retain_source_keys(source, &std::collections::HashSet::from([1, 3]));
+
+        assert_eq!(tables.get(source, 1, 10).unwrap().to_owned(), data);
+        assert_eq!(tables.get(source, 3, 10).unwrap().to_owned(), data);
+        assert!(tables.get(source, 2, 10).is_none());
+        assert_eq!(tables.record_count(), 2);
+    }
+
+    #[test]
+    fn overflow_storage_shrinks_after_values_become_common() {
+        let mut tables = super::PropertySideTables::new(true);
+        let source = crate::property_store::SourceId(2);
+        let wide = super::RecordPropertyData {
+            length_ms: Some(u64::MAX),
+            dimensions: Some((u32::MAX, u32::MAX)),
+            framerate_mfps: Some(u32::MAX),
+            ..Default::default()
+        };
+        for key in 1..=512 {
+            assert!(tables.upsert(source, key, &wide, 10));
+        }
+        let before = tables.allocated_bytes();
+        let common = super::RecordPropertyData {
+            length_ms: Some(1),
+            dimensions: Some((1, 1)),
+            framerate_mfps: Some(1),
+            ..Default::default()
+        };
+        for key in 2..=512 {
+            assert!(tables.upsert(source, key, &common, 10));
+        }
+
+        assert!(tables.allocated_bytes() < before);
+        assert_eq!(tables.get(source, 1, 10).unwrap().to_owned(), wide);
+        assert_eq!(tables.get(source, 2, 10).unwrap().to_owned(), common);
+    }
+
+    #[test]
+    fn cloned_tables_keep_lookup_hints_isolated() {
+        let source = crate::property_store::SourceId(2);
+        let mut original = super::PropertySideTables::new(true);
+        let data = super::RecordPropertyData {
+            author: Some("author".to_string()),
+            ..Default::default()
+        };
+        assert!(original.upsert(source, 1, &data, 10));
+        assert!(original.upsert(source, 2, &data, 10));
+        let mut cloned = original.clone();
+
+        assert!(original.remove(source, 1));
+        assert!(cloned.remove(source, 2));
+        assert!(cloned.get(source, 1, 10).is_some());
+        assert!(original.get(source, 1, 10).is_none());
+        assert!(original.get(source, 2, 10).is_some());
+        assert!(cloned.get(source, 2, 10).is_none());
+    }
+
+    #[test]
+    fn repeated_full_property_sets_stay_within_the_per_record_budget() {
+        let mut tables = super::PropertySideTables::new(true);
+        let source = crate::property_store::SourceId(2);
+        let data = super::RecordPropertyData {
+            length_ms: Some(30_000),
+            author: Some("cairn Author Name".to_string()),
+            tags: Some("alpha;beta;gamma;delta;echo".to_string()),
+            dimensions: Some((3840, 2160)),
+            framerate_mfps: Some(29_970),
+        };
+        assert!(tables.upsert(source, 1, &data, 10));
+        tables.compact_strings();
+        let baseline = tables.allocated_bytes();
+
+        for record_key in 2..=100_000 {
+            assert!(tables.upsert(source, record_key, &data, 10));
+        }
+        tables.compact_strings();
+
+        let growth = tables.allocated_bytes().saturating_sub(baseline);
+        assert!(
+            growth <= 34 * 99_999,
+            "full property growth {growth} bytes exceeds 34 B/record",
+        );
+    }
+
+    #[test]
+    fn full_width_numeric_properties_round_trip_without_truncation() {
+        let mut tables = super::PropertySideTables::new(true);
+        let source = crate::property_store::SourceId(2);
+        let data = super::RecordPropertyData {
+            length_ms: Some(u64::MAX),
+            author: Some("author".to_string()),
+            tags: Some("tags".to_string()),
+            dimensions: Some((u32::MAX, u32::MAX)),
+            framerate_mfps: Some(u32::MAX),
+        };
+        assert!(tables.upsert(source, 7, &data, 11));
+        assert_eq!(tables.get(source, 7, 11).unwrap().to_owned(), data);
+    }
+
+    #[test]
+    fn randomized_updates_match_an_owned_reference_model() {
+        let mut tables = super::PropertySideTables::new(true);
+        let mut expected = std::collections::HashMap::new();
+        let mut state = 0x4d59_5df4_d0f3_3173u64;
+        for step in 1..=20_000 {
+            state ^= state << 13;
+            state ^= state >> 7;
+            state ^= state << 17;
+            let record_key = (state % 20_000) + 1;
+            let source = crate::property_store::SourceId(((state >> 32) % 4) as u32 + 1);
+            let data = super::RecordPropertyData {
+                length_ms: Some(state),
+                author: Some(format!("author-{}", state % 31)),
+                tags: Some(format!("tag-{}", state % 17)),
+                dimensions: Some(((state >> 8) as u32, (state >> 16) as u32)),
+                framerate_mfps: Some((state >> 24) as u32),
+            };
+            assert!(tables.upsert(source, record_key, &data, step as i64));
+            expected.insert((source, record_key), (data, step as i64));
+
+            if step % 7 == 0 {
+                let removed_key = ((state >> 16) % 20_000) + 1;
+                let removed_source =
+                    crate::property_store::SourceId(((state >> 32) % 4) as u32 + 1);
+                let expected_removed = expected.remove(&(removed_source, removed_key)).is_some();
+                assert_eq!(tables.remove(removed_source, removed_key), expected_removed);
+            }
+            if step % 113 == 0 {
+                tables.compact_strings();
+            }
+        }
+
+        for ((source, record_key), (data, modified_ts)) in &expected {
+            assert_eq!(
+                tables
+                    .get(*source, *record_key, *modified_ts)
+                    .unwrap()
+                    .to_owned(),
+                (*data).clone()
+            );
+        }
+        for (source_id, table) in &tables.sources {
+            let keys: Vec<u64> = table.entries().map(|entry| entry.key).collect();
+            assert_eq!(keys.len(), table.len, "source {source_id:?} length drift");
+            assert!(
+                keys.windows(2).all(|pair| pair[0] < pair[1]),
+                "source {source_id:?} contains duplicate or unsorted keys"
+            );
+        }
+        assert_eq!(tables.record_count(), expected.len());
     }
 }

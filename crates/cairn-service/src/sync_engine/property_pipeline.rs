@@ -265,11 +265,12 @@ impl PropertyPipeline {
         {
             return None;
         }
+        let mut structure_changed = false;
         if let Some(present_sources) = planned.present_sources {
-            tables.retain_sources(&present_sources);
+            structure_changed |= tables.retain_sources(&present_sources);
         }
         for (source_id, live_keys) in planned.source_live_keys {
-            tables.retain_source_keys(source_id, &live_keys);
+            structure_changed |= tables.retain_source_keys(source_id, &live_keys);
         }
         let mut removed_any = false;
         for (source_id, record_key) in planned.stale_records {
@@ -277,7 +278,7 @@ impl PropertyPipeline {
                 removed_any = true;
             }
         }
-        if removed_any {
+        if structure_changed || removed_any {
             tables.compact_strings();
         }
         tasks.retain(|task| {

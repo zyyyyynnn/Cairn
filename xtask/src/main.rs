@@ -111,6 +111,14 @@ enum Commands {
             value_parser = parse_property_ratio
         )]
         property_ratio: f64,
+        /// Use unique author and tag strings to measure high-cardinality storage
+        #[arg(
+            long,
+            default_value_t = false,
+            conflicts_with = "check",
+            requires = "property_index"
+        )]
+        unique_property_strings: bool,
     },
 }
 
@@ -160,6 +168,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             records,
             property_index,
             property_ratio,
+            unique_property_strings,
         } => {
             bench::run_benchmark(
                 &corpus,
@@ -168,6 +177,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                 records,
                 property_index,
                 property_ratio,
+                unique_property_strings,
             )?;
         }
     }
