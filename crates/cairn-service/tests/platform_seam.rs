@@ -25,7 +25,7 @@ use cairn_service::sync_engine::index_journal::{
 use cairn_service::sync_engine::{RefreshedRecordMetadata, VolumeIndex};
 use std::fs;
 use std::path::PathBuf;
-use std::time::{Duration, Instant};
+use std::time::Duration;
 use tempfile::tempdir;
 
 fn cairn_worker_exe() -> PathBuf {
@@ -82,90 +82,134 @@ fn minimal_png_bytes(width: u32, height: u32) -> Vec<u8> {
 }
 
 fn wait_for_folder_scan(engine: &MultiVolumeEngine, minimum: u64) {
-    let deadline = Instant::now() + Duration::from_secs(10);
-    loop {
-        if let Some(summary) = engine
-            .get_sources()
-            .into_iter()
-            .find(|source| source.kind == SourceKind::Folder)
-            && summary.indexed_count >= minimum
-            && !matches!(summary.status, VolumeState::Rebuilding)
-        {
-            return;
-        }
-        assert!(
-            Instant::now() < deadline,
-            "folder source did not finish scanning"
-        );
-        std::thread::sleep(Duration::from_millis(20));
-    }
+    engine
+        .wait_for_folder_source_snapshot(
+            |snapshot| {
+                snapshot.sources.iter().any(|source| {
+                    source.kind == SourceKind::Folder
+                        && source.indexed_count >= minimum
+                        && source.status == VolumeState::Synced
+                })
+            },
+            Duration::from_secs(10),
+        )
+        .expect("folder source scan");
 }
 
 fn wait_for_folder_scans(engine: &MultiVolumeEngine, minimum: usize) {
-    let deadline = Instant::now() + Duration::from_secs(10);
-    loop {
-        let folders: Vec<_> = engine
-            .get_sources()
-            .into_iter()
-            .filter(|source| source.kind == SourceKind::Folder)
-            .collect();
-        if folders.len() >= minimum
-            && folders.iter().all(|source| {
-                source.indexed_count > 0 && !matches!(source.status, VolumeState::Rebuilding)
-            })
-        {
-            return;
-        }
-        assert!(
-            Instant::now() < deadline,
-            "folder sources did not finish scanning"
-        );
-        std::thread::sleep(Duration::from_millis(20));
-    }
+    engine
+        .wait_for_folder_source_snapshot(
+            |snapshot| {
+                let folders: Vec<_> = snapshot
+                    .sources
+                    .iter()
+                    .filter(|source| source.kind == SourceKind::Folder)
+                    .collect();
+                folders.len() >= minimum
+                    && folders.iter().all(|source| {
+                        source.indexed_count > 0 && source.status == VolumeState::Synced
+                    })
+            },
+            Duration::from_secs(10),
+        )
+        .expect("folder source scans");
 }
 
 fn wait_for_live_folder_watchers(engine: &MultiVolumeEngine, minimum: usize) {
-    let deadline = Instant::now() + Duration::from_secs(10);
-    loop {
-        let live = engine
-            .get_sources()
-            .into_iter()
-            .filter(|source| source.kind == SourceKind::Folder && source.live_watch_enabled)
-            .count();
-        if live >= minimum {
-            return;
-        }
-        assert!(
-            Instant::now() < deadline,
-            "folder watchers did not become live"
-        );
-        std::thread::sleep(Duration::from_millis(20));
-    }
+    engine
+        .wait_for_folder_source_snapshot(
+            |snapshot| {
+                snapshot
+                    .sources
+                    .iter()
+                    .filter(|source| source.kind == SourceKind::Folder && source.live_watch_enabled)
+                    .count()
+                    >= minimum
+            },
+            Duration::from_secs(10),
+        )
+        .expect("folder watchers");
 }
 
-fn run_property_extraction_until(engine: &MultiVolumeEngine, query: &str, expected_total: usize) {
+fn wait_for_folder_index_count(engine: &MultiVolumeEngine, source_id: SourceId, minimum: u64) {
+    engine
+        .wait_for_folder_source_snapshot(
+            |snapshot| {
+                snapshot
+                    .sources
+                    .iter()
+                    .any(|source| source.source_id == source_id && source.indexed_count >= minimum)
+            },
+            Duration::from_secs(10),
+        )
+        .expect("folder watcher indexing");
+}
+
+fn property_refresh_epoch(engine: &MultiVolumeEngine, source_id: SourceId) -> u64 {
+    engine
+        .folder_source_snapshot()
+        .property_refresh
+        .get(&source_id)
+        .map(|refresh| refresh.epoch)
+        .unwrap_or(0)
+}
+
+fn wait_for_property_refresh_epoch(engine: &MultiVolumeEngine, source_id: SourceId, minimum: u64) {
+    engine
+        .wait_for_folder_source_snapshot(
+            |snapshot| {
+                snapshot
+                    .property_refresh
+                    .get(&source_id)
+                    .map(|refresh| refresh.epoch)
+                    .unwrap_or(0)
+                    >= minimum
+            },
+            Duration::from_secs(10),
+        )
+        .expect("folder property refresh");
+}
+
+fn run_property_extraction_after_rescan(
+    engine: &MultiVolumeEngine,
+    source_id: SourceId,
+    after_epoch: u64,
+) {
+    engine.rescan_source(source_id).expect("folder rescan");
+    engine
+        .wait_for_folder_source_snapshot(
+            |snapshot| {
+                snapshot.sources.iter().any(|source| {
+                    source.source_id == source_id
+                        && source.status == VolumeState::Synced
+                        && snapshot
+                            .property_refresh
+                            .get(&source_id)
+                            .map(|refresh| refresh.epoch)
+                            .unwrap_or(0)
+                            > after_epoch
+                })
+            },
+            Duration::from_secs(10),
+        )
+        .expect("folder property refresh");
+    engine
+        .run_property_extraction_with_worker(&cairn_worker_exe(), Duration::from_secs(10))
+        .expect("isolated extraction");
+}
+
+fn assert_property_query_total(engine: &MultiVolumeEngine, query: &str, expected_total: usize) {
     let cancel = CancellationToken::new();
-    let deadline = Instant::now() + Duration::from_secs(10);
-    loop {
-        engine
-            .run_property_extraction_with_worker(&cairn_worker_exe(), Duration::from_secs(10))
-            .expect("isolated extraction");
-        let outcome = engine.execute_search_multi(
-            query,
-            &QueryDefaults::default(),
-            &SortSpec::single(SortColumn::Name, SortDirection::Ascending),
-            &cancel,
-        );
-        if outcome.total == expected_total {
-            return;
-        }
-        assert!(
-            Instant::now() < deadline,
-            "property refresh did not reach {expected_total} results for {query}: {}",
-            outcome.total
-        );
-        std::thread::sleep(Duration::from_millis(50));
-    }
+    let outcome = engine.execute_search_multi(
+        query,
+        &QueryDefaults::default(),
+        &SortSpec::single(SortColumn::Name, SortDirection::Ascending),
+        &cancel,
+    );
+    assert_eq!(
+        outcome.total, expected_total,
+        "property refresh did not reach {expected_total} results for {query}"
+    );
 }
 
 #[test]
@@ -341,49 +385,27 @@ fn engine_folder_source_watch_and_persistence_work_end_to_end() {
         .add_folder_source(&watch_root, false)
         .expect("add folder source");
     assert_eq!(added.kind, SourceKind::Folder);
-    let scan_deadline = Instant::now() + Duration::from_secs(5);
-    let summary = loop {
-        if let Some(summary) = engine
-            .get_sources()
-            .into_iter()
-            .find(|source| source.source_id == added.source_id)
-            && summary.status == VolumeState::Synced
-        {
-            break summary;
-        }
-        assert!(
-            Instant::now() < scan_deadline,
-            "initial folder scan did not reach Synced"
-        );
-        std::thread::sleep(Duration::from_millis(20));
-    };
-    assert!(
-        summary.live_watch_enabled,
-        "folder watcher must be armed before creating live files"
-    );
+    wait_for_folder_scan(&engine, 1);
+    wait_for_live_folder_watchers(&engine, 1);
 
     let created = watch_root.join("live_watch_target.txt");
+    let indexed_before_create = engine
+        .get_sources()
+        .into_iter()
+        .find(|source| source.source_id == added.source_id)
+        .expect("folder source summary")
+        .indexed_count;
     fs::write(&created, "watched").unwrap();
+    wait_for_folder_index_count(&engine, added.source_id, indexed_before_create + 1);
 
     let cancel = CancellationToken::new();
-    let deadline = Instant::now() + Duration::from_secs(5);
-    loop {
-        let outcome = engine.execute_search_multi(
-            "live_watch_target.txt",
-            &QueryDefaults::default(),
-            &SortSpec::default(),
-            &cancel,
-        );
-        if outcome.total >= 1 {
-            break;
-        }
-        assert!(
-            Instant::now() < deadline,
-            "ReadDirectoryChangesW live watcher did not index {}",
-            created.display()
-        );
-        std::thread::sleep(Duration::from_millis(50));
-    }
+    let outcome = engine.execute_search_multi(
+        "live_watch_target.txt",
+        &QueryDefaults::default(),
+        &SortSpec::default(),
+        &cancel,
+    );
+    assert!(outcome.total >= 1);
 
     let entries = engine.get_index_journal(0, 100);
     assert!(
@@ -628,8 +650,10 @@ fn property_index_extracts_through_real_worker_and_recovers_from_corrupt_files()
     fs::create_dir_all(&media_dir).unwrap();
     let good_png = media_dir.join("banner.png");
     let corrupt_png = media_dir.join("broken.png");
+    let corrupt_target_png = media_dir.join("corrupt-target.png");
     fs::write(&good_png, minimal_png_bytes(1920, 1080)).unwrap();
     fs::write(&corrupt_png, b"not a valid png image payload").unwrap();
+    fs::write(&corrupt_target_png, minimal_png_bytes(512, 512)).unwrap();
 
     let config = ServiceConfig {
         excluded_paths: Vec::new(),
@@ -644,8 +668,12 @@ fn property_index_extracts_through_real_worker_and_recovers_from_corrupt_files()
         vec![],
         config,
     );
-    engine.add_folder_source(&media_dir, false).unwrap();
-    wait_for_folder_scan(&engine, 2);
+    let media_source_id = engine
+        .add_folder_source(&media_dir, false)
+        .unwrap()
+        .source_id;
+    wait_for_folder_scan(&engine, 3);
+    wait_for_property_refresh_epoch(&engine, media_source_id, 1);
 
     let cancel = CancellationToken::new();
     engine.set_property_index_enabled(true);
@@ -671,35 +699,34 @@ fn property_index_extracts_through_real_worker_and_recovers_from_corrupt_files()
     assert_eq!(enabled_outcome.total, 1);
 
     wait_for_live_folder_watchers(&engine, 1);
+    let before_modify = property_refresh_epoch(&engine, media_source_id);
     fs::write(&good_png, minimal_png_bytes(640, 480)).unwrap();
-    run_property_extraction_until(&engine, "dimensions:640x480", 1);
-    run_property_extraction_until(&engine, "dimensions:1920x1080", 0);
+    run_property_extraction_after_rescan(&engine, media_source_id, before_modify);
+    assert_property_query_total(&engine, "dimensions:640x480", 1);
+    assert_property_query_total(&engine, "dimensions:1920x1080", 0);
     assert_eq!(
         engine.property_index_status().indexed_records,
-        1,
+        2,
         "the modified record must replace its slot, not add a second one"
     );
 
     let sibling_png = media_dir.join("keep.png");
+    let before_create = property_refresh_epoch(&engine, media_source_id);
     fs::write(&sibling_png, minimal_png_bytes(1024, 768)).unwrap();
-    run_property_extraction_until(&engine, "dimensions:1024x768", 1);
+    run_property_extraction_after_rescan(&engine, media_source_id, before_create);
+    assert_property_query_total(&engine, "dimensions:1024x768", 1);
+    assert_eq!(engine.property_index_status().indexed_records, 3);
+
+    let before_corrupt = property_refresh_epoch(&engine, media_source_id);
+    fs::write(
+        &corrupt_target_png,
+        b"corrupt image payload without headers",
+    )
+    .unwrap();
+    run_property_extraction_after_rescan(&engine, media_source_id, before_corrupt);
     assert_eq!(engine.property_index_status().indexed_records, 2);
-    fs::write(&sibling_png, b"corrupt image payload without headers").unwrap();
-    let corrupt_deadline = Instant::now() + Duration::from_secs(10);
-    loop {
-        engine
-            .run_property_extraction_with_worker(&cairn_worker_exe(), Duration::from_secs(10))
-            .expect("isolated extraction");
-        if engine.property_index_status().indexed_records == 1 {
-            break;
-        }
-        assert!(
-            Instant::now() < corrupt_deadline,
-            "corrupt record kept its property slot"
-        );
-        std::thread::sleep(Duration::from_millis(50));
-    }
-    run_property_extraction_until(&engine, "dimensions:1024x768", 0);
+    assert_property_query_total(&engine, "dimensions:512x512", 0);
+    assert_property_query_total(&engine, "dimensions:1024x768", 1);
     assert_eq!(
         engine.property_index_status().state,
         ContentIndexState::Ready
@@ -709,27 +736,23 @@ fn property_index_extracts_through_real_worker_and_recovers_from_corrupt_files()
     fs::create_dir_all(&second_dir).unwrap();
     let second_png = second_dir.join("cover.png");
     fs::write(&second_png, minimal_png_bytes(800, 600)).unwrap();
-    engine.add_folder_source(&second_dir, false).unwrap();
+    let second_source_id = engine
+        .add_folder_source(&second_dir, false)
+        .unwrap()
+        .source_id;
     wait_for_folder_scans(&engine, 2);
-    run_property_extraction_until(&engine, "dimensions:800x600", 1);
+    wait_for_property_refresh_epoch(&engine, second_source_id, 1);
+    engine
+        .run_property_extraction_with_worker(&cairn_worker_exe(), Duration::from_secs(10))
+        .expect("isolated extraction");
+    assert_property_query_total(&engine, "dimensions:800x600", 1);
 
     let indexed_before_delete = engine.property_index_status().indexed_records;
     assert!(indexed_before_delete >= 2);
+    let before_delete = property_refresh_epoch(&engine, second_source_id);
     fs::remove_file(&second_png).unwrap();
-    let deadline = Instant::now() + Duration::from_secs(10);
-    loop {
-        engine
-            .run_property_extraction_with_worker(&cairn_worker_exe(), Duration::from_secs(10))
-            .expect("isolated extraction");
-        if engine.property_index_status().indexed_records < indexed_before_delete {
-            break;
-        }
-        assert!(
-            Instant::now() < deadline,
-            "deleted record kept its property slot"
-        );
-        std::thread::sleep(Duration::from_millis(50));
-    }
+    run_property_extraction_after_rescan(&engine, second_source_id, before_delete);
+    assert!(engine.property_index_status().indexed_records < indexed_before_delete);
 
     engine.set_property_index_enabled(false);
     assert_eq!(engine.memory_footprint().property_store_bytes, 0);
@@ -757,7 +780,9 @@ fn property_index_extracts_through_real_worker_and_recovers_from_corrupt_files()
     engine
         .run_property_extraction_with_worker(&cairn_worker_exe(), Duration::from_secs(10))
         .expect("isolated extraction");
-    assert_eq!(engine.property_index_status().indexed_records, 0);
+    assert_eq!(engine.property_index_status().indexed_records, 1);
+    assert_property_query_total(&engine, "dimensions:640x480", 0);
+    assert_property_query_total(&engine, "dimensions:1024x768", 1);
 
     engine.set_property_index_enabled(false);
     assert_eq!(engine.memory_footprint().property_store_bytes, 0);

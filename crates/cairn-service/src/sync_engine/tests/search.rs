@@ -11,6 +11,7 @@ use cairn_core::syntax::QueryDefaults;
 use cairn_ntfs::mft::ExtractedItem;
 use std::collections::BTreeMap;
 use std::path::PathBuf;
+use std::time::Duration;
 
 fn sorted_test_item(frn: u64, name: &str, created_ts: i64) -> ExtractedItem {
     ExtractedItem {
@@ -74,22 +75,17 @@ fn a_textless_folder_scope_browse_answers_from_the_presorted_view() {
 
     let engine = MultiVolumeEngine::with_index_dir_and_drives(temp_dir.path(), vec![]);
     let folder_id = engine.add_folder_source(&root, false).unwrap().source_id;
-    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
-    loop {
-        let scanned = engine
-            .get_sources()
-            .into_iter()
-            .find(|source| source.source_id == folder_id)
-            .is_some_and(|source| source.status == cairn_protocol::status::VolumeState::Synced);
-        if scanned {
-            break;
-        }
-        assert!(
-            std::time::Instant::now() < deadline,
-            "folder source did not finish scanning"
-        );
-        std::thread::sleep(std::time::Duration::from_millis(10));
-    }
+    engine
+        .wait_for_folder_source_snapshot(
+            |snapshot| {
+                snapshot.sources.iter().any(|source| {
+                    source.source_id == folder_id
+                        && source.status == cairn_protocol::status::VolumeState::Synced
+                })
+            },
+            Duration::from_secs(10),
+        )
+        .expect("folder source scan");
 
     let cancel = CancellationToken::new();
     let outcome = engine.execute_search_multi_scoped(
