@@ -18,6 +18,7 @@ use crate::filter::{
 use crate::property_store::PropertyKind;
 use crate::sort::SortSpec;
 use serde::{Deserialize, Serialize};
+use std::collections::BTreeMap;
 
 const MAX_CONTENT_TERM_BYTES: usize = 4096;
 
@@ -485,12 +486,25 @@ pub fn parse_query(input: &str) -> QueryExpr {
 /// parsable constraint becomes [`SearchTerm::match_nothing`], so the query matches nothing.
 /// An `exclude_hidden` / `exclude_system` default adds a constraint item to the top-level
 /// AND, so even a textless query becomes a narrowing one.
+///
+/// Parses with the built-in quick-filter macro extension lists.
 pub fn parse_query_with(input: &str, defaults: &QueryDefaults) -> QueryExpr {
+    parse_query_with_extensions(input, defaults, &BTreeMap::new())
+}
+
+/// Parses with per-macro extension overrides replacing the built-in list of the named macros.
+/// Names absent from the map keep their built-in list; a prefix the map does not know either
+/// still expands to nothing, exactly like any other unknown function prefix.
+pub fn parse_query_with_extensions(
+    input: &str,
+    defaults: &QueryDefaults,
+    quick_filter_extensions: &BTreeMap<String, String>,
+) -> QueryExpr {
     let trimmed = input.trim();
     let expr = if trimmed.is_empty() {
         QueryExpr::And(Vec::new())
     } else {
-        let mut parser = QueryParser::new(trimmed, defaults);
+        let mut parser = QueryParser::new(trimmed, defaults, quick_filter_extensions);
         parser.parse_expression()
     };
 
@@ -520,16 +534,22 @@ struct QueryParser<'a> {
     /// (SPEC QRY-04 numeric operators, e.g. `size:>10mb`).
     group_depth: usize,
     defaults: &'a QueryDefaults,
+    quick_filter_extensions: &'a BTreeMap<String, String>,
     _marker: std::marker::PhantomData<&'a str>,
 }
 
 impl<'a> QueryParser<'a> {
-    fn new(input: &str, defaults: &'a QueryDefaults) -> Self {
+    fn new(
+        input: &str,
+        defaults: &'a QueryDefaults,
+        quick_filter_extensions: &'a BTreeMap<String, String>,
+    ) -> Self {
         Self {
             chars: input.chars().collect(),
             pos: 0,
             group_depth: 0,
             defaults,
+            quick_filter_extensions,
             _marker: std::marker::PhantomData,
         }
     }
@@ -664,7 +684,11 @@ impl<'a> QueryParser<'a> {
                 // so it must not act as "match everything" inside an OR/AND chain.
                 QueryExpr::term(SearchTerm::match_nothing())
             } else {
-                QueryExpr::term(parse_search_term(&token, self.defaults))
+                QueryExpr::term(parse_search_term(
+                    &token,
+                    self.defaults,
+                    self.quick_filter_extensions,
+                ))
             }
         }
     }
@@ -735,8 +759,27 @@ const MACRO_EXTENSIONS: [(&str, &str); 6] = [
     ("zip", "zip;rar;7z;tar;gz;bz2;xz;iso;cab"),
 ];
 
-/// Parses modifiers, functions, and search text out of a single token.
-pub fn parse_search_term(raw_token: &str, defaults: &QueryDefaults) -> SearchTerm {
+/// The quick-filter macro names that accept a service-side extension override, derived
+/// from the built-in lists so the two can never drift apart.
+pub const QUICK_FILTER_MACRO_NAMES: [&str; MACRO_EXTENSIONS.len()] = macro_names();
+
+const fn macro_names() -> [&'static str; MACRO_EXTENSIONS.len()] {
+    let mut names = [""; MACRO_EXTENSIONS.len()];
+    let mut index = 0;
+    while index < MACRO_EXTENSIONS.len() {
+        names[index] = MACRO_EXTENSIONS[index].0;
+        index += 1;
+    }
+    names
+}
+
+/// Parses modifiers, functions, and search text out of a single token, expanding
+/// quick-filter macros through `quick_filter_extensions` first and the built-in lists second.
+pub fn parse_search_term(
+    raw_token: &str,
+    defaults: &QueryDefaults,
+    quick_filter_extensions: &BTreeMap<String, String>,
+) -> SearchTerm {
     let mut term = SearchTerm {
         raw: raw_token.to_string(),
         ..Default::default()
@@ -1018,7 +1061,17 @@ pub fn parse_search_term(raw_token: &str, defaults: &QueryDefaults) -> SearchTer
                 return term;
             }
             _ => {
-                if let Some((_, exts)) = MACRO_EXTENSIONS.iter().find(|&&(k, _)| k == prefix) {
+                let exts = quick_filter_extensions
+                    .get(prefix)
+                    .filter(|_| QUICK_FILTER_MACRO_NAMES.contains(&prefix))
+                    .map(String::as_str)
+                    .or_else(|| {
+                        MACRO_EXTENSIONS
+                            .iter()
+                            .find(|&&(k, _)| k == prefix)
+                            .map(|&(_, exts)| exts)
+                    });
+                if let Some(exts) = exts {
                     term.ext_filter = exts.split(';').map(String::from).collect();
                 } else {
                     break;
@@ -1098,6 +1151,43 @@ fn unquote(s: &str) -> &str {
         &s[1..s.len() - 1]
     } else {
         s
+    }
+}
+
+#[cfg(test)]
+mod quick_filter_extensions {
+    use super::*;
+
+    #[test]
+    fn an_override_replaces_the_built_in_list_for_that_macro_only() {
+        let mut overrides = BTreeMap::new();
+        overrides.insert("audio".to_string(), "cstm".to_string());
+        let term = parse_search_term("audio:", &QueryDefaults::default(), &overrides);
+        assert_eq!(term.ext_filter, vec!["cstm".to_string()]);
+
+        let untouched = parse_search_term("video:", &QueryDefaults::default(), &overrides);
+        assert!(
+            untouched.ext_filter.contains(&"mp4".to_string()),
+            "macros outside the map keep their built-in list"
+        );
+    }
+
+    #[test]
+    fn an_empty_map_answers_the_built_in_lists() {
+        let term = parse_search_term("zip:", &QueryDefaults::default(), &BTreeMap::new());
+        assert!(term.ext_filter.contains(&"7z".to_string()));
+    }
+
+    #[test]
+    fn an_unknown_macro_stays_ordinary_text_even_when_a_map_is_present() {
+        let mut overrides = BTreeMap::new();
+        overrides.insert("audio".to_string(), "cstm".to_string());
+        let expr = parse_query_with_extensions("foo:bar", &QueryDefaults::default(), &overrides);
+        assert_eq!(
+            expr.collect_highlight_terms(),
+            ["foo:bar"],
+            "the unknown prefix survives as ordinary search text"
+        );
     }
 }
 
@@ -1414,7 +1504,7 @@ mod tests {
 
     /// Parses one token with no query-wide defaults, i.e. the way its own text reads.
     fn bare(raw_token: &str) -> SearchTerm {
-        parse_search_term(raw_token, &QueryDefaults::default())
+        parse_search_term(raw_token, &QueryDefaults::default(), &BTreeMap::new())
     }
 
     fn term_of(expr: &QueryExpr) -> &SearchTerm {
@@ -1557,7 +1647,7 @@ mod tests {
         assert_eq!(term_of(&expr).content_query.as_deref(), Some("needled"));
 
         // A bare `content:` carries no constraint to match on, like any dangling modifier.
-        let empty = parse_search_term("content:", &QueryDefaults::default());
+        let empty = parse_search_term("content:", &QueryDefaults::default(), &BTreeMap::new());
         assert!(empty.match_nothing);
         assert!(empty.content_query.is_none());
 
@@ -1567,6 +1657,7 @@ mod tests {
         let oversized = parse_search_term(
             &format!("content:{oversized_text}"),
             &QueryDefaults::default(),
+            &BTreeMap::new(),
         );
         assert!(oversized.match_nothing);
         assert!(oversized.content_query.is_none());
@@ -1576,7 +1667,7 @@ mod tests {
             content: true,
             ..Default::default()
         };
-        let oversized = parse_search_term(&oversized_text, &content_defaults);
+        let oversized = parse_search_term(&oversized_text, &content_defaults, &BTreeMap::new());
         assert!(oversized.match_nothing);
         assert!(oversized.content_query.is_none());
 
