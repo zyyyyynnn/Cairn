@@ -11,16 +11,55 @@ use cairn_ntfs::volume_identity::{VolumeIdentity, enumerate_volumes};
 use cairn_protocol::status::{
     IndexJournalEntry, IndexJournalStatus, SourceStatusSummary, VolumeState, VolumeStatusSummary,
 };
-use std::collections::{HashMap, HashSet};
+use std::collections::{HashMap, HashSet, VecDeque};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
-use std::sync::{Arc, Mutex, RwLock};
-use std::time::{SystemTime, UNIX_EPOCH};
+use std::sync::{Arc, Condvar, Mutex, RwLock};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use crate::config::ServiceConfig;
 use crate::persistence;
 
 const MAX_FOLDER_SOURCES: usize = 64;
+pub(super) const FOLDER_PROPERTY_REFRESH_HISTORY: usize = 8;
+
+#[derive(Clone, Debug)]
+pub struct FolderSourceSnapshot {
+    pub sources: Vec<SourceStatusSummary>,
+    pub property_refresh: HashMap<SourceId, FolderPropertyRefresh>,
+}
+
+#[derive(Clone, Debug, Default)]
+pub struct FolderPropertyRefresh {
+    pub epoch: u64,
+    pub recent: VecDeque<FolderPropertyRefreshBatch>,
+}
+
+#[derive(Clone, Debug)]
+pub struct FolderPropertyRefreshBatch {
+    pub epoch: u64,
+    pub paths: Vec<String>,
+}
+
+#[derive(Default)]
+pub(super) struct FolderStatusState {
+    pub generation: u64,
+}
+
+#[derive(Default)]
+pub(super) struct FolderStatusSync {
+    pub changed: Mutex<FolderStatusState>,
+    pub ready: Condvar,
+}
+
+impl FolderStatusSync {
+    pub fn notify(&self) {
+        let mut changed = self.changed.lock().unwrap();
+        changed.generation = changed.generation.wrapping_add(1);
+        drop(changed);
+        self.ready.notify_all();
+    }
+}
 
 mod config_apply;
 pub mod content_pipeline;
@@ -104,6 +143,7 @@ pub struct MultiVolumeEngine {
     folder_sources: Arc<RwLock<HashMap<SourceId, folder_source::FolderSource>>>,
     folder_watchers: Mutex<HashMap<SourceId, folder_source::FolderWatcherHandle>>,
     folder_scanning: Arc<Mutex<HashSet<SourceId>>>,
+    folder_status_sync: Arc<FolderStatusSync>,
     next_folder_source_id: AtomicU32,
     property_pipeline: property_pipeline::PropertyPipeline,
     index_journal: Arc<Mutex<index_journal::IndexJournal>>,
@@ -470,6 +510,7 @@ impl MultiVolumeEngine {
             folder_sources: Arc::new(RwLock::new(HashMap::new())),
             folder_watchers: Mutex::new(HashMap::new()),
             folder_scanning: Arc::new(Mutex::new(HashSet::new())),
+            folder_status_sync: Arc::new(FolderStatusSync::default()),
             next_folder_source_id: AtomicU32::new(FOLDER_SOURCE_ID_BASE),
             property_pipeline: property_pipeline::PropertyPipeline::new(property_enabled),
             index_journal: Arc::new(Mutex::new(index_journal::IndexJournal::new(
@@ -664,6 +705,54 @@ impl MultiVolumeEngine {
         self.sync_folder_sources_from_config(&cfg.folder_sources, &cfg.excluded_paths);
     }
 
+    pub fn folder_source_snapshot(&self) -> FolderSourceSnapshot {
+        let excluded_drives = self.config.read().unwrap().excluded_drives.clone();
+        let volumes = self.volumes.read().unwrap();
+        let folders = self.folder_sources.read().unwrap();
+        let sources = Self::summarize_sources(&excluded_drives, &volumes, &folders);
+        let property_refresh = folders
+            .iter()
+            .map(|(&source_id, source)| (source_id, source.property_refresh.clone()))
+            .collect();
+        FolderSourceSnapshot {
+            sources,
+            property_refresh,
+        }
+    }
+
+    pub fn wait_for_folder_source_snapshot(
+        &self,
+        mut predicate: impl FnMut(&FolderSourceSnapshot) -> bool,
+        timeout: Duration,
+    ) -> Result<FolderSourceSnapshot, String> {
+        let deadline = Instant::now() + timeout;
+        loop {
+            let generation = self.folder_status_sync.changed.lock().unwrap().generation;
+            let snapshot = self.folder_source_snapshot();
+            if predicate(&snapshot) {
+                return Ok(snapshot);
+            }
+            let mut changed = self.folder_status_sync.changed.lock().unwrap();
+            if changed.generation != generation {
+                continue;
+            }
+            let remaining = deadline.saturating_duration_since(Instant::now());
+            if remaining.is_zero() {
+                return Err(format!("folder source state did not settle: {snapshot:?}"));
+            }
+            changed = self
+                .folder_status_sync
+                .ready
+                .wait_timeout(changed, remaining)
+                .expect("folder status condvar")
+                .0;
+        }
+    }
+
+    pub(crate) fn notify_folder_source_changed(&self) {
+        self.folder_status_sync.notify();
+    }
+
     pub(super) fn sync_folder_sources_from_config(
         &self,
         configured_roots: &[String],
@@ -779,6 +868,7 @@ impl MultiVolumeEngine {
             self.folder_scan_context()
                 .spawn_reserved_scan(sid, unix_now_secs());
         }
+        self.notify_folder_source_changed();
     }
 
     fn folder_scan_context(&self) -> folder_source::FolderScanContext {
@@ -787,6 +877,7 @@ impl MultiVolumeEngine {
             property_handles: self.property_refresh_handles(),
             scanning: Arc::clone(&self.folder_scanning),
             journal: Arc::clone(&self.index_journal),
+            status_sync: Arc::clone(&self.folder_status_sync),
         }
     }
 
@@ -849,6 +940,8 @@ impl MultiVolumeEngine {
             if let Some(src) = folders.get_mut(&source_id) {
                 src.set_live_watch_enabled(false);
             }
+            drop(folders);
+            self.notify_folder_source_changed();
             return;
         }
         let handle_opt = {
@@ -868,8 +961,28 @@ impl MultiVolumeEngine {
                             source = source_id.0,
                             "folder watcher stopped; source is now snapshot-only"
                         );
+                        drop(folders);
+                        scan_ctx.notify_status_changed();
                         return;
                     }
+                    let changed_paths: Vec<String> = events
+                        .iter()
+                        .flat_map(|event| match event {
+                            folder_source::FolderWatchEvent::Added(path)
+                            | folder_source::FolderWatchEvent::Modified(path)
+                            | folder_source::FolderWatchEvent::Removed(path) => {
+                                vec![path.to_string_lossy().into_owned()]
+                            }
+                            folder_source::FolderWatchEvent::Renamed { old_path, new_path } => {
+                                vec![
+                                    old_path.to_string_lossy().into_owned(),
+                                    new_path.to_string_lossy().into_owned(),
+                                ]
+                            }
+                            folder_source::FolderWatchEvent::Overflow
+                            | folder_source::FolderWatchEvent::WatchFailed => Vec::new(),
+                        })
+                        .collect();
                     let outcome = {
                         let mut folders = scan_ctx.sources.write().unwrap();
                         let Some(source) = folders.get_mut(&source_id) else {
@@ -886,10 +999,12 @@ impl MultiVolumeEngine {
                         scan_ctx
                             .property_handles
                             .enqueue_records_and_wake(source_id, outcome.changed_records);
+                        scan_ctx.mark_property_refreshed(source_id, &changed_paths);
                     }
                     if outcome.needs_rescan {
                         scan_ctx.reserve_and_spawn_scan(source_id, unix_now_secs());
                     }
+                    scan_ctx.notify_status_changed();
                 })
             }
             #[cfg(not(windows))]
@@ -921,6 +1036,7 @@ impl MultiVolumeEngine {
             }
         };
         drop((previous, orphan));
+        self.notify_folder_source_changed();
     }
 
     pub fn add_folder_source(
@@ -1019,6 +1135,14 @@ impl MultiVolumeEngine {
         let excluded_drives = self.config.read().unwrap().excluded_drives.clone();
         let volumes = self.volumes.read().unwrap();
         let folders = self.folder_sources.read().unwrap();
+        Self::summarize_sources(&excluded_drives, &volumes, &folders)
+    }
+
+    fn summarize_sources(
+        excluded_drives: &[char],
+        volumes: &HashMap<char, VolumeIndex>,
+        folders: &HashMap<SourceId, folder_source::FolderSource>,
+    ) -> Vec<SourceStatusSummary> {
         let mut summaries: Vec<SourceStatusSummary> = volumes
             .values()
             .filter(|vol| {

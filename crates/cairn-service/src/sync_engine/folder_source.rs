@@ -249,6 +249,7 @@ pub struct FolderSource {
     overflow_retry_used: bool,
     last_skipped: u64,
     generation: u64,
+    pub(super) property_refresh: super::FolderPropertyRefresh,
     live_count: u64,
     volume_id_tag: u16,
 }
@@ -281,6 +282,7 @@ impl FolderSource {
             overflow_retry_used: false,
             last_skipped: 0,
             generation: 1,
+            property_refresh: super::FolderPropertyRefresh::default(),
             live_count: 0,
             volume_id_tag,
         })
@@ -929,9 +931,34 @@ pub(super) struct FolderScanContext {
     pub property_handles: PropertyRefreshHandles,
     pub scanning: Arc<Mutex<HashSet<SourceId>>>,
     pub journal: Arc<Mutex<IndexJournal>>,
+    pub status_sync: Arc<super::FolderStatusSync>,
 }
 
 impl FolderScanContext {
+    pub(super) fn notify_status_changed(&self) {
+        self.status_sync.notify();
+    }
+
+    pub(super) fn mark_property_refreshed(&self, source_id: SourceId, paths: &[String]) {
+        let mut sources = self.sources.write().unwrap();
+        let Some(source) = sources.get_mut(&source_id) else {
+            return;
+        };
+        source.property_refresh.epoch = source.property_refresh.epoch.wrapping_add(1);
+        if !paths.is_empty() {
+            source
+                .property_refresh
+                .recent
+                .push_back(super::FolderPropertyRefreshBatch {
+                    epoch: source.property_refresh.epoch,
+                    paths: paths.iter().map(|path| path.to_ascii_lowercase()).collect(),
+                });
+            while source.property_refresh.recent.len() > super::FOLDER_PROPERTY_REFRESH_HISTORY {
+                source.property_refresh.recent.pop_front();
+            }
+        }
+    }
+
     pub(super) fn reserve_and_spawn_scan(&self, source_id: SourceId, now_unix: i64) -> bool {
         if !reserve_scan(&self.scanning, source_id) {
             return false;
@@ -968,14 +995,18 @@ impl FolderScanContext {
                     Ok(source)
                 });
                 let needs_rescan = match scanned {
-                    Ok(scanned) => install_scanned_source(
-                        &thread_ctx.sources,
-                        &thread_ctx.property_handles,
-                        &thread_ctx.journal,
-                        source_id,
-                        scanned,
-                        now_unix,
-                    ),
+                    Ok(scanned) => {
+                        let needs_rescan = install_scanned_source(
+                            &thread_ctx.sources,
+                            &thread_ctx.property_handles,
+                            &thread_ctx.journal,
+                            source_id,
+                            scanned,
+                            now_unix,
+                        );
+                        thread_ctx.mark_property_refreshed(source_id, &[]);
+                        needs_rescan
+                    }
                     Err(err) => {
                         tracing::warn!(
                             source = source_id.0,
@@ -995,6 +1026,7 @@ impl FolderScanContext {
                 if needs_rescan {
                     thread_ctx.reserve_and_spawn_scan(source_id, now_unix);
                 }
+                thread_ctx.notify_status_changed();
             });
         if spawned.is_err() {
             release_scan(&self.scanning, source_id);
@@ -1003,6 +1035,8 @@ impl FolderScanContext {
                 source.scan_pending = false;
                 source.status.set(VolumeState::SnapshotMode);
             }
+            drop(folders);
+            self.notify_status_changed();
             return false;
         }
         true
@@ -1029,6 +1063,7 @@ fn install_scanned_source(
             scanned.set_excluded_paths(&live_excluded);
         }
         scanned.generation = old.generation.wrapping_add(1);
+        scanned.property_refresh = old.property_refresh.clone();
         scanned.live_watch_enabled = old.live_watch_enabled;
         scanned.overflow_retry_used = old.overflow_retry_used;
         scanned.scan_pending = false;
