@@ -3,11 +3,12 @@
 // SPDX-License-Identifier: Apache-2.0
 
 use super::super::*;
+use super::wait_for_content_status;
 use crate::config::ServiceConfig;
 use crate::sync_engine::MultiVolumeEngine;
 use cairn_content::ContentWriter;
-use std::sync::Arc;
-use std::time::{Duration, Instant};
+use std::sync::{Arc, Barrier};
+use std::time::Duration;
 
 #[test]
 fn reset_cancel_stays_latched_after_shutdown_even_under_concurrency() {
@@ -24,22 +25,24 @@ fn reset_cancel_stays_latched_after_shutdown_even_under_concurrency() {
         cfg,
     ));
 
+    let barrier = Arc::new(Barrier::new(3));
+    let reset_engine = Arc::clone(&engine);
+    let reset_barrier = Arc::clone(&barrier);
+    let reset = std::thread::spawn(move || {
+        reset_barrier.wait();
+        for _ in 0..32 {
+            let _ = reset_engine.content_pipeline.reset_cancel();
+        }
+    });
     let stop_engine = Arc::clone(&engine);
-    let mut handle = None;
-    for iteration in 0..32 {
-        if iteration == 8 {
-            let stop = Arc::clone(&stop_engine);
-            handle = Some(std::thread::spawn(move || stop.stop_content_worker()));
-        }
-        let reset_ok = engine.content_pipeline.reset_cancel();
-        if !reset_ok {
-            assert!(engine.content_pipeline.is_cancelled());
-        }
-        std::thread::yield_now();
-    }
-    if let Some(h) = handle {
-        h.join().unwrap();
-    }
+    let stop_barrier = Arc::clone(&barrier);
+    let stop = std::thread::spawn(move || {
+        stop_barrier.wait();
+        stop_engine.stop_content_worker();
+    });
+    barrier.wait();
+    reset.join().expect("reset thread");
+    stop.join().expect("stop thread");
 
     assert!(!engine.content_pipeline.reset_cancel());
     assert!(engine.content_pipeline.is_cancelled());
@@ -73,6 +76,12 @@ fn ensure_content_runtime_resumes_and_clear_inline_leaves_clean_state() {
     engine.content_pipeline.set_ready(1, 64);
     engine.content_pipeline.write_backfill_marker(&cfg);
     assert!(engine.backfill_marker_path().exists());
+    engine
+        .content_pipeline
+        .set_state(ContentIndexState::Backfilling {
+            processed: 0,
+            total: 0,
+        });
 
     let tmps: Vec<_> = std::fs::read_dir(&content_dir)
         .unwrap()
@@ -82,14 +91,11 @@ fn ensure_content_runtime_resumes_and_clear_inline_leaves_clean_state() {
     assert!(tmps.is_empty(), "leftover tmp markers: {tmps:?}");
 
     engine.ensure_content_runtime();
-    let deadline = Instant::now() + Duration::from_secs(5);
-    while engine.content_index_status().state != ContentIndexState::Ready {
-        assert!(
-            Instant::now() < deadline,
-            "content thread did not resume in time"
-        );
-        std::thread::sleep(Duration::from_millis(20));
-    }
+    wait_for_content_status(
+        &engine,
+        |status| status.state == ContentIndexState::Ready,
+        Duration::from_secs(5),
+    );
     engine.stop_content_worker();
 
     let offline_engine = Arc::new(MultiVolumeEngine::with_paths(

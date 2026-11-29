@@ -20,7 +20,7 @@ use cairn_service::sync_engine::folder_source::{
     FOLDER_CHANGE_BUFFER_CAP, FolderSource, FolderWatchEvent,
 };
 use cairn_service::sync_engine::index_journal::{
-    INDEX_JOURNAL_MAX_BYTES, INDEX_JOURNAL_MAX_ENTRIES, IndexJournal,
+    INDEX_JOURNAL_MAX_BYTES, INDEX_JOURNAL_MAX_ENTRIES, IndexJournal, IndexJournalChange,
 };
 use cairn_service::sync_engine::{RefreshedRecordMetadata, VolumeIndex};
 use std::fs;
@@ -415,14 +415,14 @@ fn index_journal_enforces_entry_and_byte_caps_and_drops_memory_when_disabled() {
     assert_eq!(journal.status().entry_count, 0);
 
     for i in 0..(INDEX_JOURNAL_MAX_ENTRIES + 25) {
-        journal.push(
-            SourceId(2),
-            i as u64 + 1,
-            JournalChangeKind::Created,
-            format!("C:\\f{i}"),
-            None,
-            100,
-        );
+        journal.push(IndexJournalChange {
+            source_id: SourceId(2),
+            frn: i as u64 + 1,
+            kind: JournalChangeKind::Created,
+            path: format!("C:\\f{i}"),
+            old_path: None,
+            timestamp_ts: 100,
+        });
     }
     let st = journal.status();
     assert_eq!(st.entry_count, INDEX_JOURNAL_MAX_ENTRIES);
@@ -437,14 +437,14 @@ fn index_journal_enforces_entry_and_byte_caps_and_drops_memory_when_disabled() {
     let long_path = format!("C:\\{}\\{}.bin", "segment\\".repeat(120), "payload");
     let count = (INDEX_JOURNAL_MAX_BYTES / long_path.len()) + 500;
     for i in 0..count {
-        sized_journal.push(
-            SourceId(2),
-            i as u64 + 1,
-            JournalChangeKind::Renamed,
-            format!("{long_path}_{i}"),
-            Some(format!("{long_path}_old_{i}")),
-            200,
-        );
+        sized_journal.push(IndexJournalChange {
+            source_id: SourceId(2),
+            frn: i as u64 + 1,
+            kind: JournalChangeKind::Renamed,
+            path: format!("{long_path}_{i}"),
+            old_path: Some(format!("{long_path}_old_{i}")),
+            timestamp_ts: 200,
+        });
     }
     let sized_status = sized_journal.status();
     assert!(
