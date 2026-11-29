@@ -27,6 +27,18 @@ struct Cli {
     command: Commands,
 }
 
+#[cfg(feature = "bench")]
+fn parse_property_ratio(value: &str) -> Result<f64, String> {
+    let ratio: f64 = value
+        .parse()
+        .map_err(|_| format!("`{value}` is not a number"))?;
+    if ratio > 0.0 && ratio <= 1.0 {
+        Ok(ratio)
+    } else {
+        Err(format!("property_ratio must be within (0, 1], got {ratio}"))
+    }
+}
+
 #[derive(Subcommand)]
 enum Commands {
     /// Run all fast repository gates (check-i18n, check-docs, check-size, check-hygiene, version governance)
@@ -85,6 +97,20 @@ enum Commands {
         /// Run the fixed 100k fixture as the CI regression gate
         #[arg(long, default_value_t = false)]
         check: bool,
+        /// In-memory fixture size for report mode (the check gate stays at 100k)
+        #[arg(long, default_value_t = 100_000, conflicts_with = "check")]
+        records: usize,
+        /// Populate quick property side tables and report their memory and queries
+        #[arg(long, default_value_t = false, conflicts_with = "check")]
+        property_index: bool,
+        /// Fraction of eligible file records that carry a full property set
+        #[arg(
+            long,
+            default_value_t = 0.125,
+            conflicts_with = "check",
+            value_parser = parse_property_ratio
+        )]
+        property_ratio: f64,
     },
 }
 
@@ -131,8 +157,18 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             corpus,
             runs,
             check,
+            records,
+            property_index,
+            property_ratio,
         } => {
-            bench::run_benchmark(&corpus, runs, check)?;
+            bench::run_benchmark(
+                &corpus,
+                runs,
+                check,
+                records,
+                property_index,
+                property_ratio,
+            )?;
         }
     }
 
