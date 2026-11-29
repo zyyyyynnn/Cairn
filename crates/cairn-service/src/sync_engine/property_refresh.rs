@@ -79,7 +79,9 @@ impl PropertyRefreshHandles {
         let queued = {
             let mut tables = self.tables.write().unwrap();
             if tables.is_enabled() {
-                tables.retain_source_keys(source, &present_keys);
+                if tables.retain_source_keys(source, &present_keys) {
+                    tables.compact_strings();
+                }
                 self.refresh.lock().unwrap().mark_source(source);
                 true
             } else {

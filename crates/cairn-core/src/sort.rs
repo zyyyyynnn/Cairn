@@ -664,6 +664,33 @@ fn packed_sort_by_key<K: Send + Sync>(
     }
 }
 
+fn packed_sort_property_by_key<T: Send + Sync>(
+    indices: &mut [u32],
+    ctx: &SortContext<'_>,
+    dir: SortDirection,
+    make_key: impl Fn(u32, &FileRecord) -> Option<T> + Sync,
+    cmp_key: impl Fn(&T, &T) -> Ordering + Sync,
+) {
+    let mut entries: Vec<(Option<T>, u32)> = indices
+        .par_iter()
+        .map(|&idx| (make_key(idx, &ctx.records[idx as usize]), idx))
+        .collect();
+    entries.par_sort_unstable_by(|(ka, ia), (kb, ib)| {
+        let order = match (ka, kb) {
+            (Some(va), Some(vb)) => apply_sort_dir(cmp_key(va, vb), dir),
+            (Some(_), None) => Ordering::Less,
+            (None, Some(_)) => Ordering::Greater,
+            (None, None) => Ordering::Equal,
+        };
+        order
+            .then_with(|| cmp_name_only(ctx.records, ctx.arena, *ia, *ib))
+            .then_with(|| ia.cmp(ib))
+    });
+    for (dst, (_, index)) in indices.iter_mut().zip(entries) {
+        *dst = index;
+    }
+}
+
 impl PresortedIndices {
     pub fn clear(&mut self) {
         *self = Self::default();
@@ -815,11 +842,83 @@ fn sort_single_column(
     dir: SortDirection,
 ) {
     if col.property_kind().is_some() {
-        indices.par_sort_unstable_by(|&a, &b| {
-            cmp_column_only(ctx, col, dir, a, b)
-                .then_with(|| cmp_name_only(ctx.records, ctx.arena, a, b))
-                .then_with(|| a.cmp(&b))
-        });
+        match col {
+            SortColumn::Length => packed_sort_property_by_key(
+                indices,
+                ctx,
+                dir,
+                |_, record| {
+                    ctx.properties
+                        .and_then(|properties| {
+                            properties.get(ctx.source_id, record.frn, record.modified_ts)
+                        })
+                        .and_then(|properties| properties.length_ms)
+                },
+                Ord::cmp,
+            ),
+            SortColumn::Author => packed_sort_property_by_key::<&str>(
+                indices,
+                ctx,
+                dir,
+                |_, record| {
+                    ctx.properties
+                        .and_then(|properties| {
+                            properties.get(ctx.source_id, record.frn, record.modified_ts)
+                        })
+                        .and_then(|properties| properties.author)
+                },
+                |a: &&str, b: &&str| natural_cmp(a, b),
+            ),
+            SortColumn::Tags => packed_sort_property_by_key::<&str>(
+                indices,
+                ctx,
+                dir,
+                |_, record| {
+                    ctx.properties
+                        .and_then(|properties| {
+                            properties.get(ctx.source_id, record.frn, record.modified_ts)
+                        })
+                        .and_then(|properties| properties.tags)
+                },
+                |a: &&str, b: &&str| natural_cmp(a, b),
+            ),
+            SortColumn::Dimensions => packed_sort_property_by_key(
+                indices,
+                ctx,
+                dir,
+                |_, record| {
+                    ctx.properties
+                        .and_then(|properties| {
+                            properties.get(ctx.source_id, record.frn, record.modified_ts)
+                        })
+                        .and_then(|properties| properties.dimensions)
+                },
+                |(wa, ha), (wb, hb)| {
+                    (*wa as u64 * *ha as u64)
+                        .cmp(&(*wb as u64 * *hb as u64))
+                        .then_with(|| wa.cmp(wb))
+                },
+            ),
+            SortColumn::Framerate => packed_sort_property_by_key(
+                indices,
+                ctx,
+                dir,
+                |_, record| {
+                    ctx.properties
+                        .and_then(|properties| {
+                            properties.get(ctx.source_id, record.frn, record.modified_ts)
+                        })
+                        .and_then(|properties| properties.framerate_mfps)
+                },
+                Ord::cmp,
+            ),
+            SortColumn::Name
+            | SortColumn::Path
+            | SortColumn::Size
+            | SortColumn::DateModified
+            | SortColumn::DateCreated
+            | SortColumn::Extension => unreachable!(),
+        }
         return;
     }
 
@@ -1065,6 +1164,67 @@ mod tests {
         let root = root_path_for_drive('C');
         presorted.ensure_column_with_root(SortColumn::Size, &records, &arena, &path_cache, &root);
         assert_eq!(presorted.by_size, vec![1, 2, 0]);
+    }
+
+    #[test]
+    fn property_sort_precomputes_keys_and_keeps_missing_values_last() {
+        use crate::property_store::RecordPropertyData;
+
+        let mut arena = NamePool::default();
+        let mut records = Vec::new();
+        for (frn, name) in [(1, "b.txt"), (2, "a.txt"), (3, "c.txt"), (4, "a.txt")] {
+            let (name_offset, name_len, ext_offset) = arena.insert(name);
+            records.push(FileRecord {
+                frn,
+                parent_idx: FileRecord::ROOT_PARENT,
+                name_offset,
+                name_len,
+                ext_offset,
+                volume_id: 0,
+                flags: 0,
+                size: 0,
+                modified_ts: 10,
+                created_ts: 10,
+            });
+        }
+        let mut properties = PropertySideTables::new(true);
+        let source = SourceId::for_drive('C').unwrap();
+        for (record, author) in [(1, "z"), (2, "a"), (4, "a")] {
+            properties.upsert(
+                source,
+                record,
+                &RecordPropertyData {
+                    author: Some(author.to_string()),
+                    ..Default::default()
+                },
+                10,
+            );
+        }
+        let path_cache = DirectoryPathCache::new();
+        let root = root_path_for_drive('C');
+        let mut ctx = SortContext::for_root(&records, &arena, &path_cache, &root);
+        ctx.source_id = source;
+        ctx.properties = Some(&properties);
+        let cancel = CancellationToken::new();
+
+        let mut indices = vec![0, 1, 2, 3];
+        sort_indices_with_spec(
+            &mut indices,
+            &ctx,
+            &SortSpec::single(SortColumn::Author, SortDirection::Ascending),
+            &cancel,
+        );
+        assert_eq!(indices, vec![1, 3, 0, 2]);
+
+        indices = vec![3, 2, 1, 0];
+        assert!(!cancel.is_cancelled());
+        sort_indices_with_spec(
+            &mut indices,
+            &ctx,
+            &SortSpec::single(SortColumn::Author, SortDirection::Descending),
+            &cancel,
+        );
+        assert_eq!(indices, vec![0, 1, 3, 2]);
     }
 
     #[test]
