@@ -19,7 +19,7 @@ use cairn_core::query::{
 use cairn_core::sort::{
     SortColumn, SortContext, SortDirection, SortSpec, compare_cross_source_records,
 };
-use cairn_core::syntax::{QueryDefaults, QueryExpr, parse_query_with};
+use cairn_core::syntax::{QueryDefaults, QueryExpr, parse_query_with_extensions};
 use rayon::prelude::*;
 use rayon::slice::ParallelSliceMut;
 use std::collections::HashMap;
@@ -925,7 +925,15 @@ impl MultiVolumeEngine {
         cancel: &CancellationToken,
         source_scope: Option<SourceId>,
     ) -> SearchOutcome {
-        let query_expr = parse_query_with(raw_query, defaults);
+        let (excluded_drives, excluded_paths, quick_filter_extensions) = {
+            let cfg = self.config.read().unwrap();
+            (
+                cfg.excluded_drives.clone(),
+                cfg.excluded_paths.clone(),
+                cfg.quick_filter_extensions.clone(),
+            )
+        };
+        let query_expr = parse_query_with_extensions(raw_query, defaults, &quick_filter_extensions);
         let highlight_terms = query_expr.collect_highlight_terms();
         let mut applied_sort = query_expr
             .extract_sort_spec()
@@ -958,11 +966,6 @@ impl MultiVolumeEngine {
         if let Some(scope) = folder_view_scope {
             self.ensure_folder_presorted_column_for(scope, applied_sort.primary().column);
         }
-
-        let (excluded_drives, excluded_paths) = {
-            let cfg = self.config.read().unwrap();
-            (cfg.excluded_drives.clone(), cfg.excluded_paths.clone())
-        };
 
         let mut content_plan: Option<(Arc<ContentSearcher>, ContentHits, Vec<String>)> = None;
         if !content_queries.is_empty() {
