@@ -4,14 +4,14 @@
 
 use super::*;
 
-pub(super) struct PresortedCache {
-    pub(super) indices: PresortedIndices,
-    pub(super) column: Option<SortColumn>,
-    pub(super) pending: BitSet,
-    pub(super) removed: BitSet,
-    pub(super) delta: Vec<u32>,
-    pub(super) path_stale: bool,
-    pub(super) version: u64,
+pub(in crate::sync_engine) struct PresortedCache {
+    pub(in crate::sync_engine) indices: PresortedIndices,
+    pub(in crate::sync_engine) column: Option<SortColumn>,
+    pub(in crate::sync_engine) pending: BitSet,
+    pub(in crate::sync_engine) removed: BitSet,
+    pub(in crate::sync_engine) delta: Vec<u32>,
+    pub(in crate::sync_engine) path_stale: bool,
+    pub(in crate::sync_engine) version: u64,
 }
 
 impl Default for PresortedCache {
@@ -29,14 +29,14 @@ impl Default for PresortedCache {
 }
 
 impl PresortedCache {
-    pub(super) fn supports_column(col: SortColumn) -> bool {
+    pub(in crate::sync_engine) fn supports_column(col: SortColumn) -> bool {
         matches!(
             col,
             SortColumn::Name | SortColumn::Size | SortColumn::DateModified | SortColumn::Path
         )
     }
 
-    pub(super) fn reset(&mut self, increment_version: bool) {
+    pub(in crate::sync_engine) fn reset(&mut self, increment_version: bool) {
         self.indices.clear_and_shrink();
         self.column = None;
         self.clear_tracking();
@@ -45,18 +45,18 @@ impl PresortedCache {
         }
     }
 
-    pub(super) fn clear_tracking(&mut self) {
+    pub(in crate::sync_engine) fn clear_tracking(&mut self) {
         self.pending = BitSet::with_capacity(0);
         self.removed = BitSet::with_capacity(0);
         self.delta.clear();
         self.path_stale = false;
     }
 
-    pub(super) fn bump_version(&mut self) {
+    pub(in crate::sync_engine) fn bump_version(&mut self) {
         self.version = self.version.wrapping_add(1);
     }
 
-    pub(super) fn column_slice(&self, col: SortColumn) -> Option<&[u32]> {
+    pub(in crate::sync_engine) fn column_slice(&self, col: SortColumn) -> Option<&[u32]> {
         let slice = match col {
             SortColumn::Name => &self.indices.by_name,
             SortColumn::Size => &self.indices.by_size,
@@ -67,14 +67,14 @@ impl PresortedCache {
         (!slice.is_empty()).then_some(slice.as_slice())
     }
 
-    pub(super) fn order_snapshot(&self, sort_by: SortColumn) -> Option<&[u32]> {
+    pub(in crate::sync_engine) fn order_snapshot(&self, sort_by: SortColumn) -> Option<&[u32]> {
         if self.column != Some(sort_by) {
             return None;
         }
         self.column_slice(sort_by)
     }
 
-    pub(super) fn order(&self, sort_by: SortColumn) -> Option<&[u32]> {
+    pub(in crate::sync_engine) fn order(&self, sort_by: SortColumn) -> Option<&[u32]> {
         if self.column != Some(sort_by) || !self.delta.is_empty() {
             return None;
         }
@@ -84,7 +84,11 @@ impl PresortedCache {
         self.column_slice(sort_by)
     }
 
-    pub(super) fn needs_column(&self, record_count: usize, col: SortColumn) -> bool {
+    pub(in crate::sync_engine) fn needs_column(
+        &self,
+        record_count: usize,
+        col: SortColumn,
+    ) -> bool {
         if record_count == 0 || !Self::supports_column(col) {
             return false;
         }
@@ -93,7 +97,7 @@ impl PresortedCache {
             || (col == SortColumn::Path && self.path_stale)
     }
 
-    pub(super) fn mark_appended(
+    pub(in crate::sync_engine) fn mark_appended(
         &mut self,
         record_count: usize,
         indices: impl IntoIterator<Item = u32>,
@@ -109,7 +113,7 @@ impl PresortedCache {
         }
     }
 
-    pub(super) fn mark_repositioned(
+    pub(in crate::sync_engine) fn mark_repositioned(
         &mut self,
         record_count: usize,
         indices: impl IntoIterator<Item = u32>,
@@ -136,18 +140,18 @@ impl PresortedCache {
         }
     }
 
-    pub(super) fn mark_path_stale(&mut self) {
+    pub(in crate::sync_engine) fn mark_path_stale(&mut self) {
         self.path_stale = true;
         self.bump_version();
     }
 
-    pub(super) fn ensure_column(
+    pub(in crate::sync_engine) fn ensure_column(
         &mut self,
         col: SortColumn,
         records: &[FileRecord],
         arena: &NamePool,
         path_cache: &DirectoryPathCache,
-        drive_letter: char,
+        root: &Arc<str>,
     ) {
         if records.is_empty() || !Self::supports_column(col) {
             return;
@@ -161,7 +165,7 @@ impl PresortedCache {
         if rebuild {
             self.indices.clear_and_shrink();
             self.indices
-                .ensure_column(col, records, arena, path_cache, drive_letter);
+                .ensure_column_with_root(col, records, arena, path_cache, root);
             self.column = Some(col);
             self.clear_tracking();
             self.bump_version();
@@ -169,8 +173,7 @@ impl PresortedCache {
         }
 
         let mut changed = std::mem::take(&mut self.delta);
-        let root = root_path_for_drive(drive_letter);
-        let sort_ctx = cairn_core::SortContext::for_root(records, arena, path_cache, &root);
+        let sort_ctx = cairn_core::SortContext::for_root(records, arena, path_cache, root);
         let removed = &self.removed;
         self.indices.merge_changed(
             col,
@@ -181,6 +184,20 @@ impl PresortedCache {
         self.pending = BitSet::with_capacity(0);
         self.removed = BitSet::with_capacity(0);
         self.bump_version();
+    }
+
+    /// Version of the active column; moves whenever the cached order changes (rebuild, delta
+    /// merge, or a tombstone/path-stale mark).
+    pub(in crate::sync_engine) fn version(&self) -> u64 {
+        self.version
+    }
+
+    /// Resident bytes of the active column, its delta bookkeeping, and the tracked slot sets.
+    pub(in crate::sync_engine) fn allocated_bytes(&self) -> usize {
+        self.indices.allocated_bytes()
+            + self.delta.capacity() * std::mem::size_of::<u32>()
+            + (self.pending.words.capacity() + self.removed.words.capacity())
+                * std::mem::size_of::<u64>()
     }
 }
 
@@ -254,7 +271,7 @@ impl VolumeIndex {
             &self.records,
             &self.arena,
             &self.path_cache,
-            self.drive_letter,
+            &self.root_prefix,
         );
     }
 
