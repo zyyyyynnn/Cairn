@@ -12,7 +12,8 @@
 use super::folder_source::FolderSource;
 use super::property_refresh::{PropertyRefresh, PropertyRefreshHandles, PropertySpawner};
 use super::volume_index::VolumeIndex;
-use super::worker_runner::{PropertyIsolationOutcome, extract_properties_isolated};
+pub use super::worker_runner::PropertyIsolationOutcome;
+use super::worker_runner::extract_properties_isolated;
 use super::{MultiVolumeEngine, unix_now_secs};
 use crate::config::ServiceConfig;
 use crate::exclusion::{ExclusionPath, ExclusionRules};
@@ -39,6 +40,10 @@ pub(super) struct PropertyPipeline {
     generation: AtomicU64,
     run_cancel: Mutex<Arc<AtomicBool>>,
     running: AtomicBool,
+    #[cfg(test)]
+    run_idle: Mutex<()>,
+    #[cfg(test)]
+    run_changed: Condvar,
     worker_active: Mutex<bool>,
     worker_idle: Condvar,
     stopped: AtomicBool,
@@ -69,6 +74,10 @@ impl PropertyPipeline {
             generation: AtomicU64::new(0),
             run_cancel: Mutex::new(Arc::new(AtomicBool::new(false))),
             running: AtomicBool::new(false),
+            #[cfg(test)]
+            run_idle: Mutex::new(()),
+            #[cfg(test)]
+            run_changed: Condvar::new(),
             worker_active: Mutex::new(false),
             worker_idle: Condvar::new(),
             stopped: AtomicBool::new(false),
@@ -191,6 +200,23 @@ impl PropertyPipeline {
             self.status.read().unwrap().state,
             ContentIndexState::Error(_)
         )
+    }
+
+    fn reserve_run(&self) -> bool {
+        #[cfg(test)]
+        let _idle = self.run_idle.lock().unwrap();
+        self.running.swap(true, Ordering::SeqCst)
+    }
+
+    fn finish_run(&self) {
+        #[cfg(test)]
+        let idle = self.run_idle.lock().unwrap();
+        self.running.store(false, Ordering::SeqCst);
+        #[cfg(test)]
+        {
+            drop(idle);
+            self.run_changed.notify_all();
+        }
     }
 
     fn update_status_if_current(
@@ -338,11 +364,11 @@ impl PropertyPipeline {
     }
 }
 
-struct PropertyRunGuard<'a>(&'a AtomicBool);
+struct PropertyRunGuard<'a>(&'a PropertyPipeline);
 
 impl Drop for PropertyRunGuard<'_> {
     fn drop(&mut self) {
-        self.0.store(false, Ordering::SeqCst);
+        self.0.finish_run();
     }
 }
 
@@ -372,8 +398,43 @@ struct PlannedPropertyRefresh {
     present_sources: Option<HashSet<u32>>,
 }
 
-struct PropertyExtraction<'a> {
+pub trait PropertyWorkerPort: Send + Sync {
+    fn extract(
+        &self,
+        tasks: &[PropertyExtractTask],
+        work_dir: &Path,
+        timeout: Duration,
+        cancel: &AtomicBool,
+        shutdown: &AtomicBool,
+    ) -> PropertyIsolationOutcome;
+}
+
+struct SubprocessPropertyWorkerPort<'a> {
     worker_exe: &'a Path,
+}
+
+impl PropertyWorkerPort for SubprocessPropertyWorkerPort<'_> {
+    fn extract(
+        &self,
+        tasks: &[PropertyExtractTask],
+        work_dir: &Path,
+        timeout: Duration,
+        cancel: &AtomicBool,
+        shutdown: &AtomicBool,
+    ) -> PropertyIsolationOutcome {
+        extract_properties_isolated(
+            self.worker_exe,
+            tasks,
+            work_dir,
+            timeout,
+            cancel,
+            Some(shutdown),
+        )
+    }
+}
+
+struct PropertyExtraction<'a> {
+    worker: &'a dyn PropertyWorkerPort,
     work_dir: &'a Path,
     timeout: Duration,
     total: u64,
@@ -404,7 +465,7 @@ impl MultiVolumeEngine {
         if !self.property_pipeline.can_run_queued() {
             return;
         }
-        if self.property_pipeline.running.swap(true, Ordering::SeqCst) {
+        if self.property_pipeline.reserve_run() {
             return;
         }
         let engine = Arc::clone(self);
@@ -413,25 +474,20 @@ impl MultiVolumeEngine {
             .spawn(move || {
                 loop {
                     {
-                        let _guard = PropertyRunGuard(&engine.property_pipeline.running);
+                        let _guard = PropertyRunGuard(&engine.property_pipeline);
                         while engine.property_pipeline.can_run_queued() {
                             engine.run_property_extraction();
                         }
                     }
                     if !engine.property_pipeline.can_run_queued()
-                        || engine
-                            .property_pipeline
-                            .running
-                            .swap(true, Ordering::SeqCst)
+                        || engine.property_pipeline.reserve_run()
                     {
                         break;
                     }
                 }
             });
         if spawned.is_err() {
-            self.property_pipeline
-                .running
-                .store(false, Ordering::SeqCst);
+            self.property_pipeline.finish_run();
         }
     }
 
@@ -479,6 +535,17 @@ impl MultiVolumeEngine {
     pub fn run_property_extraction_with_worker(
         &self,
         worker_exe: &Path,
+        timeout: Duration,
+    ) -> Result<PropertyIndexStatus, String> {
+        self.run_property_extraction_with_port(
+            &SubprocessPropertyWorkerPort { worker_exe },
+            timeout,
+        )
+    }
+
+    fn run_property_extraction_with_port(
+        &self,
+        worker: &dyn PropertyWorkerPort,
         timeout: Duration,
     ) -> Result<PropertyIndexStatus, String> {
         let mut worker_active = self.property_pipeline.worker_active.lock().unwrap();
@@ -529,7 +596,7 @@ impl MultiVolumeEngine {
 
         let work_dir = self.index_dir.join("property-work");
         let mut run = PropertyExtraction {
-            worker_exe,
+            worker,
             work_dir: &work_dir,
             timeout,
             total,
@@ -573,6 +640,13 @@ impl MultiVolumeEngine {
         if self.property_pipeline.stopped.load(Ordering::SeqCst)
             || !self.property_pipeline.tables.read().unwrap().is_enabled()
         {
+            return;
+        }
+        if let Some(worker) = self.worker_provider.property_worker() {
+            let _ = self.run_property_extraction_with_port(
+                worker.as_ref(),
+                DEFAULT_PROPERTY_WORKER_TIMEOUT,
+            );
             return;
         }
         let generation = self.property_pipeline.generation.load(Ordering::SeqCst);
@@ -687,13 +761,12 @@ impl MultiVolumeEngine {
         if chunk.is_empty() || run.cancel.load(Ordering::SeqCst) {
             return;
         }
-        match extract_properties_isolated(
-            run.worker_exe,
+        match run.worker.extract(
             chunk,
             run.work_dir,
             run.timeout,
             run.cancel,
-            Some(&self.property_pipeline.stopped),
+            &self.property_pipeline.stopped,
         ) {
             PropertyIsolationOutcome::Completed(results) => {
                 self.commit_property_results(
@@ -935,6 +1008,23 @@ fn is_property_candidate(rec: &FileRecord) -> bool {
 mod tests {
     use super::*;
 
+    fn wait_for_run_idle(engine: &MultiVolumeEngine, timeout: Duration) {
+        let deadline = std::time::Instant::now() + timeout;
+        let mut idle = engine.property_pipeline.run_idle.lock().unwrap();
+        while engine.property_pipeline.running.load(Ordering::SeqCst)
+            || engine.property_pipeline.refresh.lock().unwrap().has_work()
+        {
+            let remaining = deadline.saturating_duration_since(std::time::Instant::now());
+            assert!(!remaining.is_zero(), "property refresh stayed queued");
+            idle = engine
+                .property_pipeline
+                .run_changed
+                .wait_timeout(idle, remaining)
+                .expect("run idle condvar")
+                .0;
+        }
+    }
+
     #[test]
     fn incremental_parse_failure_preserves_ready_while_launch_failure_sets_error() {
         let temp = tempfile::tempdir().unwrap();
@@ -1096,14 +1186,94 @@ mod tests {
     #[cfg(windows)]
     #[test]
     fn spawn_loop_drains_reenable_race_after_cancel() {
+        struct GateState {
+            started: bool,
+            released: bool,
+            calls: usize,
+        }
+
+        struct GatedWorker {
+            state: Mutex<GateState>,
+            changed: Condvar,
+        }
+
+        impl GatedWorker {
+            fn wait_for_start(&self, timeout: Duration) {
+                let deadline = std::time::Instant::now() + timeout;
+                let mut state = self.state.lock().unwrap();
+                while !state.started {
+                    let remaining = deadline.saturating_duration_since(std::time::Instant::now());
+                    assert!(!remaining.is_zero(), "property worker did not start");
+                    state = self
+                        .changed
+                        .wait_timeout(state, remaining)
+                        .expect("worker gate condvar")
+                        .0;
+                }
+            }
+
+            fn release(&self) {
+                let mut state = self.state.lock().unwrap();
+                state.released = true;
+                self.changed.notify_all();
+            }
+        }
+
+        impl PropertyWorkerPort for GatedWorker {
+            fn extract(
+                &self,
+                _tasks: &[PropertyExtractTask],
+                _work_dir: &Path,
+                _timeout: Duration,
+                _cancel: &AtomicBool,
+                _shutdown: &AtomicBool,
+            ) -> PropertyIsolationOutcome {
+                let mut state = self.state.lock().unwrap();
+                state.calls += 1;
+                if state.calls == 1 {
+                    state.started = true;
+                    self.changed.notify_all();
+                    while !state.released {
+                        state = self.changed.wait(state).expect("worker gate condvar");
+                    }
+                }
+                PropertyIsolationOutcome::WorkerFailed {
+                    exit_code: Some(1),
+                    reason: "gated worker failure".to_string(),
+                }
+            }
+        }
+
+        struct GatedWorkerProvider {
+            worker: Arc<GatedWorker>,
+        }
+
+        impl crate::sync_engine::WorkerProvider for GatedWorkerProvider {
+            fn locate(&self) -> Result<PathBuf, String> {
+                Err("the gated property worker port does not use a binary path".to_string())
+            }
+
+            fn property_worker(
+                &self,
+            ) -> Option<Arc<dyn crate::sync_engine::property_pipeline::PropertyWorkerPort>>
+            {
+                Some(self.worker.clone())
+            }
+        }
+
         let temp = tempfile::tempdir().unwrap();
         let media = temp.path().join("media");
         let service = temp.path().join("service");
         std::fs::create_dir_all(&media).unwrap();
         std::fs::write(media.join("clip.png"), b"bad").unwrap();
-
-        let slow_cmd = temp.path().join("slow-worker.cmd");
-        std::fs::write(&slow_cmd, b"@ping -n 3 127.0.0.1 >nul\r\n@exit /b 1\r\n").unwrap();
+        let worker = Arc::new(GatedWorker {
+            state: Mutex::new(GateState {
+                started: false,
+                released: false,
+                calls: 0,
+            }),
+            changed: Condvar::new(),
+        });
 
         let engine_val = MultiVolumeEngine::with_paths(
             &service.join("index"),
@@ -1117,9 +1287,9 @@ mod tests {
                 ..Default::default()
             },
         )
-        .with_worker_locator(Arc::new(crate::sync_engine::FixedWorkerBinaryLocator(
-            slow_cmd,
-        )));
+        .with_worker_provider(Arc::new(GatedWorkerProvider {
+            worker: worker.clone(),
+        }));
         let engine = Arc::new(engine_val);
 
         let sid = SourceId(1001);
@@ -1134,28 +1304,17 @@ mod tests {
         engine.folder_sources.write().unwrap().insert(sid, folder);
 
         engine.spawn_property_extraction();
-        let deadline = std::time::Instant::now() + Duration::from_secs(5);
-        while !matches!(
-            engine.property_index_status().state,
-            ContentIndexState::Backfilling { total, .. } if total > 0
-        ) {
-            assert!(std::time::Instant::now() < deadline);
-            std::thread::sleep(Duration::from_millis(10));
-        }
+        worker.wait_for_start(Duration::from_secs(5));
 
         engine.set_property_index_enabled(false);
         engine.set_property_index_enabled(true);
-
-        let drain_deadline = std::time::Instant::now() + Duration::from_secs(10);
-        while engine.property_pipeline.running.load(Ordering::SeqCst)
-            || engine.property_pipeline.refresh.lock().unwrap().has_work()
-        {
-            assert!(
-                std::time::Instant::now() < drain_deadline,
-                "re-enabled refresh stayed stuck in queue"
-            );
-            std::thread::sleep(Duration::from_millis(20));
-        }
+        worker.release();
+        wait_for_run_idle(&engine, Duration::from_secs(10));
+        assert_eq!(
+            worker.state.lock().unwrap().calls,
+            2,
+            "the re-enabled queue must run a second extraction pass"
+        );
         assert!(matches!(
             engine.property_index_status().state,
             ContentIndexState::Error(_)
@@ -1187,7 +1346,7 @@ mod tests {
                 ..Default::default()
             },
         )
-        .with_worker_locator(Arc::new(crate::sync_engine::FixedWorkerBinaryLocator(
+        .with_worker_provider(Arc::new(crate::sync_engine::FixedWorkerProvider(
             temp.path().join("missing-worker.exe"),
         )));
         let engine = Arc::new(engine_val);
@@ -1200,14 +1359,11 @@ mod tests {
         engine.folder_sources.write().unwrap().insert(sid, folder);
 
         engine.spawn_property_extraction();
-        let settled_deadline = std::time::Instant::now() + Duration::from_secs(5);
-        while engine.property_pipeline.running.load(Ordering::SeqCst)
-            || engine.property_index_status().state != ContentIndexState::Ready
-            || engine.property_pipeline.refresh.lock().unwrap().has_work()
-        {
-            assert!(std::time::Instant::now() < settled_deadline);
-            std::thread::sleep(Duration::from_millis(10));
-        }
+        wait_for_run_idle(&engine, Duration::from_secs(5));
+        assert_eq!(
+            engine.property_index_status().state,
+            ContentIndexState::Ready
+        );
 
         engine.update_config(ServiceConfig {
             folder_sources: vec![folder_root],
@@ -1216,25 +1372,14 @@ mod tests {
             property_index_enabled: true,
             ..Default::default()
         });
-        let scope_deadline = std::time::Instant::now() + Duration::from_secs(5);
-        while engine.property_pipeline.running.load(Ordering::SeqCst)
-            || !matches!(
-                engine.property_index_status().state,
-                ContentIndexState::Error(_)
-            )
-        {
-            assert!(std::time::Instant::now() < scope_deadline);
-            std::thread::sleep(Duration::from_millis(10));
-        }
+        wait_for_run_idle(&engine, Duration::from_secs(5));
+        assert!(matches!(
+            engine.property_index_status().state,
+            ContentIndexState::Error(_)
+        ));
 
         engine.set_property_index_enabled(true);
-        let retry_deadline = std::time::Instant::now() + Duration::from_secs(5);
-        while engine.property_pipeline.running.load(Ordering::SeqCst)
-            || engine.property_pipeline.refresh.lock().unwrap().has_work()
-        {
-            assert!(std::time::Instant::now() < retry_deadline);
-            std::thread::sleep(Duration::from_millis(10));
-        }
+        wait_for_run_idle(&engine, Duration::from_secs(5));
         assert!(matches!(
             engine.property_index_status().state,
             ContentIndexState::Error(_)

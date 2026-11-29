@@ -138,7 +138,7 @@ pub(super) enum WorkerProcessOutcome {
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub(super) enum PropertyIsolationOutcome {
+pub enum PropertyIsolationOutcome {
     Completed(Vec<PropertyExtractResult>),
     TimedOut {
         reason: String,

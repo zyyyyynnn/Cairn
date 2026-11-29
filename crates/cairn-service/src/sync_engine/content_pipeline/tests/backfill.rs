@@ -1178,33 +1178,22 @@ fn a_full_backfill_reaches_ready_and_indexes_existing_files() {
         ..Default::default()
     };
     let engine = MultiVolumeEngine::with_index_dir_drives_and_config(index.path(), vec![], config)
-        .with_worker_locator(Arc::new(crate::sync_engine::FixedWorkerBinaryLocator(
+        .with_worker_provider(Arc::new(crate::sync_engine::FixedWorkerProvider(
             content_worker_path(),
         )));
     let engine = Arc::new(engine);
     engine.add_volume(volume);
     engine.ensure_content_runtime();
 
-    let deadline = Instant::now() + Duration::from_secs(30);
-    loop {
-        let status = engine.content_index_status();
-        match &status.state {
-            ContentIndexState::Ready => {
-                assert!(
-                    status.indexed_documents >= 1,
-                    "ready index must contain the existing file: {status:?}"
-                );
-                break;
-            }
-            ContentIndexState::Error(err) => panic!("backfill failed: {err}"),
-            _ => {}
-        }
-        assert!(
-            Instant::now() < deadline,
-            "backfill did not finish: {status:?}"
-        );
-        std::thread::sleep(Duration::from_millis(100));
-    }
+    wait_for_content_status(
+        &engine,
+        |status| match status.state {
+            ContentIndexState::Ready => status.indexed_documents >= 1,
+            ContentIndexState::Error(ref err) => panic!("backfill failed: {err}"),
+            _ => false,
+        },
+        Duration::from_secs(30),
+    );
 
     let cancel = CancellationToken::new();
     let outcome = engine.execute_search_multi(
@@ -1235,18 +1224,11 @@ fn a_full_backfill_reaches_ready_and_indexes_existing_files() {
     });
     engine.process_pending_data_changes();
 
-    let deadline = Instant::now() + Duration::from_secs(30);
-    loop {
-        let status = engine.content_index_status();
-        if status.state.is_ready() && status.indexed_documents >= 2 {
-            break;
-        }
-        assert!(
-            Instant::now() < deadline,
-            "incremental indexing did not finish: {status:?}"
-        );
-        std::thread::sleep(Duration::from_millis(100));
-    }
+    wait_for_content_status(
+        &engine,
+        |status| status.state.is_ready() && status.indexed_documents >= 2,
+        Duration::from_secs(30),
+    );
     let outcome = engine.execute_search_multi(
         "content:needle",
         &QueryDefaults::default(),
@@ -1262,18 +1244,11 @@ fn a_full_backfill_reaches_ready_and_indexes_existing_files() {
     });
     engine.process_pending_data_changes();
 
-    let deadline = Instant::now() + Duration::from_secs(30);
-    loop {
-        let status = engine.content_index_status();
-        if status.state.is_ready() && status.indexed_documents == 1 {
-            break;
-        }
-        assert!(
-            Instant::now() < deadline,
-            "content deletion did not finish: {status:?}"
-        );
-        std::thread::sleep(Duration::from_millis(100));
-    }
+    wait_for_content_status(
+        &engine,
+        |status| status.state.is_ready() && status.indexed_documents == 1,
+        Duration::from_secs(30),
+    );
     let outcome = engine.execute_search_multi(
         "content:needle",
         &QueryDefaults::default(),
@@ -1294,18 +1269,11 @@ fn a_full_backfill_reaches_ready_and_indexes_existing_files() {
     });
     engine.process_pending_data_changes();
 
-    let deadline = Instant::now() + Duration::from_secs(30);
-    loop {
-        let status = engine.content_index_status();
-        if status.state.is_ready() && status.indexed_documents == 0 {
-            break;
-        }
-        assert!(
-            Instant::now() < deadline,
-            "whitelist rename deletion did not finish: {status:?}"
-        );
-        std::thread::sleep(Duration::from_millis(100));
-    }
+    wait_for_content_status(
+        &engine,
+        |status| status.state.is_ready() && status.indexed_documents == 0,
+        Duration::from_secs(30),
+    );
     let outcome = engine.execute_search_multi(
         "content:hello",
         &QueryDefaults::default(),
@@ -1426,6 +1394,50 @@ fn worker_port_full_backfill_retries_transient_failure_without_sleeping() {
         ContentIndexState::Disabled
     );
     assert!(!engine.backfill_marker_path().exists());
+}
+
+#[test]
+fn worker_port_does_not_retry_a_permanent_failure() {
+    use super::worker_process::WorkerProcessPort;
+    use std::cell::Cell;
+
+    struct PermanentFailurePort {
+        calls: Cell<usize>,
+        retry_waits: Cell<usize>,
+    }
+
+    impl WorkerProcessPort for PermanentFailurePort {
+        fn run_batch(
+            &self,
+            _tasks: &[ContentIndexTask],
+            _deletions: &[(u64, u64)],
+            _clear: bool,
+        ) -> BatchOutcome {
+            self.calls.set(self.calls.get() + 1);
+            BatchOutcome::worker_failed("invalid worker batch", Some(1))
+        }
+
+        fn wait_before_retry(&self) -> bool {
+            self.retry_waits.set(self.retry_waits.get() + 1);
+            true
+        }
+    }
+
+    let temp = tempfile::tempdir().expect("tempdir");
+    let engine = MultiVolumeEngine::with_index_dir_and_drives(temp.path(), vec![]);
+    let port = PermanentFailurePort {
+        calls: Cell::new(0),
+        retry_waits: Cell::new(0),
+    };
+
+    let outcome = engine.run_worker_batch_with(&port, &[], &[], false);
+
+    assert!(
+        matches!(outcome, BatchOutcome::Failed(failure) if !failure.transient),
+        "a permanent worker failure must be returned unchanged"
+    );
+    assert_eq!(port.calls.get(), 1);
+    assert_eq!(port.retry_waits.get(), 0);
 }
 
 #[test]

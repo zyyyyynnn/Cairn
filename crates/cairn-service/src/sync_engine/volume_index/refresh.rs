@@ -290,7 +290,14 @@ impl VolumeIndex {
             journal.as_deref_mut(),
             SourceId::for_drive(self.drive_letter),
         ) {
-            j.push(sid, frn, kind, path, old_path, now_unix);
+            j.push(IndexJournalChange {
+                source_id: sid,
+                frn,
+                kind,
+                path,
+                old_path,
+                timestamp_ts: now_unix,
+            });
         }
     }
 
