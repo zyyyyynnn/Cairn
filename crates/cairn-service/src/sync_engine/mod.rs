@@ -11,7 +11,7 @@ use cairn_ntfs::volume_identity::{VolumeIdentity, enumerate_volumes};
 use cairn_protocol::status::{
     IndexJournalEntry, IndexJournalStatus, SourceStatusSummary, VolumeState, VolumeStatusSummary,
 };
-use std::collections::{HashMap, HashSet, VecDeque};
+use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use std::sync::{Arc, Condvar, Mutex, RwLock};
@@ -21,7 +21,6 @@ use crate::config::ServiceConfig;
 use crate::persistence;
 
 const MAX_FOLDER_SOURCES: usize = 64;
-pub(super) const FOLDER_PROPERTY_REFRESH_HISTORY: usize = 8;
 
 #[derive(Clone, Debug)]
 pub struct FolderSourceSnapshot {
@@ -32,13 +31,6 @@ pub struct FolderSourceSnapshot {
 #[derive(Clone, Debug, Default)]
 pub struct FolderPropertyRefresh {
     pub epoch: u64,
-    pub recent: VecDeque<FolderPropertyRefreshBatch>,
-}
-
-#[derive(Clone, Debug)]
-pub struct FolderPropertyRefreshBatch {
-    pub epoch: u64,
-    pub paths: Vec<String>,
 }
 
 #[derive(Default)]
@@ -965,24 +957,6 @@ impl MultiVolumeEngine {
                         scan_ctx.notify_status_changed();
                         return;
                     }
-                    let changed_paths: Vec<String> = events
-                        .iter()
-                        .flat_map(|event| match event {
-                            folder_source::FolderWatchEvent::Added(path)
-                            | folder_source::FolderWatchEvent::Modified(path)
-                            | folder_source::FolderWatchEvent::Removed(path) => {
-                                vec![path.to_string_lossy().into_owned()]
-                            }
-                            folder_source::FolderWatchEvent::Renamed { old_path, new_path } => {
-                                vec![
-                                    old_path.to_string_lossy().into_owned(),
-                                    new_path.to_string_lossy().into_owned(),
-                                ]
-                            }
-                            folder_source::FolderWatchEvent::Overflow
-                            | folder_source::FolderWatchEvent::WatchFailed => Vec::new(),
-                        })
-                        .collect();
                     let outcome = {
                         let mut folders = scan_ctx.sources.write().unwrap();
                         let Some(source) = folders.get_mut(&source_id) else {
@@ -999,7 +973,7 @@ impl MultiVolumeEngine {
                         scan_ctx
                             .property_handles
                             .enqueue_records_and_wake(source_id, outcome.changed_records);
-                        scan_ctx.mark_property_refreshed(source_id, &changed_paths);
+                        scan_ctx.mark_property_refreshed(source_id);
                     }
                     if outcome.needs_rescan {
                         scan_ctx.reserve_and_spawn_scan(source_id, unix_now_secs());

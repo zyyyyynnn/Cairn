@@ -32,7 +32,7 @@
   `persist_lock -> config_apply_lock -> volumes -> folder_sources -> folder_watchers -> property_pipeline.(tables -> refresh -> status) -> index_journal`。
   次要边：`volumes -> config | summary_cache`、`folder_sources -> folder_scanning`、`config_apply_lock -> config`。
 - 叶锁：`volume.exclusion_cache`、`content_pipeline.(commands, cancel_lock, inline_clear_lock)`。`usn_read_buf` 不是叶锁：USN 轮询持有它跨越 `volumes`、`config`、`property_pipeline.tables` 与 `index_journal`，新增路径必须沿用该顺序。
-- `folder_status_sync` 保护文件夹状态等待器：等待路径锁内读取 generation，锁外取源摘要与属性刷新批次并执行 predicate，再锁内重查 generation；通知路径只单独获取同步锁。不得在 `folder_sources`、`property_pipeline.refresh` 或 `index_journal` 锁内发送通知。
+- `folder_status_sync` 保护文件夹状态等待器：等待路径锁内读取 generation，锁外取源摘要与属性刷新代次并执行 predicate，再锁内重查 generation；通知路径只单独获取同步锁。不得在 `folder_sources`、`property_pipeline.refresh` 或 `index_journal` 锁内发送通知。
 - 响应信封从 `summary_cache` 读取卷摘要，避免握手与状态探测排在秒级查询的卷读锁之后。
 - `config_apply_lock` 覆盖从配置比较到内容管线切换的全过程，反向切换不能超越先提交的变更。
 - 路径排除在每次查询/内容批次读取一次：段规则由卷级子树状态表回答，其他规则按已解析规则集检查完整路径，逐记录不重新解析。

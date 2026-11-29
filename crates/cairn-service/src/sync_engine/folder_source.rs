@@ -939,24 +939,12 @@ impl FolderScanContext {
         self.status_sync.notify();
     }
 
-    pub(super) fn mark_property_refreshed(&self, source_id: SourceId, paths: &[String]) {
+    pub(super) fn mark_property_refreshed(&self, source_id: SourceId) {
         let mut sources = self.sources.write().unwrap();
         let Some(source) = sources.get_mut(&source_id) else {
             return;
         };
         source.property_refresh.epoch = source.property_refresh.epoch.wrapping_add(1);
-        if !paths.is_empty() {
-            source
-                .property_refresh
-                .recent
-                .push_back(super::FolderPropertyRefreshBatch {
-                    epoch: source.property_refresh.epoch,
-                    paths: paths.iter().map(|path| path.to_ascii_lowercase()).collect(),
-                });
-            while source.property_refresh.recent.len() > super::FOLDER_PROPERTY_REFRESH_HISTORY {
-                source.property_refresh.recent.pop_front();
-            }
-        }
     }
 
     pub(super) fn reserve_and_spawn_scan(&self, source_id: SourceId, now_unix: i64) -> bool {
@@ -1004,7 +992,7 @@ impl FolderScanContext {
                             scanned,
                             now_unix,
                         );
-                        thread_ctx.mark_property_refreshed(source_id, &[]);
+                        thread_ctx.mark_property_refreshed(source_id);
                         needs_rescan
                     }
                     Err(err) => {

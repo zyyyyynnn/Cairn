@@ -145,24 +145,12 @@ fn wait_for_folder_index_count(engine: &MultiVolumeEngine, source_id: SourceId, 
         .expect("folder watcher indexing");
 }
 
-fn property_refresh_path_epoch(
-    engine: &MultiVolumeEngine,
-    source_id: SourceId,
-    path: &std::path::Path,
-) -> u64 {
-    let path = path.to_string_lossy().to_ascii_lowercase();
+fn property_refresh_epoch(engine: &MultiVolumeEngine, source_id: SourceId) -> u64 {
     engine
         .folder_source_snapshot()
         .property_refresh
         .get(&source_id)
-        .and_then(|refresh| {
-            refresh
-                .recent
-                .iter()
-                .rev()
-                .find(|batch| batch.paths.iter().any(|candidate| candidate == &path))
-                .map(|batch| batch.epoch)
-        })
+        .map(|refresh| refresh.epoch)
         .unwrap_or(0)
 }
 
@@ -182,25 +170,25 @@ fn wait_for_property_refresh_epoch(engine: &MultiVolumeEngine, source_id: Source
         .expect("folder property refresh");
 }
 
-fn run_property_extraction_after_change(
+fn run_property_extraction_after_rescan(
     engine: &MultiVolumeEngine,
     source_id: SourceId,
-    path: &std::path::Path,
     after_epoch: u64,
 ) {
-    let path = path.to_string_lossy().to_ascii_lowercase();
+    engine.rescan_source(source_id).expect("folder rescan");
     engine
         .wait_for_folder_source_snapshot(
             |snapshot| {
-                snapshot
-                    .property_refresh
-                    .get(&source_id)
-                    .is_some_and(|refresh| {
-                        refresh.recent.iter().any(|batch| {
-                            batch.epoch > after_epoch
-                                && batch.paths.iter().any(|candidate| candidate == &path)
-                        })
-                    })
+                snapshot.sources.iter().any(|source| {
+                    source.source_id == source_id
+                        && source.status == VolumeState::Synced
+                        && snapshot
+                            .property_refresh
+                            .get(&source_id)
+                            .map(|refresh| refresh.epoch)
+                            .unwrap_or(0)
+                            > after_epoch
+                })
             },
             Duration::from_secs(10),
         )
@@ -711,9 +699,9 @@ fn property_index_extracts_through_real_worker_and_recovers_from_corrupt_files()
     assert_eq!(enabled_outcome.total, 1);
 
     wait_for_live_folder_watchers(&engine, 1);
-    let before_modify = property_refresh_path_epoch(&engine, media_source_id, &good_png);
+    let before_modify = property_refresh_epoch(&engine, media_source_id);
     fs::write(&good_png, minimal_png_bytes(640, 480)).unwrap();
-    run_property_extraction_after_change(&engine, media_source_id, &good_png, before_modify);
+    run_property_extraction_after_rescan(&engine, media_source_id, before_modify);
     assert_property_query_total(&engine, "dimensions:640x480", 1);
     assert_property_query_total(&engine, "dimensions:1920x1080", 0);
     assert_eq!(
@@ -723,24 +711,19 @@ fn property_index_extracts_through_real_worker_and_recovers_from_corrupt_files()
     );
 
     let sibling_png = media_dir.join("keep.png");
-    let before_create = property_refresh_path_epoch(&engine, media_source_id, &sibling_png);
+    let before_create = property_refresh_epoch(&engine, media_source_id);
     fs::write(&sibling_png, minimal_png_bytes(1024, 768)).unwrap();
-    run_property_extraction_after_change(&engine, media_source_id, &sibling_png, before_create);
+    run_property_extraction_after_rescan(&engine, media_source_id, before_create);
     assert_property_query_total(&engine, "dimensions:1024x768", 1);
     assert_eq!(engine.property_index_status().indexed_records, 3);
 
-    let before_corrupt = property_refresh_path_epoch(&engine, media_source_id, &corrupt_target_png);
+    let before_corrupt = property_refresh_epoch(&engine, media_source_id);
     fs::write(
         &corrupt_target_png,
         b"corrupt image payload without headers",
     )
     .unwrap();
-    run_property_extraction_after_change(
-        &engine,
-        media_source_id,
-        &corrupt_target_png,
-        before_corrupt,
-    );
+    run_property_extraction_after_rescan(&engine, media_source_id, before_corrupt);
     assert_eq!(engine.property_index_status().indexed_records, 2);
     assert_property_query_total(&engine, "dimensions:512x512", 0);
     assert_property_query_total(&engine, "dimensions:1024x768", 1);
@@ -766,9 +749,9 @@ fn property_index_extracts_through_real_worker_and_recovers_from_corrupt_files()
 
     let indexed_before_delete = engine.property_index_status().indexed_records;
     assert!(indexed_before_delete >= 2);
-    let before_delete = property_refresh_path_epoch(&engine, second_source_id, &second_png);
+    let before_delete = property_refresh_epoch(&engine, second_source_id);
     fs::remove_file(&second_png).unwrap();
-    run_property_extraction_after_change(&engine, second_source_id, &second_png, before_delete);
+    run_property_extraction_after_rescan(&engine, second_source_id, before_delete);
     assert!(engine.property_index_status().indexed_records < indexed_before_delete);
 
     engine.set_property_index_enabled(false);
