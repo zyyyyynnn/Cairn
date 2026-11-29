@@ -39,7 +39,7 @@ mod worker_runner;
 
 pub use journal_reconciliation::*;
 pub use post_scan::*;
-pub use search::{AllFilesView, MatchSet, SearchOutcome, SearchResultItem};
+pub use search::{AllFilesOrigin, AllFilesView, MatchSet, SearchOutcome, SearchResultItem};
 pub(crate) use volume_index::build_file_row;
 pub use volume_index::{CompactPolicy, CompactionReport, RefreshedRecordMetadata, VolumeIndex};
 

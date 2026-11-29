@@ -61,6 +61,89 @@ fn result_names(engine: &MultiVolumeEngine, sort_by: SortColumn, sort_asc: bool)
 }
 
 #[test]
+fn a_textless_folder_scope_browse_answers_from_the_presorted_view() {
+    let temp_dir = tempfile::tempdir().expect("tempdir");
+    let root = temp_dir.path().join("library");
+    std::fs::create_dir_all(&root).expect("mkdir");
+    std::fs::write(root.join("charlie.txt"), vec![0u8; 30]).expect("write");
+    std::fs::write(root.join("alpha.md"), vec![0u8; 50]).expect("write");
+    std::fs::write(root.join("bravo.png"), vec![0u8; 10]).expect("write");
+
+    let engine = MultiVolumeEngine::with_index_dir_and_drives(temp_dir.path(), vec![]);
+    let folder_id = engine.add_folder_source(&root, false).unwrap().source_id;
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+    loop {
+        let scanned = engine
+            .get_sources()
+            .into_iter()
+            .find(|source| source.source_id == folder_id)
+            .is_some_and(|source| source.status == cairn_protocol::status::VolumeState::Synced);
+        if scanned {
+            break;
+        }
+        assert!(
+            std::time::Instant::now() < deadline,
+            "folder source did not finish scanning"
+        );
+        std::thread::sleep(std::time::Duration::from_millis(10));
+    }
+
+    let cancel = CancellationToken::new();
+    let outcome = engine.execute_search_multi_scoped(
+        "",
+        &QueryDefaults::default(),
+        &sort(SortColumn::Size, true),
+        &cancel,
+        Some(folder_id),
+    );
+    assert!(
+        matches!(outcome.rows, MatchSet::AllFiles(_)),
+        "a textless folder-scope browse answers from the presorted view"
+    );
+    assert_eq!(outcome.total, 3);
+    assert_eq!(outcome.total_bytes, 30 + 50 + 10, "exact byte total");
+
+    let items = engine.test_items(outcome.rows);
+    let names_in_size_order: Vec<String> = {
+        let folders = engine.folder_sources.read().unwrap();
+        let folder = folders.get(&folder_id).expect("folder source");
+        items
+            .iter()
+            .map(|item| {
+                let record = &folder.records()[item.record_idx as usize];
+                folder
+                    .arena()
+                    .get_name(record.name_offset, record.name_len)
+                    .to_string()
+            })
+            .collect()
+    };
+    assert_eq!(
+        names_in_size_order,
+        ["bravo.png", "charlie.txt", "alpha.md"],
+        "the view order follows the requested sort"
+    );
+
+    // The materialized path answers the same match set for an unsupported sort column.
+    let materialized = engine.execute_search_multi_scoped(
+        "",
+        &QueryDefaults::default(),
+        &sort(SortColumn::DateCreated, true),
+        &cancel,
+        Some(folder_id),
+    );
+    let mut viewed: Vec<u32> = items.iter().map(|item| item.record_idx).collect();
+    viewed.sort_unstable();
+    let mut expected: Vec<u32> = engine
+        .test_items(materialized.rows)
+        .iter()
+        .map(|item| item.record_idx)
+        .collect();
+    expected.sort_unstable();
+    assert_eq!(viewed, expected, "both paths cover the same records");
+}
+
+#[test]
 fn a_folder_match_reports_its_recursive_space_once() {
     let temp_dir = tempfile::tempdir().expect("tempdir");
     let engine = MultiVolumeEngine::with_index_dir_and_drives(temp_dir.path(), vec![]);

@@ -5,9 +5,12 @@
 //! Query session cache and pagination manager with multi-volume support.
 
 use crate::sync_engine::folder_source::FolderSource;
-use crate::sync_engine::{AllFilesView, MatchSet, SearchResultItem, VolumeIndex, build_file_row};
+use crate::sync_engine::{
+    AllFilesOrigin, AllFilesView, MatchSet, SearchResultItem, VolumeIndex, build_file_row,
+};
 use cairn_core::engine::CancellationToken;
 use cairn_core::property_store::{PropertySideTables, SourceId};
+use cairn_core::query::SourceView;
 use cairn_protocol::message::FileRowData;
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -324,16 +327,13 @@ fn rows_for_all_files(
     limit: usize,
     sources: &SourceTables<'_>,
 ) -> Result<Vec<FileRowData>, RowsError> {
-    let Some(volume) = sources.volumes.get(&view.drive_letter) else {
-        return Err(RowsError::Stale {
-            source_id: view.source_id,
-        });
+    let stale = || RowsError::Stale {
+        source_id: view.source_id,
     };
-    let source = volume.view();
     let mut rows = Vec::new();
-    let current = view.visit_visible(volume, offset, limit, |idx| {
+    let mut push_row = |source: &SourceView<'_>, idx: u32| {
         if let Some(row) = build_file_row(
-            &source,
+            source,
             idx,
             &[],
             |_| Vec::new(),
@@ -346,14 +346,24 @@ fn rows_for_all_files(
         ) {
             rows.push(row);
         }
-    });
-    if current {
-        Ok(rows)
-    } else {
-        Err(RowsError::Stale {
-            source_id: view.source_id,
-        })
-    }
+    };
+    let current = match view.origin {
+        AllFilesOrigin::Volume { drive_letter } => {
+            let Some(volume) = sources.volumes.get(&drive_letter) else {
+                return Err(stale());
+            };
+            let source = volume.view();
+            view.visit_visible(volume, offset, limit, |idx| push_row(&source, idx))
+        }
+        AllFilesOrigin::Folder => {
+            let Some(folder) = sources.folders.get(&view.source_id) else {
+                return Err(stale());
+            };
+            let source = folder.view();
+            view.visit_visible_folder(folder, offset, limit, |idx| push_row(&source, idx))
+        }
+    };
+    if current { Ok(rows) } else { Err(stale()) }
 }
 
 fn rows_for_items(
@@ -548,6 +558,164 @@ mod tests {
         let exclusions = crate::sync_engine::path_exclusions::PathExclusions::new(&volumes, rules);
         let view = AllFilesView::for_volume(&volumes[&drive_letter], sort_by, sort_asc, exclusions);
         (view, volumes)
+    }
+
+    fn all_files_folder_view(
+        mut folder: FolderSource,
+        sort_by: cairn_core::sort::SortColumn,
+        sort_asc: bool,
+    ) -> (AllFilesView, HashMap<SourceId, FolderSource>) {
+        folder.ensure_presorted_column(sort_by);
+        let source_id = folder.source_id;
+        let folders = HashMap::from([(source_id, folder)]);
+        let view = AllFilesView::for_folder(&folders[&source_id], sort_by, sort_asc);
+        (view, folders)
+    }
+
+    fn rescanned_folder(source_id: SourceId, files: &[&str]) -> (tempfile::TempDir, FolderSource) {
+        let dir = tempfile::tempdir().expect("tempdir");
+        for (index, name) in files.iter().enumerate() {
+            std::fs::write(dir.path().join(name), vec![0u8; 10 * (index + 1)]).expect("write");
+        }
+        let mut folder = FolderSource::new(source_id, dir.path()).expect("folder source");
+        folder.rescan(&[]).expect("rescan");
+        (dir, folder)
+    }
+
+    fn get_rows_folder(
+        sessions: &SessionManager,
+        owner: &QueryOwner,
+        session_id: u64,
+        offset: usize,
+        limit: usize,
+        folders: &HashMap<SourceId, FolderSource>,
+    ) -> Result<Vec<FileRowData>, RowsError> {
+        let volumes = HashMap::new();
+        let props = PropertySideTables::disabled();
+        sessions.get_rows_multi(
+            owner,
+            session_id,
+            offset,
+            limit,
+            &SourceTables {
+                volumes: &volumes,
+                folders,
+                properties: &props,
+            },
+        )
+    }
+
+    #[test]
+    fn a_folder_all_files_view_pages_the_presorted_order() {
+        let sessions = SessionManager::default();
+        let (_dir, folder) = rescanned_folder(SourceId(3200), &["c.txt", "a.txt", "b.txt"]);
+        let (view, folders) =
+            all_files_folder_view(folder, cairn_core::sort::SortColumn::Name, true);
+        let client = owner(7);
+        let id = sessions.create_session(
+            client.clone(),
+            MatchSet::AllFiles(view),
+            &[],
+            HashMap::new(),
+        );
+
+        let first = get_rows_folder(&sessions, &client, id, 0, 2, &folders).expect("first page");
+        let names: Vec<String> = first.iter().map(|row| row.name.clone()).collect();
+        assert_eq!(names, ["a.txt", "b.txt"]);
+
+        let second = get_rows_folder(&sessions, &client, id, 2, 2, &folders).expect("second page");
+        assert_eq!(second[0].name, "c.txt");
+    }
+
+    #[test]
+    fn a_folder_view_hides_records_newly_covered_by_exclusion_rules() {
+        let sessions = SessionManager::default();
+        let (_dir, mut folder) = rescanned_folder(SourceId(3300), &["shown.txt", "hidden.txt"]);
+        folder.set_excluded_paths(&["hidden.txt".to_string()]);
+        let (view, folders) =
+            all_files_folder_view(folder, cairn_core::sort::SortColumn::Name, true);
+        let client = owner(7);
+        let id = sessions.create_session(
+            client.clone(),
+            MatchSet::AllFiles(view),
+            &[],
+            HashMap::new(),
+        );
+
+        let rows = get_rows_folder(&sessions, &client, id, 0, 10, &folders).expect("rows");
+        let names: Vec<String> = rows.iter().map(|row| row.name.clone()).collect();
+        assert_eq!(names, ["shown.txt"]);
+    }
+
+    #[test]
+    fn a_folder_view_refuses_pages_after_a_deletion() {
+        let sessions = SessionManager::default();
+        let folder_id = SourceId(3500);
+        let (_dir, folder) = rescanned_folder(folder_id, &["a.txt", "b.txt"]);
+        let (view, mut folders) =
+            all_files_folder_view(folder, cairn_core::sort::SortColumn::Name, true);
+        let client = owner(7);
+        let id = sessions.create_session(
+            client.clone(),
+            MatchSet::AllFiles(view),
+            &[],
+            HashMap::new(),
+        );
+
+        let removed = folders[&folder_id].root_path.join("a.txt");
+        let outcome = folders
+            .get_mut(&folder_id)
+            .expect("folder source")
+            .apply_folder_events(
+                &[crate::sync_engine::folder_source::FolderWatchEvent::Removed(removed)],
+                None,
+                0,
+            );
+        assert!(!outcome.needs_rescan, "a plain deletion applies in place");
+        assert_eq!(
+            get_rows_folder(&sessions, &client, id, 0, 2, &folders),
+            Err(RowsError::Stale {
+                source_id: folder_id
+            }),
+            "the presorted version moves with deletions, so the view dies"
+        );
+    }
+
+    #[test]
+    fn a_folder_view_refuses_pages_after_a_rule_change() {
+        let sessions = SessionManager::default();
+        let folder_id = SourceId(3400);
+        let (_dir, folder) = rescanned_folder(folder_id, &["a.txt", "b.txt"]);
+        let (view, mut folders) =
+            all_files_folder_view(folder, cairn_core::sort::SortColumn::Name, true);
+        let client = owner(7);
+        let id = sessions.create_session(
+            client.clone(),
+            MatchSet::AllFiles(view),
+            &[],
+            HashMap::new(),
+        );
+
+        let unchanged = folders[&folder_id].excluded_paths().to_vec();
+        folders
+            .get_mut(&folder_id)
+            .expect("folder source")
+            .set_excluded_paths(&unchanged);
+        assert!(
+            get_rows_folder(&sessions, &client, id, 0, 2, &folders).is_ok(),
+            "an identical rule set keeps the view"
+        );
+
+        folders
+            .get_mut(&folder_id)
+            .expect("folder source")
+            .set_excluded_paths(&["a.txt".to_string()]);
+        assert_eq!(
+            get_rows_folder(&sessions, &client, id, 0, 2, &folders),
+            Err(RowsError::Stale {
+                source_id: folder_id
+            })
+        );
     }
 
     #[test]

@@ -684,19 +684,7 @@ impl PresortedIndices {
     }
 
     /// Ensures a single resident presorted column (`Name`, `Size`, `DateModified`, or `Path`) is built.
-    pub fn ensure_column(
-        &mut self,
-        col: SortColumn,
-        records: &[FileRecord],
-        arena: &NamePool,
-        path_cache: &DirectoryPathCache,
-        drive_letter: char,
-    ) {
-        let root = root_path_for_drive(drive_letter);
-        self.ensure_column_with_root(col, records, arena, path_cache, &root);
-    }
-
-    /// Variant of [`Self::ensure_column`] accepting an arbitrary pre-normalized `root`.
+    /// Builds or updates one column's order under an arbitrary pre-normalized `root`.
     pub fn ensure_column_with_root(
         &mut self,
         col: SortColumn,
@@ -1074,7 +1062,8 @@ mod tests {
         assert_eq!(indices, vec![1, 2, 0]);
 
         let mut presorted = PresortedIndices::default();
-        presorted.ensure_column(SortColumn::Size, &records, &arena, &path_cache, 'C');
+        let root = root_path_for_drive('C');
+        presorted.ensure_column_with_root(SortColumn::Size, &records, &arena, &path_cache, &root);
         assert_eq!(presorted.by_size, vec![1, 2, 0]);
     }
 
@@ -1112,7 +1101,8 @@ mod tests {
         }
         let cache = DirectoryPathCache::new();
         let mut presorted = PresortedIndices::default();
-        presorted.ensure_column(SortColumn::Name, &records, &arena, &cache, 'C');
+        let root = root_path_for_drive('C');
+        presorted.ensure_column_with_root(SortColumn::Name, &records, &arena, &cache, &root);
         assert!(presorted.allocated_bytes() >= 2_000 * std::mem::size_of::<u32>());
 
         presorted.clear();
