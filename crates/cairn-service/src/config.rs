@@ -4,7 +4,9 @@
 
 //! Service configuration and persistence.
 
+use cairn_core::syntax::QUICK_FILTER_MACRO_NAMES;
 use serde::{Deserialize, Serialize};
+use std::collections::BTreeMap;
 use std::fs;
 use std::path::Path;
 
@@ -86,7 +88,15 @@ pub struct ServiceConfig {
     pub index_journal_enabled: bool,
     #[serde(default = "default_folder_rescan_interval_secs")]
     pub folder_rescan_interval_secs: u64,
+    /// Per-macro extension overrides for the quick-filter macros. A macro named here uses this
+    /// `;`-separated list instead of its built-in one; the map stays empty by default.
+    #[serde(default)]
+    pub quick_filter_extensions: BTreeMap<String, String>,
 }
+
+/// Upper bounds for one override value.
+const MAX_QUICK_FILTER_EXTENSIONS: usize = 64;
+const MAX_QUICK_FILTER_EXTENSION_LEN: usize = 24;
 
 impl Default for ServiceConfig {
     fn default() -> Self {
@@ -102,6 +112,7 @@ impl Default for ServiceConfig {
             property_index_enabled: false,
             index_journal_enabled: true,
             folder_rescan_interval_secs: default_folder_rescan_interval_secs(),
+            quick_filter_extensions: BTreeMap::new(),
         }
     }
 }
@@ -119,6 +130,28 @@ impl ServiceConfig {
             return Err(format!(
                 "content_index_max_bytes must not exceed {MAX_CONTENT_INDEX_MAX_BYTES} bytes"
             ));
+        }
+        for (macro_name, extensions) in &self.quick_filter_extensions {
+            if !QUICK_FILTER_MACRO_NAMES.contains(&macro_name.as_str()) {
+                return Err(format!(
+                    "quick_filter_extensions key `{macro_name}` is not a built-in macro; allowed: {}",
+                    QUICK_FILTER_MACRO_NAMES.join(", ")
+                ));
+            }
+            let segments: Vec<&str> = extensions.split(';').collect();
+            let well_formed = !extensions.is_empty()
+                && segments.len() <= MAX_QUICK_FILTER_EXTENSIONS
+                && segments.iter().all(|segment| {
+                    (1..=MAX_QUICK_FILTER_EXTENSION_LEN).contains(&segment.len())
+                        && segment
+                            .chars()
+                            .all(|ch| ch.is_ascii_lowercase() || ch.is_ascii_digit())
+                });
+            if !well_formed {
+                return Err(format!(
+                    "quick_filter_extensions[{macro_name}] must be up to {MAX_QUICK_FILTER_EXTENSIONS} `;`-separated lowercase alphanumeric extensions, each at most {MAX_QUICK_FILTER_EXTENSION_LEN} characters"
+                ));
+            }
         }
         Ok(())
     }
@@ -148,6 +181,43 @@ impl ServiceConfig {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn quick_filter_extensions_validate_names_and_value_shapes() {
+        let valid = ServiceConfig {
+            quick_filter_extensions: BTreeMap::from([(
+                "audio".to_string(),
+                "mp3;opus".to_string(),
+            )]),
+            ..Default::default()
+        };
+        valid
+            .validate()
+            .expect("a known macro with well-formed extensions passes");
+
+        let unknown = BTreeMap::from([("foo".to_string(), "mp3".to_string())]);
+        let uppercase_key = BTreeMap::from([("AUDIO".to_string(), "mp3".to_string())]);
+        let empty_value = BTreeMap::from([("audio".to_string(), String::new())]);
+        let empty_segment = BTreeMap::from([("audio".to_string(), "mp3;;opus".to_string())]);
+        let uppercase_extension = BTreeMap::from([("audio".to_string(), "MP3".to_string())]);
+        for bad in [
+            unknown,
+            uppercase_key,
+            empty_value,
+            empty_segment,
+            uppercase_extension,
+        ] {
+            let cfg = ServiceConfig {
+                quick_filter_extensions: bad,
+                ..Default::default()
+            };
+            assert!(
+                cfg.validate().is_err(),
+                "must reject {:?}",
+                cfg.quick_filter_extensions
+            );
+        }
+    }
 
     #[test]
     fn content_index_size_limit_accepts_the_boundary_and_rejects_larger_values() {
