@@ -1,27 +1,14 @@
 use crate::motion::{RESIZE_MAX_WAIT, RESIZE_POLL, RESIZE_QUIET};
 use std::time::{Duration, Instant};
 
-/// Poll interval for the settle watcher.
 pub(crate) const SETTLE_POLL: Duration = RESIZE_POLL;
 
-/// A settle watcher that never sees quiet input gives up after this many polls.
 const MAX_POLLS: usize = (RESIZE_MAX_WAIT.as_millis() / RESIZE_POLL.as_millis()) as usize;
 
-/// A live window resize and the cover it owns.
-///
-/// The drag is judged by this window's own geometry: a size that stops changing
-/// for [`RESIZE_QUIET`] has settled. Global pointer state cannot answer that — a left
-/// button held in another program would keep this window's cover up while the
-/// window itself sits still.
-///
-/// Every decision takes the clock as an argument, so the state machine is
-/// exercised without waiting on a timer.
 #[derive(Debug)]
 pub(crate) struct WindowResizeTracker {
-    /// The size the last frame reported, or `None` before the first frame.
     observed: Option<(f32, f32)>,
     phase: WindowResizePhase,
-    /// Generation of the most recent resize, whether or not it is still active.
     epoch: u64,
 }
 
@@ -38,14 +25,10 @@ struct Active {
     last_change: Instant,
 }
 
-/// What observing a new window size decided.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Observed {
-    /// The window is the size it already was.
     Unchanged,
-    /// A resize the cover was not yet hiding started; its watcher must be armed.
     Started(u64),
-    /// The running resize changed size again, so its quiet window restarts.
     Continued,
 }
 
@@ -60,15 +43,11 @@ impl Default for WindowResizeTracker {
 }
 
 impl WindowResizeTracker {
-    /// Records the size this frame measured. A delta under half a pixel is the
-    /// same size: the layout is expressed in logical pixels and rounding noise
-    /// must not read as a drag that never stops.
     pub(crate) fn observe(&mut self, size: (f32, f32), now: Instant) -> Observed {
         let changed = self.observed.is_some_and(|previous| {
             (previous.0 - size.0).abs() > 0.5 || (previous.1 - size.1).abs() > 0.5
         });
         self.observed = Some(size);
-        // The first size the window reports is its starting geometry, not a drag.
         if self.epoch == 0 {
             self.epoch = 1;
             return Observed::Unchanged;
@@ -92,12 +71,10 @@ impl WindowResizeTracker {
         }
     }
 
-    /// Whether the content is under the solid cover right now.
     pub(crate) fn is_covered(&self) -> bool {
         matches!(self.phase, WindowResizePhase::Covered(_))
     }
 
-    /// Whether the running resize has stopped moving.
     pub(crate) fn is_quiet(&self, now: Instant) -> bool {
         match &self.phase {
             WindowResizePhase::Covered(active) => {
@@ -107,8 +84,6 @@ impl WindowResizeTracker {
         }
     }
 
-    /// The running resize's generation, which its watcher compares against so a
-    /// superseded resize cannot settle the one now in progress.
     pub(crate) fn active_epoch(&self) -> Option<u64> {
         match &self.phase {
             WindowResizePhase::Covered(active) => Some(active.epoch),
@@ -116,8 +91,6 @@ impl WindowResizeTracker {
         }
     }
 
-    /// Drops the solid cover for a settled resize and hands its generation to
-    /// the dissolve. Reduced motion removes the cover immediately.
     pub(crate) fn settle(&mut self, epoch: u64, reduce_motion: bool) -> bool {
         if self.active_epoch() != Some(epoch) {
             return false;
@@ -130,7 +103,6 @@ impl WindowResizeTracker {
         true
     }
 
-    /// The dissolve on screen, or `None` when there is none.
     pub(crate) fn fading_epoch(&self) -> Option<u64> {
         match &self.phase {
             WindowResizePhase::Dissolving(epoch) => Some(*epoch),
@@ -138,7 +110,6 @@ impl WindowResizeTracker {
         }
     }
 
-    /// Ends a dissolve once its animation has run out. A newer resize keeps its own.
     pub(crate) fn clear_fade(&mut self, epoch: u64) -> bool {
         if self.fading_epoch() == Some(epoch) {
             self.phase = WindowResizePhase::Uncovered;
@@ -148,7 +119,6 @@ impl WindowResizeTracker {
         }
     }
 
-    /// The largest number of polls a single resize watcher takes before settling anyway.
     pub(crate) fn max_polls() -> usize {
         MAX_POLLS
     }
@@ -177,7 +147,6 @@ mod tests {
             Observed::Started(2)
         );
         assert!(tracker.is_covered());
-        // The drag keeps moving, so nothing settles.
         assert_eq!(
             tracker.observe((1100.0, 800.0), start + Duration::from_millis(100)),
             Observed::Continued

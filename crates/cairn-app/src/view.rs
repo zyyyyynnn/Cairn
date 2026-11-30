@@ -61,9 +61,6 @@ fn render_window_control(
         focus,
     } = control;
     let is_close = matches!(area, WindowControlArea::Close);
-    // The caption is a div with a window-control hit target, so Enter/Space run the action here;
-    // `WINDOW_CONTROL_CONTEXT` binds those keys to `NoAction` to keep the window's open-result
-    // command from also firing.
     let action: std::rc::Rc<dyn Fn(&mut Window)> = std::rc::Rc::new(on_click);
     let click_action = action.clone();
     let key_action = action;
@@ -232,8 +229,6 @@ pub fn build_menu(
                         item = item.icon(Icon::default().path(RADIO_DOT_ICON_PATH));
                     }
                     if let Some(hint) = entry.hint.as_ref() {
-                        // `PopupMenuItem` runs the click handler instead of the action, so the
-                        // action only contributes the binding that draws the hint.
                         item = item.action(hint.boxed_clone());
                     }
                     menu.item(item.on_click(move |_, window, cx| {
@@ -279,7 +274,6 @@ fn rounded_panel_corners(radius: Pixels, color: Hsla) -> impl IntoElement {
             if r <= 0.0 {
                 return;
             }
-            // Control offset that turns a cubic segment into a quarter circle.
             let k = r * 0.552_284_8;
             let left = f32::from(bounds.origin.x);
             let top = f32::from(bounds.origin.y);
@@ -654,8 +648,6 @@ impl CairnApp {
             .accessibility_label(name)
             .ghost()
             .small()
-            // The trigger takes the control step so hover/active fill the menu item, but never
-            // exceeds the platform bar: at 110% the control step is taller than the 34px bar.
             .h(rems(layout::CONTROL_HEIGHT))
             .max_h(layout::TITLE_BAR_HEIGHT)
             .label(self.cached_text(group.label_key()))
@@ -678,10 +670,6 @@ impl CairnApp {
                 let view = click_view.clone();
                 view.update(cx, |this, cx| this.toggle_group(group, window, cx));
             })
-            // The trigger sits outside the PopupMenu element, so the popup's own hover-out never
-            // sees the pointer land here. While a group is open, arriving on a trigger is the
-            // menu-bar navigation step: the same trigger drops the popup's item selection (closing
-            // any submenu), a different one switches the open group.
             .on_hover(move |hovered, window, cx| {
                 if !*hovered {
                     return;
@@ -696,9 +684,6 @@ impl CairnApp {
             .items_center()
             .child(trigger)
             .when_some(menu.filter(|_| is_open), |this, menu| {
-                // `PopupMenu` paints and dismisses itself with `deferred`; a `Popover` wrapper
-                // would take its focus and leave its Up/Down/Enter handling unreachable. Anchor
-                // the menu below the trigger and focus it in `build_group_menu`.
                 this.child(deferred(
                     anchored()
                         .anchor(Anchor::TopLeft)
@@ -943,9 +928,6 @@ impl CairnApp {
             )
     }
 
-    /// Drops a resize cover once the window's size has stopped changing.
-    ///
-    /// See docs/engineering/frontend.md#壳层布局与动效.
     pub(crate) fn watch_window_resize(&mut self, epoch: u64, cx: &mut Context<'_, Self>) {
         cx.spawn(async move |this, cx| {
             for _ in 0..WindowResizeTracker::max_polls() {
@@ -1047,7 +1029,6 @@ impl CairnApp {
             .child(query)
             .child(results_surface);
 
-        // Wrapping this column alters its GlobalElementId path, which forces nested rows to flicker.
         column.into_any_element()
     }
 }

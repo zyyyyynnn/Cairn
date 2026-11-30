@@ -32,8 +32,6 @@ pub const WIX_TEMPLATE_NAME: &str = "cairn.wxs";
 pub const SHA256SUMS_NAME: &str = "SHA256SUMS.txt";
 pub const INSTALLER_MANIFEST_NAME: &str = "cairn-setup.manifest";
 
-/// Every file a successful package run publishes into the output directory, in publish order.
-/// `SHA256SUMS.txt` is written last and covers the other entries by their final names.
 const RELEASE_ARTIFACTS: [&str; 6] = [
     MSI_NAME,
     SETUP_EXE_NAME,
@@ -53,8 +51,6 @@ fn package_binaries() -> impl Iterator<Item = &'static str> {
         .chain(std::iter::once(GUARD_NAME))
 }
 
-/// Artifacts retired from the release surface. A successful publish removes them so `dist/`
-/// describes exactly one current installer.
 const OBSOLETE_ARTIFACTS: [&str; 4] = ["bundle.wxs", "theme.xml", "zh-CN.wxl", "cairn.yaml"];
 
 const ICON_NAME: &str = "cairn.ico";
@@ -80,15 +76,10 @@ pub fn run_package<P: AsRef<Path>>(out_dir: P) -> Result<(), Box<dyn Error>> {
     )
 }
 
-/// The WiX executable used for every build: `CAIRN_WIX` when set, otherwise `wix` from `PATH`.
 fn wix_executable() -> PathBuf {
     std::env::var_os("CAIRN_WIX").map_or_else(|| PathBuf::from("wix"), PathBuf::from)
 }
 
-/// The Windows SDK manifest tool. `CAIRN_MT` wins; otherwise `mt.exe` from PATH or the newest
-/// installed Windows 10/11 SDK. `mt` replaces the GPUI-provided asInvoker manifest with the
-/// setup's requireAdministrator manifest after linking; embedding a second manifest at link time
-/// would duplicate the MANIFEST resource.
 fn mt_executable() -> PathBuf {
     if let Some(path) = std::env::var_os("CAIRN_MT") {
         return PathBuf::from(path);
@@ -145,9 +136,6 @@ fn run_package_with(
     check_wix(wix)?;
     println!("WiX: {}", wix.display());
 
-    // Everything is produced in a private staging directory first. Only a complete release replaces
-    // the files in `out_dir`; a failed build cannot delete the previous installer or leave a
-    // half-written set behind.
     let staging_dir = create_staging_dir(&out_dir)?;
     let outcome = build_package(&staging_dir, &bin_dir, wix, mt)
         .and_then(|()| publish_package(&staging_dir, &out_dir));
@@ -174,7 +162,6 @@ fn run_package_with(
     }
 }
 
-/// Builds every release artifact inside `staging_dir`. Nothing outside that directory is touched.
 fn build_package(
     staging_dir: &Path,
     bin_dir: &Path,
@@ -218,7 +205,6 @@ fn build_package(
     let manifest_path = staging_dir.join(INSTALLER_MANIFEST_NAME);
     fs::copy(&manifest_source, &manifest_path)?;
 
-    // GPUI binaries embed an asInvoker manifest; replace it with requireAdministrator before WiX packages the uninstaller.
     println!("Injecting installer manifest...");
     for name in [UNINSTALLER_NAME, SETUP_EXE_NAME] {
         inject_manifest(&staging_dir.join(name), mt, &manifest_path)?;
@@ -285,8 +271,6 @@ fn inject_manifest(exe: &Path, mt: &Path, manifest: &Path) -> Result<(), Box<dyn
     run_command(&mut command, "installer manifest injection")
 }
 
-/// Creates a unique build directory next to the final artifacts so publishing is a same-volume
-/// rename. It is removed whether the build succeeds or fails.
 fn create_staging_dir(out_dir: &Path) -> Result<PathBuf, Box<dyn Error>> {
     let unique = SystemTime::now()
         .duration_since(UNIX_EPOCH)
@@ -302,9 +286,6 @@ fn create_staging_dir(out_dir: &Path) -> Result<PathBuf, Box<dyn Error>> {
     Ok(staging_dir)
 }
 
-/// Replaces the previous release in `out_dir` only after every new artifact exists. The previous
-/// files are moved aside first, and restored if any rename fails, so a publish failure does not
-/// destroy the release that was already there.
 fn publish_package(staging_dir: &Path, out_dir: &Path) -> Result<(), Box<dyn Error>> {
     for name in RELEASE_ARTIFACTS {
         require_artifact(&staging_dir.join(name), "packaging")?;
@@ -372,8 +353,6 @@ fn workspace_root() -> PathBuf {
         .to_path_buf()
 }
 
-/// Returns an absolute path without the `\\?\` extended-length prefix. WiX parses source and
-/// output paths as URIs and rejects the extended-length form.
 fn absolute_path(path: &Path) -> Result<PathBuf, Box<dyn Error>> {
     if path.is_absolute() {
         Ok(path.to_path_buf())
@@ -669,8 +648,6 @@ fn generate_wix_template(wxs_path: &Path) -> Result<(), Box<dyn Error>> {
     Ok(())
 }
 
-/// Hashes exactly the release artifacts, by their final file names, rather than every file that
-/// happens to be in the directory. Stray files in `out_dir` never leak into the checksum list.
 fn generate_sha256sums(staging_dir: &Path, sums_path: &Path) -> Result<(), Box<dyn Error>> {
     let mut entries = Vec::new();
 
@@ -716,9 +693,6 @@ mod tests {
         assert!(wxs.contains(r#"--program-files &quot;[ProgramFiles64Folder]/&quot;"#));
     }
 
-    /// An install of the current version must replace what is already on disk. Without this the
-    /// MSI reports success and leaves the old binaries in place, which also silently disables the
-    /// in-app update whenever a release keeps the same version number.
     #[test]
     fn the_msi_replaces_an_equal_version() {
         let dir = tempfile::tempdir().expect("temp dir");
@@ -780,20 +754,16 @@ mod tests {
 
     #[test]
     fn test_sha256_nist_vectors() {
-        // NIST test vector: empty string
         assert_eq!(
             sha256_digest(b""),
             "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
         );
 
-        // NIST test vector: "abc"
         assert_eq!(
             sha256_digest(b"abc"),
             "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad"
         );
 
-        // NIST test vector: the 448-bit message, which pads into a second block and covers the
-        // multi-block path that the empty and `abc` vectors never reach.
         assert_eq!(
             sha256_digest(b"abcdbcdecdefdefgefghfghighijhijkijkljklmklmnlmnomnopnopq"),
             "248d6a61d20638b8e5c026930c3e6039a33ce45964ff2167f6ecedd419db06c1"
@@ -821,9 +791,6 @@ mod tests {
         assert_old_release(&dist, &old_msi, &old_setup);
     }
 
-    /// A WiX stand-in that passes `--version` (so the toolset check succeeds) and then fails every
-    /// build. This exercises a failure after the staging directory exists, not just the up-front
-    /// tool checks.
     #[test]
     fn failed_builds_preserve_the_previous_release() {
         let temp_dir = tempfile::tempdir().expect("tempdir");
@@ -870,7 +837,6 @@ mod tests {
         let bin_dir = temp_dir.path().join("bin");
         write_fake_binaries(&bin_dir);
 
-        // where.exe rejects `--version` with a non-zero exit code, simulating a broken WiX install.
         let err = run_package_with(
             &temp_dir.path().join("dist"),
             &bin_dir,
@@ -911,7 +877,6 @@ mod tests {
                     .expect("write artifact");
             }
         }
-        // Stray files from an earlier run must not leak into the release checksum list.
         fs::write(staging.join("unrelated.txt"), b"not part of the release").expect("write stray");
 
         let sums_path = staging.join(SHA256SUMS_NAME);
@@ -974,7 +939,6 @@ mod tests {
         }
     }
 
-    /// Reads MSI Summary Information property 7 (the platform/language template, e.g. `x64;1033`).
     fn msi_summary_template(msi: &Path) -> String {
         const SCRIPT: &str = "$installer = New-Object -ComObject WindowsInstaller.Installer; \
             $si = $installer.GetType().InvokeMember('SummaryInformation','GetProperty',$null,$installer,@($env:CAIRN_MSI,0)); \
@@ -992,9 +956,6 @@ mod tests {
         String::from_utf8_lossy(&output.stdout).trim().to_string()
     }
 
-    /// Real packaging needs WiX 5, the Windows SDK manifest tool, and release binaries, so it is
-    /// ignored by default. Run with:
-    /// `cargo test -p xtask real_package_builds_msi_and_setup -- --ignored`
     #[test]
     #[ignore = "requires WiX 5, mt.exe, and release binaries in target/release"]
     fn real_package_builds_msi_and_setup() {
@@ -1037,13 +998,10 @@ mod tests {
 
         let wix = wix_executable();
 
-        // The MSI database must pass WiX's ICE validation.
         let mut validate = Command::new(&wix);
         validate.args(["msi", "validate"]).arg(&msi_path);
         run_command(&mut validate, "WiX MSI validation").expect("MSI must pass `wix msi validate`");
 
-        // The setup binary carries the exact MSI that was built. Its production reader must
-        // extract the writer's output: a format drift fails here, not on a first launch.
         let extracted_msi = temp_dir.path().join("payload.msi");
         cairn_setup::payload::extract_payload(&setup_path, &extracted_msi)
             .expect("extract setup payload");
@@ -1053,7 +1011,6 @@ mod tests {
             "the MSI inside CairnSetup.exe differs from cairn.msi"
         );
 
-        // The guard is what enforces the Program Files rule for a direct `msiexec` invocation.
         let bin_dir = std::env::var_os("CAIRN_BIN_DIR").map_or_else(
             || workspace_root().join("target").join("release"),
             PathBuf::from,
@@ -1080,9 +1037,6 @@ mod tests {
             .expect("run install guard");
         assert!(good.success(), "the guard rejected Program Files");
 
-        // The GPUI setup carries the setup manifest resource, not GPUI's asInvoker default. The
-        // resource is plain XML in the PE, so the assertion does not need a second tool run on a
-        // freshly written executable that Defender may still be scanning.
         let setup_bytes = fs::read(&setup_path).expect("read setup executable");
         let setup_text = String::from_utf8_lossy(&setup_bytes);
         assert!(
@@ -1094,8 +1048,6 @@ mod tests {
             "CairnSetup.exe does not declare per-monitor DPI awareness"
         );
 
-        // Decompiling proves the package contains the service, the single visible uninstall entry,
-        // the machine PATH entry, and no retired bundle artifact.
         let decompiled_path = temp_dir.path().join("decompiled.wxs");
         let mut decompile = Command::new(&wix);
         decompile

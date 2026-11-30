@@ -1141,7 +1141,6 @@ mod tests {
         let ctx = SortContext::for_root(&records, &arena, &path_cache, &root);
         let cancel = CancellationToken::new();
 
-        // Size tiebreaks by Name ascending ("a.txt" before "b.txt") and then record index (1 before 2).
         let mut indices = vec![0, 1, 2];
         sort_indices_with_spec(
             &mut indices,

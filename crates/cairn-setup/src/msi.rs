@@ -415,8 +415,6 @@ struct ProgressState {
 }
 
 impl ProgressState {
-    /// `kind` is progress record field 1, `value` is field 2. The total comes from a reset and can
-    /// grow when an action adds ticks; a tick advances the current value.
     fn apply(&mut self, kind: i32, value: i32) -> Option<(u32, u32)> {
         if value < 0 {
             return None;

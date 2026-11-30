@@ -62,7 +62,6 @@ impl RawVolumeHandle {
 
     /// Opens a raw volume handle from a device path or Win32 Volume GUID (`\\?\Volume{...}`).
     pub fn open_volume(volume_path: &str) -> Result<Self, VolumeError> {
-        // Raw volume CreateFileW handles reject trailing backslashes on `\\?\Volume{...}\`.
         let trimmed = volume_path.trim_end_matches(['\\', '/']);
         let dev_path = trimmed.to_string();
         let wide_path: Vec<u16> = dev_path.encode_utf16().chain(std::iter::once(0)).collect();
@@ -250,7 +249,6 @@ mod tests {
 
     #[test]
     fn test_locate_mft_clusters_synthetic() {
-        // Synthetic NTFS Boot Sector (512 bytes/sector, 8 sectors/cluster, 1024-byte MFT records, LCN 4).
         let mut boot_sector = vec![0u8; 512];
         boot_sector[3..11].copy_from_slice(b"NTFS    ");
         boot_sector[0x0B..0x0D].copy_from_slice(&512u16.to_le_bytes());
@@ -259,7 +257,6 @@ mod tests {
         boot_sector[0x30..0x38].copy_from_slice(&4i64.to_le_bytes());
         boot_sector[0x48..0x50].copy_from_slice(&0x1122334455667788u64.to_le_bytes());
 
-        // Synthetic Record 0 (1024 bytes) with USA fixup at 0x30 and non-resident $DATA runlist.
         let mut rec0 = vec![0u8; 1024];
         rec0[0..4].copy_from_slice(b"FILE");
         rec0[4..6].copy_from_slice(&48u16.to_le_bytes());
@@ -267,40 +264,22 @@ mod tests {
         rec0[0x14..0x16].copy_from_slice(&56u16.to_le_bytes());
         rec0[0x16..0x18].copy_from_slice(&1u16.to_le_bytes());
 
-        // USA check word at offset 48
         rec0[48..50].copy_from_slice(&[0xAA, 0x55]);
-        // USA replacement words at offset 50..54
         rec0[50..52].copy_from_slice(&[0x11, 0x22]);
         rec0[52..54].copy_from_slice(&[0x33, 0x44]);
 
-        // Place check word at sector boundaries: 510..512 and 1022..1024
         rec0[510..512].copy_from_slice(&[0xAA, 0x55]);
         rec0[1022..1024].copy_from_slice(&[0xAA, 0x55]);
 
-        // At offset 56: Non-resident $DATA attribute
-        // Attribute header (non-resident):
-        // 0..4: Type (0x80)
-        // 4..8: Length (72 = 0x48)
-        // 8: Non-resident flag (1)
-        // 9: Name length (0)
-        // 10..12: Name offset (0)
-        // 12..14: Flags (0)
-        // 14..16: Attribute ID (1)
-        // 16..24: Starting VCN (0)
-        // 24..32: Ending VCN (3)
-        // 32..34: Runlist offset (64 = 0x40)
-        // 48..56: Allocated/Real size (16384 bytes)
-        // 64..: Runlist [0x21, 0x04, 0x10, 0x00, 0x00] -> length 4, LCN 16
         let attr_start = 56;
         rec0[attr_start..attr_start + 4].copy_from_slice(&0x80u32.to_le_bytes());
         rec0[attr_start + 4..attr_start + 8].copy_from_slice(&72u32.to_le_bytes());
-        rec0[attr_start + 8] = 1; // non-resident
+        rec0[attr_start + 8] = 1;
         rec0[attr_start + 32..attr_start + 34].copy_from_slice(&64u16.to_le_bytes());
         rec0[attr_start + 48..attr_start + 56].copy_from_slice(&16384u64.to_le_bytes());
         let runlist = [0x21, 0x04, 0x10, 0x00, 0x00];
         rec0[attr_start + 64..attr_start + 64 + runlist.len()].copy_from_slice(&runlist);
 
-        // Terminating attribute marker (0xFFFFFFFF)
         let term_offset = attr_start + 72;
         rec0[term_offset..term_offset + 4].copy_from_slice(&0xFFFFFFFFu32.to_le_bytes());
 

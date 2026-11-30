@@ -20,7 +20,6 @@ use std::fmt::Write as _;
 use std::fs;
 use std::path::{Component, Path, PathBuf};
 
-/// The locales every crate that owns a `locales/` directory must provide.
 const LOCALE_NAMES: [&str; 2] = ["zh-CN", "en-US"];
 
 /// Checks every crate in the workspace that owns a locale pair.
@@ -57,7 +56,6 @@ pub fn check_i18n(workspace: &Path) -> Result<(), String> {
     Ok(())
 }
 
-/// The crate directories under the workspace, in a stable order.
 fn crate_dirs(workspace: &Path) -> Vec<PathBuf> {
     let Ok(entries) = fs::read_dir(workspace.join("crates")) else {
         return Vec::new();
@@ -71,7 +69,6 @@ fn crate_dirs(workspace: &Path) -> Vec<PathBuf> {
     dirs
 }
 
-/// Checks one crate's locale pair against its own source tree.
 fn check_crate(crate_dir: &Path, locales_dir: &Path) -> Result<(), String> {
     let crate_name = crate_dir.file_name().map_or_else(
         || crate_dir.to_string_lossy().to_string(),
@@ -138,7 +135,6 @@ fn check_crate(crate_dir: &Path, locales_dir: &Path) -> Result<(), String> {
     let literals = collect_literals(&crate_dir.join("src"));
     let namespaces = namespaces(&zh);
 
-    // A message id the code asks for, that no locale defines, renders as the raw id.
     let undefined: Vec<&String> = literals
         .keys()
         .filter(|literal| is_message_shaped(literal, &namespaces) && !zh.contains(*literal))
@@ -157,7 +153,6 @@ fn check_crate(crate_dir: &Path, locales_dir: &Path) -> Result<(), String> {
         }
     }
 
-    // A message id a locale defines, that no code asks for, is a translation nobody sees.
     let composed = composition_prefixes(&literals);
     let orphans: Vec<&String> = zh
         .iter()
@@ -181,7 +176,6 @@ fn check_crate(crate_dir: &Path, locales_dir: &Path) -> Result<(), String> {
     }
 }
 
-/// Extracts each Fluent message id and its full value text.
 fn fluent_messages(content: &str) -> Vec<(String, String)> {
     let mut messages = Vec::new();
     let mut current: Option<(String, String)> = None;
@@ -222,8 +216,6 @@ fn is_message_key(key: &str) -> bool {
         && key.starts_with(|c: char| c.is_ascii_alphabetic())
 }
 
-/// Extracts each Fluent message id and its `{ $var }` placeholder set (excluding select
-/// expression discriminators `{ $var -> ... }`, which plural-inflected locales may add).
 fn extract_messages(content: &str) -> BTreeMap<String, BTreeSet<String>> {
     let mut messages = BTreeMap::new();
     for (key, text) in fluent_messages(content) {
@@ -249,7 +241,6 @@ fn ellipsis_violations(content: &str) -> Vec<String> {
 }
 
 fn is_ongoing_status_key(key: &str) -> bool {
-    // Ongoing copy uses status_*_in_progress so command keys cannot opt in by word fragment.
     key.starts_with("status_") && key.ends_with("_in_progress")
 }
 
@@ -287,9 +278,6 @@ fn collect_line_placeholders(line: &str, vars: &mut BTreeSet<String>) {
     }
 }
 
-/// The namespaces the crate's messages live in: the first segment of every message id. A literal
-/// is a message id only when it starts with one of them and continues with well-formed
-/// segments, so a serde field name or a config key is not mistaken for one.
 fn namespaces(keys: &BTreeSet<String>) -> BTreeSet<String> {
     keys.iter()
         .filter_map(|key| key.split('_').next())
@@ -298,7 +286,6 @@ fn namespaces(keys: &BTreeSet<String>) -> BTreeSet<String> {
         .collect()
 }
 
-/// `true` when the literal has the shape of a message id in this crate.
 fn is_message_shaped(literal: &str, namespaces: &BTreeSet<String>) -> bool {
     let Some((namespace, rest)) = literal.split_once('_') else {
         return false;
@@ -314,8 +301,6 @@ fn is_message_shaped(literal: &str, namespaces: &BTreeSet<String>) -> bool {
     })
 }
 
-/// The prefixes the code builds message ids from at runtime. A key that starts with one of them
-/// is composed rather than written out, so it counts as used.
 fn composition_prefixes(literals: &BTreeMap<String, Vec<String>>) -> Vec<String> {
     let mut prefixes: Vec<String> = literals
         .keys()
@@ -329,7 +314,6 @@ fn composition_prefixes(literals: &BTreeMap<String, Vec<String>>) -> Vec<String>
     prefixes
 }
 
-/// Every string literal in the crate's non-test Rust sources, with the file it came from.
 fn collect_literals(src_dir: &Path) -> BTreeMap<String, Vec<String>> {
     let mut scanned_files = Vec::new();
     let mut excluded_files = BTreeSet::new();
@@ -371,7 +355,6 @@ fn collect_literals(src_dir: &Path) -> BTreeMap<String, Vec<String>> {
     literals
 }
 
-/// The Rust source files under a directory.
 fn rust_sources(dir: &Path) -> Vec<PathBuf> {
     let mut files = Vec::new();
     let Ok(entries) = fs::read_dir(dir) else {
@@ -604,7 +587,6 @@ fn try_skip_char_literal(chars: &[char], idx: usize) -> Option<usize> {
     None
 }
 
-/// Parses an attribute starting at `[` and returns `(inner_text, index_after_closing_bracket)`.
 fn parse_attribute_body(chars: &[char], open_bracket: usize) -> Option<(String, usize)> {
     if chars.get(open_bracket) != Some(&'[') {
         return None;
@@ -846,7 +828,6 @@ mod tests {
 
     use super::check_i18n;
 
-    /// A workspace with one crate that owns a locale pair and a source file.
     fn workspace(zh: &str, en: &str, source: &str) -> TempDir {
         let dir = TempDir::new().expect("a temporary workspace");
         let crate_dir = dir.path().join("crates").join("demo");
@@ -860,7 +841,6 @@ mod tests {
 
     const ZH: &str = "menu_scope = 搜索范围\nmenu_about = 关于\n";
     const EN: &str = "menu_scope = Search scope\nmenu_about = About\n";
-    /// A source file that asks for both messages of the pair above.
     const ASKS_FOR_BOTH: &str = "fn main() { let _ = \"menu_scope\"; let _ = \"menu_about\"; }";
 
     #[test]
@@ -910,8 +890,6 @@ mod tests {
         assert!(report.contains("menu_about"), "{report}");
     }
 
-    /// A key that only a comment mentions is not a use of it: the comment does not reach the
-    /// screen.
     #[test]
     fn a_message_id_mentioned_only_in_a_comment_is_not_a_use() {
         let dir = workspace(
@@ -923,7 +901,6 @@ mod tests {
         assert!(report.contains("menu_about"), "{report}");
     }
 
-    /// A key the code composes at runtime is used even though no literal spells it out.
     #[test]
     fn a_key_the_code_composes_at_runtime_counts_as_used() {
         let zh = "menu_scope = 搜索范围\nvolume_state_ready = 就绪\n";
@@ -943,7 +920,6 @@ mod tests {
         assert!(report.contains("menu_about"), "{report}");
     }
 
-    /// A serde field name is not a message id, and the checker must not ask the locale for one.
     #[test]
     fn a_snake_case_literal_outside_the_message_namespaces_is_left_alone() {
         let dir = workspace(

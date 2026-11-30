@@ -96,8 +96,6 @@ struct StaticLabelCacheState {
     labels: HashMap<&'static str, SharedString>,
 }
 
-/// UI-thread cache for zero-argument localized labels, invalidated automatically when
-/// `I18nManager::revision()` advances on language changes.
 #[derive(Default)]
 pub(crate) struct StaticLabelCache {
     state: RefCell<StaticLabelCacheState>,

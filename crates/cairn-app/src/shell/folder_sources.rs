@@ -21,7 +21,6 @@ use gpui_kit::gpui::*;
 use std::cell::Cell;
 use std::rc::Rc;
 
-/// Folder sources in service order; queries can scope to folder sources only.
 pub(crate) fn folder_source_summaries(
     sources: &[SourceStatusSummary],
 ) -> impl Iterator<Item = &SourceStatusSummary> {
@@ -30,8 +29,6 @@ pub(crate) fn folder_source_summaries(
         .filter(|source| source.kind == SourceKind::Folder)
 }
 
-/// Fluent message naming one source state. The compact words keep a 208px sidebar row readable
-/// while still naming every state the service can report.
 pub(crate) fn source_state_key(state: VolumeState) -> &'static str {
     match state {
         VolumeState::Synced => "source_state_synced",
@@ -46,8 +43,6 @@ pub(crate) fn source_state_label(i18n: &I18nManager, state: VolumeState) -> Stri
     i18n.get_text(source_state_key(state))
 }
 
-/// The manager dialog's content. It observes [`CairnApp`] so a sources update from the service
-/// rebuilds the list while the modal stays open.
 pub(crate) struct FolderSourcesDialogView {
     app: Entity<CairnApp>,
     input: Entity<InputState>,
@@ -358,9 +353,6 @@ fn empty_panel(message: String, color: Hsla) -> AnyElement {
 }
 
 impl CairnApp {
-    /// Applies a click on a folder-source row: the first click limits the current query to that
-    /// source, a second click on the same row releases it. The typed text and match flags stay;
-    /// the result set is replaced because the place itself changed.
     pub(crate) fn select_folder_source(
         &mut self,
         source_id: cairn_protocol::message::SourceId,
@@ -385,8 +377,6 @@ impl CairnApp {
         cx.notify();
     }
 
-    /// Opens the folder source manager. The dialog content is its own view so the service's
-    /// sources snapshot can rebuild the list without reopening the modal.
     pub(crate) fn open_folder_sources_dialog(
         &mut self,
         window: &mut Window,

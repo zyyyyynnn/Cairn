@@ -238,13 +238,6 @@ mod tests {
     use super::*;
     use crate::codec::{HEADER_SIZE, encode_frame};
 
-    /// The slot each published payload occupies on the wire.
-    ///
-    /// postcard writes a variant as its position in the enum, so a slot is part of the published
-    /// contract rather than an implementation detail. The service answers a peer that speaks
-    /// another protocol version with the rejection, and that peer has to be able to read it, or a
-    /// service that needs updating looks like a broken one (SVC-03). A payload inserted in the
-    /// middle of the enum would move every slot behind it, so a new payload is appended instead.
     const PUBLISHED_RESPONSE_SLOTS: [(&str, u8); 19] = [
         ("hello_ack", 0),
         ("query_result", 1),
@@ -267,9 +260,6 @@ mod tests {
         ("index_journal_status", 18),
     ];
 
-    /// The slot each published request occupies on the wire. A request is only decoded by a peer
-    /// of the same protocol version, so the rule is the same: a renamed request keeps its slot and
-    /// a new one is appended.
     const PUBLISHED_REQUEST_SLOTS: [(&str, u8); 20] = [
         ("hello", 0),
         ("query", 1),
@@ -303,7 +293,6 @@ mod tests {
         assert_eq!(encoded[0], 12, "Error must stay at response slot 12");
     }
 
-    /// One payload per published slot, in the published order.
     fn published_responses() -> Vec<(&'static str, ResponsePayload)> {
         vec![
             (
@@ -419,7 +408,6 @@ mod tests {
         ]
     }
 
-    /// One request per published slot, in the published order.
     fn published_requests() -> Vec<(&'static str, ClientRequest)> {
         vec![
             (
@@ -506,8 +494,6 @@ mod tests {
         ]
     }
 
-    /// The byte postcard writes for a payload is its slot: the enum variant index, as a varint.
-    /// Every published slot is below the varint's two-byte threshold, so it is one byte.
     fn wire_slot<T: serde::Serialize>(payload: &T) -> u8 {
         let frame = encode_frame(payload).expect("encode");
         frame[HEADER_SIZE]
@@ -559,9 +545,6 @@ mod tests {
         }
     }
 
-    /// The rejection is the one payload a peer of another protocol version must be able to read:
-    /// the service answers a version mismatch with it, using the payload layout of its own
-    /// version. It therefore has to stay where it was published.
     #[test]
     fn the_rejection_stays_readable_for_a_peer_of_another_protocol_version() {
         let rejection = ResponsePayload::Error {

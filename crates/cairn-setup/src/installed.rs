@@ -69,13 +69,10 @@ pub fn installed_product() -> Option<InstalledProduct> {
     Some(InstalledProduct {
         version: version.unwrap_or_default(),
         install_dir: install_dir.map_or_else(default_install_dir, PathBuf::from),
-        // The MSI registration is authoritative. A custom ARP key without a product code is a
-        // leftover, not an uninstallable product; setup treats it as a repair case.
         product_code: None,
     })
 }
 
-/// The upgrade code in the braced form `MsiEnumRelatedProductsW` requires.
 pub(crate) fn upgrade_code_guid() -> String {
     format!("{{{}}}", crate::MSI_UPGRADE_CODE)
 }
@@ -97,9 +94,6 @@ pub fn find_product_codes() -> Vec<String> {
     })
 }
 
-/// Whether every product registered now was part of the removal that started with `expected`.
-/// A product registered under a code the removal did not start with belongs to a newer install
-/// and is refused; a record that disappeared meanwhile is still safe to clean up.
 pub(crate) fn all_products_are_expected(current: &[String], expected: &[String]) -> bool {
     current.iter().all(|code| expected.contains(code))
 }
@@ -170,8 +164,6 @@ pub fn legacy_burn_uninstallers() -> Vec<LegacyUninstall> {
             let Some(parent) = program.parent() else {
                 continue;
             };
-            // The legacy command is about to run with the installer's administrator token. Only
-            // accept an executable that still sits in an administrator-owned product folder.
             if crate::model::validate_install_path(&parent.to_string_lossy()).is_err()
                 || !program.is_file()
             {
@@ -196,7 +188,6 @@ fn product_info(product_code: &str, attribute: PCWSTR) -> Option<String> {
     let status =
         unsafe { MsiGetProductInfoW(PCWSTR(product.as_ptr()), attribute, None, Some(&mut length)) };
     if status != ERROR_SUCCESS.0 && status != 234 {
-        // 234 is ERROR_MORE_DATA: the first call reports the required size.
         return None;
     }
     let mut buffer = vec![0u16; length as usize + 1];

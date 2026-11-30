@@ -231,10 +231,8 @@ pub enum GroupCommand {
     About,
 }
 
-/// Static children for the Rescan submenu; individual indexed sources follow dynamically in the view.
 pub(crate) const RESCAN_SECTIONS: &[&[GroupCommand]] = &[&[GroupCommand::RescanAll]];
 
-/// Sections inside the Content Index submenu: toggle, live facts, and conditional recovery actions.
 pub(crate) const CONTENT_INDEX_SECTIONS: &[&[GroupCommand]] = &[
     &[GroupCommand::ToggleContentSearch],
     &[
@@ -248,7 +246,6 @@ pub(crate) const CONTENT_INDEX_SECTIONS: &[&[GroupCommand]] = &[
     ],
 ];
 
-/// Sections inside the Property Index submenu: toggle and live status/storage facts.
 pub(crate) const PROPERTY_INDEX_SECTIONS: &[&[GroupCommand]] = &[
     &[GroupCommand::TogglePropertyIndex],
     &[
@@ -319,7 +316,6 @@ impl GroupCommand {
         }
     }
 
-    /// Maps query-flag menu commands onto their unified [`QueryToggle`].
     pub(crate) const fn query_toggle(self) -> Option<QueryToggle> {
         match self {
             Self::ToggleCase => Some(QueryToggle::Case),
@@ -732,8 +728,6 @@ mod tests {
         );
     }
 
-    /// An item that resolves to no text is a silent failure, and a command the user cannot name is a
-    /// command they cannot find in a screen reader.
     #[test]
     fn every_command_resolves_to_text_in_both_locales() {
         let commands = all_commands();
@@ -761,7 +755,6 @@ mod tests {
         }
     }
 
-    /// Each group is addressed by exactly one key, and a key names the group the shell opens for it.
     #[test]
     fn group_keys_are_unique_and_each_group_is_reachable() {
         let mut keys: Vec<&str> = Vec::new();
@@ -775,8 +768,6 @@ mod tests {
         assert_eq!(keys.len(), count, "two groups share one element key");
     }
 
-    /// The Edit menu's 清空搜索 row dispatches the command itself; Escape is only the hint beside
-    /// its label. Dispatching `EscapeQuery` would close the menu and return before touching the query.
     #[test]
     fn clear_query_runs_as_a_command_and_borrows_escape_only_as_a_hint() {
         use crate::shell::commands::EscapeQuery;
@@ -845,8 +836,6 @@ mod tests {
         }
     }
 
-    /// Two menus on one key would open whichever the keymap reaches last, so the mnemonic table has
-    /// to stay one-to-one, and every mnemonic has to parse as a keystroke the keymap can bind.
     #[test]
     fn group_and_command_keys_are_unique_and_parseable_keystrokes() {
         use gpui_kit::gpui::Keystroke;
@@ -882,8 +871,6 @@ mod tests {
         }
     }
 
-    /// The base sort commands cover every QRY-05 column, so the 查看 menu cannot drift from the
-    /// required sort order.
     #[test]
     fn base_sort_columns_are_listed_once() {
         let listed: Vec<SortColumn> = all_commands()

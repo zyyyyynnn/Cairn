@@ -256,7 +256,6 @@ fn query_evaluates_len_attrib_depth_children_and_duplicates() {
 
     let cache = DirectoryPathCache::new();
     let props = PropertySideTables::disabled();
-    // Root as a non-drive FolderSource (`D:\Projects\Cairn`)
     let folder_root = normalize_root(r"D:\Projects\Cairn");
     let idx = SourceView {
         source_id: SourceId(1),
@@ -275,13 +274,11 @@ fn query_evaluates_len_attrib_depth_children_and_duplicates() {
         fx.names_for(&res.rows)
     };
 
-    // `D:\Projects\Cairn` has 3 path segments; `src\main.rs` sits at depth 4.
     assert_eq!(run("depth:4"), vec!["main.rs", "shared.txt"]);
     assert_eq!(
         run(r"parent:D:\Projects\Cairn\src"),
         vec!["main.rs", "shared.txt"]
     );
-    // "四字中文.txt" has 8 Unicode chars (`len:8`) while UTF-8 byte length is 16; "main.rs" and "sys.bin" are 7 chars.
     assert_eq!(run("len:8"), vec!["四字中文.txt"]);
     assert_eq!(run("len:7"), vec!["main.rs", "sys.bin"]);
     assert_eq!(run("attrib:rhs"), vec!["sys.bin"]);
@@ -403,14 +400,12 @@ fn property_queries_work_when_enabled_and_report_explicit_degradation_when_disab
         vec!["clip_4k.mp4"]
     );
 
-    // NULLS LAST: populated lengths first descending, `notes.txt` (None) last.
     let all_by_len = run_enabled(
         "",
         SortSpec::single(SortColumn::Length, SortDirection::Descending),
     );
     assert_eq!(all_by_len.last().map(String::as_str), Some("notes.txt"));
 
-    // Disabled store must return empty results AND explicit degraded reason.
     let disabled_props = PropertySideTables::disabled();
     let expr = parse_query("length:>1m tags:hdr");
     let degraded = execute_query(

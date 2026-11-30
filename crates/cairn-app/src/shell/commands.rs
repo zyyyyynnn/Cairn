@@ -34,106 +34,53 @@ pub const WINDOW_CONTROL_CONTEXT: &str = "CairnWindowControl";
 actions!(
     cairn,
     [
-        /// Move the row selection one position up.
         SelectPreviousRow,
-        /// Move the row selection one position down.
         SelectNextRow,
-        /// Open the selected file (Enter).
         OpenSelected,
-        /// Reveal the selected file in Explorer (Ctrl+Enter).
         RevealSelectedLocation,
-        /// Copy the full path(s) of the selection (Ctrl+Shift+C).
         CopyFullPaths,
-        /// Copy the name(s) of the selection (Ctrl+Shift+N).
         CopyFileNames,
-        /// Copy the selection, falling back to full paths when the query has no selection (Ctrl+C).
         CopyTextOrPaths,
-        /// Paste clipboard text into the search box (Ctrl+V, Shift+Insert).
         PasteQueryText,
-        /// Undo the last search box text edit (Ctrl+Z).
         UndoQueryText,
-        /// Redo the previously undone search box text edit (Ctrl+Y, Ctrl+Shift+Z).
         RedoQueryText,
-        /// Cut the selected search box text to clipboard (Ctrl+X, Shift+Delete).
         CutQueryText,
-        /// Select every loaded result row, or all query text when the search box has focus (Ctrl+A).
         SelectAll,
-        /// Clear the query; hide the window when it is already empty (Escape).
         EscapeQuery,
-        /// Move the window's keyboard focus into the search box (Ctrl+F, F3, Alt+D).
         FocusSearchBox,
-        /// Toggle case sensitivity (Ctrl+I).
         ToggleCaseSensitive,
-        /// Toggle whole-word matching (Ctrl+B).
         ToggleWholeWord,
-        /// Toggle path matching (Ctrl+U).
         ToggleMatchPath,
-        /// Toggle regular-expression mode (Ctrl+R).
         ToggleRegex,
-        /// Advance the file-type filter to the next category (Alt+P).
         CycleFilterCategory,
-        /// Open the title-bar 文件 menu (Alt+F).
         OpenFileMenu,
-        /// Open the title-bar 编辑 menu (Alt+E).
         OpenEditMenu,
-        /// Open the title-bar 查看 menu: ordering and visible columns (Alt+V).
         OpenViewMenu,
-        /// Open the title-bar 搜索 menu, the flags that qualify the query (Alt+S).
         OpenSearchMenu,
-        /// Open the title-bar 索引 menu: index journal, folder sources, rescan, content index and property index (Alt+I).
         OpenIndexMenu,
-        /// Open the title-bar 设置 menu: theme, zoom, language and autostart (Alt+,).
         OpenSettingsMenu,
-        /// Open the title-bar 帮助 menu (Alt+H).
         OpenHelpMenu,
-        /// Show the Windows properties sheet of the selected result (Alt+Enter, the platform
-        /// convention). The result context menu offers the same command.
         ShowProperties,
-        /// Move the selection to the Recycle Bin through the native file pipeline (Delete). The
-        /// result context menu offers the same command.
         DeleteSelected,
-        /// Rename the single selected result in place (F2). The result context menu offers the
-        /// same command.
         RenameSelected,
-        /// Toggle the content-snippet preview popover for the focused result row (Alt+Space).
         PreviewSnippet,
-        /// Put the selected Recycle Bin items back in their original locations. Only meaningful
-        /// while the Recycle Bin view is open; the file and row menus offer it there.
         RestoreSelected,
-        /// Restore all items in the Recycle Bin to their original locations. Only meaningful
-        /// while the Recycle Bin view is open.
         RestoreAll,
-        /// Move the result table one step towards its left edge (Left, while the table has focus).
         ScrollTableLeft,
-        /// Move the result table one step towards its right edge (Right, while the table has focus).
         ScrollTableRight,
-        /// Put the result table's left edge back at the window's left edge (Home).
         ScrollTableStart,
-        /// Bring the table's rightmost column into view (End).
         ScrollTableEnd,
-        /// Navigate back in search/filter history (Alt+Left).
         NavigateBack,
-        /// Navigate forward in search/filter history (Alt+Right).
         NavigateForward,
-        /// Collapse or expand the locations sidebar (Ctrl+\).
         ToggleSidebar,
-        /// Step the shell UI scale up one preset (Ctrl+=, Ctrl++).
         ZoomIn,
-        /// Step the shell UI scale down one preset (Ctrl+-, Ctrl+_).
         ZoomOut,
-        /// Reset the shell UI scale to standard (Ctrl+0).
         ResetZoom,
-        /// Sort results by name, toggling direction when already sorted by it (Ctrl+1).
         SortByName,
-        /// Sort results by location, toggling direction when already sorted by it (Ctrl+2).
         SortByLocation,
-        /// Sort results by size, toggling direction when already sorted by it (Ctrl+3).
         SortBySize,
-        /// Sort results by modification date, toggling direction when already sorted by it (Ctrl+4).
         SortByDateModified,
-        /// Sort results by creation date, toggling direction when already sorted by it (Ctrl+5).
         SortByDateCreated,
-        /// Sort results by extension, toggling direction when already sorted by it (Ctrl+6).
         SortByExtension,
     ]
 );
@@ -150,12 +97,9 @@ pub struct KeyBindingEntry {
     pub action: &'static str,
     /// The key context the binding is scoped to.
     pub context: &'static str,
-    /// The binding itself, installed into the keymap.
     binding: KeyBinding,
 }
 
-/// Builds one entry. The action's name is taken from the action itself, so the table cannot claim
-/// that a key reaches an action it does not.
 fn bind<A: Action>(shortcut: &'static str, action: A, context: &'static str) -> KeyBindingEntry {
     KeyBindingEntry {
         shortcut,
@@ -196,12 +140,7 @@ pub fn key_bindings() -> Vec<KeyBindingEntry> {
         bind("ctrl-b", ToggleWholeWord, WINDOW_CONTEXT),
         bind("ctrl-u", ToggleMatchPath, WINDOW_CONTEXT),
         bind("ctrl-r", ToggleRegex, WINDOW_CONTEXT),
-        // The sidebar locations section advertises this shortcut through AccessKit, so the key has
-        // to reach the action: an announced shortcut that dispatches nothing is a false promise to
-        // a screen reader.
         bind("alt-p", CycleFilterCategory, WINDOW_CONTEXT),
-        // One shortcut per top-level menu in the title bar. Most use a mnemonic; Settings uses
-        // Alt+, so every menu remains reachable without a pointer.
         bind("alt-f", OpenFileMenu, WINDOW_CONTEXT),
         bind("alt-e", OpenEditMenu, WINDOW_CONTEXT),
         bind("alt-,", OpenSettingsMenu, WINDOW_CONTEXT),
@@ -209,14 +148,10 @@ pub fn key_bindings() -> Vec<KeyBindingEntry> {
         bind("alt-i", OpenIndexMenu, WINDOW_CONTEXT),
         bind("alt-v", OpenViewMenu, WINDOW_CONTEXT),
         bind("alt-h", OpenHelpMenu, WINDOW_CONTEXT),
-        // Alt+Enter opens the system properties sheet directly from the result list alongside the
-        // context and File menus.
         bind("alt-enter", ShowProperties, WINDOW_CONTEXT),
         bind("alt-left", NavigateBack, WINDOW_CONTEXT),
         bind("alt-right", NavigateForward, WINDOW_CONTEXT),
         bind("ctrl-\\", ToggleSidebar, WINDOW_CONTEXT),
-        // One key per sortable result key, in shortcut order: the same toggle a header click
-        // performs, reachable without leaving the keyboard flow (SPEC UI-03 §3.6).
         bind("ctrl-1", SortByName, WINDOW_CONTEXT),
         bind("ctrl-2", SortByLocation, WINDOW_CONTEXT),
         bind("ctrl-3", SortBySize, WINDOW_CONTEXT),
@@ -228,23 +163,13 @@ pub fn key_bindings() -> Vec<KeyBindingEntry> {
         bind("ctrl--", ZoomOut, WINDOW_CONTEXT),
         bind("ctrl-_", ZoomOut, WINDOW_CONTEXT),
         bind("ctrl-0", ResetZoom, WINDOW_CONTEXT),
-        // The four keys the result table answers with, and only while it holds focus. Tab moves it there
-        // from the query box (`gpui-base`'s `Root` owns Tab/Shift+Tab and walks the window's tab stops),
-        // and the same four keys keep moving the caret while the query box holds focus.
         bind("left", ScrollTableLeft, RESULTS_CONTEXT),
         bind("right", ScrollTableRight, RESULTS_CONTEXT),
         bind("home", ScrollTableStart, RESULTS_CONTEXT),
         bind("end", ScrollTableEnd, RESULTS_CONTEXT),
-        // Delete belongs to the table region, not the window: the search box
-        // uses the same key for forward-deleting text, and a window-wide
-        // binding would swallow that edit.
         bind("delete", DeleteSelected, RESULTS_CONTEXT),
-        // Rename edits the row the table has focused, so it is the table's key too.
         bind("f2", RenameSelected, RESULTS_CONTEXT),
         bind("alt-space", PreviewSnippet, RESULTS_CONTEXT),
-        // A focused caption button is still inside the window key context, so `enter` there would also
-        // open the selected row. Consume the activation keys in the control's own context; the
-        // button activates on key-down through its own handler.
         bind("enter", NoAction {}, WINDOW_CONTROL_CONTEXT),
         bind("space", NoAction {}, WINDOW_CONTROL_CONTEXT),
     ]
@@ -254,9 +179,6 @@ pub fn key_bindings() -> Vec<KeyBindingEntry> {
 /// is built: `Keymap` reads the bindings when they are installed.
 pub fn init_keymap(cx: &mut App) {
     let entries = key_bindings();
-    // Two bindings for the same key in the same context would leave the dispatch order as the only
-    // thing deciding which action runs. The table has to stay unambiguous, so a duplicate fails at
-    // bootstrap rather than silently at the keystroke.
     let mut claimed: std::collections::HashMap<(&'static str, &'static str), &'static str> =
         std::collections::HashMap::new();
     for entry in &entries {
@@ -294,9 +216,6 @@ mod keymap_table {
     };
     use gpui_kit::gpui::Action;
 
-    /// `left`, `right`, `home` and `end` move the columns, and the query box is where the window's
-    /// focus normally sits. Bound to the window context they resolve before the box ever sees them, so
-    /// typing would steer the table instead of the caret.
     #[test]
     fn the_table_keys_are_bound_only_to_the_results_region() {
         let bindings = key_bindings();
@@ -319,9 +238,6 @@ mod keymap_table {
         }
     }
 
-    /// The window block is the one place a key may be scoped to the whole shell, and none of the four
-    /// table keys may appear in it. Stated separately because the check above only follows the table
-    /// this file names; a binding added to the window block for the same action would pass it.
     #[test]
     fn the_window_context_does_not_rebind_the_table_keys() {
         let bindings = key_bindings();
@@ -336,8 +252,6 @@ mod keymap_table {
         }
     }
 
-    /// Every key the window binds must be a keystroke the platform can parse: a binding the keymap
-    /// cannot read is a key that silently does nothing.
     #[test]
     fn every_bound_shortcut_is_a_keystroke_the_platform_can_read() {
         for entry in key_bindings() {

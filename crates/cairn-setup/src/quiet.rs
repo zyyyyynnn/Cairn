@@ -21,8 +21,6 @@ pub fn quiet_setup(restart_app: bool, expected_sha256: Option<String>) -> i32 {
     let installed = installed::installed_product();
     let legacy = installed::legacy_burn_uninstallers();
 
-    // The payload is extracted before the up-to-date answer because that answer depends on the
-    // build the payload carries: equal versions with different ProductCodes are different builds.
     let Ok((msi, payload_dir)) = msi_for_this_build(expected_sha256.as_deref()) else {
         return EXIT_ERROR;
     };
@@ -65,9 +63,6 @@ pub fn quiet_setup(restart_app: bool, expected_sha256: Option<String>) -> i32 {
     code
 }
 
-/// Starts the installed app through the shell so the new process gets the signed-in user's token
-/// instead of this elevated installer's. A failed launch leaves the app closed; the user can start
-/// it from the Start menu, and the pending-version marker still reports the install result.
 fn relaunch(app_dir: &std::path::Path) {
     let exe = app_dir.join("Cairn.exe");
     if exe.is_file() {
@@ -78,7 +73,6 @@ fn relaunch(app_dir: &std::path::Path) {
 pub fn quiet_uninstall() -> i32 {
     let installed = installed::installed_product();
     let Some(product) = installed else {
-        // An ARP entry can outlive its MSI. Removing the product data is still the useful result.
         let _ = platform::remove_product_data();
         return EXIT_OK;
     };
@@ -94,13 +88,10 @@ pub fn quiet_uninstall() -> i32 {
     }
 
     let result = msi::uninstall_blocking(&product_codes, &log);
-    if let Err(failure) = &result {
-        // A record Windows Installer reports as missing cannot be removed by it again; the file
-        // cleanup is the useful result. A damaged cached package is not a reason to delete files
-        // unattended: the quiet path reports the failure and leaves the choice to the person.
-        if failure.kind == msi::FailureKind::NotInstalled {
-            return finish_with_cleanup(&product.install_dir, &product_codes, &log);
-        }
+    if let Err(failure) = &result
+        && failure.kind == msi::FailureKind::NotInstalled
+    {
+        return finish_with_cleanup(&product.install_dir, &product_codes, &log);
     }
     if result.is_ok() {
         let mut failures = platform::remove_product_data();
@@ -114,9 +105,6 @@ pub fn quiet_uninstall() -> i32 {
     exit_code(result.as_ref().err(), result.as_ref().ok())
 }
 
-/// Removes the leftover registration after Windows Installer could not. The product set is
-/// re-checked under the global installer lock, so a Cairn installed while this process waited is
-/// never cleaned up; `expected` is what the original removal started with.
 fn finish_with_cleanup(
     install_dir: &std::path::Path,
     expected: &[String],
@@ -153,9 +141,6 @@ pub(crate) fn msi_for_this_build(
     let msi = payload_dir.join("cairn.msi");
 
     let prepared = (|| -> Result<(), payload::PayloadError> {
-        // A debug build is allowed to point at a freshly built MSI for UI and integration work.
-        // Release builds always use the payload appended to this executable; an elevated process
-        // never installs an arbitrary user-writable path. An update handoff is never overridden.
         #[cfg(debug_assertions)]
         if expected_sha256.is_none()
             && let Some(path) = std::env::var_os("CAIRN_SETUP_MSI_PATH")

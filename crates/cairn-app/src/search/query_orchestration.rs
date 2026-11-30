@@ -10,25 +10,12 @@ use crate::service::ipc_tasks::get_tokio_runtime;
 use gpui_kit::gpui::{AsyncApp, Context, Pixels, Point};
 use std::ops::Range;
 
-/// What an immediate query does to the rows already on screen. The entrance
-/// policy (clear, keep, fade) lives in one place; call sites only name their
-/// intent. Typed edits are debounced separately and never open an entrance.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum ResultSetChange {
-    /// The reader moved to another place. The old rows leave at once, the
-    /// scroll returns to the top, and the first new page fades in.
     Replace,
-    /// The reader re-asked the place already on screen. Rows leave for a fresh
-    /// entrance, except during an index catch-up: the rows still describe this
-    /// place, so they stay until the status poll can answer it.
     Refresh,
-    /// A background index refresh. Rows and scroll stay, and nothing fades.
     Background,
-    /// A sort or search-flag change. Rows stay visible, the new order starts
-    /// at the top, and nothing fades.
     InPlace,
-    /// A connection probe of the current location. Rows and scroll stay, and
-    /// nothing fades.
     Probe,
 }
 
@@ -208,11 +195,6 @@ impl QueryRejection {
     }
 }
 
-/// Whether a page response still belongs to the query and session that requested it.
-///
-/// A new query can arrive while a page is in flight. Rows from the superseded session describe a
-/// result set the table no longer shows, so they must not be spliced into the new window even when
-/// the query id happens to match.
 fn page_response_is_current(
     requested_query: u64,
     current_query: u64,
@@ -226,8 +208,6 @@ fn rows_error_requires_refresh(code: u32) -> bool {
     code == cairn_protocol::message::ERROR_CODE_SESSION_EXPIRED
 }
 
-/// Whether the active session can accept a page request. Wheel, keyboard and post-frame paging
-/// all consult this one predicate, so no scroll source asks for a page the service cannot answer.
 fn rows_page_ready(
     service_connected: bool,
     searching: bool,
@@ -238,8 +218,6 @@ fn rows_page_ready(
     service_connected && !searching && !probing && !fetching_more && has_session
 }
 
-/// Decides whether the UI needs an immediate redraw after `arrived` lands, or can wait for the
-/// follow-up request already dispatched for a newer `visible` viewport.
 fn should_notify_after_page(
     arrived: Range<usize>,
     visible: &Range<usize>,
@@ -252,9 +230,6 @@ fn should_notify_after_page(
 }
 
 impl CairnApp {
-    /// `true` when there is something the service can answer: typed text, a
-    /// file-type filter, or a folder-source scope. An empty box with a scope still
-    /// names a place the service can list.
     pub fn has_query(&self) -> bool {
         self.query.source_scope.is_some()
             || narrows_the_result_set(
@@ -263,13 +238,10 @@ impl CairnApp {
             )
     }
 
-    /// `true` when the typed query asks for a full-text term.
     pub fn has_content_query(&self) -> bool {
         query_has_content(&self.query.search_input.text)
     }
 
-    /// Pixels already scrolled into the row band, read from the band's own scroll owner. GPUI
-    /// stores the offset as a negative translation, so scrolling down raises this value.
     pub fn scrolled_pixels(&self) -> f32 {
         f32::from(-self.results.rows_scroll.offset().y).max(0.0)
     }
@@ -278,12 +250,7 @@ impl CairnApp {
         self.results.table.visible_range(f32::from(row_height))
     }
 
-    /// Requests the page that makes the visible band available (QRY-07). Driven by wheel, pointer,
-    /// keyboard and scrollbar offsets; the render pass watches the latter through
-    /// [`Self::needs_visible_rows_page`] and schedules this after the frame.
     pub fn ensure_visible_rows_loaded(&mut self, row_height: Pixels, cx: &mut Context<'_, Self>) {
-        // The Recycle Bin holds its whole listing in memory; a page comes from that
-        // listing, never from the service, so even a stopped service can show it.
         if self.location_profile().is_local_listing {
             self.fill_recycle_bin_page(row_height, cx);
             return;
@@ -297,9 +264,6 @@ impl CairnApp {
         ) {
             return;
         }
-        // Read the scroll owner now instead of the value the previous frame published: a wheel event
-        // moves the handle before this runs, and a page request based on the old offset would fetch
-        // rows the reader already scrolled past.
         self.results
             .table
             .set_scroll_top(self.scrolled_pixels(), f32::from(row_height));
@@ -313,13 +277,6 @@ impl CairnApp {
         self.fetch_rows(offset, limit, row_height, cx);
     }
 
-    /// `true` when this frame shows rows the fetched window does not hold and no page is in flight.
-    ///
-    /// Only the offset owners can know when to page: wheel and keyboard call
-    /// [`Self::ensure_visible_rows_loaded`] directly, while a scrollbar drag writes the scroll
-    /// handle without an event the app sees. The render pass uses this predicate to schedule one
-    /// post-frame ensure, so every scroll source — pointer drag, wheel, keyboard, first page — is
-    /// covered without fetching from `render` itself.
     pub fn needs_visible_rows_page(&self, visible: Range<usize>) -> bool {
         if self.location_profile().is_local_listing {
             return self.needs_recycle_bin_page(visible);
@@ -337,9 +294,6 @@ impl CairnApp {
             .is_some()
     }
 
-    /// Schedules an interactive search after text/IME/delete edits. Keeps already visible rows
-    /// intact until new results arrive (no per-keystroke white flash), coalesces rapid key bursts,
-    /// and cancels superseded in-flight queries on the service before dispatching newer ones.
     pub fn schedule_text_search(&mut self, cx: &mut Context<'_, Self>) {
         self.discard_rename(cx);
         if self.location_profile().is_local_listing {
@@ -384,23 +338,11 @@ impl CairnApp {
         change: ResultSetChange,
         cx: &mut Context<'_, Self>,
     ) {
-        // An explicit result-set request leaves the row the rename editor was opened on.
         self.discard_rename(cx);
-        // A probe is about the connection, not the place: it refreshes silently
-        // whether or not the table already has rows.
-        // The recycle bin owns its rows; an index request must neither clear
-        // them nor take the index-loading shortcut.
         let local_surface = self.location_profile().is_local_listing;
-        // The all-files view can only be final once the index has settled. Querying a growing
-        // index would publish a partial total that climbs in steps as batches land, and each query
-        // is a full index scan; the status poll asks for the one result set of the completed index
-        // instead. A query the user typed still runs immediately against what is indexed so far.
         let index_loading =
             !local_surface && !self.has_query() && self.service.status.is_any_loading();
         if index_loading && change == ResultSetChange::Refresh {
-            // The rows already describe the place being refreshed; keep them
-            // until the index poll can answer it, instead of blanking the
-            // table for the whole catch-up.
             self.await_index_refresh(cx);
             return;
         }
@@ -408,19 +350,12 @@ impl CairnApp {
             self.begin_table_replacement();
         }
         if index_loading && change == ResultSetChange::Replace {
-            // The index poll will own the first answer; supersede any answer
-            // still on its way for the text that was just replaced.
             self.await_index_refresh(cx);
             return;
         }
         self.run_query(cx, change);
     }
 
-    /// Releases the index request in flight or waiting in the debounce, so an
-    /// answer for superseded text cannot land later and the status poll can
-    /// refresh the current place. The coordinator is the authority: a local
-    /// surface may have cleared the window's mirror while an answer was still
-    /// on its way.
     pub(crate) fn supersede_index_query(&mut self) -> bool {
         self.query.cancel_in_flight_page();
         if !self.query.coordinator.is_searching() {
@@ -432,9 +367,6 @@ impl CairnApp {
         true
     }
 
-    /// Hands the table to rows that do not come from the index (the recycle
-    /// bin): an index answer still in flight is cancelled and the active session
-    /// released, so it cannot splice into the new rows.
     pub(crate) fn take_table_for_local_rows(&mut self) {
         self.supersede_index_query();
         self.query.coordinator.set_cancelled(false);
@@ -443,9 +375,6 @@ impl CairnApp {
         self.results.snippet_preview = None;
     }
 
-    /// Local listings do not expose the created-time or property columns, nor multi-column sort.
-    /// Keep the primary direction, move unsupported columns to modification time, and collapse
-    /// extra sort keys so the header, sorting menu, and next launch agree.
     pub(crate) fn normalize_local_listing_sort(&mut self) {
         let (column, ascending) = self.results.table.primary_sort();
         let supported =
@@ -462,13 +391,8 @@ impl CairnApp {
         }
     }
 
-    /// Waits for the index poll instead of issuing a partial query: releases
-    /// the superseded request and clears the stopped/refused state that would
-    /// otherwise block the poll.
     fn await_index_refresh(&mut self, cx: &mut Context<'_, Self>) {
         self.supersede_index_query();
-        // An empty query is never refused, so a refusal of the cleared text must not
-        // outlive it and block the all-files view once the index settles.
         self.query.rejection = None;
         self.query.degraded = None;
         self.query.coordinator.set_cancelled(false);
@@ -476,33 +400,19 @@ impl CairnApp {
         cx.notify();
     }
 
-    /// Records a failed exchange. A timeout keeps the connection (and the rows
-    /// already in hand) usable; every other failure marks the service down.
     fn note_service_error(&mut self, error: &cairn_client::client::ClientError) {
         self.service.connection.note_client_error(error);
     }
 
-    /// Cancels the in-flight query without changing the text or the rows already shown. The local
-    /// id moves first, so the answer the service is about to finish is dropped by the same guard
-    /// that ignores a superseded query.
     pub fn cancel_in_flight_query(&mut self, cx: &mut Context<'_, Self>) {
         if !self.supersede_index_query() {
             return;
         }
-        // A stopped first page reveals the band through the same entrance an empty answer uses.
         self.note_table_empty(cx);
         cx.notify();
     }
 
-    /// Re-asks the active query while a growing index adds rows, keeping what the table already
-    /// shows on screen. Used by the local scan's status refresh: a refresh that cleared the table
-    /// would flicker once the query takes longer than the poll interval, which is how a
-    /// progressive index turns into a loading animation that never ends. Skipped while a query is
-    /// already in flight; that answer is newer than the request would be. A hidden table (the
-    /// Recycle Bin) is never refreshed in the background.
     pub fn refresh_results(&mut self, cx: &mut Context<'_, Self>) {
-        // A cancelled query is a stop, not a pause: only explicit input asks
-        // for a new one.
         if !self.query.coordinator.can_background_refresh()
             || self.location_profile().is_local_listing
             || self.query.rejection.is_some()
@@ -713,7 +623,6 @@ impl CairnApp {
         }
     }
 
-    /// Fetches one `(offset, limit)` window of the active session and installs it.
     pub fn fetch_rows(
         &mut self,
         offset: usize,
@@ -726,8 +635,6 @@ impl CairnApp {
         };
         let page_req_id = self.query.begin_page_request();
         let current_qid = self.query.query_id();
-        // A page fetched after a background refresh replaces the stale window; remember which
-        // offset that is so a response already in flight cannot be mistaken for it.
         self.results.table.note_page_request(offset);
 
         let session = self.service.session.clone();
@@ -740,7 +647,6 @@ impl CairnApp {
 
             let res = rx.await;
             this.update(cx, |this: &mut CairnApp, cx| {
-                // A superseded page request or replaced session belongs to a stale result set.
                 if !this.query.finish_page_request(page_req_id)
                     || !page_response_is_current(
                         current_qid,

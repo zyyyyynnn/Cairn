@@ -33,7 +33,6 @@ impl NtfsBootSector {
             return Err(BootSectorError::SectorTooSmall(buf.len()));
         }
 
-        // OEM ID must be "NTFS    " (offset 0x03)
         let oem_id = &buf[3..11];
         if oem_id != b"NTFS    " {
             let mut arr = [0u8; 8];
@@ -110,8 +109,8 @@ mod tests {
         let mut buf = vec![0u8; 512];
         buf[3..11].copy_from_slice(b"NTFS    ");
         buf[0x0B..0x0D].copy_from_slice(&512u16.to_le_bytes());
-        buf[0x0D] = 8; // 8 * 512 = 4096 bytes per cluster
-        buf[0x40] = 0xF6; // -10 in i8 -> 1024 bytes per record
+        buf[0x0D] = 8;
+        buf[0x40] = 0xF6;
         buf[0x30..0x38].copy_from_slice(&786432i64.to_le_bytes());
         buf[0x48..0x50].copy_from_slice(&0x1234567890ABCDEFu64.to_le_bytes());
 
@@ -136,22 +135,18 @@ mod tests {
             buf
         };
 
-        // i8::MIN (-128) must not panic on shift/abs.
         let mut b = valid();
         b[0x40] = 0x80;
         assert!(NtfsBootSector::parse(&b).is_err());
 
-        // Non-power-of-2 sector size
         let mut b = valid();
         b[0x0B..0x0D].copy_from_slice(&700u16.to_le_bytes());
         assert!(NtfsBootSector::parse(&b).is_err());
 
-        // Zero sectors per cluster
         let mut b = valid();
         b[0x0D] = 0;
         assert!(NtfsBootSector::parse(&b).is_err());
 
-        // Zero or negative mft_start_lcn
         let mut b = valid();
         b[0x30..0x38].copy_from_slice(&0i64.to_le_bytes());
         assert!(NtfsBootSector::parse(&b).is_err());

@@ -191,8 +191,6 @@ fn read_non_resident_bitmap<R: BlockReader + ?Sized>(
         .min(MAX_BITMAP_BYTES);
     let mut out = vec![0u8; target_len];
 
-    // Stage reads at cluster granularity so raw Win32 volume handles satisfy sector alignment
-    // even when `$BITMAP` real_size is smaller than a sector (for example 8 bytes).
     let cluster_len = usize::try_from(bytes_per_cluster).unwrap_or(4096).max(512);
     let chunk_cap = ((64 * 1024) / cluster_len).max(1) * cluster_len;
     let mut staging = vec![0u8; chunk_cap];
@@ -207,7 +205,6 @@ fn read_non_resident_bitmap<R: BlockReader + ?Sized>(
             (target_len - written).min(usize::try_from(run_bytes_total).unwrap_or(usize::MAX));
         match run.lcn {
             None => {
-                // Sparse bitmap region stays zeroed.
                 written += run_needed;
             }
             Some(lcn) => {
@@ -346,7 +343,6 @@ fn locate_volume_runs<R: BlockReader + ?Sized>(
     })
 }
 
-/// Locates the NTFS `$MFT` boot geometry and data runs from a generic [`BlockReader`].
 #[cfg(test)]
 pub(crate) fn locate_mft_clusters_from_reader<R: BlockReader + ?Sized>(
     reader: &mut R,
@@ -696,7 +692,7 @@ mod tests {
         let mut malformed_file = vec![0u8; 1024];
         malformed_file[0..4].copy_from_slice(b"FILE");
         malformed_file[4..6].copy_from_slice(&48u16.to_le_bytes());
-        malformed_file[6..8].copy_from_slice(&99u16.to_le_bytes()); // out of bounds USA count
+        malformed_file[6..8].copy_from_slice(&99u16.to_le_bytes());
         let mut reader = SliceBlockReader::new(&malformed_file);
         assert!(scan_mft_from_reader(&mut reader, MftScanOptions::default()).is_err());
     }

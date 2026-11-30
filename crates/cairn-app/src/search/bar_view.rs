@@ -14,8 +14,6 @@ use gpui_kit::component::{Icon, IconName, Sizable as _, h_flex};
 use gpui_kit::gpui::prelude::FluentBuilder as _;
 use gpui_kit::gpui::*;
 
-/// One pixel: the caret and the hairline edges the shell draws itself. Not a rem token, so it does
-/// not scale with interface zoom.
 const HAIRLINE: Pixels = theme::HAIRLINE;
 
 impl CairnApp {
@@ -264,8 +262,6 @@ impl CairnApp {
         container
     }
 
-    /// Normal queries match names and paths; body search is the explicit `content:` term, so the
-    /// placeholder does not promise content results for text that never asked for them.
     pub(crate) fn placeholder_text(&self) -> SharedString {
         self.cached_text(self.location_profile().search_placeholder_key)
     }

@@ -16,7 +16,6 @@ use tokio::sync::mpsc::{UnboundedReceiver, UnboundedSender};
 use tray_icon::menu::{Menu, MenuItem, PredefinedMenuItem};
 use tray_icon::{Icon, TrayIcon, TrayIconBuilder};
 
-/// The five rows the tray menu offers, in menu order.
 const MENU_KEYS: [&str; 5] = [
     "tray_show",
     "tray_search",
@@ -51,7 +50,6 @@ pub(crate) fn take_command_receiver() -> Option<UnboundedReceiver<TrayCommand>> 
     COMMAND_RECEIVER.lock().ok()?.take()
 }
 
-/// The five rows show using an already-built `I18nManager`.
 pub(crate) fn labels_with_i18n(i18n: &I18nManager) -> [String; 5] {
     MENU_KEYS.map(|key| i18n.get_text(key))
 }
@@ -159,7 +157,6 @@ fn find_cairn_window(match_current_process: bool) -> Option<windows::Win32::Foun
     ctx.found
 }
 
-/// Finds this process's main Cairn window by PID and exact window title.
 pub(crate) fn find_main_window() -> Option<windows::Win32::Foundation::HWND> {
     find_cairn_window(true)
 }
@@ -198,8 +195,6 @@ pub(crate) fn activate_current_window() -> bool {
     true
 }
 
-/// The global hotkey's window action: a foreground window goes to the tray, anything else is
-/// brought back and focused.
 pub(crate) fn toggle_main_window() {
     use windows::Win32::UI::WindowsAndMessaging::{GetForegroundWindow, IsWindowVisible};
 
@@ -217,8 +212,6 @@ pub(crate) fn toggle_main_window() {
     }
 }
 
-/// Creates the tray icon with its menu named via `i18n` and keeps the row handles for later
-/// language changes. `None` when the shell offers no icon, so the window still opens.
 pub(crate) fn init_with_i18n(i18n: &I18nManager) -> Option<TrayIcon> {
     let menu = Menu::new();
     let [
@@ -312,7 +305,6 @@ pub(crate) fn set_update_item_state(label: &str, enabled: bool) {
     });
 }
 
-/// Rewrites the five rows via `i18n`. Without a tray this does nothing.
 pub(crate) fn set_language_with_i18n(i18n: &I18nManager) {
     let [
         show_text,
@@ -347,7 +339,6 @@ mod tests {
     use gpui_kit::gpui::{AppContext as _, TitlebarOptions, WindowOptions};
     use tray_icon::menu::MenuItem;
 
-    /// Every row resolves in both locales, so a missing message would show its raw id in the tray.
     #[test]
     fn every_tray_row_has_a_message_in_both_locales() {
         let zh_i18n = I18nManager::new(LANGUAGE_ZH_CN);

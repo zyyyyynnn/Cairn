@@ -189,9 +189,6 @@ impl TextExtractor for OfficeExtractor {
         let mut xml_bytes = Vec::new();
 
         for i in 0..archive.len() {
-            // A local header that disagrees with the central directory can smuggle a different
-            // entry past the name-based selection below, so every entry is read with consistency
-            // enforced.
             let mut zip_file = archive
                 .by_index_with_options(i, ZipReadOptions::new().enforce_header_consistency(true))?;
             let file_name = match zip_file.name() {
@@ -199,7 +196,6 @@ impl TextExtractor for OfficeExtractor {
                 Err(_) => continue,
             };
 
-            // Only extract text from document content XML files
             let is_content_xml = file_name.ends_with(".xml")
                 && (file_name.starts_with("word/")
                     || file_name.starts_with("xl/worksheets/")
@@ -210,9 +206,6 @@ impl TextExtractor for OfficeExtractor {
                 continue;
             }
 
-            // The central directory declares the uncompressed size: refuse an entry that cannot
-            // fit before it is decompressed, then cap the read so a lying header cannot exceed
-            // the budget either.
             let remaining = max_uncompressed_limit.saturating_sub(total_uncompressed);
             if zip_file.size() > remaining as u64 {
                 return Err(ExtractError::ExpansionLimitExceeded);
@@ -385,7 +378,6 @@ mod tests {
         std::fs::write(&target, "payload").expect("target file");
         let link = dir.path().join("link.txt");
         if let Err(err) = symlink_file(&target, &link) {
-            // Creating a symlink needs SeCreateSymbolicLinkPrivilege or Developer Mode.
             eprintln!("skipping open_no_follow symlink test: {err}");
             return;
         }
@@ -563,7 +555,6 @@ mod tests {
     fn office_extraction_tightens_budget_and_truncates_utf8_safely() {
         let dir = tempfile::tempdir().expect("tempdir");
 
-        // Expansion limit rejects an 8x payload.
         let medium_bomb = dir.path().join("medium_bomb.docx");
         let medium_payload = "x".repeat(16 * 1024);
         write_zip(&medium_bomb, &[("word/document.xml", &medium_payload)]);
@@ -572,7 +563,6 @@ mod tests {
             .expect_err("8x entry must exceed tightened expansion budget");
         assert!(matches!(err, ExtractError::ExpansionLimitExceeded));
 
-        // Large single XML text run is truncated strictly within max_bytes on a UTF-8 boundary.
         let cjk_doc = dir.path().join("cjk.docx");
         let xml = format!(
             "<w:document><w:body><w:p><w:t>{}</w:t></w:p></w:body></w:document>",
@@ -588,7 +578,6 @@ mod tests {
     fn pdf_extraction_enforces_pre_parse_budget_and_truncates_output() {
         let dir = tempfile::tempdir().expect("tempdir");
 
-        // Oversized file must fail on read budget before lopdf tries parsing the trailer/objects.
         let huge_pdf = dir.path().join("oversized.pdf");
         let mut oversized = Vec::from(b"%PDF-1.4\n".as_slice());
         oversized.resize(32 * 1024, b' ');
@@ -601,7 +590,6 @@ mod tests {
             "unexpected error: {err:?}"
         );
 
-        // Valid PDF within budget extracts text and truncates strictly within max_bytes.
         let valid_pdf = dir.path().join("sample.pdf");
         let body = format!("Cairn PDF test {}", "alpha ".repeat(80));
         std::fs::write(&valid_pdf, build_minimal_pdf(&body)).expect("write valid pdf");

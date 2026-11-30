@@ -973,8 +973,6 @@ mod tests {
             Some("Alice")
         );
 
-        // Mutate the local file header's entry name while leaving the central directory entry
-        // unchanged so header consistency validation rejects the mismatch.
         let local_name_offset = zip_bytes
             .windows(b"docProps/core.xml".len())
             .position(|window| window == b"docProps/core.xml")
@@ -1018,7 +1016,6 @@ mod tests {
 
     #[test]
     fn deeply_nested_and_oversized_mp4_boxes_terminate_cleanly() {
-        // 40 nested `udta` boxes exceed MAX_MP4_BOX_DEPTH (32) with an inner `mvhd`.
         let mut inner = Vec::new();
         inner.extend_from_slice(&28u32.to_be_bytes());
         inner.extend_from_slice(b"mvhd");
@@ -1037,7 +1034,6 @@ mod tests {
         }
         assert_eq!(parse_mp4_moov(&nested), None);
 
-        // Extended 64-bit box size overflow must exit cleanly.
         let mut overflow = Vec::new();
         overflow.extend_from_slice(&1u32.to_be_bytes());
         overflow.extend_from_slice(b"udta");

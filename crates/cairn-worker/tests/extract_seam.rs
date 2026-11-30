@@ -78,32 +78,27 @@ fn build_minimal_mp4_with_metadata(
         out
     }
 
-    // mvhd (version 0): timescale=1000, duration=duration_ms
     let mut mvhd_body = vec![0u8; 100];
     mvhd_body[12..16].copy_from_slice(&1000u32.to_be_bytes());
     mvhd_body[16..20].copy_from_slice(&duration_ms.to_be_bytes());
     let mvhd = atom(*b"mvhd", &mvhd_body);
 
-    // tkhd (version 0): width & height in 16.16 fixed point at offsets 76..84
     let mut tkhd_body = vec![0u8; 84];
     tkhd_body[76..80].copy_from_slice(&(width << 16).to_be_bytes());
     tkhd_body[80..84].copy_from_slice(&(height << 16).to_be_bytes());
     let tkhd = atom(*b"tkhd", &tkhd_body);
 
-    // mdhd: timescale=fps_num, duration=fps_num * 2
     let mut mdhd_body = vec![0u8; 24];
     mdhd_body[12..16].copy_from_slice(&fps_num.to_be_bytes());
     mdhd_body[16..20].copy_from_slice(&(fps_num * 2).to_be_bytes());
     let mdhd = atom(*b"mdhd", &mdhd_body);
 
-    // stts: entry_count=1, sample_count=60, sample_delta=fps_den
     let mut stts_body = vec![0u8; 16];
     stts_body[4..8].copy_from_slice(&1u32.to_be_bytes());
     stts_body[8..12].copy_from_slice(&60u32.to_be_bytes());
     stts_body[12..16].copy_from_slice(&fps_den.to_be_bytes());
     let stts = atom(*b"stts", &stts_body);
 
-    // hdlr: vide
     let mut hdlr_body = vec![0u8; 24];
     hdlr_body[8..12].copy_from_slice(b"vide");
     let hdlr = atom(*b"hdlr", &hdlr_body);
@@ -113,14 +108,13 @@ fn build_minimal_mp4_with_metadata(
     let mdia = atom(*b"mdia", &[mdhd, hdlr, minf].concat());
     let trak = atom(*b"trak", &[tkhd, mdia].concat());
 
-    // meta -> ilst -> ©ART -> data
     let mut data_body = vec![0u8; 8];
-    data_body[3] = 1; // UTF-8
+    data_body[3] = 1;
     data_body.extend_from_slice(author.as_bytes());
     let data = atom(*b"data", &data_body);
     let art = atom(*b"\xa9ART", &data);
     let ilst = atom(*b"ilst", &art);
-    let mut meta_body = vec![0u8; 4]; // version+flags
+    let mut meta_body = vec![0u8; 4];
     meta_body.extend_from_slice(&ilst);
     let meta = atom(*b"meta", &meta_body);
     let udta = atom(*b"udta", &meta);
@@ -168,7 +162,6 @@ fn pure_rust_parsers_extract_media_image_and_document_properties() {
         "corrupt headers must degrade cleanly to None"
     );
 
-    // JPEG SOF0 + GIF89a + BMP
     let jpeg = vec![
         0xFF, 0xD8, 0xFF, 0xC0, 0x00, 0x0B, 0x08, 0x04, 0x38, 0x07, 0x80, 0x01, 0x01, 0x11, 0x00,
     ];
@@ -193,10 +186,8 @@ fn pure_rust_parsers_extract_media_image_and_document_properties() {
         Some((1280, 720))
     );
 
-    // FLAC STREAMINFO + VORBIS_COMMENT
     let mut flac = Vec::from(b"fLaC".as_slice());
     let mut streaminfo = [0u8; 34];
-    // sample_rate = 44100 (0xAC44), total_samples = 88200 (2000ms)
     streaminfo[10] = (44_100u32 >> 12) as u8;
     streaminfo[11] = (44_100u32 >> 4) as u8;
     streaminfo[12] = ((44_100u32 & 0x0F) << 4) as u8;
@@ -205,13 +196,13 @@ fn pure_rust_parsers_extract_media_image_and_document_properties() {
     flac.extend_from_slice(&(34u32.to_be_bytes()[1..]));
     flac.extend_from_slice(&streaminfo);
     let mut comment = Vec::new();
-    comment.extend_from_slice(&0u32.to_le_bytes()); // empty vendor
+    comment.extend_from_slice(&0u32.to_le_bytes());
     comment.extend_from_slice(&2u32.to_le_bytes());
     for entry in [b"ARTIST=Elena".as_slice(), b"GENRE=Jazz".as_slice()] {
         comment.extend_from_slice(&(entry.len() as u32).to_le_bytes());
         comment.extend_from_slice(entry);
     }
-    flac.push(0x84); // is_last | VORBIS_COMMENT
+    flac.push(0x84);
     flac.extend_from_slice(&(comment.len() as u32).to_be_bytes()[1..]);
     flac.extend_from_slice(&comment);
     let flac_props = parse_properties_from_bytes("flac", &flac).expect("flac props");
@@ -219,7 +210,6 @@ fn pure_rust_parsers_extract_media_image_and_document_properties() {
     assert_eq!(flac_props.author.as_deref(), Some("Elena"));
     assert_eq!(flac_props.tags.as_deref(), Some("Jazz"));
 
-    // PDF Info dictionary
     let mut doc = lopdf::Document::with_version("1.5");
     let mut info_dict = lopdf::Dictionary::new();
     info_dict.set("Author", lopdf::Object::string_literal("Cairn Team"));
@@ -232,7 +222,6 @@ fn pure_rust_parsers_extract_media_image_and_document_properties() {
     assert_eq!(pdf_props.author.as_deref(), Some("Cairn Team"));
     assert_eq!(pdf_props.tags.as_deref(), Some("rust,ntfs"));
 
-    // Corrupt media candidate returns cleanly without panic.
     let unknown_bin = temp.path().join("unknown.avi");
     std::fs::write(&unknown_bin, b"RIFF\x00\x00\x00\x00AVI bad").expect("write dummy avi");
     let _ = extract_file_properties(&unknown_bin);

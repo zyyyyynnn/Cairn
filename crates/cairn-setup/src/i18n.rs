@@ -111,8 +111,6 @@ mod tests {
         }
     }
 
-    /// The failure page names what happened and points at the log. The installer's raw code is
-    /// an internal token: it belongs in the MSI log, not on the page.
     #[test]
     fn a_failure_page_never_shows_the_raw_installer_code() {
         for lang in ["zh-CN", "en-US"] {
@@ -136,8 +134,6 @@ mod tests {
         assert_eq!(i18n.get("action_install"), "Install");
     }
 
-    /// The uninstall flow names the same failures in uninstall terms. Both bundles must carry
-    /// every one of them, or the uninstall page falls back to the raw key.
     #[test]
     fn the_uninstall_failures_have_their_own_words_in_both_languages() {
         for lang in ["zh-CN", "en-US"] {
@@ -156,8 +152,6 @@ mod tests {
         }
     }
 
-    /// The uninstall sentences must not borrow the installer's wording: the install page says
-    /// the installer was damaged, the uninstall page says the installation record is.
     #[test]
     fn the_uninstall_sentences_do_not_repeat_the_install_sentences() {
         for lang in ["zh-CN", "en-US"] {

@@ -130,8 +130,6 @@ pub fn initial_screen(
 
     match installed {
         None => Screen::Location,
-        // The legacy Burn package predates this installer and must be removed before the new MSI
-        // can own the machine. Its version is allowed to look newer than this work line.
         Some(_) if legacy_burn => Screen::Location,
         Some(product)
             if product
@@ -199,9 +197,6 @@ pub fn default_install_dir() -> PathBuf {
     program_files_root().join("Cairn")
 }
 
-/// Numeric version ordering for the `a.b.c` versions the MSI accepts. Missing components count as
-/// zero; a non-numeric suffix is ignored for ordering. GitHub tag ordering lives in the app's
-/// update checker and uses semver instead.
 fn compare_versions(left: &str, right: &str) -> Ordering {
     let left = version_parts(left);
     let right = version_parts(right);
@@ -243,8 +238,6 @@ mod tests {
             .join(".")
     }
 
-    /// An equal version is not enough: a build from another commit carries a new `ProductCode` and
-    /// must be installed over the copy on disk.
     #[test]
     fn a_same_version_build_is_only_up_to_date_with_the_same_product_code() {
         let installed = InstalledProduct {
@@ -376,8 +369,6 @@ mod tests {
         );
     }
 
-    /// The uninstall page never borrows the installer's sentences: a person who came to remove
-    /// Cairn must read about the removal, and every failure the uninstall can hit has its own key.
     #[test]
     fn the_uninstall_flow_names_its_failures_in_uninstall_terms() {
         for (install_key, uninstall_key) in [
@@ -395,8 +386,6 @@ mod tests {
         }
     }
 
-    /// An install-only failure has no uninstall wording of its own; it falls back to the generic
-    /// uninstall sentence rather than leaking the installer's one.
     #[test]
     fn an_install_only_failure_falls_back_to_the_uninstall_sentence() {
         assert_eq!(

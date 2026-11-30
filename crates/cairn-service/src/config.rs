@@ -94,7 +94,6 @@ pub struct ServiceConfig {
     pub quick_filter_extensions: BTreeMap<String, String>,
 }
 
-/// Upper bounds for one override value.
 const MAX_QUICK_FILTER_EXTENSIONS: usize = 64;
 const MAX_QUICK_FILTER_EXTENSION_LEN: usize = 24;
 

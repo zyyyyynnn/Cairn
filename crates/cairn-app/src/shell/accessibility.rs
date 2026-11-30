@@ -105,8 +105,6 @@ pub const KEY_CONTROLS: &[KeyControl] = &[
         named_by: "",
         requirement: "UI-01",
     },
-    // Platform caption buttons. They are drawn as squares on the title bar, but they are commands
-    // in every other respect: keyboard-reachable, named, and reported as buttons.
     KeyControl {
         key: "window-minimize",
         element: "window-minimize",
@@ -134,9 +132,6 @@ pub const KEY_CONTROLS: &[KeyControl] = &[
         named_by: "",
         requirement: "UI-01",
     },
-    // The section heading is the view's own element. Custom sidebar rows report `Role::TreeItem`
-    // on their focus wrapper, and the registry names each one by the model key assembled into its
-    // element id so a category cannot gain a sidebar row without a message.
     KeyControl {
         key: "sidebar-locations",
         element: "sidebar-locations",
@@ -227,8 +222,6 @@ pub const KEY_CONTROLS: &[KeyControl] = &[
         named_by: "",
         requirement: "UI-01, DSV-08",
     },
-    // The folder source section exists only while a folder source is registered. Its rows are a
-    // repeated family keyed by the service's source id, and the manager entry ends the section.
     KeyControl {
         key: "sidebar-folder-sources",
         element: "sidebar-folder-sources",
@@ -445,9 +438,6 @@ pub const KEY_CONTROLS: &[KeyControl] = &[
         named_by: "",
         requirement: "UI-02, IDX-12",
     },
-    // The Recycle Bin reuses the path and date lanes for a different value. The
-    // header still has to name what the lane holds, so each value has its own
-    // registered column header rather than borrowing the index table's caption.
     KeyControl {
         key: "column-original-location",
         element: "column-header:col_original_location",
@@ -475,7 +465,6 @@ pub const KEY_CONTROLS: &[KeyControl] = &[
         named_by: "",
         requirement: "UI-02",
     },
-    // A row is named by the path it opens, so no Fluent message can hold its name.
     KeyControl {
         key: "result-row",
         element: "result-row",
@@ -516,8 +505,6 @@ pub const KEY_CONTROLS: &[KeyControl] = &[
         named_by: "",
         requirement: "UI-01, DSV-08, UI-05",
     },
-    // The name cell of the row being renamed becomes this input; the row keeps its identity and
-    // the editor keeps the component's IME and text-selection behavior.
     KeyControl {
         key: "rename-input",
         element: "rename-input",
@@ -536,8 +523,6 @@ pub const KEY_CONTROLS: &[KeyControl] = &[
         named_by: "",
         requirement: "UI-05",
     },
-    // A content query that cannot run offers one state-specific recovery: turn the feature on,
-    // rebuild the index, or re-read the status. Only one label is live at a time.
     KeyControl {
         key: "content-search-action",
         element: "content-search-action",
@@ -551,8 +536,6 @@ pub const KEY_CONTROLS: &[KeyControl] = &[
         named_by: "",
         requirement: "CNT-01, UI-01",
     },
-    // Each service failure is its own entry: the same element has to name the condition it reports,
-    // and that one sentence carries the recovery direction (SVC-03, SVC-04).
     KeyControl {
         key: "service-issue-not-running",
         element: "service-issue",
@@ -598,8 +581,6 @@ pub const KEY_CONTROLS: &[KeyControl] = &[
         named_by: "",
         requirement: "SVC-03, SVC-04",
     },
-    // Inline recovery control shown beside recoverable service alerts (`not_running` / `timeout`),
-    // paired with the band's alert element so pointer and keyboard can both trigger a retry.
     KeyControl {
         key: "service-retry-button",
         element: "service-retry-button",
@@ -609,8 +590,6 @@ pub const KEY_CONTROLS: &[KeyControl] = &[
         named_by: "",
         requirement: "SVC-03, SVC-04, UI-03",
     },
-    // The explicit elevation action. It is shown only when SCM reports the installed service, so
-    // its label can say what the UAC prompt is for.
     KeyControl {
         key: "service-start-button",
         element: "service-start-button",
@@ -714,8 +693,6 @@ pub fn element(control: &KeyControl) -> ControlElement {
     div().id(control.element).role(control.role).test_support()
 }
 
-/// One modal title: a level-one heading named by the title the caller just localized. It is not a
-/// control, so it has no registry row; keeping its role here still leaves one place that decides it.
 pub(crate) fn heading(element: Stateful<Div>, label: impl Into<SharedString>) -> Stateful<Div> {
     element.role(Role::Heading).aria_level(1).aria_label(label)
 }
@@ -762,8 +739,6 @@ pub fn surface(id: &'static str) -> ControlElement {
 pub const CONTROL_SHORTCUTS: &[(&str, &[&str])] = &[
     ("search-input", &["ctrl-f"]),
     ("sidebar-toggle", &["ctrl-\\"]),
-    // Advertised on the region, and bound only in `crate::shell::commands::RESULTS_CONTEXT`: the four keys
-    // move the columns while the table holds focus, and move the caret while the query box does.
     ("result-table", &["left", "right", "home", "end"]),
 ];
 
@@ -846,8 +821,6 @@ mod tests {
         }
     }
 
-    /// `Unknown` is what an element without a role reports, so registering one would be exactly the
-    /// silent failure NFR-11 exists to prevent. `TextRun` and `Label` are just as empty for a control.
     #[test]
     fn no_registered_control_reports_an_uninformative_role() {
         for entry in KEY_CONTROLS {
@@ -872,7 +845,6 @@ mod tests {
         }
     }
 
-    /// Semantic roles must stay distinct across live-region priority levels and interactive surfaces.
     #[test]
     fn key_control_roles_match_interaction_semantics() {
         let expectations = [
@@ -895,8 +867,6 @@ mod tests {
         }
     }
 
-    /// The controls SPEC NFR-11 and UI-01/02/03 name by requirement. This list is the coverage
-    /// statement: a control that stops being registered fails here, not in a screen reader.
     #[test]
     fn the_registry_covers_the_controls_the_spec_names() {
         let required = [
@@ -930,7 +900,6 @@ mod tests {
             );
         }
 
-        // Every top-bar menu dropdown is a registered trigger, named by the group it opens.
         for spec in menu_groups() {
             let element = format!("toolbar-menu:{}", spec.group.key());
             let entry = KEY_CONTROLS
@@ -948,10 +917,6 @@ mod tests {
         }
     }
 
-    /// A name is only accessible if it resolves. Every registered message has to reach non-blank text
-    /// in zh-CN and in en-US (UI-07), a control with no message must say what names it instead, and no
-    /// label may carry a mnemonic character: `(F)` or `(&O)` in the text is a hint the user reads and
-    /// nothing binds (Design Guides: Interface language, platform fit).
     #[test]
     fn every_registered_name_resolves_to_text_in_both_locales() {
         let zh = zh();
@@ -992,8 +957,6 @@ mod tests {
         );
     }
 
-    /// Structured render contract: every registered control builds a valid `ControlElement` via the
-    /// registry constructors, preserving indexed vs fixed identity conventions.
     #[test]
     fn every_registered_control_constructs_structured_element_and_name() {
         let zh = zh();
@@ -1038,8 +1001,6 @@ mod tests {
         assert!(KEY_CONTROLS.iter().filter(|entry| !entry.indexed).count() >= 12);
     }
 
-    /// Each category entry registers exactly its own wording, so a stray message cannot hide in the
-    /// family and a renamed category cannot leave an orphan behind.
     #[test]
     fn each_sidebar_category_speaks_its_own_wording() {
         let categories = [
@@ -1064,10 +1025,6 @@ mod tests {
         }
     }
 
-    /// The window reports one element for every service failure. Each entry
-    /// carries its own single sentence, which names the condition and the
-    /// recovery direction, so one condition can never hide behind another's
-    /// wording (SVC-03, SVC-04).
     #[test]
     fn each_service_failure_registers_its_own_condition_and_recovery() {
         let issues = [
@@ -1101,23 +1058,16 @@ mod tests {
         }
     }
 
-    /// A shortcut a control advertises through AccessKit is a promise a screen reader reads out, so the
-    /// keymap has to dispatch it. The promises come from [`CONTROL_SHORTCUTS`] and from the menu model,
-    /// the two places a key is defined, and `init_keymap` is the only place a key can be kept. A menu
-    /// whose mnemonic bound nothing would fail here, not on a manual pass.
     #[test]
     fn every_shortcut_the_controls_advertise_is_bound_in_the_keymap() {
         let advertised = advertised_shortcuts();
 
-        // SPEC UI-03 names these keys, so they must still be on a control; without them the check
-        // below would pass while the window promises nothing.
         for required in ["ctrl-f", "ctrl-i", "ctrl-b", "ctrl-u", "ctrl-r", "ctrl-\\"] {
             assert!(
                 advertised.contains(&required),
                 "{required} is in this list but no control announces it any more"
             );
         }
-        // A top-level menu nobody can reach by keyboard is a pointer-only path (UI-03).
         for spec in menu_groups() {
             assert!(
                 !spec.group.keys().is_empty(),
@@ -1126,8 +1076,6 @@ mod tests {
             );
         }
 
-        // The keymap table is the one place a key can be kept, so an announced shortcut that no
-        // entry binds is a promise the window cannot keep.
         let bindings = crate::shell::commands::key_bindings();
         for shortcut in advertised {
             assert!(
@@ -1137,8 +1085,6 @@ mod tests {
         }
     }
 
-    /// The table is the promise, so a row has to describe a real control and reach a screen reader.
-    /// A key the view passes as an argument would be advertised without being registered here (UI-03).
     #[test]
     fn each_promised_shortcut_belongs_to_one_registered_control() {
         for (element, shortcuts) in CONTROL_SHORTCUTS {
@@ -1179,7 +1125,6 @@ mod tests {
             );
         }
 
-        // The band is named by its model, so its keys must not also be written into this table.
         for spec in menu_groups() {
             let element = format!("toolbar-menu:{}", spec.group.key());
             assert!(
@@ -1189,9 +1134,6 @@ mod tests {
         }
     }
 
-    /// Every keystroke a control puts in front of the user: the registry table, the mnemonics each
-    /// dropdown's model carries, and the keys the commands list beside their own labels. These are the
-    /// three definitions, so the set is their union and nothing else.
     fn advertised_shortcuts() -> Vec<&'static str> {
         let mut found: Vec<&'static str> = CONTROL_SHORTCUTS
             .iter()
@@ -1208,9 +1150,6 @@ mod tests {
         found
     }
 
-    /// What the view calls: `name` reads the registered message in the language the window speaks, and
-    /// `name_at` reads the one its current state selects. Switching language must rename the control,
-    /// not its identity (UI-07).
     #[test]
     fn names_are_read_from_the_registered_messages_in_the_active_language() {
         let zh = zh();

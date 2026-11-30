@@ -162,8 +162,6 @@ pub mod layout {
 
 pub(crate) const COLUMN_WIDTH_STORAGE_UNIT: f32 = 16.0;
 
-/// Widths at press time, so every move recomputes the same answer instead of accumulating pointer
-/// deltas.
 #[derive(Clone, Copy, Debug)]
 pub(crate) struct ColumnDrag {
     pub boundary: ColumnBoundary,
@@ -794,8 +792,6 @@ impl CairnApp {
         }
     }
 
-    /// The font the painted query text used. Before the first paint there is no capture, so the
-    /// window's current text style is the one the next paint will use.
     fn query_text_style(&self, window: &Window) -> (Pixels, TextStyle) {
         let metrics = self.query.query_text_metrics.borrow();
         if metrics.font_size > px(0.0) {
@@ -806,8 +802,6 @@ impl CairnApp {
         }
     }
 
-    /// Shapes the query as one line. A `LineLayout` reports byte offsets into this same string,
-    /// which is the unit the selection range and [`crate::search::input::Utf16Utf8Mapper`] use.
     pub(crate) fn query_text_layout(&self, window: &Window) -> Arc<LineLayout> {
         let text = &self.query.search_input.text;
         let (font_size, style) = self.query_text_style(window);
@@ -951,8 +945,6 @@ impl EntityInputHandler for CairnApp {
         window: &mut Window,
         _cx: &mut Context<'_, Self>,
     ) -> Option<Bounds<Pixels>> {
-        // The platform hands us the painted text area; keep it so a click after an IME commit uses
-        // this frame's origin rather than a stale one.
         self.query.query_text_metrics.borrow_mut().bounds = element_bounds;
 
         let mapper = crate::search::input::Utf16Utf8Mapper::new(&self.query.search_input.text);

@@ -13,10 +13,8 @@ use std::ops::Range;
 /// Windows limits one name component to 255 UTF-16 code units.
 pub const MAX_NAME_UTF16_UNITS: usize = 255;
 
-/// Characters a Windows file name cannot contain, as Explorer reports them.
 const INVALID_CHARS: [char; 9] = ['<', '>', ':', '"', '/', '\\', '|', '?', '*'];
 
-/// DOS device names are reserved in every directory, with or without an extension.
 const RESERVED_STEMS: [&str; 22] = [
     "CON", "PRN", "AUX", "NUL", "COM1", "COM2", "COM3", "COM4", "COM5", "COM6", "COM7", "COM8",
     "COM9", "LPT1", "LPT2", "LPT3", "LPT4", "LPT5", "LPT6", "LPT7", "LPT8", "LPT9",

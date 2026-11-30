@@ -3,8 +3,8 @@
 // SPDX-License-Identifier: Apache-2.0
 
 //! Repository hygiene gate: enforces workspace lint inheritance, formatting settings,
-//! `#[ignore]` registry parity with `docs/engineering/testing.md`, clean source comments,
-//! and UI/product copy symbol restrictions across `.ftl` and product specifications.
+//! `#[ignore]` registry parity with `docs/engineering/testing.md`, and UI/product copy symbol
+//! restrictions across `.ftl` and product specifications.
 
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::fs;
@@ -32,9 +32,9 @@ const FORBID_UNSAFE_ENTRYPOINTS: &[&str] = &[
     "xtask/src/main.rs",
 ];
 
-struct ScannedSource {
-    comments: Vec<(usize, String)>,
-    code_lines: Vec<(usize, String)>,
+pub(crate) struct ScannedSource {
+    pub(crate) comments: Vec<(usize, String)>,
+    pub(crate) code_lines: Vec<(usize, String)>,
 }
 
 pub fn check_hygiene(workspace: &Path) -> Result<(), String> {
@@ -75,6 +75,7 @@ const REQUIRED_RUSTDOC_LINTS: &[(&str, &str)] = &[
     ("private_intra_doc_links", "deny"),
 ];
 const REQUIRED_CLIPPY_LINTS: &[(&str, &str)] = &[
+    ("allow_attributes_without_reason", "deny"),
     ("undocumented_unsafe_blocks", "deny"),
     ("missing_safety_doc", "deny"),
     ("await_holding_lock", "deny"),
@@ -459,14 +460,6 @@ fn check_sources(
         let crate_name = crate_name_for(&rel);
         let scanned = scan_rust_source(&text);
 
-        for (line_no, comment) in &scanned.comments {
-            if let Some(marker) = find_banned_comment_marker(comment) {
-                violations.push(format!(
-                    "{rel}:{line_no}: forbidden marker `{marker}` in comment"
-                ));
-            }
-        }
-
         for (idx, (line_no, code)) in scanned.code_lines.iter().enumerate() {
             let trimmed = code.trim();
             if let Some(forbidden_lint) = REQUIRED_CLIPPY_LINTS
@@ -744,107 +737,6 @@ fn backtick_tokens(text: &str) -> Vec<&str> {
     out
 }
 
-fn find_banned_comment_marker(comment: &str) -> Option<&'static str> {
-    let is_inline = !comment.starts_with('/') && !comment.starts_with('!');
-    if is_inline && starts_with_numbered_step(comment) {
-        return Some("numbered step narration");
-    }
-    ["TODO", "FIXME", "XXX", "HACK"]
-        .into_iter()
-        .find(|&marker| contains_word(comment, marker))
-        .or_else(|| {
-            ["next milestone", "the old code"]
-                .into_iter()
-                .find(|&phrase| contains_phrase_ci(comment, phrase))
-        })
-        .or_else(|| {
-            ["Issue #", "PR #"]
-                .into_iter()
-                .find(|&prefix| contains_numbered_tag(comment, prefix, false))
-        })
-        .or_else(|| {
-            ["Seam", "Phase", "Round", "Step"]
-                .into_iter()
-                .find(|&stage| contains_numbered_tag(comment, stage, true))
-        })
-}
-
-fn starts_with_numbered_step(comment: &str) -> bool {
-    let trimmed = comment.trim_start();
-    let digit_len = trimmed.chars().take_while(char::is_ascii_digit).count();
-    digit_len > 0 && trimmed[digit_len..].starts_with(". ")
-}
-
-fn contains_phrase_ci(haystack: &str, phrase: &str) -> bool {
-    let lower = haystack.to_ascii_lowercase();
-    let needle = phrase.to_ascii_lowercase();
-    let mut start = 0;
-    while let Some(offset) = lower[start..].find(&needle) {
-        let abs = start + offset;
-        let end = abs + needle.len();
-        let prev_ok = lower[..abs]
-            .chars()
-            .next_back()
-            .is_none_or(|ch| !is_ident_char(ch));
-        let next_ok = lower[end..]
-            .chars()
-            .next()
-            .is_none_or(|ch| !is_ident_char(ch));
-        if prev_ok && next_ok {
-            return true;
-        }
-        let step = lower[abs..].chars().next().map_or(1, char::len_utf8);
-        start = abs + step;
-    }
-    false
-}
-
-fn contains_word(haystack: &str, needle: &str) -> bool {
-    let mut start = 0;
-    while let Some(offset) = haystack[start..].find(needle) {
-        let abs = start + offset;
-        let end = abs + needle.len();
-        let prev_ok = haystack[..abs]
-            .chars()
-            .next_back()
-            .is_none_or(|ch| !is_ident_char(ch));
-        let next_ok = haystack[end..]
-            .chars()
-            .next()
-            .is_none_or(|ch| !is_ident_char(ch));
-        if prev_ok && next_ok {
-            return true;
-        }
-        let step = haystack[abs..].chars().next().map_or(1, char::len_utf8);
-        start = abs + step;
-    }
-    false
-}
-
-fn contains_numbered_tag(haystack: &str, tag: &str, require_space: bool) -> bool {
-    let lower = haystack.to_ascii_lowercase();
-    let needle = tag.to_ascii_lowercase();
-    let mut start = 0;
-    while let Some(offset) = lower[start..].find(&needle) {
-        let abs = start + offset;
-        let prev_ok = lower[..abs]
-            .chars()
-            .next_back()
-            .is_none_or(|ch| !is_ident_char(ch));
-        if prev_ok {
-            let rest = &lower[abs + needle.len()..];
-            let has_sep = !require_space || rest.starts_with(char::is_whitespace);
-            let after_ws = rest.trim_start();
-            if has_sep && after_ws.starts_with(|ch: char| ch.is_ascii_digit()) {
-                return true;
-            }
-        }
-        let step = lower[abs..].chars().next().map_or(1, char::len_utf8);
-        start = abs + step;
-    }
-    false
-}
-
 fn is_ident_char(ch: char) -> bool {
     ch.is_ascii_alphanumeric() || ch == '_'
 }
@@ -954,9 +846,7 @@ fn is_forbidden_copy_char(ch: char) -> bool {
         || matches!(ch as u32, 0x1F300..=0x1FAFF | 0x2600..=0x27BF)
 }
 
-/// Scans Rust source once, splitting comment lines from non-string code lines so neither
-/// `#[ignore]` detection nor comment checks false-trigger on string literals.
-fn scan_rust_source(source: &str) -> ScannedSource {
+pub(crate) fn scan_rust_source(source: &str) -> ScannedSource {
     let chars: Vec<char> = source.chars().collect();
     let mut comments = Vec::new();
     let mut code_lines = Vec::new();
@@ -1014,7 +904,6 @@ fn scan_rust_source(source: &str) -> ScannedSource {
                     i += 1;
                 }
             }
-            // Preserve the attribute value presence on lines like `#[ignore = "reason"]`.
             cur_code.push('"');
             cur_code.push('"');
             continue;
@@ -1305,7 +1194,7 @@ mod tests {
 
         fs::write(
             root.join("Cargo.toml"),
-            "[workspace]\nresolver = \"3\"\n[workspace.package]\nedition = \"2024\"\n[workspace.lints.rust]\nunsafe_op_in_unsafe_fn = \"deny\"\nelided_lifetimes_in_paths = \"warn\"\n[workspace.lints.rustdoc]\nbroken_intra_doc_links = \"deny\"\nprivate_intra_doc_links = \"deny\"\n[workspace.lints.clippy]\nundocumented_unsafe_blocks = \"deny\"\nmissing_safety_doc = \"deny\"\nawait_holding_lock = \"deny\"\ntoo_many_arguments = \"deny\"\nlarge_enum_variant = \"deny\"\ndbg_macro = \"deny\"\ntodo = \"deny\"\nunimplemented = \"deny\"\nuninlined_format_args = \"warn\"\nredundant_closure_for_method_calls = \"warn\"\nunnested_or_patterns = \"warn\"\nmanual_let_else = \"warn\"\n",
+            "[workspace]\nresolver = \"3\"\n[workspace.package]\nedition = \"2024\"\n[workspace.lints.rust]\nunsafe_op_in_unsafe_fn = \"deny\"\nelided_lifetimes_in_paths = \"warn\"\n[workspace.lints.rustdoc]\nbroken_intra_doc_links = \"deny\"\nprivate_intra_doc_links = \"deny\"\n[workspace.lints.clippy]\nallow_attributes_without_reason = \"deny\"\nundocumented_unsafe_blocks = \"deny\"\nmissing_safety_doc = \"deny\"\nawait_holding_lock = \"deny\"\ntoo_many_arguments = \"deny\"\nlarge_enum_variant = \"deny\"\ndbg_macro = \"deny\"\ntodo = \"deny\"\nunimplemented = \"deny\"\nuninlined_format_args = \"warn\"\nredundant_closure_for_method_calls = \"warn\"\nunnested_or_patterns = \"warn\"\nmanual_let_else = \"warn\"\n",
         )
         .expect("root cargo");
         fs::write(root.join("rustfmt.toml"), "edition = \"2024\"\n").expect("rustfmt");
@@ -1346,7 +1235,7 @@ mod tests {
         seed_valid_workspace(temp.path());
         fs::write(
             temp.path().join("crates/demo/src/strings.rs"),
-            "const S: &str = \"TODO Issue #123 Seam 6 · ▼\";\nconst R: &str = r#\"\n#[ignore]\n  // PR #9 Step 1\n\"#;\n",
+            "const S: &str = \"· ▼\";\nconst R: &str = r#\"\n#[ignore]\n  // raw string text\n\"#;\n",
         )
         .expect("strings");
 
@@ -1427,53 +1316,29 @@ mod tests {
     }
 
     #[test]
-    fn comment_markers_and_forbidden_copy_symbols_fail() {
+    fn forbidden_copy_symbols_fail() {
         let temp = tempfile::tempdir().expect("tempdir");
         seed_valid_workspace(temp.path());
 
-        fs::write(
-            temp.path().join("crates/demo/src/bad.rs"),
-            "// TODO clean up Issue #42 after Seam 6 and Step 2\nfn f() {}\n",
-        )
-        .expect("bad rs");
         fs::write(
             temp.path().join("crates/demo/locales/en-US.ftl"),
             "bad_label = Item · Detail\n",
         )
         .expect("bad ftl");
 
-        let err = check_hygiene(temp.path()).expect_err("markers and symbols must fail");
-        assert!(err.contains("TODO"), "{err}");
+        let err = check_hygiene(temp.path()).expect_err("symbols must fail");
         assert!(err.contains("bad_label") || err.contains("U+00B7"), "{err}");
     }
 
     #[test]
-    fn crlf_comment_markers_are_detected() {
-        let temp = tempfile::tempdir().expect("tempdir");
-        seed_valid_workspace(temp.path());
-        fs::write(
-            temp.path().join("crates/demo/src/crlf.rs"),
-            "// TODO clean up\r\nfn f() {}\r\n",
-        )
-        .expect("crlf rs");
-
-        let err = check_hygiene(temp.path()).expect_err("CRLF marker must fail");
-        assert!(err.contains("TODO"), "{err}");
-    }
-
-    #[test]
-    fn missing_forbid_unsafe_numbered_step_and_eng_stage_fail() {
+    fn missing_forbid_unsafe_and_eng_stage_fail() {
         let temp = tempfile::tempdir().expect("tempdir");
         seed_valid_workspace(temp.path());
 
         fs::write(temp.path().join("xtask/src/lib.rs"), "pub fn helper() {}\n").expect("xtask");
         fs::write(
             temp.path().join("crates/demo/src/steps.rs"),
-            concat!(
-                "// 1. Check header\n// the old code did X; next milestone fixes Y\n",
-                "#[allow(clippy::",
-                "too_many_arguments)]\nfn f() {}\n",
-            ),
+            concat!("#[allow(clippy::", "too_many_arguments)]\nfn f() {}\n",),
         )
         .expect("steps");
         fs::write(
@@ -1485,11 +1350,6 @@ mod tests {
         let err = check_hygiene(temp.path()).expect_err("extended hygiene violations must fail");
         assert!(err.contains("forbid(unsafe_code)"), "{err}");
         assert!(err.contains("forbidden clippy suppression"), "{err}");
-        assert!(err.contains("numbered step narration"), "{err}");
-        assert!(
-            err.contains("next milestone") || err.contains("the old code"),
-            "{err}"
-        );
         assert!(err.contains("首期"), "{err}");
         assert!(err.contains("U+00B7"), "{err}");
     }
@@ -1500,7 +1360,7 @@ mod tests {
         seed_valid_workspace(temp.path());
         fs::write(
             temp.path().join("Cargo.toml"),
-            "[workspace]\nresolver = \"3\"\n[workspace.package]\nedition = \"2024\"\n[workspace.lints.rust]\nunsafe_op_in_unsafe_fn = \"deny\"\n[workspace.lints.rustdoc]\nbroken_intra_doc_links = \"deny\"\nprivate_intra_doc_links = \"deny\"\n[workspace.lints.clippy]\nundocumented_unsafe_blocks = \"deny\"\nmissing_safety_doc = \"deny\"\nawait_holding_lock = \"deny\"\ntoo_many_arguments = \"deny\"\nlarge_enum_variant = \"deny\"\ndbg_macro = \"deny\"\ntodo = \"deny\"\nunimplemented = \"deny\"\nuninlined_format_args = \"warn\"\nredundant_closure_for_method_calls = \"warn\"\nunnested_or_patterns = \"warn\"\n",
+            "[workspace]\nresolver = \"3\"\n[workspace.package]\nedition = \"2024\"\n[workspace.lints.rust]\nunsafe_op_in_unsafe_fn = \"deny\"\n[workspace.lints.rustdoc]\nbroken_intra_doc_links = \"deny\"\nprivate_intra_doc_links = \"deny\"\n[workspace.lints.clippy]\nallow_attributes_without_reason = \"deny\"\nundocumented_unsafe_blocks = \"deny\"\nmissing_safety_doc = \"deny\"\nawait_holding_lock = \"deny\"\ntoo_many_arguments = \"deny\"\nlarge_enum_variant = \"deny\"\ndbg_macro = \"deny\"\ntodo = \"deny\"\nunimplemented = \"deny\"\nuninlined_format_args = \"warn\"\nredundant_closure_for_method_calls = \"warn\"\nunnested_or_patterns = \"warn\"\n",
         )
         .expect("root cargo");
 

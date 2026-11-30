@@ -416,7 +416,6 @@ impl MultiVolumeEngine {
         self.content_pipeline.get_or_create_searcher()
     }
 
-    /// Clears the entire full-text content index (CNT-07).
     pub fn clear_content_index(&self) -> Result<(), ContentIndexError> {
         self.content_pipeline.clear_index_inline()
     }
@@ -525,7 +524,6 @@ impl MultiVolumeEngine {
         })
     }
 
-    /// Signals any active `CairnWorker` subprocess to terminate on service shutdown.
     pub fn stop_content_worker(&self) {
         let _clear_guard = self.content_pipeline.inline_clear_lock.lock().unwrap();
         {

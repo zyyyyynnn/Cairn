@@ -11,19 +11,13 @@
 
 use crate::service::elevation::{ElevationError, run_elevated_self};
 
-/// The installed service name, shared with the service, the installer and the WiX template;
-/// the value itself lives in `cairn_protocol::message`.
 pub use cairn_protocol::message::SERVICE_NAME;
 
 /// The single argument that turns this process into the elevated start command.
 pub const START_SERVICE_FLAG: &str = "--start-service";
 
-/// `ERROR_INVALID_ARGUMENT`: the start flag arrived alongside something else, so this process was
-/// not asked for exactly the one action it may perform.
 const ERROR_INVALID_ARGUMENT: u32 = 87;
 
-/// Whether `args` is exactly the elevated start command. Anything else alongside the flag is
-/// refused, so an elevated copy of the GUI can never be aimed at a query, a path or another action.
 fn is_start_service_request(args: &[String]) -> bool {
     args.len() == 1 && args[0] == START_SERVICE_FLAG
 }
@@ -43,11 +37,8 @@ pub fn elevated_start_reply(args: &[String]) -> Option<u32> {
     })
 }
 
-/// `ERROR_SERVICE_ALREADY_RUNNING`: the action raced a service that was already up. That is the
-/// outcome the user asked for, not a failure.
 const ERROR_SERVICE_ALREADY_RUNNING: u32 = 1056;
 
-/// `ERROR_SERVICE_DOES_NOT_EXIST`: the service is not registered on this machine.
 const ERROR_SERVICE_DOES_NOT_EXIST: u32 = 1060;
 
 /// What the machine knows about the service registration right now.
@@ -77,13 +68,9 @@ pub fn service_state() -> ServiceState {
         };
         let name = HSTRING::from(SERVICE_NAME);
         let service = OpenServiceW(scm, &name, SERVICE_QUERY_STATUS);
-        // The error is read before the manager handle is closed: closing a handle is another call
-        // that may touch the thread's last error.
         let open_error = windows::Win32::Foundation::GetLastError().0;
         let _ = CloseServiceHandle(scm);
         let Ok(service) = service else {
-            // The service is simply not there. Anything else (an access-denied SCM, a machine
-            // policy) is a registration this window cannot reason about.
             return match open_error {
                 ERROR_SERVICE_DOES_NOT_EXIST => ServiceState::NotInstalled,
                 _ => ServiceState::Unreadable,
@@ -123,10 +110,6 @@ pub fn start_service_elevated() -> Result<(), ElevationError> {
     }
 }
 
-/// Asks SCM to start the service with this process's own token and answers with the Win32 code: 0
-/// when it started, `ERROR_SERVICE_ALREADY_RUNNING` when it was already up, the refusal otherwise.
-/// The service name is never an argument, so an elevated caller cannot reach any other
-/// registration on the machine.
 fn start_service_exit_code() -> u32 {
     #[cfg(windows)]
     // SAFETY: every handle opened here is closed before returning, and StartServiceW only asks SCM
@@ -148,8 +131,6 @@ fn start_service_exit_code() -> u32 {
             let _ = CloseServiceHandle(scm);
             return error;
         };
-        // The code is read before either handle is closed: closing a handle is another call that
-        // may touch the thread's last error.
         let code = match StartServiceW(service, None) {
             Ok(()) => 0,
             Err(_) => GetLastError().0,

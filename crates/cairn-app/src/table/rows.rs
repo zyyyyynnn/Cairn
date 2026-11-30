@@ -38,12 +38,10 @@ pub(super) struct RowBand<'a> {
     pub search_focused: bool,
 }
 
-/// Computes viewport-local `top` in `f64` before casting so deep scroll offsets keep exact row pitch.
 pub(super) fn rows_band_local_top(first: usize, scroll_top: f32, row_height: f32) -> f32 {
     (first as f64 * row_height as f64 - scroll_top as f64) as f32
 }
 
-/// Resolves which loaded rows to paint and whether they are a non-interactive edge preview.
 pub(super) fn rows_to_paint(
     visible: Range<usize>,
     loaded: Range<usize>,

@@ -176,10 +176,6 @@ pub fn extract_extension_lower(name: &str) -> String {
     }
 }
 
-/// Shortcuts commonly hide `.lnk` from their display name, and a version-like display suffix
-/// ("Notes v1.2") is not an extension at all. The shell payload's filename carries the real
-/// suffix, so it is the primary source; the display name is only a fallback when the payload
-/// has none. Directories never carry one.
 fn recycle_bin_extension_lower(name: &str, fs_path: &str, is_dir: bool) -> String {
     if is_dir {
         return String::new();
@@ -355,7 +351,6 @@ impl std::fmt::Display for BinOperationError {
 
 impl std::error::Error for BinOperationError {}
 
-/// The shell's two cancellation results plus `HRESULT_FROM_WIN32(ERROR_CANCELLED)`.
 #[cfg(windows)]
 fn hresult_is_cancelled(code: windows::core::HRESULT) -> bool {
     matches!(code.0 as u32, 0x8027_0000 | 0x8027_0001 | 0x8007_04C7)
@@ -367,8 +362,6 @@ fn operation_was_aborted(operation: &IFileOperation) -> bool {
     unsafe { operation.GetAnyOperationsAborted() }.is_ok_and(windows::core::BOOL::as_bool)
 }
 
-/// Resolves a canonical property name (`System.Recycle.DeletedFrom`) to its
-/// key, so no GUID needs hard-coding.
 #[cfg(windows)]
 fn property_key(name: &str) -> Result<PROPERTYKEY, String> {
     let wide: Vec<u16> = name.encode_utf16().chain(std::iter::once(0)).collect();
@@ -379,9 +372,6 @@ fn property_key(name: &str) -> Result<PROPERTYKEY, String> {
     Ok(key)
 }
 
-/// COM STA for the calling thread. The guard pairs every successful initialization with
-/// `CoUninitialize`; `S_FALSE` still increments the thread's count, and `RPC_E_CHANGED_MODE`
-/// leaves the apartment it did not create alone.
 #[cfg(windows)]
 struct ComApartment {
     initialized: bool,
@@ -406,9 +396,6 @@ impl Drop for ComApartment {
     }
 }
 
-/// The bin's children, each kept as the shell item the Recycle Bin namespace
-/// produced. Restore consumes these items directly instead of re-parsing `$R`
-/// filesystem paths, so the move stays inside the shell's own Restore semantics.
 #[cfg(windows)]
 struct BinEntry<'com> {
     item: RecycleBinItem,
@@ -482,9 +469,6 @@ fn enumerate_recycle_bin(_com: &ComApartment) -> Result<Vec<BinEntry<'_>>, Strin
             };
             // SAFETY: `normal_pwstr` is a CoTaskMem-allocated shell string returned by `GetDisplayName`.
             let normal_display = unsafe { shell_string(normal_pwstr) };
-            // The Recycle Bin's normal display is the full original path, not the
-            // name Explorer shows in its Name column. The file name of that path is
-            // also the name the restore move must use for its destination.
             let name = std::path::Path::new(&normal_display)
                 .file_name()
                 .and_then(|name| name.to_str())
@@ -522,9 +506,6 @@ fn enumerate_recycle_bin(_com: &ComApartment) -> Result<Vec<BinEntry<'_>>, Strin
                 });
             // SAFETY: `item2` and `size_key` are valid property-store arguments.
             let size = unsafe { item2.GetUInt64(&size_key) }.unwrap_or(0);
-            // The display name of a shortcut commonly hides its `.lnk` suffix. The shell's
-            // filesystem path keeps the real extension, so the result icon and extension sort
-            // still describe the item rather than only its visible label.
             let ext_lower = recycle_bin_extension_lower(&name, &fs_path, is_dir);
             entries.push(BinEntry {
                 item: RecycleBinItem {
@@ -563,10 +544,6 @@ pub fn list_recycle_bin() -> Result<Vec<RecycleBinItem>, String> {
     }
 }
 
-/// The original directory must exist before `IFileOperation` can take it as a
-/// destination. Explorer recreates a folder that was deleted after the item;
-/// `create_dir_all` is the same recovery, and an absolute path is the guard
-/// against a malformed shell property creating something outside a volume.
 #[cfg(windows)]
 fn validate_restore_directory(path: &str) -> Result<&std::path::Path, String> {
     if path.is_empty() {
@@ -782,8 +759,6 @@ pub fn restore_from_recycle_bin(
 
 #[cfg(windows)]
 fn cleanup_created_dirs(dirs: &[std::path::PathBuf]) {
-    // Only an empty directory created for a restore that did not finish is
-    // removed; a successful restore (or one that placed an item there) keeps it.
     for dir in dirs.iter().rev() {
         let _ = std::fs::remove_dir(dir);
     }
@@ -966,9 +941,6 @@ pub fn delete_to_recycle_bin(paths: &[String], owner: isize) -> Result<(), BinOp
                 )
             })?;
         // SAFETY: plain flags assignment on the freshly created handler.
-        // FOF_WANTNUKEWARNING overrides FOF_NOCONFIRMATION only when the shell
-        // cannot recycle (disabled bin, quota, unsupported volume), so a
-        // permanent fallback still stops for the native warning.
         unsafe {
             operation.SetOperationFlags(
                 FOF_ALLOWUNDO | FOFX_RECYCLEONDELETE | FOF_NOCONFIRMATION | FOF_WANTNUKEWARNING,
@@ -1061,9 +1033,6 @@ pub fn rename_path(path: &std::path::Path, new_name: &str) -> Result<(), RenameE
     {
         let _com = ComApartment::enter();
         let target = path.with_file_name(new_name);
-        // Windows compares names case-insensitively beyond ASCII, so a target that resolves to
-        // the same file is a case-only rename. A different existing item is the typed conflict;
-        // the shell would otherwise silently accept the collision.
         if target.exists() && !same_file(path, &target) {
             return Err(RenameError::TargetExists);
         }
@@ -1079,8 +1048,7 @@ pub fn rename_path(path: &std::path::Path, new_name: &str) -> Result<(), RenameE
         .map_err(|err| RenameError::Shell {
             message: format!("CoCreateInstance(FileOperation): {err}"),
         })?;
-        // SAFETY: plain flags assignment on the freshly created handler. The editor has already
-        // validated the name, so the shell must not add a confirmation of its own.
+        // SAFETY: plain flags assignment on the freshly created handler.
         unsafe { operation.SetOperationFlags(FOF_ALLOWUNDO | FOF_NOCONFIRMATION) }.map_err(
             |err| RenameError::Shell {
                 message: format!("SetOperationFlags: {err}"),
@@ -1122,7 +1090,6 @@ pub fn rename_path(path: &std::path::Path, new_name: &str) -> Result<(), RenameE
     }
 }
 
-/// The shell reports a rename onto an existing name as one of its "already exists" results.
 #[cfg(windows)]
 fn rename_conflicts(code: windows::core::HRESULT) -> bool {
     const RENAMEFILE_EXISTS: i32 = 0x8027_0028u32 as i32;
@@ -1173,7 +1140,6 @@ pub fn set_clipboard_text(text: &str) -> Result<(), Box<dyn std::error::Error>> 
             }
             std::ptr::copy_nonoverlapping(u16_chars.as_ptr(), ptr, u16_chars.len());
             let _ = GlobalUnlock(h_val);
-            // On success the clipboard owns h_val; on failure we must free it.
             if let Err(err) = SetClipboardData(
                 CF_UNICODETEXT,
                 Some(windows::Win32::Foundation::HANDLE(h_val.0)),
@@ -1248,8 +1214,6 @@ fn to_wide_path(path: &str) -> Vec<u16> {
     p.encode_utf16().chain(std::iter::once(0)).collect()
 }
 
-/// Whether two paths resolve to one file. The canonical path carries the on-disk casing, so a
-/// case-only rename (including non-ASCII names) is not mistaken for a conflict.
 fn same_file(first: &std::path::Path, second: &std::path::Path) -> bool {
     match (std::fs::canonicalize(first), std::fs::canonicalize(second)) {
         (Ok(first), Ok(second)) => first == second,
@@ -1257,7 +1221,6 @@ fn same_file(first: &std::path::Path, second: &std::path::Path) -> bool {
     }
 }
 
-/// Replaces `dst` with `src`, retrying briefly on transient Windows rename contention.
 pub(crate) fn atomic_replace_file(
     src: &std::path::Path,
     dst: &std::path::Path,
@@ -1315,9 +1278,6 @@ pub(crate) fn atomic_replace_file(
     }
 }
 
-/// Builds a shell item through the display-name parser and its PIDL, the form
-/// that handles long and CJK paths; destination parsing stays independent of
-/// the recycle-bin namespace item.
 #[cfg(windows)]
 fn shell_item_from_path(path: &str) -> Result<IShellItem, String> {
     let wide = crate::win32::to_wide_literal(path);
@@ -1447,8 +1407,6 @@ mod tests {
 
     #[test]
     fn a_hidden_extension_beats_a_version_like_display_suffix() {
-        // The last dot in "Notes v1.2" is part of the version, not an extension; the payload
-        // filename still knows the file is a text file.
         assert_eq!(
             recycle_bin_extension_lower(
                 "Notes v1.2",
@@ -1457,12 +1415,10 @@ mod tests {
             ),
             "txt"
         );
-        // The payload is the authority when it carries a suffix of its own.
         assert_eq!(
             recycle_bin_extension_lower("report.pdf", r"C:\$Recycle.Bin\S-1\$R6.docx", false),
             "docx"
         );
-        // A payload without one falls back to the display name.
         assert_eq!(
             recycle_bin_extension_lower("report.pdf", r"C:\$Recycle.Bin\S-1\$R7", false),
             "pdf"
@@ -1493,8 +1449,6 @@ mod tests {
         assert!(!text.starts_with(r"\\?\"));
     }
 
-    /// Manual smoke test: it touches the real Recycle Bin, so it is ignored by
-    /// default. Run with `--ignored` when changing the shell pipeline.
     #[test]
     #[ignore = "manual: creates and restores a real Recycle Bin item"]
     fn a_deleted_file_lists_and_restores_through_the_shell() {

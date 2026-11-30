@@ -20,8 +20,6 @@ use cairn_protocol::message::{FileRowData, MAX_SORT_KEYS};
 use std::collections::{HashSet, VecDeque};
 use std::ops::Range;
 
-/// Rows rendered beyond the viewport edges, so a wheel or arrow key does not expose a blank band
-/// before the next frame lands.
 const OVERSCAN_ROWS: usize = 3;
 
 /// Ctrl+A selects the fetched window, never the whole virtual result set.
@@ -66,20 +64,12 @@ pub const MAX_LOADED_ROWS: usize = 2000;
 /// Row model plus selection, sort and viewport state for the result table.
 #[derive(Debug, Default)]
 pub struct TableState {
-    /// Fetched window; `rows[i]` is the absolute row `rows_offset + i`.
     rows: VecDeque<FileRowData>,
     rows_offset: usize,
     total_rows: usize,
     empty_page_offsets: HashSet<usize>,
-    /// Absolute end (exclusive) of the first page received from the most recent background
-    /// refresh. Only `0..fresh_page_end` is known to carry the refreshed order.
     fresh_page_end: usize,
-    /// `true` while the fetched window predates the most recent refresh. Its rows and their order
-    /// cannot be trusted for the visible range until a page fetched after the refresh replaces
-    /// them; they stay on screen meanwhile.
     revalidate: bool,
-    /// Offset of the page the view requested to replace a stale window. It tells that response
-    /// apart from a page that was already in flight when the refresh landed.
     revalidate_offset: Option<usize>,
     pub selected_indices: HashSet<usize>,
     pub focused_idx: Option<usize>,
@@ -353,7 +343,6 @@ impl TableState {
         }
     }
 
-    /// A page request for `offset`, unless that offset already answered with nothing usable.
     fn requestable_page(&self, offset: usize, limit: usize) -> Option<(usize, usize)> {
         if limit == 0 || self.empty_page_offsets.contains(&offset) {
             None

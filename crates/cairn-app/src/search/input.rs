@@ -119,8 +119,6 @@ impl Default for QueryTextMetrics {
     }
 }
 
-/// Platform IME geometry in GPUI logical pixels. It does not follow the shell's `rem`, so interface
-/// zoom leaves the candidate window placement unchanged.
 const IME_FALLBACK_BAR_HEIGHT: Pixels = px(26.0);
 const IME_FLIP_ABOVE_Y: Pixels = px(600.0);
 const IME_GAP: Pixels = px(4.0);
@@ -724,10 +722,9 @@ mod tests {
         let s = "content:架构设计";
         let mapper = Utf16Utf8Mapper::new(s);
 
-        // "架构设计" has 4 Chinese characters, each 3 bytes in UTF-8 and 1 code unit in UTF-16
-        let u16_off = 8 + 2; // pointing after '构'
+        let u16_off = "content:".encode_utf16().count() + '架'.len_utf16();
         let u8_off = mapper.utf16_to_utf8_offset(u16_off);
-        assert_eq!(u8_off, 8 + 6);
+        assert_eq!(u8_off, "content:".len() + '架'.len_utf8());
 
         let back_u16 = mapper.utf8_to_utf16_offset(u8_off);
         assert_eq!(back_u16, u16_off);

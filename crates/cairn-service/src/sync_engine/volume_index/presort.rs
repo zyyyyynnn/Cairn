@@ -186,13 +186,10 @@ impl PresortedCache {
         self.bump_version();
     }
 
-    /// Version of the active column; moves whenever the cached order changes (rebuild, delta
-    /// merge, or a tombstone/path-stale mark).
     pub(in crate::sync_engine) fn version(&self) -> u64 {
         self.version
     }
 
-    /// Resident bytes of the active column, its delta bookkeeping, and the tracked slot sets.
     pub(in crate::sync_engine) fn allocated_bytes(&self) -> usize {
         self.indices.allocated_bytes()
             + self.delta.capacity() * std::mem::size_of::<u32>()
@@ -202,50 +199,37 @@ impl PresortedCache {
 }
 
 impl VolumeIndex {
-    /// Whether the cached order holds records waiting to be merged. An unbuilt column is not
-    /// dirty: it simply has not been requested yet.
     pub fn is_presorted_dirty(&self) -> bool {
         !self.presorted.delta.is_empty()
     }
 
-    /// Whether this volume needs work before `col` can answer an ordered read. False means
-    /// either the column is current, the table is empty, or `col` has no presorted array at
-    /// all (created time, extension); callers still read through `presorted_order`.
     pub fn needs_presorted_column(&self, col: SortColumn) -> bool {
         self.presorted.needs_column(self.records.len(), col)
     }
 
-    /// Invalidates every column: the table itself changed (reconciliation, compaction).
     pub fn mark_presorted_dirty(&mut self) {
         self.presorted.reset(true);
     }
 
-    /// Records appended since the last build. With no cached column the next build is full
-    /// anyway, so the indices would only cost memory.
     pub fn mark_presorted_appended(&mut self, indices: impl IntoIterator<Item = u32>) {
         self.presorted.mark_appended(self.records.len(), indices);
     }
 
-    /// Records renamed or moved. Name and path columns move with the new name; size and
-    /// modification columns move too because the name is their tiebreak.
     pub fn mark_presorted_names_changed(&mut self, indices: impl IntoIterator<Item = u32>) {
         self.presorted
             .mark_repositioned(self.records.len(), indices, true, true, true);
     }
 
-    /// Records whose size key changed.
     pub fn mark_presorted_sizes_changed(&mut self, indices: impl IntoIterator<Item = u32>) {
         self.presorted
             .mark_repositioned(self.records.len(), indices, false, true, false);
     }
 
-    /// Records whose modification time changed.
     pub fn mark_presorted_dates_changed(&mut self, indices: impl IntoIterator<Item = u32>) {
         self.presorted
             .mark_repositioned(self.records.len(), indices, false, false, true);
     }
 
-    /// A directory rename or move invalidates the path order for its whole subtree.
     pub fn mark_presorted_path_stale(&mut self) {
         self.presorted.mark_path_stale();
     }
@@ -254,8 +238,6 @@ impl VolumeIndex {
         self.presorted.column == Some(col) && self.presorted.order(col).is_some()
     }
 
-    /// The cached order as an open view captured it: pending merges belong to future reads,
-    /// and the view's slots still describe its own snapshot.
     pub fn presorted_order_snapshot(&self, sort_by: SortColumn) -> Option<&[u32]> {
         self.presorted.order_snapshot(sort_by)
     }
@@ -264,7 +246,6 @@ impl VolumeIndex {
         self.presorted.order(sort_by)
     }
 
-    /// Ensures a specific presorted column is up-to-date.
     pub fn ensure_presorted_column(&mut self, col: SortColumn) {
         self.presorted.ensure_column(
             col,
@@ -275,7 +256,6 @@ impl VolumeIndex {
         );
     }
 
-    /// Version of the current presorted order; changes whenever the order is rebuilt or merged.
     pub fn presorted_version(&self) -> u64 {
         self.presorted.version
     }

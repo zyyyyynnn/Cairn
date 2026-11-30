@@ -60,8 +60,6 @@ pub fn run_elevated_self(parameters: &str) -> Result<u32, ElevationError> {
 
     let mut exec_info = SHELLEXECUTEINFOW {
         cbSize: std::mem::size_of::<SHELLEXECUTEINFOW>() as u32,
-        // Without the process handle the wait below would be the optimistic "started, therefore
-        // running" answer instead of the observed one.
         fMask: SEE_MASK_NOCLOSEPROCESS,
         hwnd: windows::Win32::Foundation::HWND(std::ptr::null_mut()),
         lpVerb: PCWSTR(wide_verb.as_ptr()),

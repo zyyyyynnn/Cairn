@@ -142,7 +142,6 @@ pub fn snippet_highlight_ranges(snippet: &str, terms: &[String]) -> Vec<(usize, 
         return ranges;
     }
 
-    // Reuse interval sorting/merging invariants from `split_name_highlights` then extract highlight spans.
     let mut merged = Vec::new();
     let mut cursor = 0usize;
     for span in split_name_highlights(snippet, &ranges) {

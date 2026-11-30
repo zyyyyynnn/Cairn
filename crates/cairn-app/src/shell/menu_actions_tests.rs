@@ -324,9 +324,6 @@ mod visibility_tests {
                         assert!(!this.query.is_searching());
                         assert!(this.query.is_cancelled());
 
-                        // The implicit all-files view is not a stoppable query: an
-                        // empty box never leaves a stopped band behind. Clearing
-                        // the text is an explicit trigger that clears the stop.
                         this.query.search_input.clear();
                         this.request_result_set(ResultSetChange::Replace, cx);
                         assert!(!this.query.is_cancelled());

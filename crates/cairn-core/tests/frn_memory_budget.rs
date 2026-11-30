@@ -16,13 +16,11 @@ fn single_link_files_stay_inline_and_promote_only_multi_hardlinks() {
     assert_eq!(lookup.first(142), Some(42));
     assert_eq!(lookup.get(999_999), None);
 
-    // Promote one FRN to a second hardlink and verify overflow isolation.
     lookup.push(142, 10_000);
     assert_eq!(lookup.multi_link_count(), 1);
     assert_eq!(lookup.get(142), Some(&[42, 10_000][..]));
     assert_eq!(lookup.get(143), Some(&[43][..]));
 
-    // Large >= 2^31 index sentinel must also stay unambiguous if reached.
     lookup.push(555_555, (1u32 << 31) + 7);
     assert_eq!(lookup.get(555_555), Some(&[(1u32 << 31) + 7][..]));
 }
@@ -42,7 +40,6 @@ fn the_footprint_arithmetic_keeps_its_components_independent() {
         path_cache_bytes: 1_024,
         scratch_bytes: 8_192,
     };
-    // Transient `directory_sizes_bytes` is excluded from resident `total_bytes()`.
     assert_eq!(footprint.total_bytes(), 911_216);
     assert_eq!(footprint.transient_bytes(), 80_000);
     assert!((footprint.bytes_per_record() - 91.1216).abs() < 1e-9);

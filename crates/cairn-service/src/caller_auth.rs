@@ -167,8 +167,6 @@ mod platform {
     impl Drop for Impersonation {
         fn drop(&mut self) {
             // SAFETY: paired with a successful ImpersonateNamedPipeClient on this same thread.
-            // A failure is logged instead of ignored: the process is LocalSystem, so a leaked
-            // impersonation would make later work on this thread run with client rights.
             if let Err(err) = unsafe { RevertToSelf() } {
                 tracing::error!(
                     "RevertToSelf failed, this thread may still be impersonating a pipe client: {err}"
@@ -295,12 +293,7 @@ mod platform {
         Ok(buffer)
     }
 
-    /// Derives the identity of the process connected to `pipe`.
-    ///
-    /// Thread model: the whole sequence is synchronous. Impersonation is thread-bound, there is no
-    /// await point between `ImpersonateNamedPipeClient` and the `RevertToSelf` performed by
-    /// `Impersonation::drop`, so the tokio worker thread cannot be swapped underneath it and the
-    /// impersonation never outlives this call.
+    // See docs/engineering/ipc-security.md#3-授权与协议
     pub fn authenticate_pipe_client(
         pipe: std::os::windows::io::RawHandle,
     ) -> Result<CallerIdentity, CallerAuthError> {
@@ -348,8 +341,6 @@ mod platform {
         let user_sid =
             sid_to_string(user.User.Sid).unwrap_or_else(|| "<unrenderable-sid>".to_string());
 
-        // Group membership requires SECURITY_IMPERSONATION on the client's CreateFile. At a lower
-        // level the probes fail, and the caller stays a standard user.
         let mut groups_readable = false;
         let mut authorization = CallerAuthorization::StandardUser;
 

@@ -398,8 +398,6 @@ mod windows_acl {
     use windows::core::{BOOL, PCWSTR, PWSTR};
 
     const GENERIC_ALL: u32 = 0x1000_0000;
-    /// `FILE_ALL_ACCESS`: the form the object store keeps once a `GA` ACE has been written to a
-    /// file DACL. [`is_full_control`] accepts both shapes and nothing else.
     const FILE_ALL_ACCESS: u32 = windows::Win32::Storage::FileSystem::FILE_ALL_ACCESS.0;
 
     fn is_full_control(mask: u32) -> bool {
@@ -612,8 +610,6 @@ mod windows_acl {
                 continue;
             }
             if header.AceFlags != 0 {
-                // A DACL this service writes carries no ACE flags; inherited (0x10), propagation
-                // and the audit-only success/failure flags (0x40/0x80) are all deviations.
                 grants.push(format!("ACE #{index} flags {:#04x}", header.AceFlags));
                 continue;
             }
@@ -734,10 +730,6 @@ mod windows_acl {
         })
     }
 
-    /// `AdjustTokenPrivileges` returns success even when the privilege is not part of the token at
-    /// all, so the trailing `ERROR_NOT_ALL_ASSIGNED` is the only honest result: the last-error slot is
-    /// cleared immediately before the call and read immediately after it, with no other Win32 call in
-    /// between that could overwrite it.
     fn adjust_privilege(label: &str, name: PCWSTR, enable: bool) -> Result<bool, String> {
         let mut luid = LUID {
             LowPart: 0,

@@ -37,7 +37,6 @@ fn main() {
 
         match status {
             Ok(s) if s.success() => {
-                // Link resource ONLY into the CairnService binary, NEVER into the library (which would pollute downstream crates like xtask)
                 println!(
                     "cargo:rustc-link-arg-bin=CairnService={}",
                     res_path.display()

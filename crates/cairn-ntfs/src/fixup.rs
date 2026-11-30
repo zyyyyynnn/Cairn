@@ -86,7 +86,6 @@ pub fn apply_fixup(buf: &mut [u8], sector_size: usize) -> Result<(), FixupError>
             });
         }
 
-        // Restore original bytes from USA
         let saved_pos = usa_offset + i * 2;
         buf[fixup_pos] = buf[saved_pos];
         buf[fixup_pos + 1] = buf[saved_pos + 1];
@@ -103,15 +102,14 @@ mod tests {
     fn test_apply_fixup_success() {
         let mut record = vec![0u8; 1024];
         record[0..4].copy_from_slice(b"FILE");
-        record[4..6].copy_from_slice(&48u16.to_le_bytes()); // usa_offset = 48
-        record[6..8].copy_from_slice(&3u16.to_le_bytes()); // usa_count = 3 (1 USN + 2 sectors)
+        record[4..6].copy_from_slice(&48u16.to_le_bytes());
+        record[6..8].copy_from_slice(&3u16.to_le_bytes());
 
         let usn: u16 = 0x4242;
-        record[48..50].copy_from_slice(&usn.to_le_bytes()); // Update sequence number
-        record[50..52].copy_from_slice(&[0x11, 0x22]); // original sector 1 end
-        record[52..54].copy_from_slice(&[0x33, 0x44]); // original sector 2 end
+        record[48..50].copy_from_slice(&usn.to_le_bytes());
+        record[50..52].copy_from_slice(&[0x11, 0x22]);
+        record[52..54].copy_from_slice(&[0x33, 0x44]);
 
-        // Put USN at end of sector 1 (510..512) and sector 2 (1022..1024)
         record[510..512].copy_from_slice(&usn.to_le_bytes());
         record[1022..1024].copy_from_slice(&usn.to_le_bytes());
 
@@ -126,13 +124,13 @@ mod tests {
         let mut record = vec![0u8; 1024];
         record[0..4].copy_from_slice(b"FILE");
         record[4..6].copy_from_slice(&48u16.to_le_bytes());
-        record[6..8].copy_from_slice(&4u16.to_le_bytes()); // covers 3 * 512 = 1536 > 1024
+        record[6..8].copy_from_slice(&4u16.to_le_bytes());
         assert!(matches!(
             apply_fixup(&mut record, 512),
             Err(FixupError::UsaOutOfBounds { .. })
         ));
 
-        record[6..8].copy_from_slice(&1u16.to_le_bytes()); // < 2 entries
+        record[6..8].copy_from_slice(&1u16.to_le_bytes());
         assert!(matches!(
             apply_fixup(&mut record, 512),
             Err(FixupError::UsaOutOfBounds { .. })

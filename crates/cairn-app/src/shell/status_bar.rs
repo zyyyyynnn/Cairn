@@ -12,10 +12,7 @@ use fluent_bundle::FluentArgs;
 
 #[derive(Default)]
 pub struct StatusBarModel {
-    /// The last completed result-set total. It is not a running/partial figure: the status band
-    /// renders it only after the query and any index build have settled.
     objects_count: usize,
-    /// Sum of matched entries counted once at each highest hit point, from the same completed query.
     objects_bytes: u64,
     summary_known: bool,
     pub volumes: Vec<VolumeStatusSummary>,
@@ -91,7 +88,6 @@ impl StatusBarModel {
     }
 }
 
-/// Groups integer digits so million-scale counts remain scannable in both locales.
 pub(crate) fn format_count(count: usize) -> String {
     let digits = count.to_string();
     let mut grouped = String::with_capacity(digits.len() + digits.len() / 3);

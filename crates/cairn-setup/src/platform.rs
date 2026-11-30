@@ -131,7 +131,6 @@ pub fn acquire_instance(mutex_name: &str, window_titles: &[&str]) -> InstanceLoc
         }
         return InstanceLock::Running;
     }
-    // Windows owns the claim until the process exits; closing the handle here would release it.
     InstanceLock::Acquired(handle)
 }
 
@@ -194,8 +193,6 @@ pub fn browse_for_folder(title: &str) -> Option<PathBuf> {
     // SAFETY: calls standard shell COM dialog APIs on the UI thread; `title` stays alive across
     // `SetTitle` and `display` is freed via `CoTaskMemFree`.
     unsafe {
-        // GPUI may already have initialized COM. A different apartment model is not fatal here;
-        // the shell dialog still opens on the UI thread.
         let _ = CoInitializeEx(None, COINIT_APARTMENTTHREADED);
         let dialog: IFileOpenDialog =
             CoCreateInstance(&FileOpenDialog, None, CLSCTX_INPROC_SERVER).ok()?;
@@ -296,8 +293,6 @@ fn is_stale_log(name: &str, age: std::time::Duration) -> bool {
     age >= A_WEEK && name.starts_with("CairnSetup-") && name.ends_with(".log")
 }
 
-/// A shell known folder, never an environment variable: an elevated installer must not let a
-/// standard account redirect a machine path to a directory it controls.
 fn known_folder(folder: &windows::core::GUID) -> std::io::Result<PathBuf> {
     use windows::Win32::UI::Shell::{KF_FLAG_DEFAULT, SHGetKnownFolderPath};
 
@@ -330,11 +325,6 @@ fn public_desktop_root() -> std::io::Result<PathBuf> {
     known_folder(&FOLDERID_PublicDesktop)
 }
 
-/// Administrator-owned staging root for the extracted MSI and logs. `%ProgramData%`
-/// grants standard users the right to create children, so the root is created with a protected
-/// DACL and an Administrators owner instead of inheriting the parent. An existing root is re-owned
-/// and re-locked; release builds refuse one that cannot be secured. Debug builds fall back to
-/// `%TEMP%` so a non-elevated development run can still exercise the installer.
 fn staging_root() -> std::io::Result<PathBuf> {
     let root = match program_data_root() {
         Ok(base) => base.join("CairnSetup"),
@@ -388,9 +378,6 @@ fn staging_root() -> std::io::Result<PathBuf> {
     Ok(fallback)
 }
 
-/// The staging tree holds elevated files before the MSI consumes them. SYSTEM and Administrators
-/// get full control through a protected, inheritable DACL; the owner is Administrators so a
-/// standard user who pre-created the path cannot rewrite it.
 const STAGING_SDDL: &str = "O:BAD:P(A;OICI;GA;;;SY)(A;OICI;GA;;;BA)";
 
 struct OwnedDescriptor(PSECURITY_DESCRIPTOR);
@@ -500,7 +487,6 @@ fn normalized_cleanup_path(path: &Path) -> String {
         .to_lowercase()
 }
 
-/// Resolves `.`/`..` and expands Windows 8.3 short names without following reparse points.
 fn expand_expected_cleanup_path(path: &Path) -> std::io::Result<String> {
     let raw_wide = wide(path.as_os_str());
     let mut full_buf = vec![0u16; 32_768];
@@ -703,8 +689,6 @@ fn secure_existing_staging_root(root: &Path, owner: PSID, dacl: *mut ACL) -> std
         return Err(std::io::Error::from_raw_os_error(error.0 as i32));
     }
     let secured = file_identity(handle.0)?;
-    // A pre-owned root can be renamed while the ACL is applied. Re-open the name and require the
-    // same file identity, so a junction swapped into its place is never accepted.
     let named = open_staging_directory(root, false)?;
     check_staging_attributes(staging_attributes(named.0)?)?;
     if file_identity(named.0)? != secured {
@@ -792,9 +776,6 @@ fn verify_staging_root(root: &Path) -> std::io::Result<()> {
     Ok(())
 }
 
-/// Removes stale payload directories and old cleanup copies. Only entries that are unmistakably
-/// ours and a day old are removed, so a concurrent transaction is never disturbed. The `logs`
-/// directory is not part of this sweep.
 fn sweep_stale_staging(root: &Path) {
     let Ok(entries) = std::fs::read_dir(root) else {
         return;
@@ -841,9 +822,6 @@ pub fn create_payload_dir() -> std::io::Result<PathBuf> {
     Ok(dir)
 }
 
-/// Data that belongs to the product but not to the MSI's component tree. The installer is
-/// machine-wide, so uninstalling removes every profile's Cairn data, not just the profile of the
-/// account that happened to provide the administrator token.
 fn product_data_dirs(profiles: &[(String, PathBuf)]) -> Vec<(PathBuf, PathBuf)> {
     let mut dirs = Vec::new();
     if let Ok(base) = program_data_root() {
@@ -950,8 +928,6 @@ pub fn remove_product_data() -> Vec<String> {
 
 const RUN_KEY: &str = r"Software\Microsoft\Windows\CurrentVersion\Run";
 
-/// Deletes the `Cairn` value from every loaded user hive and from the current hive. An absent key,
-/// hive or value is success; a loaded hive that denies the delete is reported.
 fn remove_autostart_values_for(profiles: &[(String, PathBuf)]) -> Vec<String> {
     let mut failures = Vec::new();
     for (sid, _) in profiles {
@@ -997,7 +973,6 @@ fn remove_run_value(root: HKEY, subkey: &str) -> Result<(), String> {
     Ok(())
 }
 
-/// Profile paths from the OS profile registry. A profile that is not present on disk is skipped.
 fn user_profiles() -> Vec<(String, PathBuf)> {
     const PROFILE_LIST: &str = r"SOFTWARE\Microsoft\Windows NT\CurrentVersion\ProfileList";
     let mut profiles = Vec::new();
@@ -1543,7 +1518,6 @@ mod tests {
         std::fs::write(&outside_sentinel, b"do-not-delete").unwrap();
         std::fs::create_dir_all(data_dir.parent().unwrap()).unwrap();
 
-        // A junction planted at `data_dir` itself must be refused and leave `outside` untouched.
         let status = std::process::Command::new("cmd")
             .args(["/C", "mklink", "/J"])
             .arg(&data_dir)
@@ -1556,7 +1530,6 @@ mod tests {
         assert!(outside_sentinel.exists());
         std::fs::remove_dir(&data_dir).unwrap();
 
-        // A nested child junction inside a regular `data_dir` is unlinked safely without wiping `outside`.
         std::fs::create_dir_all(data_dir.join("sub")).unwrap();
         std::fs::write(data_dir.join("sub").join("cache.idx"), b"abc").unwrap();
         let nested_link = data_dir.join("child_link");

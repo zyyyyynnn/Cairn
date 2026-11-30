@@ -72,7 +72,6 @@ impl NavHistory {
         self.entries.push(state);
 
         if self.entries.len() > MAX_NAV_HISTORY {
-            // Bounded capacity guard prevents unbounded history growth over long sessions.
             let excess = self.entries.len() - MAX_NAV_HISTORY;
             self.entries.drain(0..excess);
         }
@@ -132,8 +131,6 @@ impl NavHistory {
 impl CairnApp {
     pub fn can_go_back(&self) -> bool {
         match self.active_location() {
-            // The bin is one location step; Back leaves it for the query that was
-            // active before it, even when that query is the first history entry.
             ActiveLocation::RecycleBin => true,
             ActiveLocation::Index => self.nav_history.can_go_back(),
         }
@@ -158,9 +155,6 @@ impl CairnApp {
     }
 
     pub fn update_current_nav_state_text(&mut self) {
-        // While a local listing is open the search box filters that location in place,
-        // not the query this entry describes; writing it back would erase the
-        // text the person left before entering.
         if !self.location_profile().records_nav_history {
             return;
         }
@@ -168,8 +162,6 @@ impl CairnApp {
             .update_current_text(&self.query.search_input.text);
     }
 
-    /// Transitions from a local listing (clearing local filter text) or an existing index query
-    /// (preserving typed text into current history) into an index location.
     pub(crate) fn prepare_for_index_location(&mut self) {
         self.close_group();
         if self.location_profile().is_local_listing {
@@ -180,8 +172,6 @@ impl CairnApp {
         self.recycle_bin.leave();
     }
 
-    /// Leaves the bin for the query state that was current before it without rewriting history,
-    /// so repeated entry/exit never accumulates duplicate steps.
     pub(crate) fn return_from_recycle_bin(
         &mut self,
         window: &mut Window,
