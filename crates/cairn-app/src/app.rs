@@ -30,6 +30,7 @@ use cairn_protocol::status::{
     ContentIndexStatus, IndexJournalEntry, IndexJournalStatus, PropertyIndexStatus,
     SourceStatusSummary,
 };
+use gpui_kit::component::WindowExt as _;
 use gpui_kit::component::input::{InputEvent, InputState};
 use gpui_kit::component::menu::PopupMenu;
 use gpui_kit::gpui::*;
@@ -763,8 +764,18 @@ impl CairnApp {
     ) {
         use crate::shell::tray::TrayCommand;
 
-        self.close_group();
+        let modal_active = window.has_active_dialog(cx) || window.has_active_sheet(cx);
+        if modal_active {
+            self.close_group();
+            cx.notify();
+        } else {
+            self.close_group_and_restore_focus(window, cx);
+        }
+        let _ = crate::shell::tray::activate_current_window();
         window.activate_window();
+        if modal_active && !matches!(command, TrayCommand::Show | TrayCommand::Exit) {
+            return;
+        }
         match command {
             TrayCommand::Show => {}
             TrayCommand::Search => {

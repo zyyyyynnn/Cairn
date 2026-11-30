@@ -314,6 +314,7 @@ impl CairnApp {
         self.i18n.set_language(&effective);
         #[cfg(windows)]
         crate::shell::tray::set_language_with_i18n(&self.i18n);
+        self.sync_tray_update_item();
         self.save_settings();
         self.repaint_shell_and_overlays(cx);
     }

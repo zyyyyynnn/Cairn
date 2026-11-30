@@ -10,7 +10,7 @@ use std::fs;
 use std::path::{Path, PathBuf};
 
 /// The interface languages `AppSettings::language` stores and the `I18nManager` selects its bundle
-/// with. The Tools menu's option list, the startup selection and the persisted value all read
+/// with. The Settings menu's option list, the startup selection and the persisted value all read
 /// these, so a third locale cannot be offered before it can be resolved.
 pub const LANGUAGE_SYSTEM: &str = "system";
 pub const LANGUAGE_ZH_CN: &str = "zh-CN";

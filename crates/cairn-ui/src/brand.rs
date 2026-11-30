@@ -257,8 +257,8 @@ mod tests {
     #[test]
     fn split_scripts_leaves_shared_punctuation_latin_without_chinese() {
         assert_eq!(
-            split_scripts("Delete “Report”"),
-            vec![(false, "Delete “Report”")]
+            split_scripts("Delete “Report”…"),
+            vec![(false, "Delete “Report”…")]
         );
         assert_eq!(
             split_scripts("Cairn's files"),

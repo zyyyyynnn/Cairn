@@ -200,8 +200,8 @@ pub fn key_bindings() -> Vec<KeyBindingEntry> {
         // to reach the action: an announced shortcut that dispatches nothing is a false promise to
         // a screen reader.
         bind("alt-p", CycleFilterCategory, WINDOW_CONTEXT),
-        // One key per top-level menu in the title bar. Every mnemonic opens the menu whose name it
-        // abbreviates, so a keyboard user reaches the same commands a pointer does.
+        // One shortcut per top-level menu in the title bar. Most use a mnemonic; Settings uses
+        // Alt+, so every menu remains reachable without a pointer.
         bind("alt-f", OpenFileMenu, WINDOW_CONTEXT),
         bind("alt-e", OpenEditMenu, WINDOW_CONTEXT),
         bind("alt-,", OpenSettingsMenu, WINDOW_CONTEXT),

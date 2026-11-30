@@ -154,7 +154,7 @@ service_retry_button = 重试连接
 # 启动服务是唯一的运行期提权动作，只在用户点击这个明确按钮时发生。
 service_start_button = 启动后台服务
 
-# 设置项位于顶栏的“查看”和“工具”菜单里（SET-01）。
+# 设置项位于顶栏的“设置”菜单里（SET-01）。
 # 选择即时生效；单选类条目以圆点、布尔开关以勾选标识当前值。
 settings_theme = 主题
 settings_theme_system = 系统

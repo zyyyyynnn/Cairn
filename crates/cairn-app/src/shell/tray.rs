@@ -166,12 +166,17 @@ pub(crate) fn find_main_window() -> Option<windows::Win32::Foundation::HWND> {
 
 fn activate_window(hwnd: windows::Win32::Foundation::HWND) {
     use windows::Win32::UI::WindowsAndMessaging::{
-        BringWindowToTop, SW_RESTORE, SetForegroundWindow, ShowWindow,
+        BringWindowToTop, IsIconic, IsWindowVisible, SW_RESTORE, SW_SHOW, SetForegroundWindow,
+        ShowWindow,
     };
 
     // SAFETY: `hwnd` belongs to a matched Cairn window.
     unsafe {
-        let _ = ShowWindow(hwnd, SW_RESTORE);
+        if IsIconic(hwnd).as_bool() {
+            let _ = ShowWindow(hwnd, SW_RESTORE);
+        } else if !IsWindowVisible(hwnd).as_bool() {
+            let _ = ShowWindow(hwnd, SW_SHOW);
+        }
         let _ = BringWindowToTop(hwnd);
         let _ = SetForegroundWindow(hwnd);
     }
@@ -185,7 +190,7 @@ pub(crate) fn activate_existing_cairn_window() -> bool {
     true
 }
 
-fn activate_current_window() -> bool {
+pub(crate) fn activate_current_window() -> bool {
     let Some(hwnd) = find_main_window() else {
         return false;
     };
@@ -298,6 +303,15 @@ pub(crate) fn init_with_i18n(i18n: &I18nManager) -> Option<TrayIcon> {
     Some(tray)
 }
 
+pub(crate) fn set_update_item_state(label: &str, enabled: bool) {
+    MENU_ITEMS.with(|items| {
+        if let Some([_, _, _, check_updates, _]) = &*items.borrow() {
+            check_updates.set_text(label);
+            check_updates.set_enabled(enabled);
+        }
+    });
+}
+
 /// Rewrites the five rows via `i18n`. Without a tray this does nothing.
 pub(crate) fn set_language_with_i18n(i18n: &I18nManager) {
     let [
@@ -320,12 +334,18 @@ pub(crate) fn set_language_with_i18n(i18n: &I18nManager) {
 
 #[cfg(test)]
 mod tests {
-    use super::{MENU_KEYS, TrayCommand, labels_with_i18n};
+    use super::{
+        MENU_ITEMS, MENU_KEYS, TrayCommand, find_main_window, labels_with_i18n,
+        set_update_item_state,
+    };
     use crate::app::CairnApp;
     use crate::shell::command_groups::MenuGroup;
     use crate::shell::i18n::I18nManager;
     use crate::shell::settings::{LANGUAGE_EN_US, LANGUAGE_ZH_CN};
-    use gpui_kit::gpui::{AppContext as _, WindowOptions};
+    use crate::shell::update::{ReleaseInfo, UpdateState};
+    use gpui_kit::component::{TitleBar, WindowExt as _};
+    use gpui_kit::gpui::{AppContext as _, TitlebarOptions, WindowOptions};
+    use tray_icon::menu::MenuItem;
 
     /// Every row resolves in both locales, so a missing message would show its raw id in the tray.
     #[test]
@@ -351,6 +371,157 @@ mod tests {
                 "tray command uses an ellipsis: {label}"
             );
         }
+    }
+
+    #[test]
+    fn update_item_state_updates_the_native_menu_item() {
+        let items = std::array::from_fn(|_| MenuItem::new("", true, None));
+        MENU_ITEMS.with(|slot| *slot.borrow_mut() = Some(items));
+
+        set_update_item_state("Download and install", false);
+
+        MENU_ITEMS.with(|slot| {
+            let items = slot.borrow();
+            let [_, _, _, check_updates, _] = items.as_ref().expect("tray menu items exist");
+            assert_eq!(check_updates.text(), "Download and install");
+            assert!(!check_updates.is_enabled());
+        });
+        MENU_ITEMS.with(|slot| *slot.borrow_mut() = None);
+    }
+
+    #[test]
+    fn show_command_restores_a_hidden_window() {
+        use windows::Win32::UI::WindowsAndMessaging::{
+            GetWindowPlacement, IsWindowVisible, SW_MAXIMIZE, SW_SHOWMAXIMIZED, ShowWindow,
+            WINDOWPLACEMENT,
+        };
+
+        gpui_kit::application().run(|cx: &mut gpui_kit::gpui::App| {
+            gpui_kit::init(cx);
+            let base = TitleBar::window_options();
+            let (handle, app) = gpui_kit::open_window(
+                WindowOptions {
+                    titlebar: Some(TitlebarOptions {
+                        title: Some(crate::WINDOW_TITLE.into()),
+                        ..base.titlebar.unwrap_or_default()
+                    }),
+                    show: true,
+                    focus: false,
+                    ..base
+                },
+                cx,
+                |window, cx| cx.new(|cx| CairnApp::new(window, cx)),
+            )
+            .expect("tray test window opens");
+
+            handle
+                .update(cx, |_, window, cx| {
+                    window.draw(cx).clear(cx);
+                    let hwnd = find_main_window().expect("test window has the Cairn title");
+                    let is_maximized = || {
+                        let mut placement = WINDOWPLACEMENT {
+                            length: std::mem::size_of::<WINDOWPLACEMENT>() as u32,
+                            ..WINDOWPLACEMENT::default()
+                        };
+                        // SAFETY: `hwnd` was matched to this process's Cairn window.
+                        unsafe {
+                            GetWindowPlacement(hwnd, &mut placement)
+                                .expect("window placement is readable");
+                        }
+                        placement.showCmd == SW_SHOWMAXIMIZED.0 as u32
+                    };
+                    // SAFETY: `hwnd` was matched to this process's Cairn window.
+                    unsafe {
+                        let _ = ShowWindow(hwnd, SW_MAXIMIZE);
+                    }
+                    assert!(is_maximized());
+                    crate::app::hide_main_window();
+                    // SAFETY: `hwnd` was matched to this process's Cairn window.
+                    assert!(!unsafe { IsWindowVisible(hwnd) }.as_bool());
+
+                    app.update(cx, |app, cx| {
+                        app.handle_tray_command(TrayCommand::Show, window, cx);
+                    });
+                    // SAFETY: `hwnd` was matched to this process's Cairn window.
+                    assert!(unsafe { IsWindowVisible(hwnd) }.as_bool());
+                    assert!(is_maximized());
+                })
+                .expect("window update succeeds");
+            cx.quit();
+        });
+    }
+
+    #[test]
+    fn modal_dialog_blocks_background_tray_commands() {
+        gpui_kit::application().run(|cx: &mut gpui_kit::gpui::App| {
+            gpui_kit::init(cx);
+            let (handle, app) = gpui_kit::open_window(
+                WindowOptions {
+                    show: false,
+                    focus: false,
+                    ..WindowOptions::default()
+                },
+                cx,
+                |window, cx| cx.new(|cx| CairnApp::new(window, cx)),
+            )
+            .expect("tray test window opens");
+
+            handle
+                .update(cx, |_, window, cx| {
+                    window.open_dialog(cx, |dialog, _, _| dialog.title("Tray test"));
+                    window.draw(cx).clear(cx);
+                    app.update(cx, |app, cx| {
+                        app.handle_tray_command(TrayCommand::Search, window, cx);
+                        assert!(!app.query.search_focus.is_focused(window));
+
+                        app.handle_tray_command(TrayCommand::Settings, window, cx);
+                        assert!(app.open_group_menu.is_none());
+
+                        app.update_state = UpdateState::Available(ReleaseInfo {
+                            version: "999.0.0".into(),
+                            setup_url: "https://github.com/zyyyyynnn/Cairn/releases/download/v999.0.0/CairnSetup.exe".into(),
+                            sums_url: "https://github.com/zyyyyynnn/Cairn/releases/download/v999.0.0/SHA256SUMS.txt".into(),
+                        });
+                        app.handle_tray_command(TrayCommand::CheckUpdates, window, cx);
+                        assert!(matches!(app.update_state, UpdateState::Available(_)));
+                    });
+                    assert!(window.has_active_dialog(cx));
+                })
+                .expect("window update succeeds");
+            cx.quit();
+        });
+    }
+
+    #[test]
+    fn modal_sheet_blocks_background_tray_commands() {
+        gpui_kit::application().run(|cx: &mut gpui_kit::gpui::App| {
+            gpui_kit::init(cx);
+            let (handle, app) = gpui_kit::open_window(
+                WindowOptions {
+                    show: false,
+                    focus: false,
+                    ..WindowOptions::default()
+                },
+                cx,
+                |window, cx| cx.new(|cx| CairnApp::new(window, cx)),
+            )
+            .expect("tray test window opens");
+
+            handle
+                .update(cx, |_, window, cx| {
+                    window.open_sheet(cx, |sheet, _, _| sheet.title("Tray sheet"));
+                    window.draw(cx).clear(cx);
+                    app.update(cx, |app, cx| {
+                        app.handle_tray_command(TrayCommand::Search, window, cx);
+                        assert!(!app.query.search_focus.is_focused(window));
+                        app.handle_tray_command(TrayCommand::Settings, window, cx);
+                        assert!(app.open_group_menu.is_none());
+                    });
+                    assert!(window.has_active_sheet(cx));
+                })
+                .expect("window update succeeds");
+            cx.quit();
+        });
     }
 
     #[test]
