@@ -66,7 +66,7 @@
 | 属性覆盖 | 覆盖记录均含时长、作者、标签、尺寸、帧率五项属性 |
 | 查询采样 | 每次运行采样 6 次，预热 2 次；`p95` 取 6 样本最大值；表中结果为 3 次运行 P95 的中位数 |
 | 缓存与构建采样 | 每次运行测量 1 次，取 3 次中位数 |
-| 产物隔离 | 基线与优化版本使用独立 release 目标目录 |
+| 产物隔离 | 基线与当前版本使用独立 release 目标目录 |
 | 峰值采样 | `CAIRN_BENCH_TRACE=1` |
 
 ### 3.2 存储与采样设计
@@ -163,10 +163,11 @@
 | 查询完成 | UIA 状态栏从启动总数切换为查询总数 |
 | 样本 | 每个二进制完整执行“启动 → UIA → 首帧截图 → 查询 → 结果截图 → 关闭” |
 | 排除项 | UAC 提示与人工确认时间 |
-| 组件下界 | 分项独立测量；PE 加载、驱动调度与首个 `Present` 计入框架对照 |
+| 组件参照 | 分项独立测量；PE 加载、驱动调度与首个 `Present` 计入框架对照 |
+| 结论范围 | GPUI 空窗参照只覆盖窗口出现；可交互时间单独测量 |
 | 框架对照范围 | 最小 GPUI 窗口不含托盘、设置、业务视图与无障碍树 |
 
-### 4.2 不可消除组件下界
+### 4.2 组件参考成本
 
 | 组件 | 热态中位数 | 空闲 5 秒后中位数 | 测量方式 |
 |:---|---:|---:|:---|
@@ -178,45 +179,52 @@
 
 ### 4.3 GPU 选择策略
 
-| 适配器 | 优化前设备创建 | 优化后设备创建 | 优化后选择 |
+| 适配器 | 基线设备创建 | 当前设备创建 | 当前选择 |
 |:---|---:|---:|:---|
 | AMD Radeon 780M Graphics | 80.9–89.5 ms | 82.1–86.1 ms | 是 |
 | NVIDIA GeForce RTX 4070 Laptop GPU | 826.0–3106.1 ms | 未创建 | 否 |
-| Microsoft Basic Render Driver | 2.2–2.6 ms | 仅回退时使用 | 否 |
+| Microsoft Basic Render Driver | 2.2–2.6 ms | 仅失败回退时使用 | 否 |
 
-`vendor/gpui-pre-windows/src/directx_devices.rs` 优先请求 `DXGI_GPU_PREFERENCE_MINIMUM_POWER`；设备创建失败时回退到原有 `EnumAdapters` 顺序。
+`gpui-pre-windows` 固定 revision 优先请求 `DXGI_GPU_PREFERENCE_MINIMUM_POWER`；设备创建失败时使用 `EnumAdapters`。
 
 | 启动路径调整 | 关键路径影响 |
 |:---|:---|
 | 优先低功耗 GPU | 设备创建从 826.0–3106.1 ms 降至 82.1–86.1 ms |
 | 托盘初始化移到窗口打开后 | 移除窗口前约 12 ms |
 
-### 4.4 真实 GUI 优化前后
+### 4.4 真实 GUI 基线与当前
 
 | 二进制 | 状态 | 样本数 | 窗口中位数 / 范围 | 搜索框中位数 / 范围 | 查询中位耗时 |
 |:---|:---|---:|---:|---:|---:|
-| `target/release/Cairn.exe` | 优化前 | 3 | 1291.4 ms / 1156.9–3396.8 ms | 1372.9 ms / 1242.0–3459.4 ms | 108.0 ms |
-| `target/release/Cairn.exe` | 优化后 | 5 | **290.5 ms / 281.4–477.7 ms** | **403.5 ms / 382.7–581.1 ms** | **108.0 ms** |
-| `Program Files/Cairn/Cairn.exe` | 当前安装版 | 1 | 579.6 ms / 单样本 | 679.6 ms / 单样本 | 80.5 ms |
+| `target/release/Cairn.exe` | 基线 | 3 | 1291.4 ms / 1156.9–3396.8 ms | 1372.9 ms / 1242.0–3459.4 ms | 108.0 ms |
+| `target/release/Cairn.exe` | 当前 | 5 | **292.5 ms / 284.7–307.3 ms** | **409.3 ms / 396.9–465.0 ms** | **105.5 ms** |
+| `Program Files/Cairn/Cairn.exe` | 当前安装版 | 5 | **344.5 ms / 328.3–569.9 ms** | **463.3 ms / 435.7–673.0 ms** | **105.4 ms** |
 
 | 同版 GPUI 空窗对照 | 样本数 | 窗口中位数 / 范围 | Cairn 中位数增量 |
 |:---|---:|---:|---:|
 | 最小 GPUI 窗口 | 5 | 279.4 ms / 267.6–416.8 ms | — |
-| Cairn 完整 GUI | 5 | 290.5 ms / 281.4–477.7 ms | **11.1 ms / 4.0%** |
+| Cairn 完整 GUI | 5 | 292.5 ms / 284.7–307.3 ms | **13.1 ms / 4.7%** |
 
-| 二进制 | SHA-256 |
-|:---|:---|
-| `target/release/Cairn.exe` | `F4CDC456AECB3CECCDFF54D0632843BD79B554C99ABEC3A0F82D55DC94B05AB6` |
-| `Program Files/Cairn/Cairn.exe` | `F4CDC456AECB3CECCDFF54D0632843BD79B554C99ABEC3A0F82D55DC94B05AB6` |
+| 样本 | 代码标识 | SHA-256 |
+|:---|:---|:---|
+| 基线采样 | `b22eb9f` + 启动计时标记 | `076270B91A25A4A1F38C7C08D54BB6344841D279102CBBA63CF99FB29C2C4FEE` |
+| 当前 release | `07f9c3f` | `0441679AB4BB05EC27AB987BA885AC2A332697DB8AFEC8E3D4E758570B8FE6A4` |
+| 当前安装版 | `07f9c3f` | `0441679AB4BB05EC27AB987BA885AC2A332697DB8AFEC8E3D4E758570B8FE6A4` |
 
 ### 4.5 验收结果
 
 | 对象 | 验收项 | 结果 | 数据 |
 |:---|:---|:---|:---|
-| `target/release/Cairn.exe` | 启动性能 | 达标 | 窗口中位数 290.5 ms，搜索框中位数 403.5 ms；较同版 GPUI 空窗高 11.1 ms / 4.0% |
-| `target/release/Cairn.exe` | 查询 | 达标 | 样本查询 `cairn` 返回 19,552 个项目 / 58.21 GB |
-| `target/release/Cairn.exe` | 首帧与结果画面 | 达标 | 真实截图覆盖两个阶段；UIA 结构与优化前一致 |
+| `target/release/Cairn.exe` | 启动性能 | 达标 | 窗口中位数 292.5 ms，搜索框中位数 409.3 ms；较同版 GPUI 空窗高 13.1 ms / 4.7% |
+| `target/release/Cairn.exe` | 查询 | 达标 | 样本查询 `cairn` 返回 17,908 个项目 / 48.11 GB |
+| `target/release/Cairn.exe` | 首帧与结果画面 | 达标 | 真实截图覆盖两个阶段；UIA 结构与基线一致 |
 | `target/release/Cairn.exe` | GPU 选择 | 达标 | 启动日志确认使用 AMD Radeon 780M Graphics |
+| `target/release/Cairn.exe` | 空闲内存 | 达标 | 工作集 132.79 MiB；私有工作集 85.53 MiB |
+| `target/release/Cairn.exe` | 结果滚动 | 达标 | 真实滚轮输入后首行项目发生变化 |
+| `Program Files/Cairn/Cairn.exe` | 启动性能 | 达标 | 窗口中位数 344.5 ms，搜索框中位数 463.3 ms |
+| `Program Files/Cairn/Cairn.exe` | 查询与画面 | 达标 | 5 轮真实查询均返回结果；每轮生成首帧与结果截图 |
+| `Program Files/Cairn/Cairn.exe` | 空闲内存 | 达标 | 工作集 94.70 MiB；私有工作集 47.36 MiB |
+| `Program Files/Cairn/Cairn.exe` | 结果滚动 | 达标 | 真实滚轮输入后首行项目发生变化 |
 | `Program Files/Cairn/Cairn.exe` | 文件标识 | 一致 | SHA-256 与当前 release 相同 |
 | `Program Files/Cairn` | 安装与服务 | 通过 | MSI 退出码 0；`CairnService` 正在运行 |
 | 工作区 | 静态门禁 | 通过 | 工作区测试、Clippy、rustdoc、xtask、离线 cargo-deny |
@@ -225,7 +233,7 @@
 
 | 边界 | 状态 |
 |:---|:---|
-| 安装版多样本启动验收 | 未执行 |
+| NFR-04 60 FPS 量化复测 | 未执行 |
+| NFR-04 80 ms 输入到首屏 P95 | 未执行 |
 | 整机重启后的首次冷启动 | 未执行 |
-| AMD 集显长时间高帧率滚动 | 未执行 |
 | 其他 GPU 拓扑与驱动版本 | 未执行 |
