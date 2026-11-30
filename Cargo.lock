@@ -3253,7 +3253,7 @@ dependencies = [
 [[package]]
 name = "gpui-pre-windows"
 version = "0.3.12"
-source = "git+https://github.com/zyyyyynnn/Cairn.git?rev=e4eeb7bd783e41f77a77a6a58dca8e83afb03658#e4eeb7bd783e41f77a77a6a58dca8e83afb03658"
+source = "git+https://github.com/zyyyyynnn/Cairn.git?rev=ccdb25a452ba020f051ad8dd6d27fcca6161217b#ccdb25a452ba020f051ad8dd6d27fcca6161217b"
 dependencies = [
  "accesskit",
  "accesskit_windows",
