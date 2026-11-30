@@ -5,7 +5,7 @@ on:
     branches: ["main"]
   pull_request:
     branches: ["main"]
-    types: [opened, synchronize, reopened, edited, ready_for_review]
+    types: [opened, synchronize, reopened, edited]
 
 permissions:
   contents: read
@@ -45,10 +45,9 @@ jobs:
               - '!**/*.md'
       - id: classify
         env:
-          EVENT_NAME: ${{ github.event_name }}
           CODE_CHANGED: ${{ steps.filter.outputs.code }}
         run: |
-          if [[ "$EVENT_NAME" == "pull_request" && "$CODE_CHANGED" == "false" ]]; then
+          if [[ "${{ github.event_name }}" == "pull_request" && "$CODE_CHANGED" == "false" ]]; then
             echo "docs_only=true" >> "$GITHUB_OUTPUT"
           else
             echo "docs_only=false" >> "$GITHUB_OUTPUT"
@@ -77,7 +76,7 @@ jobs:
       - name: Install zizmor
         uses: taiki-e/install-action@073e1fd0bc889c9aee68dbaaa927cde1b5653a83 # v2
         with:
-          tool: zizmor
+          tool: zizmor@1.33.1
       - name: Lint GitHub Actions
         run: |
           go install github.com/rhysd/actionlint/cmd/actionlint@v1.7.12
@@ -143,14 +142,12 @@ jobs:
       - name: Verify quality gates
         env:
           DOCS_ONLY: ${{ needs.changes.outputs.docs_only }}
-          LINT_RESULT: ${{ needs.lint.result }}
-          REPO_GATES_RESULT: ${{ needs.repo-gates.result }}
         run: |
-          if [[ "$REPO_GATES_RESULT" != "success" ]]; then
+          if [[ "${{ needs.repo-gates.result }}" != "success" ]]; then
             echo "Repository gates did not succeed."
             exit 1
           fi
-          if [[ "$DOCS_ONLY" != "true" && "$LINT_RESULT" != "success" ]]; then
+          if [[ "$DOCS_ONLY" != "true" && "${{ needs.lint.result }}" != "success" ]]; then
             echo "Lint and rustdoc did not succeed."
             exit 1
           fi
@@ -297,14 +294,12 @@ jobs:
       - name: Verify every test suite
         env:
           DOCS_ONLY: ${{ needs.changes.outputs.docs_only }}
-          TEST_ENGINE_RESULT: ${{ needs.test-engine.result }}
-          TEST_DESKTOP_RESULT: ${{ needs.test-desktop.result }}
         run: |
           if [[ "$DOCS_ONLY" == "true" ]]; then
             echo "Documentation-only change; no test suite is required."
             exit 0
           fi
-          if [[ "$TEST_ENGINE_RESULT" != "success" || "$TEST_DESKTOP_RESULT" != "success" ]]; then
+          if [[ "${{ needs.test-engine.result }}" != "success" || "${{ needs.test-desktop.result }}" != "success" ]]; then
             echo "At least one test suite did not succeed."
             exit 1
           fi
