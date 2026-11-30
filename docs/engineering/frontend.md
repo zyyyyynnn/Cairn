@@ -32,7 +32,7 @@
 
 ## 窗口与平台
 
-19. **单实例唤醒匹配产品标题，不匹配共享类名**：GPUI 的窗口类名可能与其他应用共用。当前 Cairn 通过 `EnumWindows` 匹配标题 `Cairn`（或校验进程）后调用 `ShowWindow(SW_RESTORE)`、`BringWindowToTop`、`SetForegroundWindow`；没有活动窗口时允许新实例自愈启动。托盘唤醒走同一路径。
+19. **单实例唤醒匹配产品标题，不匹配共享类名**：GPUI 的窗口类名可能与其他应用共用。当前 Cairn 通过 `EnumWindows` 匹配标题 `Cairn`（或校验进程）后，仅对最小化窗口调用 `ShowWindow(SW_RESTORE)`，对隐藏窗口调用 `ShowWindow(SW_SHOW)`，再执行 `BringWindowToTop`、`SetForegroundWindow`；没有活动窗口时允许新实例自愈启动。托盘唤醒走同一路径。
 20. **主题切换分两步**：在同一个 `Theme::update` 中同时修改 mode 与修复颜色可能被丢弃；先切 mode，再在下一步修复颜色。
 21. **UI 验收依赖真实窗口**：当前应用涉及窗口截图、焦点与输入法的验证在真实窗口中完成；`shell/accessibility.rs` 的控件注册表只保证键、角色与文案自洽，控件是否真正按注册表渲染及窗口是否报告对应角色，依赖真实窗口验收。
 22. **Sidebar 的辅助功能边界**：`Sidebar<E>` 不提供独立 a11y 树；不要把它的根节点当成可靠的导航 landmark。需要可访问交互时，由应用层建立显式 role/name/focus 结构。
@@ -40,7 +40,7 @@
 24. **Windows 滚动条外观映射**：在 Windows 上 `Theme::sync_scrollbar_appearance` 将系统自动隐藏滚动条设置映射为 `ScrollbarMode::Hover`（开启自动隐藏）或 `ScrollbarMode::Always`（关闭自动隐藏）。
 25. **显式状态机**：搜索匹配模式使用 `QueryMatchMode::{Plain(TextModifiers), Regex}` 表达互斥转换；导航历史使用 `NavHistory` 维护非空历史与游标；工作区位置与结果表面使用 `ActiveLocation::{Index, RecycleBin}`、`LocationProfile` 与 `SurfaceLocation::{Index, LocalListing(LocalListingStage)}` 约束命令、排序回退与列显隐。
 26. **异步代次守卫**：`ServiceDomain::probe_generation`、`SubsystemState::generation`（配合 `begin_load`/`finish_load_if_current`/`supersede_load`/`begin_action`）与回收站删除后的 `DeleteRefreshContext` 代次/查询校验隔离并发异步回调，防止过期任务覆盖当前状态；`schedule_delayed_refresh` 仅在服务已连接时调度。
-27. **运行时端口与系统边界**：`AppRuntimePorts` 注入设置持久化、全局热键注册与更新状态读取；应用内更新仅接受 `https://` 且命中 GitHub 主机白名单的重定向/下载链路、限制下载体量并通过唯一临时文件 `sync_all()` + `MoveFileExW` 原子落盘；配置持久化采用 `create_new(true)` + `sync_all()` + `MoveFileExW`；定位文件经 Shell COM `SHParseDisplayName` + `SHOpenFolderAndSelectItems` 执行；托盘退出通过 `tokio::sync::watch` 通知主循环调用 `cx.quit()`，窗口查找限定为当前 PID 或校验进程映像路径。
+27. **运行时端口与系统边界**：`AppRuntimePorts` 注入设置持久化、全局热键注册与更新状态读取；应用内更新仅接受 `https://` 且命中 GitHub 主机白名单的重定向/下载链路、限制下载体量并通过唯一临时文件 `sync_all()` + `MoveFileExW` 原子落盘；配置持久化采用 `create_new(true)` + `sync_all()` + `MoveFileExW`；定位文件经 Shell COM `SHParseDisplayName` + `SHOpenFolderAndSelectItems` 执行；托盘命令通过类型化 `TrayCommand` 的 `tokio::sync::mpsc` channel 投递到 GPUI 主线程，退出由主线程调用 `cx.quit()`，窗口查找限定为当前 PID 或校验进程映像路径。
 
 ## 壳层布局与动效
 

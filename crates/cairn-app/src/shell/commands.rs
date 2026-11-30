@@ -76,14 +76,14 @@ actions!(
         OpenFileMenu,
         /// Open the title-bar 编辑 menu (Alt+E).
         OpenEditMenu,
-        /// Open the title-bar 查看 menu: ordering, visible columns, theme and zoom (Alt+V).
+        /// Open the title-bar 查看 menu: ordering and visible columns (Alt+V).
         OpenViewMenu,
         /// Open the title-bar 搜索 menu, the flags that qualify the query (Alt+S).
         OpenSearchMenu,
         /// Open the title-bar 索引 menu: index journal, folder sources, rescan, content index and property index (Alt+I).
         OpenIndexMenu,
-        /// Open the title-bar 工具 menu: language and autostart (Alt+T).
-        OpenToolsMenu,
+        /// Open the title-bar 设置 menu: theme, zoom, language and autostart (Alt+,).
+        OpenSettingsMenu,
         /// Open the title-bar 帮助 menu (Alt+H).
         OpenHelpMenu,
         /// Show the Windows properties sheet of the selected result (Alt+Enter, the platform
@@ -200,11 +200,11 @@ pub fn key_bindings() -> Vec<KeyBindingEntry> {
         // to reach the action: an announced shortcut that dispatches nothing is a false promise to
         // a screen reader.
         bind("alt-p", CycleFilterCategory, WINDOW_CONTEXT),
-        // One key per top-level menu in the title bar. Every mnemonic opens the menu whose name it
-        // abbreviates, so a keyboard user reaches the same commands a pointer does.
+        // One shortcut per top-level menu in the title bar. Most use a mnemonic; Settings uses
+        // Alt+, so every menu remains reachable without a pointer.
         bind("alt-f", OpenFileMenu, WINDOW_CONTEXT),
         bind("alt-e", OpenEditMenu, WINDOW_CONTEXT),
-        bind("alt-t", OpenToolsMenu, WINDOW_CONTEXT),
+        bind("alt-,", OpenSettingsMenu, WINDOW_CONTEXT),
         bind("alt-s", OpenSearchMenu, WINDOW_CONTEXT),
         bind("alt-i", OpenIndexMenu, WINDOW_CONTEXT),
         bind("alt-v", OpenViewMenu, WINDOW_CONTEXT),

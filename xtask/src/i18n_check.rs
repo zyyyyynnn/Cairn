@@ -79,11 +79,13 @@ fn check_crate(crate_dir: &Path, locales_dir: &Path) -> Result<(), String> {
     );
 
     let mut messages_by_locale: Vec<BTreeMap<String, BTreeSet<String>>> = Vec::new();
+    let mut locale_sources = Vec::new();
     for locale in LOCALE_NAMES {
         let path = locales_dir.join(format!("{locale}.ftl"));
         let source =
             fs::read_to_string(&path).map_err(|e| format!("{crate_name}: {path:?}: {e}"))?;
         messages_by_locale.push(extract_messages(&source));
+        locale_sources.push(source);
     }
 
     let zh_messages = &messages_by_locale[0];
@@ -101,6 +103,15 @@ fn check_crate(crate_dir: &Path, locales_dir: &Path) -> Result<(), String> {
             LOCALE_NAMES[0], LOCALE_NAMES[1], LOCALE_NAMES[1], LOCALE_NAMES[0]
         );
         return Err(problems);
+    }
+
+    for (locale, source) in LOCALE_NAMES.iter().zip(&locale_sources) {
+        for key in ellipsis_violations(source) {
+            let _ = writeln!(
+                problems,
+                "{crate_name}: {locale} message {key} uses an ellipsis outside ongoing status text."
+            );
+        }
     }
 
     let mut var_mismatches = Vec::new();
@@ -170,41 +181,76 @@ fn check_crate(crate_dir: &Path, locales_dir: &Path) -> Result<(), String> {
     }
 }
 
-/// Extracts each Fluent message id and its `{ $var }` placeholder set (excluding select
-/// expression discriminators `{ $var -> ... }`, which plural-inflected locales may add).
-fn extract_messages(content: &str) -> BTreeMap<String, BTreeSet<String>> {
-    let mut messages: BTreeMap<String, BTreeSet<String>> = BTreeMap::new();
-    let mut current_key: Option<String> = None;
+/// Extracts each Fluent message id and its full value text.
+fn fluent_messages(content: &str) -> Vec<(String, String)> {
+    let mut messages = Vec::new();
+    let mut current: Option<(String, String)> = None;
 
     for raw_line in content.lines() {
         let line = raw_line.trim_end_matches('\r');
         if line.starts_with('#') {
             continue;
         }
-        if !line.is_empty()
-            && !line.starts_with(char::is_whitespace)
-            && let Some((raw_key, rhs)) = line.split_once('=')
-        {
-            let key = raw_key.trim();
-            if !key.is_empty()
-                && key
-                    .chars()
-                    .all(|c| c.is_ascii_alphanumeric() || c == '_' || c == '-')
-                && key.starts_with(|c: char| c.is_ascii_alphabetic())
-            {
-                let vars = messages.entry(key.to_string()).or_default();
-                collect_line_placeholders(rhs, vars);
-                current_key = Some(key.to_string());
-                continue;
+        if !line.is_empty() && !line.starts_with(char::is_whitespace) {
+            if let Some(message) = current.take() {
+                messages.push(message);
+            }
+            if let Some((raw_key, rhs)) = line.split_once('=') {
+                let key = raw_key.trim();
+                if is_message_key(key) {
+                    current = Some((key.to_string(), rhs.to_string()));
+                    continue;
+                }
             }
         }
-        if let Some(key) = &current_key
-            && let Some(vars) = messages.get_mut(key)
-        {
+        if let Some((_, text)) = current.as_mut() {
+            text.push('\n');
+            text.push_str(line);
+        }
+    }
+    if let Some(message) = current {
+        messages.push(message);
+    }
+    messages
+}
+
+fn is_message_key(key: &str) -> bool {
+    !key.is_empty()
+        && key
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || c == '_' || c == '-')
+        && key.starts_with(|c: char| c.is_ascii_alphabetic())
+}
+
+/// Extracts each Fluent message id and its `{ $var }` placeholder set (excluding select
+/// expression discriminators `{ $var -> ... }`, which plural-inflected locales may add).
+fn extract_messages(content: &str) -> BTreeMap<String, BTreeSet<String>> {
+    let mut messages = BTreeMap::new();
+    for (key, text) in fluent_messages(content) {
+        let vars = messages.entry(key).or_default();
+        for line in text.lines() {
             collect_line_placeholders(line, vars);
         }
     }
     messages
+}
+
+fn ellipsis_violations(content: &str) -> Vec<String> {
+    fluent_messages(content)
+        .into_iter()
+        .filter_map(|(key, text)| {
+            if text.contains("...") || (text.contains('…') && !is_ongoing_status_key(&key)) {
+                Some(key)
+            } else {
+                None
+            }
+        })
+        .collect()
+}
+
+fn is_ongoing_status_key(key: &str) -> bool {
+    // Ongoing copy uses status_*_in_progress so command keys cannot opt in by word fragment.
+    key.starts_with("status_") && key.ends_with("_in_progress")
 }
 
 fn collect_line_placeholders(line: &str, vars: &mut BTreeSet<String>) {
@@ -821,6 +867,29 @@ mod tests {
     fn a_workspace_whose_code_and_locales_agree_passes() {
         let dir = workspace(ZH, EN, ASKS_FOR_BOTH);
         check_i18n(dir.path()).expect("the workspace is aligned");
+    }
+
+    #[test]
+    fn ellipses_are_limited_to_ongoing_status_text() {
+        let dir = workspace(
+            "menu_open = 打开…\nmenu_open_ascii = 打开...\nprogress_open = 打开…\nloading_placeholder = 搜索…\nstatus_copy_in_progress = 正在复制…\nstatus_copy_in_progress_ascii = 正在复制...\n",
+            "menu_open = Open…\nmenu_open_ascii = Open...\nprogress_open = Open…\nloading_placeholder = Search…\nstatus_copy_in_progress = Copying…\nstatus_copy_in_progress_ascii = Copying...\n",
+            "fn main() { let _ = \"menu_open\"; let _ = \"menu_open_ascii\"; let _ = \"progress_open\"; let _ = \"loading_placeholder\"; let _ = \"status_copy_in_progress\"; let _ = \"status_copy_in_progress_ascii\"; }",
+        );
+        let report = check_i18n(dir.path()).expect_err("command ellipsis must be reported");
+        for key in [
+            "menu_open",
+            "menu_open_ascii",
+            "progress_open",
+            "loading_placeholder",
+            "status_copy_in_progress_ascii",
+        ] {
+            assert!(report.contains(key), "{key} must be reported: {report}");
+        }
+        assert!(
+            !report.contains("message status_copy_in_progress uses"),
+            "ongoing status may use a single ellipsis: {report}"
+        );
     }
 
     #[test]

@@ -6,7 +6,7 @@ window_close = 关闭
 
 location_title = 安装位置
 install_summary = 适用于这台电脑上的所有用户，需要 100 MB 可用空间。
-action_browse = 浏览…
+action_browse = 浏览
 
 progress_title = 安装 Cairn
 progress_removing_old = 正在移除旧版本
