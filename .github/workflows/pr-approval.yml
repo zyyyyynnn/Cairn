@@ -109,8 +109,17 @@ jobs:
                 state: 'open',
                 per_page: 100,
               });
+              let failures = 0;
               for (const pr of pullRequests) {
-                await approve(pr.number, pr.head.sha);
+                try {
+                  await approve(pr.number, pr.head.sha);
+                } catch (error) {
+                  failures += 1;
+                  core.warning(`Failed to process PR #${pr.number}: ${error.message}`);
+                }
+              }
+              if (failures > 0) {
+                core.setFailed(`${failures} pull request(s) could not be processed.`);
               }
               return;
             }
