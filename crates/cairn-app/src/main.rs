@@ -76,13 +76,13 @@ fn main() {
     crate::shell::perf::mark("startup prepared");
 
     #[cfg(windows)]
-    let _tray = shell::tray::init_with_i18n(&startup.i18n);
-    crate::shell::perf::mark("tray ready");
-
+    let tray_i18n = startup.i18n.clone();
     let initial_dark = startup.is_dark();
     let initial_zoom = startup.settings.zoom_level;
     let mut startup_slot = Some(startup);
+    let mut _tray = None;
 
+    crate::shell::perf::mark("platform init start");
     gpui_kit::application()
         .with_assets(shell::assets::CairnAssets)
         .run(move |cx: &mut App| {
@@ -175,5 +175,11 @@ fn main() {
                 entity
             })
             .expect("Failed to open main Cairn window");
+            #[cfg(windows)]
+            {
+                _tray = Some(shell::tray::init_with_i18n(&tray_i18n));
+                crate::shell::perf::mark("tray ready");
+            }
+            crate::shell::perf::mark("window opened");
         });
 }
