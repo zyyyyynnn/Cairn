@@ -221,6 +221,10 @@
 | `target/release/Cairn.exe` | GPU 选择 | 达标 | 启动日志确认使用 AMD Radeon 780M Graphics |
 | `target/release/Cairn.exe` | 空闲内存 | 达标 | 工作集 133.41 MiB；私有工作集 85.61 MiB |
 | `target/release/Cairn.exe` | 结果滚动 | 达标 | 真实滚轮输入后首行项目发生变化 |
+| `target/release/Cairn.exe` | 全局热键 | 达标 | `Ctrl+Alt+Space` 隐藏与恢复窗口 |
+| `target/release/Cairn.exe` | 单实例 | 达标 | 重复启动退出码为 0，并唤起隐藏窗口 |
+| `target/release/Cairn.exe` | 关闭动作 | 达标 | `CloseMainWindow` 后进程退出 |
+| `target/release/Cairn.exe` | 托盘初始化 | 部分验证 | 首帧后执行初始化；图标视觉定位未自动化 |
 | `Program Files/Cairn/Cairn.exe` | 启动性能 | 达标 | 窗口中位数 366.1 ms，搜索框中位数 471.7 ms |
 | `Program Files/Cairn/Cairn.exe` | 查询与画面 | 达标 | 5 轮真实查询均返回结果；每轮生成首帧与结果截图 |
 | `Program Files/Cairn/Cairn.exe` | 空闲内存 | 达标 | 工作集 136.84 MiB；私有工作集 89.13 MiB |
@@ -229,10 +233,18 @@
 | `Program Files/Cairn` | 安装与服务 | 通过 | MSI 退出码 0；`CairnService` 正在运行 |
 | 工作区 | 静态门禁 | 通过 | 工作区测试、Clippy、rustdoc、xtask、离线 cargo-deny |
 
-### 4.6 未验证边界
+### 4.6 回退条件
+
+| 优化项 | 回退触发条件 | 回退动作 |
+|:---|:---|:---|
+| 低功耗 GPU 优先 | 设备创建失败且 `EnumAdapters` 回退失败；或相同协议下连续两轮启动/渲染回退超过基线 10% | 使用上游 `EnumAdapters` 顺序 |
+| 托盘后置 | 托盘未在首帧后初始化；或热键、单实例、关闭行为回归 | 在窗口打开前初始化托盘 |
+
+### 4.7 未验证边界
 
 | 边界 | 状态 |
 |:---|:---|
+| 托盘图标视觉定位 | 未执行 |
 | NFR-04 60 FPS 量化复测 | 未执行 |
 | NFR-04 80 ms 输入到首屏 P95 | 未执行 |
 | 整机重启后的首次冷启动 | 未执行 |
