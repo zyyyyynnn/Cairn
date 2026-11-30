@@ -85,7 +85,7 @@ winresource = "0.1.34"
 
 # Upstream adapter order can select a discrete GPU whose device creation dominates startup.
 [patch.crates-io]
-gpui-pre-windows = { path = "vendor/gpui-pre-windows" }
+gpui-pre-windows = { git = "https://github.com/zyyyyynnn/Cairn.git", rev = "e4eeb7bd783e41f77a77a6a58dca8e83afb03658" }
 
 # The local GUI build (README) needs optimized dependencies: unoptimized GPUI
 # repaints the table at a few frames per second. CI keeps the plain dev profile.
