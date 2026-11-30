@@ -391,7 +391,7 @@ jobs:
       - name: Cache WiX Toolset
         id: wix-cache
         if: needs.changes.outputs.docs_only != 'true'
-        uses: actions/cache@v5
+        uses: actions/cache@v6
         with:
           path: |
             ~/.dotnet/tools
