@@ -1,6 +1,8 @@
 name: Trusted PR Approval
 
 on:
+  # zizmor: ignore[dangerous-triggers]
+  # Required for post-CI approval; this workflow never checks out pull request code.
   workflow_run:
     workflows: ["CI"]
     types: [completed]
