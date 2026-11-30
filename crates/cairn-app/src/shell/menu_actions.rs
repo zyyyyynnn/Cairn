@@ -118,6 +118,17 @@ impl CairnApp {
         self.open_group_menu = None;
     }
 
+    pub fn close_group_and_restore_focus(
+        &mut self,
+        window: &mut Window,
+        cx: &mut Context<'_, Self>,
+    ) {
+        if self.open_group_menu.take().is_some() && self.rename.draft.is_none() {
+            self.query.search_focus.focus(window, cx);
+        }
+        cx.notify();
+    }
+
     fn build_group_menu(
         &mut self,
         group: MenuGroup,
@@ -140,11 +151,7 @@ impl CairnApp {
             &menu,
             window,
             move |this, _menu, _event: &DismissEvent, window, cx| {
-                this.open_group_menu = None;
-                if this.rename.draft.is_none() {
-                    this.query.search_focus.focus(window, cx);
-                }
-                cx.notify();
+                this.close_group_and_restore_focus(window, cx);
             },
         );
         menu.focus_handle(cx).focus(window, cx);
@@ -201,13 +208,13 @@ impl CairnApp {
         self.toggle_group(MenuGroup::Index, window, cx);
     }
 
-    pub fn open_tools_menu(
+    pub fn open_settings_menu(
         &mut self,
-        _: &OpenToolsMenu,
+        _: &OpenSettingsMenu,
         window: &mut Window,
         cx: &mut Context<'_, Self>,
     ) {
-        self.toggle_group(MenuGroup::Tools, window, cx);
+        self.toggle_group(MenuGroup::Settings, window, cx);
     }
 
     pub fn open_help_menu(

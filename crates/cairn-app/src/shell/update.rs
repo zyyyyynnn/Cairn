@@ -15,6 +15,7 @@ use crate::service::elevation::{
 };
 use crate::service::ipc_tasks::get_tokio_runtime;
 use crate::shell::command_groups::MenuGroup;
+use crate::shell::i18n::I18nManager;
 use fluent_bundle::FluentArgs;
 use gpui_kit::gpui::*;
 use semver::Version;
@@ -452,6 +453,23 @@ impl CairnApp {
         true
     }
 
+    fn tray_update_item_presentation(
+        update_state: &UpdateState,
+        i18n: &I18nManager,
+    ) -> (String, bool) {
+        match update_state {
+            UpdateState::Idle => (i18n.get_text("tray_check_updates"), true),
+            UpdateState::Checking => (i18n.get_text("tray_check_updates"), false),
+            UpdateState::Available(_) => (i18n.get_text("menu_download_and_install"), true),
+            UpdateState::Downloading(_) => (i18n.get_text("menu_download_and_install"), false),
+        }
+    }
+
+    pub(crate) fn sync_tray_update_item(&self) {
+        let (label, enabled) = Self::tray_update_item_presentation(&self.update_state, &self.i18n);
+        crate::shell::tray::set_update_item_state(&label, enabled);
+    }
+
     pub(crate) fn start_update_check(&mut self, window: &mut Window, cx: &mut Context<'_, Self>) {
         match &self.update_state {
             UpdateState::Idle => self.start_update_check_with_menu(window, cx, true),
@@ -505,6 +523,7 @@ impl CairnApp {
             return false;
         }
         self.update_state = UpdateState::Checking;
+        self.sync_tray_update_item();
         cx.notify();
 
         if reopen_help {
@@ -531,10 +550,7 @@ impl CairnApp {
             .as_ref()
             .is_some_and(|menu| menu.group == MenuGroup::Help)
         {
-            self.close_group();
-            if self.rename.draft.is_none() {
-                self.query.search_focus.focus(window, cx);
-            }
+            self.close_group_and_restore_focus(window, cx);
         }
         match result {
             Err(UpdateError::Incomplete) => {
@@ -574,6 +590,7 @@ impl CairnApp {
                 self.show_info_toast(title, body, cx);
             }
         }
+        self.sync_tray_update_item();
         cx.notify();
     }
 
@@ -585,6 +602,7 @@ impl CairnApp {
     ) {
         let task_release = release.clone();
         self.update_state = UpdateState::Downloading(release);
+        self.sync_tray_update_item();
         let title = self.i18n.get_text("update_installing_title");
         let body = self.i18n.get_text("update_installing_body");
         self.show_persistent_info_toast(title, body, cx);
@@ -631,6 +649,7 @@ impl CairnApp {
                 self.show_error_toast(title, body, cx);
             }
         }
+        self.sync_tray_update_item();
     }
 
     fn install_downloaded(
@@ -689,11 +708,47 @@ fn version_args(version: &str) -> FluentArgs<'_> {
 #[cfg(test)]
 mod tests {
     use super::{
-        UpdateError, check_latest, is_newer, normalize_version, parse_checksum, release_from_json,
-        safe_version, validate_release_url,
+        ReleaseInfo, UpdateError, UpdateState, check_latest, is_newer, normalize_version,
+        parse_checksum, release_from_json, safe_version, validate_release_url,
     };
     use crate::shell::i18n::I18nManager;
     use fluent_bundle::FluentArgs;
+
+    #[test]
+    fn tray_update_item_tracks_all_four_update_states() {
+        let release = ReleaseInfo {
+            version: "999.0.0".into(),
+            setup_url:
+                "https://github.com/zyyyyynnn/Cairn/releases/download/v999.0.0/CairnSetup.exe"
+                    .into(),
+            sums_url:
+                "https://github.com/zyyyyynnn/Cairn/releases/download/v999.0.0/SHA256SUMS.txt"
+                    .into(),
+        };
+        for language in ["zh-CN", "en-US"] {
+            let i18n = I18nManager::new(language);
+            for (state, expected_key, enabled) in [
+                (UpdateState::Idle, "tray_check_updates", true),
+                (UpdateState::Checking, "tray_check_updates", false),
+                (
+                    UpdateState::Available(release.clone()),
+                    "menu_download_and_install",
+                    true,
+                ),
+                (
+                    UpdateState::Downloading(release.clone()),
+                    "menu_download_and_install",
+                    false,
+                ),
+            ] {
+                let (label, actual_enabled) =
+                    crate::app::CairnApp::tray_update_item_presentation(&state, &i18n);
+                assert_eq!(label, i18n.get_text(expected_key), "{language}: {state:?}");
+                assert_eq!(actual_enabled, enabled, "{language}: {state:?}");
+                assert!(!label.contains('…') && !label.contains("..."), "{label}");
+            }
+        }
+    }
 
     #[test]
     fn release_tags_compare_numerically_not_lexically() {

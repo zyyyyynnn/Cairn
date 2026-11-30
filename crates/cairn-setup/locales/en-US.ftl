@@ -6,7 +6,7 @@ window_close = Close
 
 location_title = Install location
 install_summary = Installs for all users on this PC and requires 100 MB of free space.
-action_browse = Browse…
+action_browse = Browse
 
 progress_title = Installing Cairn
 progress_removing_old = Removing the previous version

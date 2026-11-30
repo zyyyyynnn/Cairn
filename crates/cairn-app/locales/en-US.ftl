@@ -2,9 +2,9 @@
 #
 # Written as interface language, not translated token-for-token from Chinese: destinations are
 # nouns, commands are verbs, states are adjectives. Short control labels and one-line state titles
-# take no terminal punctuation; explanatory sentences and installer body text do. `…` marks a
-# command that opens a dialog or needs more input, and an input placeholder. Shortcuts live in the
-# keymap and in AccessKit keyshortcuts, never in the label.
+# take no terminal punctuation; explanatory sentences and installer body text do. `…` is reserved
+# for ongoing status text, never commands or input placeholders. Shortcuts live in the keymap and
+# in AccessKit keyshortcuts, never in the label.
 
 # The title bar carries the brand alone; the window itself shows what the product does.
 app_title = Cairn
@@ -12,7 +12,7 @@ app_title = Cairn
 sidebar_locations = Locations
 sidebar_recycle_bin = Recycle Bin
 sidebar_folder_sources = Folder sources
-sidebar_manage_folder_sources = Manage folder sources…
+sidebar_manage_folder_sources = Manage folder sources
 source_state_synced = synced
 source_state_catching_up = catching up
 source_state_rebuilding = rebuilding
@@ -37,7 +37,7 @@ menu_edit = Edit
 menu_view = View
 menu_search = Search
 menu_index = Index
-menu_tools = Tools
+menu_settings = Settings
 menu_help = Help
 
 result_list_label = Search results
@@ -98,8 +98,8 @@ status_objects_count = { $count ->
 }
 
 # Search placeholders
-search_placeholder = Search files or folders…
-recycle_bin_filter_placeholder = Search Recycle Bin…
+search_placeholder = Search files or folders
+recycle_bin_filter_placeholder = Search Recycle Bin
 recycle_bin_filter_label = Search Recycle Bin
 search_box_label = Search text
 
@@ -159,7 +159,7 @@ service_retry_button = Retry connection
 # Starting the service is the only runtime elevation, and it happens only on this explicit click.
 service_start_button = Start background service
 
-# Preferences live in the title bar's View and Tools menus (SET-01).
+# Preferences live in the title bar's Settings menu (SET-01).
 # Choices commit as they are made; radio dots mark single-choice selections and checkmarks mark
 # booleans, with no separate settings dialog.
 settings_theme = Theme
@@ -264,10 +264,13 @@ row_loading = Loading this part of the results
 row_not_loaded = Result not loaded yet
 
 tray_show = Show Cairn
+tray_search = Search
+tray_settings = Settings
+tray_check_updates = Check for updates
 tray_exit = Exit
 
-menu_index_journal_open = Index journal…
-menu_folder_sources = Folder sources…
+menu_index_journal_open = Index journal
+menu_folder_sources = Folder sources
 menu_rescan = Rescan
 menu_rescan_all = Rescan all locations
 menu_content_index = Content index

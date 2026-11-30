@@ -135,20 +135,7 @@ fn main() {
             let mut app_bundle = Some(startup);
 
             crate::shell::perf::mark("window open");
-            #[cfg(windows)]
-            {
-                let mut exit_rx = shell::tray::subscribe_exit();
-                cx.spawn(async move |cx: &mut AsyncApp| {
-                    while exit_rx.changed().await.is_ok() {
-                        if *exit_rx.borrow_and_update() {
-                            cx.update(|cx| cx.quit());
-                            break;
-                        }
-                    }
-                })
-                .detach();
-            }
-            let (_handle, _app) = gpui_kit::open_window(window_options, cx, |window, cx| {
+            let (_window_handle, _app) = gpui_kit::open_window(window_options, cx, |window, cx| {
                 crate::shell::perf::mark("window factory");
                 window.activate_window();
                 let startup = app_bundle
@@ -187,5 +174,21 @@ fn main() {
                 crate::shell::perf::mark("tray ready");
             }
             crate::shell::perf::mark("window opened");
+            #[cfg(windows)]
+            if let Some(mut commands) = shell::tray::take_command_receiver() {
+                let view = _app.downgrade();
+                cx.spawn(async move |cx| {
+                    while let Some(command) = commands.recv().await {
+                        let _ = cx.update_window(_window_handle, |_, window, cx| {
+                            if let Some(view) = view.upgrade() {
+                                view.update(cx, |this, cx| {
+                                    this.handle_tray_command(command, window, cx);
+                                });
+                            }
+                        });
+                    }
+                })
+                .detach();
+            }
         });
 }
