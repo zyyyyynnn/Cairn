@@ -1,6 +1,6 @@
 <!--
 PR 标题规范 (Conventional Commits):
-  <type>(<scope>): <short description in present tense>
+  <type>[optional scope]: <short description>
   示例:
     feat(core): support USN journal fast forward recovery
     fix(app): prevent virtual table blank page on rapid scrolling
