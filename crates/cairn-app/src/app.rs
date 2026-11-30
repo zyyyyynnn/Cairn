@@ -30,6 +30,7 @@ use cairn_protocol::status::{
     ContentIndexStatus, IndexJournalEntry, IndexJournalStatus, PropertyIndexStatus,
     SourceStatusSummary,
 };
+use gpui_kit::component::WindowExt as _;
 use gpui_kit::component::input::{InputEvent, InputState};
 use gpui_kit::component::menu::PopupMenu;
 use gpui_kit::gpui::*;
@@ -752,6 +753,45 @@ impl CairnApp {
         self.query.search_input.text = text.to_string();
         self.query.search_input.selection = text.len()..text.len();
         self.request_result_set(crate::search::ResultSetChange::Probe, cx);
+    }
+
+    #[cfg(windows)]
+    pub(crate) fn handle_tray_command(
+        &mut self,
+        command: crate::shell::tray::TrayCommand,
+        window: &mut Window,
+        cx: &mut Context<'_, Self>,
+    ) {
+        use crate::shell::tray::TrayCommand;
+
+        let modal_active = window.has_active_dialog(cx) || window.has_active_sheet(cx);
+        if modal_active {
+            self.close_group();
+            cx.notify();
+        } else {
+            self.close_group_and_restore_focus(window, cx);
+        }
+        let _ = crate::shell::tray::activate_current_window();
+        window.activate_window();
+        if modal_active && !matches!(command, TrayCommand::Show | TrayCommand::Exit) {
+            return;
+        }
+        match command {
+            TrayCommand::Show => {}
+            TrayCommand::Search => {
+                self.query.search_focus.focus(window, cx);
+                cx.notify();
+            }
+            TrayCommand::Settings => {
+                self.show_group(
+                    crate::shell::command_groups::MenuGroup::Settings,
+                    window,
+                    cx,
+                );
+            }
+            TrayCommand::CheckUpdates => self.start_update_check(window, cx),
+            TrayCommand::Exit => cx.quit(),
+        }
     }
 
     /// The font the painted query text used. Before the first paint there is no capture, so the

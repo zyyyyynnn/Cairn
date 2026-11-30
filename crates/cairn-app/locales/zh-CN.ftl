@@ -2,7 +2,7 @@
 #
 # 文案按界面语言规则书写，不做逐词翻译：目的地用名词、命令用动词、状态用形容词。
 # 短控件标签与单行状态标题不加句末标点；说明句与安装器正文加句末标点。`…` 只用于
-# “会打开对话框或需要更多输入”的命令，以及输入占位符。快捷键写在键表与 AccessKit 的
+# 表示“正在进行”的状态文本，不用于命令或输入占位符。快捷键写在键表与 AccessKit 的
 # keyshortcuts 里，不写进标签文字。
 
 # 顶栏只写品牌名，产品职责由窗口本身说明。
@@ -12,7 +12,7 @@ app_title = Cairn
 sidebar_locations = 位置
 sidebar_recycle_bin = 回收站
 sidebar_folder_sources = 文件夹源
-sidebar_manage_folder_sources = 管理文件夹源…
+sidebar_manage_folder_sources = 管理文件夹源
 source_state_synced = 已同步
 source_state_catching_up = 追赶中
 source_state_rebuilding = 重建中
@@ -33,7 +33,7 @@ menu_edit = 编辑
 menu_view = 查看
 menu_search = 搜索
 menu_index = 索引
-menu_tools = 工具
+menu_settings = 设置
 menu_help = 帮助
 
 result_list_label = 搜索结果列表
@@ -93,8 +93,8 @@ reveal_limit_message = 选中项分布在 { $count } 个文件夹，超过一次
 status_objects_summary = { $count_text } 个项目 { $size }
 
 # 搜索框占位符
-search_placeholder = 搜索文件或文件夹…
-recycle_bin_filter_placeholder = 搜索回收站…
+search_placeholder = 搜索文件或文件夹
+recycle_bin_filter_placeholder = 搜索回收站
 recycle_bin_filter_label = 搜索回收站
 search_box_label = 搜索文本
 
@@ -154,7 +154,7 @@ service_retry_button = 重试连接
 # 启动服务是唯一的运行期提权动作，只在用户点击这个明确按钮时发生。
 service_start_button = 启动后台服务
 
-# 设置项位于顶栏的“查看”和“工具”菜单里（SET-01）。
+# 设置项位于顶栏的“设置”菜单里（SET-01）。
 # 选择即时生效；单选类条目以圆点、布尔开关以勾选标识当前值。
 settings_theme = 主题
 settings_theme_system = 系统
@@ -253,10 +253,13 @@ row_loading = 正在加载该段结果
 row_not_loaded = 尚未加载的结果
 
 tray_show = 显示 Cairn
+tray_search = 搜索
+tray_settings = 设置
+tray_check_updates = 检查更新
 tray_exit = 退出
 
-menu_index_journal_open = 索引日志…
-menu_folder_sources = 文件夹源…
+menu_index_journal_open = 索引日志
+menu_folder_sources = 文件夹源
 menu_rescan = 重扫描
 menu_rescan_all = 重扫描全部位置
 menu_content_index = 内容索引

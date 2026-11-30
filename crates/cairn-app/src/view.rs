@@ -459,7 +459,7 @@ impl Render for CairnApp {
             .on_action(cx.listener(Self::open_view_menu))
             .on_action(cx.listener(Self::open_search_menu))
             .on_action(cx.listener(Self::open_index_menu))
-            .on_action(cx.listener(Self::open_tools_menu))
+            .on_action(cx.listener(Self::open_settings_menu))
             .on_action(cx.listener(Self::open_help_menu))
             .on_action(cx.listener(|this, _: &commands::NavigateBack, window, cx| {
                 this.go_back(window, cx);
