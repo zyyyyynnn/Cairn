@@ -320,9 +320,12 @@ pub(crate) fn set_language_with_i18n(i18n: &I18nManager) {
 
 #[cfg(test)]
 mod tests {
-    use super::{MENU_KEYS, labels_with_i18n};
+    use super::{MENU_KEYS, TrayCommand, labels_with_i18n};
+    use crate::app::CairnApp;
+    use crate::shell::command_groups::MenuGroup;
     use crate::shell::i18n::I18nManager;
     use crate::shell::settings::{LANGUAGE_EN_US, LANGUAGE_ZH_CN};
+    use gpui_kit::gpui::{AppContext as _, WindowOptions};
 
     /// Every row resolves in both locales, so a missing message would show its raw id in the tray.
     #[test]
@@ -348,5 +351,35 @@ mod tests {
                 "tray command uses an ellipsis: {label}"
             );
         }
+    }
+
+    #[test]
+    fn settings_command_opens_the_settings_group() {
+        gpui_kit::application().run(|cx: &mut gpui_kit::gpui::App| {
+            gpui_kit::init(cx);
+            let (handle, app) = gpui_kit::open_window(
+                WindowOptions {
+                    show: false,
+                    focus: false,
+                    ..WindowOptions::default()
+                },
+                cx,
+                |window, cx| cx.new(|cx| CairnApp::new(window, cx)),
+            )
+            .expect("tray test window opens");
+
+            handle
+                .update(cx, |_, window, cx| {
+                    app.update(cx, |app, cx| {
+                        app.handle_tray_command(TrayCommand::Settings, window, cx);
+                    });
+                    assert_eq!(
+                        app.read(cx).open_group_menu.as_ref().map(|menu| menu.group),
+                        Some(MenuGroup::Settings)
+                    );
+                })
+                .expect("window update succeeds");
+            cx.quit();
+        });
     }
 }

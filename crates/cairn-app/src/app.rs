@@ -771,7 +771,13 @@ impl CairnApp {
                 self.query.search_focus.focus(window, cx);
                 cx.notify();
             }
-            TrayCommand::Settings => self.open_settings_dialog(window, cx),
+            TrayCommand::Settings => {
+                self.show_group(
+                    crate::shell::command_groups::MenuGroup::Settings,
+                    window,
+                    cx,
+                );
+            }
             TrayCommand::CheckUpdates => self.start_update_check(window, cx),
             TrayCommand::Exit => cx.quit(),
         }

@@ -35,7 +35,7 @@ pub enum MenuGroup {
     View,
     Search,
     Index,
-    Tools,
+    Settings,
     Help,
 }
 
@@ -48,7 +48,7 @@ impl MenuGroup {
             MenuGroup::View => "view",
             MenuGroup::Search => "search",
             MenuGroup::Index => "index",
-            MenuGroup::Tools => "tools",
+            MenuGroup::Settings => "settings",
             MenuGroup::Help => "help",
         }
     }
@@ -61,7 +61,7 @@ impl MenuGroup {
             MenuGroup::View => "menu_view",
             MenuGroup::Search => "menu_search",
             MenuGroup::Index => "menu_index",
-            MenuGroup::Tools => "menu_tools",
+            MenuGroup::Settings => "menu_settings",
             MenuGroup::Help => "menu_help",
         }
     }
@@ -70,8 +70,8 @@ impl MenuGroup {
     #[cfg(test)]
     pub fn open_action(self) -> Box<dyn Action> {
         use crate::shell::commands::{
-            OpenEditMenu, OpenFileMenu, OpenHelpMenu, OpenIndexMenu, OpenSearchMenu, OpenToolsMenu,
-            OpenViewMenu,
+            OpenEditMenu, OpenFileMenu, OpenHelpMenu, OpenIndexMenu, OpenSearchMenu,
+            OpenSettingsMenu, OpenViewMenu,
         };
         match self {
             MenuGroup::File => Box::new(OpenFileMenu),
@@ -79,7 +79,7 @@ impl MenuGroup {
             MenuGroup::View => Box::new(OpenViewMenu),
             MenuGroup::Search => Box::new(OpenSearchMenu),
             MenuGroup::Index => Box::new(OpenIndexMenu),
-            MenuGroup::Tools => Box::new(OpenToolsMenu),
+            MenuGroup::Settings => Box::new(OpenSettingsMenu),
             MenuGroup::Help => Box::new(OpenHelpMenu),
         }
     }
@@ -532,22 +532,6 @@ pub static DEFAULT_GROUPS: &[MenuGroupSpec] = &[
                     ],
                 ],
             )],
-            &[GroupCommand::Submenu(
-                "settings_theme",
-                &[&[
-                    GroupCommand::SetTheme(THEME_SYSTEM),
-                    GroupCommand::SetTheme(THEME_LIGHT),
-                    GroupCommand::SetTheme(THEME_DARK),
-                ]],
-            )],
-            &[GroupCommand::Submenu(
-                "settings_section_zoom",
-                &[&[
-                    GroupCommand::SetZoom(ZoomPreset::Compact),
-                    GroupCommand::SetZoom(ZoomPreset::Standard),
-                    GroupCommand::SetZoom(ZoomPreset::Relaxed),
-                ]],
-            )],
         ],
     },
     MenuGroupSpec {
@@ -586,8 +570,26 @@ pub static DEFAULT_GROUPS: &[MenuGroupSpec] = &[
         ],
     },
     MenuGroupSpec {
-        group: MenuGroup::Tools,
+        group: MenuGroup::Settings,
         sections: &[
+            &[
+                GroupCommand::Submenu(
+                    "settings_theme",
+                    &[&[
+                        GroupCommand::SetTheme(THEME_SYSTEM),
+                        GroupCommand::SetTheme(THEME_LIGHT),
+                        GroupCommand::SetTheme(THEME_DARK),
+                    ]],
+                ),
+                GroupCommand::Submenu(
+                    "settings_section_zoom",
+                    &[&[
+                        GroupCommand::SetZoom(ZoomPreset::Compact),
+                        GroupCommand::SetZoom(ZoomPreset::Standard),
+                        GroupCommand::SetZoom(ZoomPreset::Relaxed),
+                    ]],
+                ),
+            ],
             &[GroupCommand::Submenu(
                 "settings_section_language",
                 &[&[
@@ -668,6 +670,66 @@ mod tests {
                 );
             }
         }
+    }
+
+    #[test]
+    fn settings_commands_are_consolidated_in_the_settings_group() {
+        fn collect(command: GroupCommand, commands: &mut Vec<GroupCommand>) {
+            commands.push(command);
+            for section in command.submenu_sections() {
+                for child in *section {
+                    collect(*child, commands);
+                }
+            }
+        }
+
+        fn commands_in(group: MenuGroup) -> Vec<GroupCommand> {
+            let mut commands = Vec::new();
+            for section in group_spec(group).sections {
+                for command in *section {
+                    collect(*command, &mut commands);
+                }
+            }
+            commands
+        }
+
+        let order: Vec<&str> = menu_groups().iter().map(|spec| spec.group.key()).collect();
+        assert_eq!(
+            order,
+            [
+                "file", "edit", "view", "search", "index", "settings", "help"
+            ]
+        );
+
+        let settings = commands_in(MenuGroup::Settings);
+        for command in [
+            GroupCommand::SetTheme(crate::shell::settings::THEME_SYSTEM),
+            GroupCommand::SetTheme(crate::shell::settings::THEME_LIGHT),
+            GroupCommand::SetTheme(crate::shell::settings::THEME_DARK),
+            GroupCommand::SetZoom(ZoomPreset::Compact),
+            GroupCommand::SetZoom(ZoomPreset::Standard),
+            GroupCommand::SetZoom(ZoomPreset::Relaxed),
+            GroupCommand::SetLanguage(crate::shell::settings::LANGUAGE_SYSTEM),
+            GroupCommand::SetLanguage(crate::shell::settings::LANGUAGE_ZH_CN),
+            GroupCommand::SetLanguage(crate::shell::settings::LANGUAGE_EN_US),
+            GroupCommand::ToggleAutostart,
+        ] {
+            assert!(settings.contains(&command), "{command:?} left Settings");
+        }
+
+        let view = commands_in(MenuGroup::View);
+        assert!(
+            !view.iter().any(|command| {
+                matches!(
+                    command,
+                    GroupCommand::SetTheme(_)
+                        | GroupCommand::SetZoom(_)
+                        | GroupCommand::SetLanguage(_)
+                        | GroupCommand::ToggleAutostart
+                )
+            }),
+            "View still owns settings commands"
+        );
     }
 
     /// An item that resolves to no text is a silent failure, and a command the user cannot name is a

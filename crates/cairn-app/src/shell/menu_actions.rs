@@ -201,13 +201,13 @@ impl CairnApp {
         self.toggle_group(MenuGroup::Index, window, cx);
     }
 
-    pub fn open_tools_menu(
+    pub fn open_settings_menu(
         &mut self,
-        _: &OpenToolsMenu,
+        _: &OpenSettingsMenu,
         window: &mut Window,
         cx: &mut Context<'_, Self>,
     ) {
-        self.toggle_group(MenuGroup::Tools, window, cx);
+        self.toggle_group(MenuGroup::Settings, window, cx);
     }
 
     pub fn open_help_menu(
