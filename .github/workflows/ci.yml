@@ -5,7 +5,7 @@ on:
     branches: ["main"]
   pull_request:
     branches: ["main"]
-    types: [opened, synchronize, reopened, edited]
+    types: [opened, synchronize, reopened, edited, ready_for_review]
 
 permissions:
   contents: read
@@ -33,7 +33,7 @@ jobs:
     steps:
       - id: filter
         if: github.event_name == 'pull_request'
-        uses: dorny/paths-filter@v4
+        uses: dorny/paths-filter@ceb8a2b8f2d89434be7ff52d3de7ec3738c5cc9d # v4
         with:
           # `some` ignores negated patterns; `every` keeps a docs-only PR out of `code`.
           predicate-quantifier: every
@@ -44,8 +44,11 @@ jobs:
               - '!docs/**'
               - '!**/*.md'
       - id: classify
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          CODE_CHANGED: ${{ steps.filter.outputs.code }}
         run: |
-          if [[ "${{ github.event_name }}" == "pull_request" && "${{ steps.filter.outputs.code }}" == "false" ]]; then
+          if [[ "$EVENT_NAME" == "pull_request" && "$CODE_CHANGED" == "false" ]]; then
             echo "docs_only=true" >> "$GITHUB_OUTPUT"
           else
             echo "docs_only=false" >> "$GITHUB_OUTPUT"
@@ -58,7 +61,9 @@ jobs:
     timeout-minutes: 10
     steps:
       - name: Checkout repository
-        uses: actions/checkout@v7
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
       - name: Validate pull request title
         if: github.event_name == 'pull_request'
         env:
@@ -69,11 +74,19 @@ jobs:
             echo "Pull request title must follow Conventional Commits."
             exit 1
           fi
+      - name: Install zizmor
+        uses: taiki-e/install-action@073e1fd0bc889c9aee68dbaaa927cde1b5653a83 # v2
+        with:
+          tool: zizmor
+      - name: Audit GitHub Actions
+        run: zizmor .github/workflows
       - name: Install Rust toolchain
-        uses: dtolnay/rust-toolchain@stable
+        uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca # stable
       - name: Run repository gates
+        env:
+          DOCS_ONLY: ${{ needs.changes.outputs.docs_only }}
         run: |
-          if [[ "${{ needs.changes.outputs.docs_only }}" == "true" ]]; then
+          if [[ "$DOCS_ONLY" == "true" ]]; then
             cargo run -p xtask --no-default-features -- check --docs-only
           else
             cargo run -p xtask --no-default-features -- check
@@ -87,13 +100,15 @@ jobs:
     timeout-minutes: 20
     steps:
       - name: Checkout repository
-        uses: actions/checkout@v7
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
       - name: Install Rust toolchain
-        uses: dtolnay/rust-toolchain@stable
+        uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca # stable
         with:
           components: clippy
       - name: Rust cache
-        uses: Swatinem/rust-cache@v2
+        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
         with:
           shared-key: windows-lint
           add-job-id-key: false
@@ -122,12 +137,16 @@ jobs:
     timeout-minutes: 5
     steps:
       - name: Verify quality gates
+        env:
+          DOCS_ONLY: ${{ needs.changes.outputs.docs_only }}
+          LINT_RESULT: ${{ needs.lint.result }}
+          REPO_GATES_RESULT: ${{ needs.repo-gates.result }}
         run: |
-          if [[ "${{ needs.repo-gates.result }}" != "success" ]]; then
+          if [[ "$REPO_GATES_RESULT" != "success" ]]; then
             echo "Repository gates did not succeed."
             exit 1
           fi
-          if [[ "${{ needs.changes.outputs.docs_only }}" != "true" && "${{ needs.lint.result }}" != "success" ]]; then
+          if [[ "$DOCS_ONLY" != "true" && "$LINT_RESULT" != "success" ]]; then
             echo "Lint and rustdoc did not succeed."
             exit 1
           fi
@@ -143,10 +162,12 @@ jobs:
         run: echo "Documentation-only change; dependency checks are not required."
       - name: Checkout repository
         if: needs.changes.outputs.docs_only != 'true'
-        uses: actions/checkout@v7
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
       - name: Install Rust toolchain
         if: needs.changes.outputs.docs_only != 'true'
-        uses: dtolnay/rust-toolchain@stable
+        uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca # stable
         with:
           components: rustfmt
       - name: Format check
@@ -154,7 +175,7 @@ jobs:
         run: cargo fmt --all --check
       - name: Install cargo-deny
         if: needs.changes.outputs.docs_only != 'true'
-        uses: taiki-e/install-action@v2
+        uses: taiki-e/install-action@073e1fd0bc889c9aee68dbaaa927cde1b5653a83 # v2
         with:
           tool: cargo-deny
       - name: Dependency policy
@@ -169,11 +190,13 @@ jobs:
     timeout-minutes: 30
     steps:
       - name: Checkout repository
-        uses: actions/checkout@v7
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
       - name: Install Rust toolchain
-        uses: dtolnay/rust-toolchain@stable
+        uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca # stable
       - name: Rust cache
-        uses: Swatinem/rust-cache@v2
+        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
         with:
           shared-key: windows-test-engine
           add-job-id-key: false
@@ -223,7 +246,7 @@ jobs:
           }
           Copy-Item -LiteralPath $packageTest.executable -Destination package-test.exe
       - name: Upload installer test binary
-        uses: actions/upload-artifact@v7
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         with:
           name: package-test-binary
           path: package-test.exe
@@ -237,11 +260,13 @@ jobs:
     timeout-minutes: 30
     steps:
       - name: Checkout repository
-        uses: actions/checkout@v7
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
       - name: Install Rust toolchain
-        uses: dtolnay/rust-toolchain@stable
+        uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca # stable
       - name: Rust cache
-        uses: Swatinem/rust-cache@v2
+        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
         with:
           shared-key: windows-test-desktop
           add-job-id-key: false
@@ -266,12 +291,16 @@ jobs:
     timeout-minutes: 5
     steps:
       - name: Verify every test suite
+        env:
+          DOCS_ONLY: ${{ needs.changes.outputs.docs_only }}
+          TEST_ENGINE_RESULT: ${{ needs.test-engine.result }}
+          TEST_DESKTOP_RESULT: ${{ needs.test-desktop.result }}
         run: |
-          if [[ "${{ needs.changes.outputs.docs_only }}" == "true" ]]; then
+          if [[ "$DOCS_ONLY" == "true" ]]; then
             echo "Documentation-only change; no test suite is required."
             exit 0
           fi
-          if [[ "${{ needs.test-engine.result }}" != "success" || "${{ needs.test-desktop.result }}" != "success" ]]; then
+          if [[ "$TEST_ENGINE_RESULT" != "success" || "$TEST_DESKTOP_RESULT" != "success" ]]; then
             echo "At least one test suite did not succeed."
             exit 1
           fi
@@ -284,11 +313,13 @@ jobs:
     timeout-minutes: 30
     steps:
       - name: Checkout repository
-        uses: actions/checkout@v7
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
       - name: Install Rust toolchain
-        uses: dtolnay/rust-toolchain@stable
+        uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca # stable
       - name: Rust cache
-        uses: Swatinem/rust-cache@v2
+        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
         with:
           shared-key: windows-release-engine
           add-job-id-key: false
@@ -302,7 +333,7 @@ jobs:
           & ".\target\release\CairnXtask.exe" bench-query --check
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
       - name: Upload engine binaries
-        uses: actions/upload-artifact@v7
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         with:
           name: release-engine-binaries
           path: |
@@ -320,11 +351,13 @@ jobs:
     timeout-minutes: 30
     steps:
       - name: Checkout repository
-        uses: actions/checkout@v7
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
       - name: Install Rust toolchain
-        uses: dtolnay/rust-toolchain@stable
+        uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca # stable
       - name: Rust cache
-        uses: Swatinem/rust-cache@v2
+        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
         with:
           shared-key: windows-release-desktop
           add-job-id-key: false
@@ -341,7 +374,7 @@ jobs:
       - name: Build desktop and installer binaries
         run: cargo build --release -p cairn-app -p cairn-setup-bin
       - name: Upload desktop and installer binaries
-        uses: actions/upload-artifact@v7
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         with:
           name: release-desktop-binaries
           path: |
@@ -369,29 +402,31 @@ jobs:
           exit 1
       - name: Checkout repository
         if: needs.changes.outputs.docs_only != 'true'
-        uses: actions/checkout@v7
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
       - name: Download engine binaries
         if: needs.changes.outputs.docs_only != 'true'
-        uses: actions/download-artifact@v8
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
         with:
           name: release-engine-binaries
           path: release-bin
       - name: Download desktop and installer binaries
         if: needs.changes.outputs.docs_only != 'true'
-        uses: actions/download-artifact@v8
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
         with:
           name: release-desktop-binaries
           path: release-bin
       - name: Download installer test binary
         if: needs.changes.outputs.docs_only != 'true'
-        uses: actions/download-artifact@v8
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
         with:
           name: package-test-binary
           path: package-test-bin
       - name: Cache WiX Toolset
         id: wix-cache
         if: needs.changes.outputs.docs_only != 'true'
-        uses: actions/cache@v5
+        uses: actions/cache@caa296126883cff596d87d8935842f9db880ef25 # v5
         with:
           path: |
             ~/.dotnet/tools

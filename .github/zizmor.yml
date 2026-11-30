@@ -1,0 +1,5 @@
+rules:
+  dangerous-triggers:
+    ignore:
+      # Required for post-CI approval; this workflow never checks out pull request code.
+      - pr-approval.yml
