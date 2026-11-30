@@ -18,6 +18,8 @@ mod win32;
 
 use app::CairnApp;
 use gpui_kit::gpui::*;
+#[cfg(windows)]
+use std::{cell::RefCell, rc::Rc};
 
 /// The window title. Single-instance activation and tray hiding match by this exact text.
 pub(crate) const WINDOW_TITLE: &str = "Cairn";
@@ -80,7 +82,11 @@ fn main() {
     let initial_dark = startup.is_dark();
     let initial_zoom = startup.settings.zoom_level;
     let mut startup_slot = Some(startup);
-    let mut _tray = None;
+    // The launch closure is dropped before the event loop; keep the tray in the outer scope.
+    #[cfg(windows)]
+    let _tray_slot = Rc::new(RefCell::new(None));
+    #[cfg(windows)]
+    let launch_tray_slot = _tray_slot.clone();
 
     crate::shell::perf::mark("platform init start");
     gpui_kit::application()
@@ -177,7 +183,7 @@ fn main() {
             .expect("Failed to open main Cairn window");
             #[cfg(windows)]
             {
-                _tray = Some(shell::tray::init_with_i18n(&tray_i18n));
+                *launch_tray_slot.borrow_mut() = Some(shell::tray::init_with_i18n(&tray_i18n));
                 crate::shell::perf::mark("tray ready");
             }
             crate::shell::perf::mark("window opened");
