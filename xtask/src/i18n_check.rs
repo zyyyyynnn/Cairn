@@ -79,11 +79,13 @@ fn check_crate(crate_dir: &Path, locales_dir: &Path) -> Result<(), String> {
     );
 
     let mut messages_by_locale: Vec<BTreeMap<String, BTreeSet<String>>> = Vec::new();
+    let mut locale_sources = Vec::new();
     for locale in LOCALE_NAMES {
         let path = locales_dir.join(format!("{locale}.ftl"));
         let source =
             fs::read_to_string(&path).map_err(|e| format!("{crate_name}: {path:?}: {e}"))?;
         messages_by_locale.push(extract_messages(&source));
+        locale_sources.push(source);
     }
 
     let zh_messages = &messages_by_locale[0];
@@ -101,6 +103,15 @@ fn check_crate(crate_dir: &Path, locales_dir: &Path) -> Result<(), String> {
             LOCALE_NAMES[0], LOCALE_NAMES[1], LOCALE_NAMES[1], LOCALE_NAMES[0]
         );
         return Err(problems);
+    }
+
+    for (locale, source) in LOCALE_NAMES.iter().zip(&locale_sources) {
+        for key in ellipsis_violations(source) {
+            let _ = writeln!(
+                problems,
+                "{crate_name}: {locale} message {key} uses an ellipsis outside ongoing status text."
+            );
+        }
     }
 
     let mut var_mismatches = Vec::new();
@@ -205,6 +216,79 @@ fn extract_messages(content: &str) -> BTreeMap<String, BTreeSet<String>> {
         }
     }
     messages
+}
+
+fn ellipsis_violations(content: &str) -> Vec<String> {
+    let mut violations = Vec::new();
+    let mut current_key: Option<String> = None;
+    let mut current_text = String::new();
+
+    for raw_line in content.lines() {
+        let line = raw_line.trim_end_matches('\r');
+        if line.starts_with('#') {
+            continue;
+        }
+        if !line.is_empty() && !line.starts_with(char::is_whitespace) {
+            if let Some(key) = current_key.take() {
+                check_ellipsis(&key, &current_text, &mut violations);
+            }
+            if let Some((raw_key, rhs)) = line.split_once('=') {
+                let key = raw_key.trim();
+                if !key.is_empty()
+                    && key
+                        .chars()
+                        .all(|c| c.is_ascii_alphanumeric() || c == '_' || c == '-')
+                    && key.starts_with(|c: char| c.is_ascii_alphabetic())
+                {
+                    current_key = Some(key.to_string());
+                    current_text = rhs.to_string();
+                    continue;
+                }
+            }
+        }
+        if current_key.is_some() {
+            current_text.push('\n');
+            current_text.push_str(line);
+        }
+    }
+    if let Some(key) = current_key {
+        check_ellipsis(&key, &current_text, &mut violations);
+    }
+    violations
+}
+
+fn check_ellipsis(key: &str, text: &str, violations: &mut Vec<String>) {
+    if (text.contains('…') || text.contains("...")) && !is_ongoing_status_key(key) {
+        violations.push(key.to_string());
+    }
+}
+
+fn is_ongoing_status_key(key: &str) -> bool {
+    const ONGOING_SEGMENTS: [&str; 21] = [
+        "progress",
+        "loading",
+        "checking",
+        "downloading",
+        "installing",
+        "uninstalling",
+        "starting",
+        "stopping",
+        "scanning",
+        "building",
+        "updating",
+        "applying",
+        "saving",
+        "deleting",
+        "restoring",
+        "copying",
+        "moving",
+        "renaming",
+        "syncing",
+        "rebuilding",
+        "catching",
+    ];
+    key.split('_')
+        .any(|segment| ONGOING_SEGMENTS.contains(&segment))
 }
 
 fn collect_line_placeholders(line: &str, vars: &mut BTreeSet<String>) {
@@ -821,6 +905,19 @@ mod tests {
     fn a_workspace_whose_code_and_locales_agree_passes() {
         let dir = workspace(ZH, EN, ASKS_FOR_BOTH);
         check_i18n(dir.path()).expect("the workspace is aligned");
+    }
+
+    #[test]
+    fn ellipses_are_limited_to_ongoing_status_text() {
+        let dir = workspace(
+            "menu_open = 打开…\nmenu_open_ascii = 打开...\nprogress_copying = 正在复制…\n",
+            "menu_open = Open…\nmenu_open_ascii = Open...\nprogress_copying = Copying…\n",
+            "fn main() { let _ = \"menu_open\"; let _ = \"menu_open_ascii\"; let _ = \"progress_copying\"; }",
+        );
+        let report = check_i18n(dir.path()).expect_err("command ellipsis must be reported");
+        assert!(report.contains("menu_open"), "{report}");
+        assert!(report.contains("menu_open_ascii"), "{report}");
+        assert!(!report.contains("progress_copying"), "{report}");
     }
 
     #[test]

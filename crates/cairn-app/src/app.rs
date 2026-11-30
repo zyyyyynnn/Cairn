@@ -754,6 +754,29 @@ impl CairnApp {
         self.request_result_set(crate::search::ResultSetChange::Probe, cx);
     }
 
+    #[cfg(windows)]
+    pub(crate) fn handle_tray_command(
+        &mut self,
+        command: crate::shell::tray::TrayCommand,
+        window: &mut Window,
+        cx: &mut Context<'_, Self>,
+    ) {
+        use crate::shell::tray::TrayCommand;
+
+        self.close_group();
+        window.activate_window();
+        match command {
+            TrayCommand::Show => {}
+            TrayCommand::Search => {
+                self.query.search_focus.focus(window, cx);
+                cx.notify();
+            }
+            TrayCommand::Settings => self.open_settings_dialog(window, cx),
+            TrayCommand::CheckUpdates => self.start_update_check(window, cx),
+            TrayCommand::Exit => cx.quit(),
+        }
+    }
+
     /// The font the painted query text used. Before the first paint there is no capture, so the
     /// window's current text style is the one the next paint will use.
     fn query_text_style(&self, window: &Window) -> (Pixels, TextStyle) {

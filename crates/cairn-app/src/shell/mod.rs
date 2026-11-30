@@ -34,6 +34,7 @@ pub(crate) mod reveal;
 mod selection_actions;
 pub(crate) mod settings;
 pub(crate) mod settings_actions;
+pub(crate) mod settings_dialog;
 pub(crate) mod sidebar_view;
 pub(crate) mod state_view;
 pub(crate) mod status_bar;
