@@ -121,19 +121,19 @@
 
 | 场景 | 指标 | 值 | 样本 |
 |:---|:---|---:|:---|
-| 100% 低基数 | 缓存往返阶段窗口 | 924.8 MiB | 3 次中位数 |
-| 100% 低基数 | 属性构建阶段窗口 | 648.6 MiB | 3 次中位数 |
-| 100% 低基数 | 属性排序阶段窗口 | 743.8 MiB | 3 次中位数 |
+| 100% 低基数 | 缓存往返采样窗口 | 924.8 MiB | 3 次中位数 |
+| 100% 低基数 | 属性构建采样窗口 | 648.6 MiB | 3 次中位数 |
+| 100% 低基数 | 属性排序采样窗口 | 743.8 MiB | 3 次中位数 |
 | 100% 高基数 | 整体峰值 | 1172.2 MiB | 单次样本 |
-| 100% 高基数 | 属性构建阶段窗口 | 1172.2 MiB | 单次样本 |
-| 100% 高基数 | 属性排序阶段窗口 | 977.7 MiB | 单次样本 |
+| 100% 高基数 | 属性构建采样窗口 | 1172.2 MiB | 单次样本 |
+| 100% 高基数 | 属性排序采样窗口 | 977.7 MiB | 单次样本 |
 
 | 峰值口径 | 定义 |
 |:---|:---|
 | 采样 | PowerShell 7 `System.Diagnostics.Process`，每 50 ms 采样 `WorkingSet64` |
-| 阶段划分 | 基准 `STAGE` 时间戳 |
+| 采样分组 | 基准 `STAGE` 时间戳 |
 | 整体峰值 | `PeakWorkingSet64` |
-| 阶段窗口 | 包含分配器保留页；可能漏掉短于 50 ms 的尖峰 |
+| 采样窗口 | 包含分配器保留页；可能漏掉短于 50 ms 的尖峰 |
 | 排序临时内存 | 4M 全量属性排序约 96 MB 键向量 + 16 MB 命中索引 |
 | 稳态账本范围 | 158.05 B/条为跟踪堆账本；不含 Worker、任务队列、pending/exclusion、构建、压缩、排序与缓存加载峰值 |
 
@@ -146,7 +146,7 @@
 | 缓存数据范围 | OS 已预热文件缓存；NFR-02 缓存路径 |
 | 语义回退 | 属性语义差分失败 |
 | 内存回退 | 低基数稳态账本超过 160 B/条 |
-| 查询回退 | 相同采样协议下连续两轮 P95 回退超过基线 10% |
+| 查询回退 | 相同采样协议下连续两次 P95 回退超过基线 10% |
 | 噪声阈值 | 10% 以内的波动视为测量噪声 |
 
 ## 4. GUI 启动性能
@@ -195,38 +195,38 @@
 | 二进制 | 状态 | 样本数 | 窗口中位数 / 范围 | 搜索框中位数 / 范围 | 查询中位耗时 |
 |:---|:---|---:|---:|---:|---:|
 | `target/release/Cairn.exe` | 基线 | 3 | 1291.4 ms / 1156.9–3396.8 ms | 1372.9 ms / 1242.0–3459.4 ms | 108.0 ms |
-| `target/release/Cairn.exe` | 当前 | 5 | **356.7 ms / 347.2–622.4 ms** | **458.5 ms / 452.7–723.6 ms** | **74.3 ms** |
-| `Program Files/Cairn/Cairn.exe` | 当前安装版 | 5 | **366.1 ms / 329.8–533.8 ms** | **471.7 ms / 445.5–644.4 ms** | **77.0 ms** |
+| `target/release/Cairn.exe` | 当前 | 5 | **324.1 ms / 294.1–362.0 ms** | **411.6 ms / 382.7–441.0 ms** | **76.4 ms** |
+| `Program Files/Cairn/Cairn.exe` | 当前安装版 | 5 | **318.9 ms / 302.3–467.8 ms** | **413.9 ms / 400.4–567.9 ms** | **99.8 ms** |
 
 | 同版 GPUI 空窗参照 | 样本数 | 窗口中位数 / 范围 | 说明 |
 |:---|---:|---:|---:|
 | 最小 GPUI 窗口 | 5 | 381.9 ms / 379.3–558.2 ms | 窗口出现参照 |
-| Cairn 完整 GUI | 5 | 356.7 ms / 347.2–622.4 ms | 可交互时间单独测量 |
+| Cairn 完整 GUI | 5 | 324.1 ms / 294.1–362.0 ms | 可交互时间单独测量 |
 
-| 样本 | 代码标识 | SHA-256 |
-|:---|:---|:---|
-| 基线采样 | `b22eb9f` + 启动计时标记 | `076270B91A25A4A1F38C7C08D54BB6344841D279102CBBA63CF99FB29C2C4FEE` |
-| 当前 release | `f530c21` + 依赖 `ccdb25a` | `D3A62DDD176EDB6A24CD7FE2C30D53A2A87A1A28C44089F946B28B148D4F548A` |
-| 当前安装版 | `f530c21` + 依赖 `ccdb25a` | `D3A62DDD176EDB6A24CD7FE2C30D53A2A87A1A28C44089F946B28B148D4F548A` |
+| 样本 | SHA-256 |
+|:---|:---|
+| 基线采样 | `076270B91A25A4A1F38C7C08D54BB6344841D279102CBBA63CF99FB29C2C4FEE` |
+| 当前 release | `CAFEC8CDAF42AB0FF41D4386CC2266811D87E9E76190102D501A068CBF7B65D9` |
+| 当前安装版 | `CAFEC8CDAF42AB0FF41D4386CC2266811D87E9E76190102D501A068CBF7B65D9` |
 
 ### 4.5 验收结果
 
 | 对象 | 验收项 | 结果 | 数据 |
 |:---|:---|:---|:---|
-| `target/release/Cairn.exe` | 启动性能 | 达标 | 窗口中位数 356.7 ms，搜索框中位数 458.5 ms |
-| `target/release/Cairn.exe` | 查询 | 达标 | 样本查询 `cairn` 返回 17,916 个项目 / 48.16 GB |
-| `target/release/Cairn.exe` | 首帧与结果画面 | 达标 | 真实截图覆盖两个阶段；UIA 结构与基线一致 |
-| `target/release/Cairn.exe` | GPU 选择 | 达标 | 启动日志确认使用 AMD Radeon 780M Graphics |
-| `target/release/Cairn.exe` | 空闲内存 | 达标 | 工作集 133.41 MiB；私有工作集 85.61 MiB |
-| `target/release/Cairn.exe` | 结果滚动 | 达标 | 真实滚轮输入后首行项目发生变化 |
-| `target/release/Cairn.exe` | 全局热键 | 达标 | `Ctrl+Alt+Space` 隐藏与恢复窗口 |
-| `target/release/Cairn.exe` | 单实例 | 达标 | 重复启动退出码为 0，并唤起隐藏窗口 |
-| `target/release/Cairn.exe` | 关闭动作 | 达标 | `CloseMainWindow` 后进程退出 |
-| `target/release/Cairn.exe` | 托盘初始化 | 达标 | 首帧后初始化；托盘图标与右键菜单可用 |
-| `Program Files/Cairn/Cairn.exe` | 启动性能 | 达标 | 窗口中位数 366.1 ms，搜索框中位数 471.7 ms |
-| `Program Files/Cairn/Cairn.exe` | 查询与画面 | 达标 | 5 轮真实查询均返回结果；每轮生成首帧与结果截图 |
-| `Program Files/Cairn/Cairn.exe` | 空闲内存 | 达标 | 工作集 136.84 MiB；私有工作集 89.13 MiB |
-| `Program Files/Cairn/Cairn.exe` | 结果滚动 | 达标 | 真实滚轮输入后首行项目发生变化 |
+| `target/release/Cairn.exe` | 启动性能 | 通过 | 窗口中位数 324.1 ms，搜索框中位数 411.6 ms |
+| `target/release/Cairn.exe` | 查询 | 功能通过 | 样本查询 `cairn` 返回 19,536 个项目 / 52.15 GB |
+| `target/release/Cairn.exe` | 首帧与结果画面 | 通过 | 真实截图覆盖启动与查询；UIA 结构与基线一致 |
+| `target/release/Cairn.exe` | GPU 选择 | 通过 | 启动日志确认使用 AMD Radeon 780M Graphics |
+| `target/release/Cairn.exe` | 空闲内存 | 通过 | 工作集 137.48 MiB；私有工作集 90.01 MiB |
+| `target/release/Cairn.exe` | 结果滚动 | 功能通过 | 真实滚轮输入后首行项目发生变化 |
+| `target/release/Cairn.exe` | 全局热键 | 通过 | `Ctrl+Alt+Space` 隐藏与恢复窗口 |
+| `target/release/Cairn.exe` | 单实例 | 通过 | 重复启动退出码为 0，并唤起隐藏窗口 |
+| `target/release/Cairn.exe` | 关闭动作 | 通过 | `CloseMainWindow` 后进程退出 |
+| `target/release/Cairn.exe` | 托盘初始化 | 通过 | 首帧后初始化；托盘图标与右键菜单可用 |
+| `Program Files/Cairn/Cairn.exe` | 启动性能 | 通过 | 窗口中位数 318.9 ms，搜索框中位数 413.9 ms |
+| `Program Files/Cairn/Cairn.exe` | 查询与画面 | 功能通过 | 5 轮真实查询均返回结果；每轮生成首帧与结果截图 |
+| `Program Files/Cairn/Cairn.exe` | 空闲内存 | 通过 | 工作集 138.04 MiB；私有工作集 90.04 MiB |
+| `Program Files/Cairn/Cairn.exe` | 结果滚动 | 功能通过 | 真实滚轮输入后首行项目发生变化 |
 | `Program Files/Cairn/Cairn.exe` | 文件标识 | 一致 | SHA-256 与当前 release 相同 |
 | `Program Files/Cairn` | 安装与服务 | 通过 | MSI 退出码 0；`CairnService` 正在运行 |
 | 工作区 | 静态门禁 | 通过 | 工作区测试、Clippy、rustdoc、xtask、离线 cargo-deny |
@@ -235,5 +235,5 @@
 
 | 优化项 | 回退触发条件 | 回退动作 |
 |:---|:---|:---|
-| 低功耗 GPU 优先 | 设备创建失败且 `EnumAdapters` 回退失败；或相同协议下连续两轮启动/渲染回退超过基线 10% | 使用上游 `EnumAdapters` 顺序 |
+| 低功耗 GPU 优先 | 设备创建失败且 `EnumAdapters` 回退失败；或相同协议下连续两次启动/渲染回退超过基线 10% | 使用上游 `EnumAdapters` 顺序 |
 | 托盘后置 | 托盘未在首帧后初始化；或热键、单实例、关闭行为回归 | 在窗口打开前初始化托盘 |
