@@ -59,11 +59,9 @@ Cairn 采用 Rust 与 GPUI 构建 Windows 高性能本地文件搜索与索引�
      ```powershell
      cargo test --workspace
      ```
-   - 测试分层、价值判定、需要提权的人工验证与 CI 门禁见 `docs/engineering/testing.md`。
+   - 测试分层、价值判定与需要提权的人工验证见 `docs/engineering/testing.md`。
 3. **提交 PR**：
    - 仓库已内置 PR 模板。请按照要求填写：
      - **Summary**：简述变更逻辑与调用树/组件树示意。
      - **Evidence**：提供变更前后的对比证据（测试通过日志或截图）。
      - **Merge Danger**：评估风险门级（单向门/双向门）与影响面（Blast Radius）。
-4. **审查与合入**：
-   - 所有合入由维护者审查确认；合并方式不限，按维护者选择执行，提交信息仍遵循 Conventional Commits。
