@@ -1,1 +1,16 @@
 doc-valid-idents = ["WiX", "SemiBold", "ClearType", ".."]
+
+disallowed-methods = [
+    { path = "gpui::color::hsla", reason = "raw gpui color constructor; use cairn_ui::theme semantic tokens" },
+    { path = "gpui::color::rgb", reason = "raw gpui color constructor; use cairn_ui::theme semantic tokens" },
+    { path = "gpui::color::rgba", reason = "raw gpui color constructor; use cairn_ui::theme semantic tokens" },
+    { path = "gpui::color::black", reason = "raw gpui color constructor; use cairn_ui::theme semantic tokens" },
+    { path = "gpui::color::white", reason = "raw gpui color constructor; use cairn_ui::theme semantic tokens" },
+    { path = "gpui::color::transparent_black", reason = "raw gpui color constructor; use cairn_ui::theme semantic tokens" },
+    { path = "gpui::color::transparent_white", reason = "raw gpui color constructor; use cairn_ui::theme semantic tokens" },
+    { path = "gpui::color::opaque_grey", reason = "raw gpui color constructor; use cairn_ui::theme semantic tokens" },
+    { path = "gpui::color::red", reason = "raw gpui color constructor; use cairn_ui::theme semantic tokens" },
+    { path = "gpui::color::blue", reason = "raw gpui color constructor; use cairn_ui::theme semantic tokens" },
+    { path = "gpui::color::green", reason = "raw gpui color constructor; use cairn_ui::theme semantic tokens" },
+    { path = "gpui::color::yellow", reason = "raw gpui color constructor; use cairn_ui::theme semantic tokens" },
+]
