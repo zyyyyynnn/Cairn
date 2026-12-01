@@ -9,7 +9,7 @@
 | 测试层级 | 工具与方式 | 验证目标与覆盖内容 |
 |:---|:---|:---|
 | **单元测试** | `cargo test` | 覆盖语法解析 AST、运算符优先级、通配符、过滤条件、日期与大小计算及各模块协调 Seam |
-| **属性与差分测试** | `proptest` / `query_differential` | 查询解析无 panic、通配/正则 DFA/NFA 一致性、`NamePool` 插入取回与 UTF-8 折叠不变量 |
+| **属性与差分测试** | `proptest` / `tests/integration` | 查询解析无 panic、通配/正则 DFA/NFA 一致性、`NamePool` 插入取回与 UTF-8 折叠不变量 |
 | **NTFS / 索引一致性测试** | `cairn-service` `sync_engine::tests` | 内存 `VolumeIndex` 上的 MFT/USN、硬链接重命名保留、万次随机操作增量与全量重建零差异（SM-5）及单卷自愈 |
 | **安全与权限测试** | `cairn-service` `security::tests` | 校验默认与管理员 SDDL（SY/BA/IU 授权、NU/WD 拒绝）、内核安全描述符构造与目录/配置 DACL 收紧 |
 | **UI 与无障碍测试** | `CairnApp` / 无头结构化契约 + 真实窗口验收 | 快捷键注册表、AccessKit 角色、导航焦点、布局与视觉渲染需经过实机窗口核验 |
@@ -19,7 +19,7 @@
 ### 1.2 静态检查与回归门禁
 代码变更合入与构建交付必须无条件通过：
 1. `cargo fmt --all --check`（遵循根目录 `rustfmt.toml`）
-2. `cargo clippy --workspace --all-targets -- -D warnings`（继承根目录 `[workspace.lints]`，含 `unsafe_op_in_unsafe_fn = "deny"`、`elided_lifetimes_in_paths = "warn"`、全部 9 项 clippy `deny` 规则 `allow_attributes_without_reason`/`undocumented_unsafe_blocks`/`missing_safety_doc`/`await_holding_lock`/`too_many_arguments`/`large_enum_variant`/`dbg_macro`/`todo`/`unimplemented`、4 项 clippy `warn` 规则 `uninlined_format_args`/`redundant_closure_for_method_calls`/`unnested_or_patterns`/`manual_let_else` 与 `rustdoc` 断链检查，零警告）
+2. `cargo clippy --workspace --all-targets -- -D warnings`（继承根目录 `[workspace.lints]`，含 `unsafe_op_in_unsafe_fn = "deny"`、`elided_lifetimes_in_paths = "warn"`、全部 10 项 clippy `deny` 规则 `allow_attributes`/`allow_attributes_without_reason`/`undocumented_unsafe_blocks`/`missing_safety_doc`/`await_holding_lock`/`too_many_arguments`/`large_enum_variant`/`dbg_macro`/`todo`/`unimplemented`、4 项 clippy `warn` 规则 `uninlined_format_args`/`redundant_closure_for_method_calls`/`unnested_or_patterns`/`manual_let_else` 与 `rustdoc` 断链检查，零警告）
 3. `cargo doc --workspace --no-deps`（`RUSTDOCFLAGS=-D warnings` 零警告）
 4. `cargo run -p xtask -- check`（执行 `check-i18n`、`check-docs`、`check-size`、`check-comments`、`check-hygiene` 与版本治理，覆盖排除 `#[cfg(test)]` 后的本地化键值及 `{ $var }` 插值变量对齐、核心文档集与根相对/工作区相对链接、2000 行上限、全仓 `.rs` 注释例外与许可证头存在性、`[workspace.lints]` 继承、15 处纯安全入口 `#![forbid(unsafe_code)]`、`cairn-service`/`cairn-content` 的 manifest 与 `Cargo.lock` 传递依赖隔离、9 项 `deny` lint 反抑制、按模块限定名登记的 `#[ignore]` 测试台账及全仓非调研文档/文案与文案符号规范）
 5. `cargo deny check`（许可证、安全漏洞与 yanked 检查；仓库已提供 `deny.toml`）

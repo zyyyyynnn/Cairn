@@ -908,6 +908,11 @@ mod tests {
     use super::*;
     use std::path::PathBuf;
 
+    fn is_ci() -> bool {
+        std::env::var("CI")
+            .is_ok_and(|v| !v.is_empty() && !v.eq_ignore_ascii_case("false") && v != "0")
+    }
+
     #[cfg(windows)]
     fn apply_sddl(path: &std::path::Path, sddl: &str) -> Result<(), DataDirectoryError> {
         use std::os::windows::ffi::OsStrExt;
@@ -1348,6 +1353,9 @@ mod tests {
         let _ = std::fs::remove_dir(&link);
         let _ = std::fs::remove_dir_all(&base);
         if !made {
+            if is_ci() {
+                panic!("junction creation failed in CI; reparse check cannot be skipped");
+            }
             eprintln!("junction could not be created; reparse check not exercised");
         }
     }
