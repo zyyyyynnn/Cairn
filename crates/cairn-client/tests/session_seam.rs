@@ -30,6 +30,13 @@ type SentQuery = (
     Option<SourceId>,
 );
 
+async fn with_test_timeout<T>(fut: impl std::future::Future<Output = T>) -> T {
+    match tokio::time::timeout(std::time::Duration::from_secs(30), fut).await {
+        Ok(value) => value,
+        Err(_) => panic!("test future timed out after 30 seconds"),
+    }
+}
+
 fn unique_pipe_name(tag: &str) -> String {
     static NEXT: AtomicUsize = AtomicUsize::new(1);
     let seq = NEXT.fetch_add(1, Ordering::Relaxed);
@@ -69,6 +76,10 @@ async fn write_response(server: &mut NamedPipeServer, payload: ResponsePayload) 
 
 #[tokio::test]
 async fn session_reuses_one_connection_per_slot_across_rpcs() {
+    with_test_timeout(session_reuses_one_connection_per_slot_across_rpcs_body()).await;
+}
+
+async fn session_reuses_one_connection_per_slot_across_rpcs_body() {
     let pipe = unique_pipe_name("reuse");
     let server = ServerOptions::new()
         .first_pipe_instance(true)
@@ -203,6 +214,10 @@ async fn session_reuses_one_connection_per_slot_across_rpcs() {
 
 #[tokio::test]
 async fn session_reconnects_once_after_cached_pipe_closes() {
+    with_test_timeout(session_reconnects_once_after_cached_pipe_closes_body()).await;
+}
+
+async fn session_reconnects_once_after_cached_pipe_closes_body() {
     let pipe = unique_pipe_name("reconnect");
     let first_server = ServerOptions::new()
         .first_pipe_instance(true)
@@ -295,6 +310,10 @@ async fn session_reconnects_once_after_cached_pipe_closes() {
 
 #[tokio::test]
 async fn a_retried_query_carries_the_same_request() {
+    with_test_timeout(a_retried_query_carries_the_same_request_body()).await;
+}
+
+async fn a_retried_query_carries_the_same_request_body() {
     let pipe = unique_pipe_name("query_replay");
     let first_server = ServerOptions::new()
         .first_pipe_instance(true)
@@ -471,6 +490,10 @@ async fn a_retried_query_carries_the_same_request() {
 
 #[tokio::test]
 async fn cancel_uses_independent_connection_while_query_is_in_flight() {
+    with_test_timeout(cancel_uses_independent_connection_while_query_is_in_flight_body()).await;
+}
+
+async fn cancel_uses_independent_connection_while_query_is_in_flight_body() {
     let pipe = unique_pipe_name("cancel_split");
     let s1 = ServerOptions::new()
         .first_pipe_instance(true)
@@ -587,6 +610,10 @@ async fn cancel_uses_independent_connection_while_query_is_in_flight() {
 
 #[tokio::test]
 async fn timed_out_primary_evicts_poisoned_connection() {
+    with_test_timeout(timed_out_primary_evicts_poisoned_connection_body()).await;
+}
+
+async fn timed_out_primary_evicts_poisoned_connection_body() {
     let pipe = unique_pipe_name("timeout_evict");
     let s1 = ServerOptions::new()
         .first_pipe_instance(true)
@@ -660,6 +687,13 @@ async fn timed_out_primary_evicts_poisoned_connection() {
 
 #[tokio::test]
 async fn oversized_frame_shrinks_read_buf_back_to_baseline_and_reuses_write_buf() {
+    with_test_timeout(
+        oversized_frame_shrinks_read_buf_back_to_baseline_and_reuses_write_buf_body(),
+    )
+    .await;
+}
+
+async fn oversized_frame_shrinks_read_buf_back_to_baseline_and_reuses_write_buf_body() {
     let pipe = unique_pipe_name("buf_shrink");
     let mut server = ServerOptions::new()
         .first_pipe_instance(true)
@@ -723,6 +757,13 @@ async fn oversized_frame_shrinks_read_buf_back_to_baseline_and_reuses_write_buf(
 
 #[tokio::test]
 async fn non_idempotent_control_mutation_does_not_retry_after_cached_connection_drop() {
+    with_test_timeout(
+        non_idempotent_control_mutation_does_not_retry_after_cached_connection_drop_body(),
+    )
+    .await;
+}
+
+async fn non_idempotent_control_mutation_does_not_retry_after_cached_connection_drop_body() {
     let pipe = unique_pipe_name("no_retry_mut");
     let s1 = ServerOptions::new()
         .first_pipe_instance(true)
@@ -803,6 +844,11 @@ async fn non_idempotent_control_mutation_does_not_retry_after_cached_connection_
 
 #[tokio::test]
 async fn cancelling_an_in_flight_rpc_discards_the_partially_used_connection() {
+    with_test_timeout(cancelling_an_in_flight_rpc_discards_the_partially_used_connection_body())
+        .await;
+}
+
+async fn cancelling_an_in_flight_rpc_discards_the_partially_used_connection_body() {
     let pipe = unique_pipe_name("cancel_rpc");
     let first = ServerOptions::new()
         .first_pipe_instance(true)

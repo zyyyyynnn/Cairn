@@ -354,6 +354,10 @@ fn apply_mode_palette(theme: &mut Theme) {
     bind_component_neutrals(theme, palette);
 }
 
+#[expect(
+    clippy::disallowed_methods,
+    reason = "theme token layer; semantic colors live in cairn_ui::theme"
+)]
 fn bind_component_neutrals(theme: &mut Theme, palette: &ModePalette) {
     theme.secondary_foreground = palette.foreground;
     theme.accent_foreground = palette.foreground;
@@ -379,6 +383,10 @@ fn bind_component_neutrals(theme: &mut Theme, palette: &ModePalette) {
     theme.scrollbar_thumb_hover = palette.muted_foreground;
 }
 
+#[expect(
+    clippy::disallowed_methods,
+    reason = "theme token layer; semantic colors live in cairn_ui::theme"
+)]
 fn overlay_scrollbar_styles(styles: ScrollbarStyles) -> ScrollbarStyles {
     let transparent = hsla(0.0, 0.0, 0.0, 0.0);
     styles
@@ -536,6 +544,10 @@ pub fn dialog_surface(theme: &Theme) -> Hsla {
     }
 }
 
+#[expect(
+    clippy::disallowed_methods,
+    reason = "theme token layer; semantic colors live in cairn_ui::theme"
+)]
 fn overlay_color(dark: bool) -> Hsla {
     hsla(0., 0., 0., if dark { 0.35 } else { 0.18 })
 }
