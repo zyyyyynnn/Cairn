@@ -5,7 +5,7 @@ on:
     branches: ["main"]
   pull_request:
     branches: ["main"]
-    types: [opened, synchronize, reopened, edited]
+    types: [opened, synchronize, reopened]
   merge_group:
 
 permissions:
@@ -104,9 +104,16 @@ jobs:
         if: github.event_name == 'pull_request'
         env:
           PR_TITLE: ${{ github.event.pull_request.title }}
+          PR_URL: ${{ github.event.pull_request.url }}
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
+          set -euo pipefail
+          title="$PR_TITLE"
+          if live_title="$(curl -fsSL -H "Authorization: Bearer ${GH_TOKEN}" -H "Accept: application/vnd.github+json" "$PR_URL" | jq -er '.title' 2>/dev/null)"; then
+            title="$live_title"
+          fi
           pattern='^(feat|fix|docs|style|refactor|perf|test|build|ci|chore|revert)(\([A-Za-z0-9._/-]+\))?!?: [^[:space:]].*$'
-          if [[ ! "$PR_TITLE" =~ $pattern ]]; then
+          if [[ ! "$title" =~ $pattern ]]; then
             echo "Pull request title must follow Conventional Commits."
             exit 1
           fi
@@ -400,7 +407,7 @@ jobs:
         id: rust-cache
         uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
         with:
-          shared-key: windows-test-service-${{ hashFiles('Cargo.toml') }}
+          shared-key: windows-test-service-worker-${{ hashFiles('Cargo.toml') }}
           add-job-id-key: false
           cache-bin: false
           cache-workspace-crates: false
