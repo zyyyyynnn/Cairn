@@ -19,11 +19,14 @@ concurrency:
 env:
   CARGO_TERM_COLOR: always
   CARGO_INCREMENTAL: "0"
+  CARGO_HTTP_MULTIPLEXING: "false"
 
 # Rust caches hash root Cargo.toml explicitly (v2.9.3 omits virtual workspace root manifests).
 # Sparse registry index is cached separately after rust-cache so CARGO_NET_OFFLINE=true can skip
-# network index checks on cache hits. PR release builds use lto=off while main/merge_group use
-# ThinLTO, each under isolated shared-keys well below the 10 GiB repo cache budget.
+# network index checks on cache hits. Windows jobs use the runner-preinstalled stable toolchain
+# (validated by rust-toolchain.toml) to skip redundant toolchain reinstalls, PR release builds use
+# lto=off while main/merge_group use ThinLTO, and Test / Engine is split across two runners while
+# Installer Package builds package-test.exe inside Release / Setup to remove test serialization.
 
 jobs:
   changes:
@@ -170,10 +173,21 @@ jobs:
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
           persist-credentials: false
-      - name: Install Rust toolchain
-        uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca # stable
-        with:
-          components: clippy
+      - name: Setup Rust environment
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $cargoHome = if ($env:CARGO_HOME) { $env:CARGO_HOME } else { Join-Path $env:USERPROFILE '.cargo' }
+          "CARGO_HOME=$cargoHome" >> $env:GITHUB_ENV
+          if (-not (Get-Command rustc -ErrorAction SilentlyContinue)) {
+            rustup toolchain install stable --profile minimal --no-self-update --force-non-host
+            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          }
+          cargo clippy --version | Out-Null
+          if ($LASTEXITCODE -ne 0) {
+            rustup component add clippy
+            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          }
       - name: Rust cache
         id: rust-cache
         uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
@@ -271,7 +285,7 @@ jobs:
         run: cargo deny check
 
   test-engine:
-    name: Test / Engine & Tooling
+    name: Test / Engine
     needs: changes
     if: needs.changes.outputs.docs_only != 'true' && needs.changes.outputs.run_engine == 'true'
     runs-on: windows-latest
@@ -286,16 +300,23 @@ jobs:
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
           persist-credentials: false
-      - name: Install Rust toolchain
-        uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca # stable
-      - name: Configure lld-link
+      - name: Setup Rust and lld-link
         shell: pwsh
         run: |
+          $ErrorActionPreference = 'Stop'
+          $cargoHome = if ($env:CARGO_HOME) { $env:CARGO_HOME } else { Join-Path $env:USERPROFILE '.cargo' }
+          "CARGO_HOME=$cargoHome" >> $env:GITHUB_ENV
           $sysroot = rustc --print sysroot
+          if ($LASTEXITCODE -ne 0 -or -not $sysroot) {
+            rustup toolchain install stable --profile minimal --no-self-update --force-non-host
+            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+            $sysroot = rustc --print sysroot
+          }
           $rustLld = Join-Path $sysroot 'lib\rustlib\x86_64-pc-windows-msvc\bin\rust-lld.exe'
-          $binDir = if ($env:CARGO_HOME) { Join-Path $env:CARGO_HOME 'bin' } else { Join-Path $env:USERPROFILE '.cargo\bin' }
+          $binDir = Join-Path $cargoHome 'bin'
           New-Item -ItemType Directory -Force -Path $binDir | Out-Null
           Copy-Item -LiteralPath $rustLld -Destination (Join-Path $binDir 'lld-link.exe') -Force
+          $binDir | Out-File -FilePath $env:GITHUB_PATH -Encoding utf8 -Append
           "RUSTFLAGS=-C linker=lld-link.exe -C linker-flavor=msvc" >> $env:GITHUB_ENV
       - name: Rust cache
         id: rust-cache
@@ -315,16 +336,97 @@ jobs:
         if: steps.rust-cache.outputs.cache-hit == 'true' && steps.cargo-index-cache.outputs.cache-hit == 'true'
         shell: pwsh
         run: '"CARGO_NET_OFFLINE=true" >> $env:GITHUB_ENV'
-      - name: Run engine and tooling tests
+      - name: Run engine tests
         shell: pwsh
         run: |
           $ErrorActionPreference = 'Stop'
-          $packages = @('-p', 'cairn-protocol', '-p', 'cairn-core', '-p', 'cairn-ntfs', '-p', 'cairn-content', '-p', 'cairn-client', '-p', 'cairn-worker', '-p', 'cairn-service', '-p', 'cairn-cli', '-p', 'xtask')
+          $packages = @('-p', 'cairn-protocol', '-p', 'cairn-core', '-p', 'cairn-ntfs', '-p', 'cairn-content', '-p', 'cairn-client', '-p', 'cairn-worker')
           $json = cargo test @packages --no-run --message-format=json
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+          $artifacts = $json | ForEach-Object { $_ | ConvertFrom-Json } | Where-Object {
+            $_.reason -eq 'compiler-artifact' -and $_.executable -and $_.profile.test -eq $true
+          }
+          $testExes = $artifacts.executable | Select-Object -Unique | Sort-Object { (Get-Item $_).Length } -Descending
+          $results = $testExes | ForEach-Object -ThrottleLimit 4 -Parallel {
+            $exe = $_
+            $out = & $exe 2>&1
+            [PSCustomObject]@{ Exe = $exe; Code = $LASTEXITCODE; Out = ($out -join "`n") }
+          }
+          foreach ($r in $results) {
+            Write-Host "=== $($r.Exe) (exit $($r.Code)) ==="
+            if ($r.Out) { Write-Host $r.Out }
+            if ($r.Code -ne 0) { exit $r.Code }
+          }
+
+          cargo test @packages --doc
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+  test-service:
+    name: Test / Service & Tooling
+    needs: changes
+    if: needs.changes.outputs.docs_only != 'true' && needs.changes.outputs.run_engine == 'true'
+    runs-on: windows-latest
+    timeout-minutes: 30
+    steps:
+      - name: Exclude build paths from Defender
+        shell: pwsh
+        run: |
+          $paths = @($env:GITHUB_WORKSPACE, $(if ($env:CARGO_HOME) { $env:CARGO_HOME } else { Join-Path $env:USERPROFILE '.cargo' }))
+          Add-MpPreference -ExclusionPath $paths
+      - name: Checkout repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+      - name: Setup Rust and lld-link
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $cargoHome = if ($env:CARGO_HOME) { $env:CARGO_HOME } else { Join-Path $env:USERPROFILE '.cargo' }
+          "CARGO_HOME=$cargoHome" >> $env:GITHUB_ENV
+          $sysroot = rustc --print sysroot
+          if ($LASTEXITCODE -ne 0 -or -not $sysroot) {
+            rustup toolchain install stable --profile minimal --no-self-update --force-non-host
+            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+            $sysroot = rustc --print sysroot
+          }
+          $rustLld = Join-Path $sysroot 'lib\rustlib\x86_64-pc-windows-msvc\bin\rust-lld.exe'
+          $binDir = Join-Path $cargoHome 'bin'
+          New-Item -ItemType Directory -Force -Path $binDir | Out-Null
+          Copy-Item -LiteralPath $rustLld -Destination (Join-Path $binDir 'lld-link.exe') -Force
+          $binDir | Out-File -FilePath $env:GITHUB_PATH -Encoding utf8 -Append
+          "RUSTFLAGS=-C linker=lld-link.exe -C linker-flavor=msvc" >> $env:GITHUB_ENV
+      - name: Rust cache
+        id: rust-cache
+        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
+        with:
+          shared-key: windows-test-service-${{ hashFiles('Cargo.toml') }}
+          add-job-id-key: false
+          cache-bin: false
+          cache-workspace-crates: false
+      - name: Cache Cargo registry index
+        id: cargo-index-cache
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ${{ env.CARGO_HOME }}/registry/index
+          key: cargo-index-v1-${{ runner.os }}-${{ hashFiles('Cargo.lock') }}
+      - name: Enable offline Cargo
+        if: steps.rust-cache.outputs.cache-hit == 'true' && steps.cargo-index-cache.outputs.cache-hit == 'true'
+        shell: pwsh
+        run: '"CARGO_NET_OFFLINE=true" >> $env:GITHUB_ENV'
+      - name: Run service and tooling tests
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          cargo build -p cairn-worker --bin CairnWorker
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           if (-not (Test-Path -LiteralPath 'target\debug\CairnWorker.exe')) {
             throw "CairnWorker.exe was not produced at target\debug\CairnWorker.exe."
           }
+
+          $packages = @('-p', 'cairn-service', '-p', 'cairn-cli', '-p', 'xtask')
+          $json = cargo test @packages --no-run --message-format=json
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
           $artifacts = $json | ForEach-Object { $_ | ConvertFrom-Json } | Where-Object {
             $_.reason -eq 'compiler-artifact' -and $_.executable -and $_.profile.test -eq $true
@@ -349,7 +451,7 @@ jobs:
           if (-not $platformSeamTest) { throw "The platform_seam integration test binary was not produced." }
           Invoke-IgnoredTest -Exe $platformSeamTest.executable -Filter 'property_index_extracts_through_real_worker_and_recovers_from_corrupt_files'
 
-          $testExes = $artifacts.executable | Select-Object -Unique
+          $testExes = $artifacts.executable | Select-Object -Unique | Sort-Object { (Get-Item $_).Length } -Descending
           $results = $testExes | ForEach-Object -ThrottleLimit 4 -Parallel {
             $exe = $_
             $out = & $exe 2>&1
@@ -363,21 +465,6 @@ jobs:
 
           cargo test @packages --doc
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-
-          $packageTest = $artifacts | Where-Object { $_.target.name -eq 'xtask' } | Select-Object -Last 1
-          if (-not $packageTest) { throw "The installer test binary was not produced." }
-          $tests = & $packageTest.executable --list
-          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          if (-not ($tests -match 'real_package_builds_msi_and_setup')) {
-            throw "The installer test binary does not carry the package test."
-          }
-          Copy-Item -LiteralPath $packageTest.executable -Destination package-test.exe
-      - name: Upload installer test binary
-        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
-        with:
-          name: package-test-binary
-          path: package-test.exe
-          retention-days: 1
 
   test-desktop:
     name: Test / Desktop & Setup
@@ -395,16 +482,23 @@ jobs:
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
           persist-credentials: false
-      - name: Install Rust toolchain
-        uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca # stable
-      - name: Configure lld-link
+      - name: Setup Rust and lld-link
         shell: pwsh
         run: |
+          $ErrorActionPreference = 'Stop'
+          $cargoHome = if ($env:CARGO_HOME) { $env:CARGO_HOME } else { Join-Path $env:USERPROFILE '.cargo' }
+          "CARGO_HOME=$cargoHome" >> $env:GITHUB_ENV
           $sysroot = rustc --print sysroot
+          if ($LASTEXITCODE -ne 0 -or -not $sysroot) {
+            rustup toolchain install stable --profile minimal --no-self-update --force-non-host
+            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+            $sysroot = rustc --print sysroot
+          }
           $rustLld = Join-Path $sysroot 'lib\rustlib\x86_64-pc-windows-msvc\bin\rust-lld.exe'
-          $binDir = if ($env:CARGO_HOME) { Join-Path $env:CARGO_HOME 'bin' } else { Join-Path $env:USERPROFILE '.cargo\bin' }
+          $binDir = Join-Path $cargoHome 'bin'
           New-Item -ItemType Directory -Force -Path $binDir | Out-Null
           Copy-Item -LiteralPath $rustLld -Destination (Join-Path $binDir 'lld-link.exe') -Force
+          $binDir | Out-File -FilePath $env:GITHUB_PATH -Encoding utf8 -Append
           "RUSTFLAGS=-C linker=lld-link.exe -C linker-flavor=msvc" >> $env:GITHUB_ENV
       - name: Rust cache
         id: rust-cache
@@ -463,16 +557,23 @@ jobs:
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
           persist-credentials: false
-      - name: Install Rust toolchain
-        uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca # stable
-      - name: Configure lld-link
+      - name: Setup Rust and lld-link
         shell: pwsh
         run: |
+          $ErrorActionPreference = 'Stop'
+          $cargoHome = if ($env:CARGO_HOME) { $env:CARGO_HOME } else { Join-Path $env:USERPROFILE '.cargo' }
+          "CARGO_HOME=$cargoHome" >> $env:GITHUB_ENV
           $sysroot = rustc --print sysroot
+          if ($LASTEXITCODE -ne 0 -or -not $sysroot) {
+            rustup toolchain install stable --profile minimal --no-self-update --force-non-host
+            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+            $sysroot = rustc --print sysroot
+          }
           $rustLld = Join-Path $sysroot 'lib\rustlib\x86_64-pc-windows-msvc\bin\rust-lld.exe'
-          $binDir = if ($env:CARGO_HOME) { Join-Path $env:CARGO_HOME 'bin' } else { Join-Path $env:USERPROFILE '.cargo\bin' }
+          $binDir = Join-Path $cargoHome 'bin'
           New-Item -ItemType Directory -Force -Path $binDir | Out-Null
           Copy-Item -LiteralPath $rustLld -Destination (Join-Path $binDir 'lld-link.exe') -Force
+          $binDir | Out-File -FilePath $env:GITHUB_PATH -Encoding utf8 -Append
           "RUSTFLAGS=-C linker=lld-link.exe -C linker-flavor=msvc" >> $env:GITHUB_ENV
       - name: Rust cache
         id: rust-cache
@@ -502,7 +603,7 @@ jobs:
 
   test:
     name: Domain & System Test Suite
-    needs: [changes, test-engine, test-desktop, bench_query]
+    needs: [changes, test-engine, test-service, test-desktop, bench_query]
     if: always()
     runs-on: ubuntu-latest
     timeout-minutes: 5
@@ -513,6 +614,7 @@ jobs:
           RUN_ENGINE: ${{ needs.changes.outputs.run_engine }}
           RUN_DESKTOP: ${{ needs.changes.outputs.run_desktop }}
           ENGINE_RESULT: ${{ needs.test-engine.result }}
+          SERVICE_RESULT: ${{ needs.test-service.result }}
           DESKTOP_RESULT: ${{ needs.test-desktop.result }}
           BENCH_RESULT: ${{ needs.bench_query.result }}
         run: |
@@ -522,6 +624,10 @@ jobs:
           fi
           if [[ "$RUN_ENGINE" == "true" && "$ENGINE_RESULT" != "success" ]]; then
             echo "Engine tests did not succeed."
+            exit 1
+          fi
+          if [[ "$RUN_ENGINE" == "true" && "$SERVICE_RESULT" != "success" ]]; then
+            echo "Service and tooling tests did not succeed."
             exit 1
           fi
           if [[ "$RUN_ENGINE" == "true" && "$BENCH_RESULT" != "success" ]]; then
@@ -555,16 +661,23 @@ jobs:
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
           persist-credentials: false
-      - name: Install Rust toolchain
-        uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca # stable
-      - name: Configure lld-link
+      - name: Setup Rust and lld-link
         shell: pwsh
         run: |
+          $ErrorActionPreference = 'Stop'
+          $cargoHome = if ($env:CARGO_HOME) { $env:CARGO_HOME } else { Join-Path $env:USERPROFILE '.cargo' }
+          "CARGO_HOME=$cargoHome" >> $env:GITHUB_ENV
           $sysroot = rustc --print sysroot
+          if ($LASTEXITCODE -ne 0 -or -not $sysroot) {
+            rustup toolchain install stable --profile minimal --no-self-update --force-non-host
+            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+            $sysroot = rustc --print sysroot
+          }
           $rustLld = Join-Path $sysroot 'lib\rustlib\x86_64-pc-windows-msvc\bin\rust-lld.exe'
-          $binDir = if ($env:CARGO_HOME) { Join-Path $env:CARGO_HOME 'bin' } else { Join-Path $env:USERPROFILE '.cargo\bin' }
+          $binDir = Join-Path $cargoHome 'bin'
           New-Item -ItemType Directory -Force -Path $binDir | Out-Null
           Copy-Item -LiteralPath $rustLld -Destination (Join-Path $binDir 'lld-link.exe') -Force
+          $binDir | Out-File -FilePath $env:GITHUB_PATH -Encoding utf8 -Append
           "RUSTFLAGS=-C linker=lld-link.exe -C linker-flavor=msvc" >> $env:GITHUB_ENV
       - name: Rust cache
         id: rust-cache
@@ -615,16 +728,23 @@ jobs:
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
           persist-credentials: false
-      - name: Install Rust toolchain
-        uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca # stable
-      - name: Configure lld-link
+      - name: Setup Rust and lld-link
         shell: pwsh
         run: |
+          $ErrorActionPreference = 'Stop'
+          $cargoHome = if ($env:CARGO_HOME) { $env:CARGO_HOME } else { Join-Path $env:USERPROFILE '.cargo' }
+          "CARGO_HOME=$cargoHome" >> $env:GITHUB_ENV
           $sysroot = rustc --print sysroot
+          if ($LASTEXITCODE -ne 0 -or -not $sysroot) {
+            rustup toolchain install stable --profile minimal --no-self-update --force-non-host
+            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+            $sysroot = rustc --print sysroot
+          }
           $rustLld = Join-Path $sysroot 'lib\rustlib\x86_64-pc-windows-msvc\bin\rust-lld.exe'
-          $binDir = if ($env:CARGO_HOME) { Join-Path $env:CARGO_HOME 'bin' } else { Join-Path $env:USERPROFILE '.cargo\bin' }
+          $binDir = Join-Path $cargoHome 'bin'
           New-Item -ItemType Directory -Force -Path $binDir | Out-Null
           Copy-Item -LiteralPath $rustLld -Destination (Join-Path $binDir 'lld-link.exe') -Force
+          $binDir | Out-File -FilePath $env:GITHUB_PATH -Encoding utf8 -Append
           "RUSTFLAGS=-C linker=lld-link.exe -C linker-flavor=msvc" >> $env:GITHUB_ENV
       - name: Rust cache
         id: rust-cache
@@ -690,16 +810,23 @@ jobs:
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
           persist-credentials: false
-      - name: Install Rust toolchain
-        uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca # stable
-      - name: Configure lld-link
+      - name: Setup Rust and lld-link
         shell: pwsh
         run: |
+          $ErrorActionPreference = 'Stop'
+          $cargoHome = if ($env:CARGO_HOME) { $env:CARGO_HOME } else { Join-Path $env:USERPROFILE '.cargo' }
+          "CARGO_HOME=$cargoHome" >> $env:GITHUB_ENV
           $sysroot = rustc --print sysroot
+          if ($LASTEXITCODE -ne 0 -or -not $sysroot) {
+            rustup toolchain install stable --profile minimal --no-self-update --force-non-host
+            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+            $sysroot = rustc --print sysroot
+          }
           $rustLld = Join-Path $sysroot 'lib\rustlib\x86_64-pc-windows-msvc\bin\rust-lld.exe'
-          $binDir = if ($env:CARGO_HOME) { Join-Path $env:CARGO_HOME 'bin' } else { Join-Path $env:USERPROFILE '.cargo\bin' }
+          $binDir = Join-Path $cargoHome 'bin'
           New-Item -ItemType Directory -Force -Path $binDir | Out-Null
           Copy-Item -LiteralPath $rustLld -Destination (Join-Path $binDir 'lld-link.exe') -Force
+          $binDir | Out-File -FilePath $env:GITHUB_PATH -Encoding utf8 -Append
           "RUSTFLAGS=-C linker=lld-link.exe -C linker-flavor=msvc" >> $env:GITHUB_ENV
       - name: Rust cache
         id: rust-cache
@@ -719,13 +846,37 @@ jobs:
         if: steps.rust-cache.outputs.cache-hit == 'true' && steps.cargo-index-cache.outputs.cache-hit == 'true'
         shell: pwsh
         run: '"CARGO_NET_OFFLINE=true" >> $env:GITHUB_ENV'
-      - name: Build setup binary
-        run: cargo build --release -p cairn-setup-bin --bin CairnSetup
+      - name: Build setup and installer test binaries
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          cargo build --release -p cairn-setup-bin --bin CairnSetup
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+          $json = cargo test --release -p xtask --no-default-features --features package --lib --no-run --message-format=json
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          $packageTest = $json | ForEach-Object { $_ | ConvertFrom-Json } | Where-Object {
+            $_.reason -eq 'compiler-artifact' -and $_.executable -and $_.profile.test -eq $true -and $_.target.name -eq 'xtask'
+          } | Select-Object -Last 1
+          if (-not $packageTest) { throw "The installer test binary was not produced." }
+          $tests = & $packageTest.executable --list
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          if (-not ($tests -match 'real_package_builds_msi_and_setup')) {
+            throw "The installer test binary does not carry the package test."
+          }
+          Copy-Item -LiteralPath $packageTest.executable -Destination package-test.exe
       - name: Upload setup binary
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         with:
           name: release-setup-binary
           path: target/release/CairnSetup.exe
+          if-no-files-found: error
+          retention-days: 1
+      - name: Upload installer test binary
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        with:
+          name: package-test-binary
+          path: package-test.exe
           if-no-files-found: error
           retention-days: 1
 
@@ -747,16 +898,23 @@ jobs:
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
           persist-credentials: false
-      - name: Install Rust toolchain
-        uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca # stable
-      - name: Configure lld-link
+      - name: Setup Rust and lld-link
         shell: pwsh
         run: |
+          $ErrorActionPreference = 'Stop'
+          $cargoHome = if ($env:CARGO_HOME) { $env:CARGO_HOME } else { Join-Path $env:USERPROFILE '.cargo' }
+          "CARGO_HOME=$cargoHome" >> $env:GITHUB_ENV
           $sysroot = rustc --print sysroot
+          if ($LASTEXITCODE -ne 0 -or -not $sysroot) {
+            rustup toolchain install stable --profile minimal --no-self-update --force-non-host
+            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+            $sysroot = rustc --print sysroot
+          }
           $rustLld = Join-Path $sysroot 'lib\rustlib\x86_64-pc-windows-msvc\bin\rust-lld.exe'
-          $binDir = if ($env:CARGO_HOME) { Join-Path $env:CARGO_HOME 'bin' } else { Join-Path $env:USERPROFILE '.cargo\bin' }
+          $binDir = Join-Path $cargoHome 'bin'
           New-Item -ItemType Directory -Force -Path $binDir | Out-Null
           Copy-Item -LiteralPath $rustLld -Destination (Join-Path $binDir 'lld-link.exe') -Force
+          $binDir | Out-File -FilePath $env:GITHUB_PATH -Encoding utf8 -Append
           "RUSTFLAGS=-C linker=lld-link.exe -C linker-flavor=msvc" >> $env:GITHUB_ENV
       - name: Rust cache
         id: rust-cache
@@ -791,18 +949,18 @@ jobs:
 
   package:
     name: Installer Package
-    needs: [changes, release_engine, release_app, release_setup, release_uninstall, test-engine]
+    needs: [changes, release_engine, release_app, release_setup, release_uninstall]
     if: always()
-    runs-on: ${{ (needs.changes.outputs.docs_only == 'true' || needs.changes.outputs.run_package != 'true' || needs.release_engine.result != 'success' || needs.release_app.result != 'success' || needs.release_setup.result != 'success' || needs.release_uninstall.result != 'success' || needs.test-engine.result != 'success') && 'ubuntu-latest' || 'windows-latest' }}
+    runs-on: ${{ (needs.changes.outputs.docs_only == 'true' || needs.changes.outputs.run_package != 'true' || needs.release_engine.result != 'success' || needs.release_app.result != 'success' || needs.release_setup.result != 'success' || needs.release_uninstall.result != 'success') && 'ubuntu-latest' || 'windows-latest' }}
     timeout-minutes: 20
     steps:
       - name: Packaging not required
         if: needs.changes.outputs.docs_only == 'true' || needs.changes.outputs.run_package != 'true'
         run: echo "Packaging is not required for this change."
       - name: Verify upstream build artifacts
-        if: needs.changes.outputs.run_package == 'true' && (needs.release_engine.result != 'success' || needs.release_app.result != 'success' || needs.release_setup.result != 'success' || needs.release_uninstall.result != 'success' || needs.test-engine.result != 'success')
+        if: needs.changes.outputs.run_package == 'true' && (needs.release_engine.result != 'success' || needs.release_app.result != 'success' || needs.release_setup.result != 'success' || needs.release_uninstall.result != 'success')
         run: |
-          echo "At least one release or engine test job did not succeed."
+          echo "At least one release build job did not succeed."
           exit 1
       - name: Checkout repository
         if: needs.changes.outputs.run_package == 'true'

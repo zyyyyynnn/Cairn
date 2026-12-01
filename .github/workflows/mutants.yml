@@ -13,6 +13,7 @@ concurrency:
 env:
   CARGO_TERM_COLOR: always
   CARGO_INCREMENTAL: "0"
+  CARGO_HTTP_MULTIPLEXING: "false"
 
 jobs:
   mutants:
@@ -29,16 +30,23 @@ jobs:
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
           persist-credentials: false
-      - name: Install Rust toolchain
-        uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca # stable
-      - name: Configure lld-link
+      - name: Setup Rust and lld-link
         shell: pwsh
         run: |
+          $ErrorActionPreference = 'Stop'
+          $cargoHome = if ($env:CARGO_HOME) { $env:CARGO_HOME } else { Join-Path $env:USERPROFILE '.cargo' }
+          "CARGO_HOME=$cargoHome" >> $env:GITHUB_ENV
           $sysroot = rustc --print sysroot
+          if ($LASTEXITCODE -ne 0 -or -not $sysroot) {
+            rustup toolchain install stable --profile minimal --no-self-update --force-non-host
+            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+            $sysroot = rustc --print sysroot
+          }
           $rustLld = Join-Path $sysroot 'lib\rustlib\x86_64-pc-windows-msvc\bin\rust-lld.exe'
-          $binDir = if ($env:CARGO_HOME) { Join-Path $env:CARGO_HOME 'bin' } else { Join-Path $env:USERPROFILE '.cargo\bin' }
+          $binDir = Join-Path $cargoHome 'bin'
           New-Item -ItemType Directory -Force -Path $binDir | Out-Null
           Copy-Item -LiteralPath $rustLld -Destination (Join-Path $binDir 'lld-link.exe') -Force
+          $binDir | Out-File -FilePath $env:GITHUB_PATH -Encoding utf8 -Append
           "RUSTFLAGS=-C linker=lld-link.exe -C linker-flavor=msvc" >> $env:GITHUB_ENV
       - name: Rust cache
         id: rust-cache
