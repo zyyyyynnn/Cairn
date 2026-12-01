@@ -1,6 +1,6 @@
 # 第三方补丁依赖
 
-构建实际使用的补丁依赖以 tag 归档，Cargo 按 commit 固定；`patches/` 下的 diff 只用于审计与升级重放，不参与构建。
+构建实际使用的补丁依赖以当前 tag 与同名只追加分支归档，Cargo 按 commit 固定；`patches/` 下只保留当前基线的审计 diff，不参与构建。
 
 | 项目 | 值 |
 |:---|:---|
@@ -8,13 +8,14 @@
 | 基线 | crates.io `0.3.14` |
 | 基线校验和 | `8badbaa4129a88e4d2fdaa1615fc61b2a59d4ebb2ac36e5de51f75598f0dd992` |
 | 上游快照 | `zed@f126950` |
-| 归档 tag | `deps/gpui-pre-windows-0.3.14` |
+| 当前 tag | `deps/gpui-pre-minpower` |
+| 历史分支 | `deps/gpui-pre-minpower`（只追加） |
 | 固定 commit | `922d7931bceb2341115a6f4624753436193f5224` |
-| 审计 diff | [gpui-pre-windows-0.3.14-minpower.patch](patches/gpui-pre-windows-0.3.14-minpower.patch) |
+| 审计 diff | [gpui-pre-minpower.patch](patches/gpui-pre-minpower.patch) |
 
 ## 构建路径
 
-`Cargo.toml` 的 `[patch.crates-io]` 固定到上述 commit。tag 只承担可达性与归档身份，不得改为 `tag =` 固定，因为 tag 可以移动而 commit 不能。
+`Cargo.toml` 的 `[patch.crates-io]` 固定到上述 commit，不得改为 `tag =` 固定。`refs/tags/deps/gpui-pre-minpower` 始终指向 `refs/heads/deps/gpui-pre-minpower` 的当前 tip；分支只追加导入提交，因此旧 commit 保持可达。两者短名相同，脚本与命令使用 `refs/heads/` 或 `refs/tags/` 全名。tag 名不带版本，基线版本记录在 tag message 与本页，重建时名称不变。
 
 ## 变更
 
@@ -34,9 +35,9 @@ Zed 在 #39263 / PR #39264（2025-10-10 合并）中主动移除了 `MINIMUM_POW
 
 ## 升级流程
 
-1. 从现有 tag 建临时分支，导入新版本 crates.io 源码并校验 checksum。
-2. 重放并刷新 `patches/` 下的 diff，运行启动验收与查询验收。
-3. 打新 tag（`deps/gpui-pre-windows-<version>`），推送并加保护。
-4. 更新 `[patch.crates-io]` 的 `rev`、`Cargo.lock` 与本页；删除临时分支。
+1. 在 `refs/heads/deps/gpui-pre-minpower` 上追加一个新提交，导入新版本 crates.io 源码并校验 checksum；不重写历史。
+2. 重放并刷新 `patches/gpui-pre-minpower.patch`，运行启动验收与查询验收。
+3. 将 `refs/tags/deps/gpui-pre-minpower` 重建到新 tip 并推送；tag 只表示当前基线，不保留旧版本名。
+4. 更新 `[patch.crates-io]` 的 `rev`、`Cargo.lock` 与本页。旧 commit 仍可通过分支历史可达。
 
-每次 `gpui-kit` 或 `gpui-pre-windows` 升级都必须重新评估该补丁。归档 tag 的删除与移动权限应与发布 tag 一样受保护。
+每次 `gpui-kit` 或 `gpui-pre-windows` 升级都必须重新评估该补丁。规则集禁止其他协作者删除或移动 `deps/**` tag；owner 通过 RepositoryRole admin bypass 保留重建权限。
