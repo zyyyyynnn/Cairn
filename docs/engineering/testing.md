@@ -36,7 +36,7 @@
 5. 测试区受 `xtask check` 的 `tests_gate` 约束：禁止静默跳过（CI 判定为真时必须 `panic!` 而非提前返回）、裸 `assert!(...is_err())`、非虚拟时钟 `thread::sleep`/`tokio::time::sleep`、无 `else` 兜底的条件断言与 `cairn_ui::theme` 之外的原始 GPUI 颜色字面量。历史存量按内置双向棘轮登记；新增代码不得抬高基线，清理存量后须同步收缩基线。
 6. 异步测试必须设置 30s 超时（`with_test_timeout` 或 `tokio::time::timeout`），禁止无限期阻塞的 `block_on`；`start_paused = true` 的虚拟时钟测试除外。
 7. 属性测试用例数由 proptest 原生 `PROPTEST_CASES` 分层控制：PR 与日常本地运行使用默认配额（256），发布前深扫在本地显式提高（如 `PROPTEST_CASES=1024`）。
-8. 变异测试用于抽查断言强度：本地对改动行运行 `cargo mutants -p cairn-core -p cairn-ntfs --in-diff`；完整扫描经 `.github/workflows/mutants.yml` 手动触发（`workflow_dispatch`，不阻塞 PR，`mutants-report` 保留 7 天）。
+8. 变异测试用于抽查断言强度：本地先 `git diff origin/main > changes.diff`，再运行 `cargo mutants -p cairn-core -p cairn-ntfs --in-diff changes.diff`；完整扫描经 `.github/workflows/mutants.yml` 手动触发（`workflow_dispatch`，不阻塞 PR，`mutants-report` 保留 7 天）。
 
 ## 二进制夹具偏移
 
