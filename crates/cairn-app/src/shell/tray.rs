@@ -11,7 +11,7 @@
 
 use crate::shell::i18n::I18nManager;
 use std::cell::RefCell;
-use std::sync::{Mutex, OnceLock};
+use std::sync::{Arc, Mutex, OnceLock};
 use tokio::sync::mpsc::{UnboundedReceiver, UnboundedSender};
 use tray_icon::menu::{Menu, MenuItem, PredefinedMenuItem};
 use tray_icon::{Icon, TrayIcon, TrayIconBuilder};
@@ -254,7 +254,7 @@ pub(crate) fn init_with_i18n(i18n: &I18nManager) -> Option<TrayIcon> {
     let settings_id = settings.id().clone();
     let check_updates_id = check_updates.id().clone();
     let exit_id = exit.id().clone();
-    tray_icon::menu::MenuEvent::set_event_handler(Some(
+    tray_icon::menu::MenuEvent::set_event_handler(Some(Arc::new(
         move |event: tray_icon::menu::MenuEvent| {
             if event.id == show_id {
                 if !send_command(TrayCommand::Show) {
@@ -276,7 +276,7 @@ pub(crate) fn init_with_i18n(i18n: &I18nManager) -> Option<TrayIcon> {
                 std::process::exit(0);
             }
         },
-    ));
+    )));
     tray_icon::TrayIconEvent::set_event_handler(Some(|event: tray_icon::TrayIconEvent| {
         if matches!(
             event,
