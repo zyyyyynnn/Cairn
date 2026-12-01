@@ -368,9 +368,12 @@ impl CompositeExtractor {
 mod tests {
     use super::*;
 
+    #[cfg(windows)]
     fn is_ci() -> bool {
-        std::env::var("CI")
-            .is_ok_and(|v| !v.is_empty() && !v.eq_ignore_ascii_case("false") && v != "0")
+        std::env::var("CI").is_ok_and(|v| {
+            let v = v.trim();
+            !v.is_empty() && !v.eq_ignore_ascii_case("false") && v != "0"
+        })
     }
 
     #[cfg(windows)]
@@ -427,15 +430,25 @@ mod tests {
         std::fs::create_dir(&real_dir).unwrap();
         std::fs::write(real_dir.join("inner.txt"), "inside").unwrap();
         let linked_dir = dir.path().join("linked-dir");
-        let junction_ok = std::process::Command::new("cmd")
+        let junction = std::process::Command::new("cmd")
             .args(["/C", "mklink", "/J"])
             .arg(&linked_dir)
             .arg(&real_dir)
-            .output()
-            .is_ok_and(|out| out.status.success());
+            .output();
+        let junction_ok = junction.as_ref().is_ok_and(|out| out.status.success());
         if !junction_ok {
             if is_ci() {
-                panic!("junction creation failed in CI; reparse check cannot be skipped");
+                let detail = match &junction {
+                    Ok(out) => format!(
+                        "status {}; stderr: {}",
+                        out.status,
+                        String::from_utf8_lossy(&out.stderr).trim()
+                    ),
+                    Err(err) => format!("spawn error: {err}"),
+                };
+                panic!(
+                    "junction creation failed in CI ({detail}); reparse check cannot be skipped"
+                );
             }
             eprintln!("skipping open_no_follow junction test");
             return;

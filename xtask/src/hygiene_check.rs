@@ -12,7 +12,7 @@ use std::path::{Path, PathBuf};
 
 mod source_scan;
 
-pub(crate) use source_scan::{ScannedSource, collect_rust_files, scan_rust_source};
+pub(crate) use source_scan::{collect_rust_files, scan_rust_source};
 
 const TESTING_DOC: &str = "docs/engineering/testing.md";
 const CI_WORKFLOW_DOC: &str = ".github/workflows/ci.yml";
@@ -938,6 +938,18 @@ fn rel_display(workspace: &Path, path: &Path) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn deny_lints_are_unsuppressible_except_allow_attributes() {
+        for &(lint, level) in REQUIRED_CLIPPY_LINTS {
+            if level == "deny" && lint != "allow_attributes" {
+                assert!(
+                    UNSUPPRESSIBLE_CLIPPY_LINTS.contains(&lint),
+                    "{lint} is required at deny level but missing from UNSUPPRESSIBLE_CLIPPY_LINTS"
+                );
+            }
+        }
+    }
 
     fn seed_valid_workspace(root: &Path) {
         fs::create_dir_all(root.join("crates/demo/src")).expect("crate src");

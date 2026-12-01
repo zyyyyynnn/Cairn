@@ -1,0 +1,293 @@
+// Cairn - High-performance Windows file search engine
+// Copyright (c) 2026 Cairn Contributors
+// SPDX-License-Identifier: Apache-2.0
+
+//! Shared gate infrastructure: POSIX path normalization, standalone-test detection,
+//! item attribute access, bidirectional counter ratchets and exemption validation.
+
+use std::collections::{BTreeMap, BTreeSet};
+use std::path::Path;
+
+use syn::{Attribute, Item};
+
+pub(crate) fn normalize_rel(workspace: &Path, path: &Path) -> String {
+    path.strip_prefix(workspace)
+        .unwrap_or(path)
+        .to_string_lossy()
+        .replace('\\', "/")
+}
+
+pub(crate) fn is_standalone_test_file(rel: &str) -> bool {
+    if rel.split('/').any(|segment| segment == "tests") {
+        return true;
+    }
+    rel.rsplit('/').next().is_some_and(|file| {
+        file == "tests.rs" || file.ends_with("_tests.rs") || file.ends_with("_test.rs")
+    })
+}
+
+pub(crate) fn item_attrs(item: &Item) -> &[Attribute] {
+    match item {
+        Item::Const(i) => &i.attrs,
+        Item::Enum(i) => &i.attrs,
+        Item::ExternCrate(i) => &i.attrs,
+        Item::Fn(i) => &i.attrs,
+        Item::ForeignMod(i) => &i.attrs,
+        Item::Impl(i) => &i.attrs,
+        Item::Macro(i) => &i.attrs,
+        Item::Mod(i) => &i.attrs,
+        Item::Static(i) => &i.attrs,
+        Item::Struct(i) => &i.attrs,
+        Item::Trait(i) => &i.attrs,
+        Item::TraitAlias(i) => &i.attrs,
+        Item::Type(i) => &i.attrs,
+        Item::Union(i) => &i.attrs,
+        Item::Use(i) => &i.attrs,
+        _ => &[],
+    }
+}
+
+fn duplicate_baseline_keys(baseline: &[(&str, usize)]) -> Vec<String> {
+    let mut seen = BTreeSet::new();
+    let mut errors = Vec::new();
+    for &(rel, _) in baseline {
+        if !seen.insert(rel) {
+            errors.push(format!("{rel}: duplicate ratchet baseline entry"));
+        }
+    }
+    errors
+}
+
+pub(crate) fn zero_baseline_ratchet(
+    kind: &str,
+    guidance: &str,
+    actual: &BTreeMap<String, usize>,
+    baseline: &[(&str, usize)],
+) -> Vec<String> {
+    let mut errors = duplicate_baseline_keys(baseline);
+    let mut declared: BTreeMap<&str, usize> = BTreeMap::new();
+    for &(rel, count) in baseline {
+        if count == 0 {
+            errors.push(format!(
+                "{rel}: zero {kind} baseline entry; remove it instead of registering 0"
+            ));
+        } else {
+            declared.insert(rel, count);
+        }
+    }
+    for (rel, &count) in actual {
+        match declared.get(rel.as_str()) {
+            None => errors.push(format!(
+                "{rel}: unregistered {kind} ({count} occurrence(s)); {guidance}"
+            )),
+            Some(&base) if count > base => errors.push(format!(
+                "{rel}: {kind} grew from baseline {base} to {count}; {guidance}"
+            )),
+            Some(&base) if count < base => errors.push(format!(
+                "{rel}: {kind} dropped from baseline {base} to {count}; refresh the ratchet baseline"
+            )),
+            Some(_) => {}
+        }
+    }
+    for (rel, &base) in &declared {
+        if !actual.contains_key(*rel) {
+            errors.push(format!(
+                "{rel}: stale ratchet entry of {base} {kind} but the file has none"
+            ));
+        }
+    }
+    errors
+}
+
+pub(crate) fn capped_ratchet(
+    kind: &str,
+    guidance: &str,
+    max: usize,
+    actual: &BTreeMap<String, usize>,
+    baseline: &[(&str, usize)],
+) -> Vec<String> {
+    let mut errors = duplicate_baseline_keys(baseline);
+    let mut declared: BTreeMap<&str, usize> = BTreeMap::new();
+    for &(rel, count) in baseline {
+        if count <= max {
+            errors.push(format!(
+                "{rel}: {kind} baseline {count} is within the {max} cap; remove the entry instead of keeping a capped value"
+            ));
+        } else {
+            declared.insert(rel, count);
+        }
+    }
+    for (rel, &count) in actual {
+        match declared.get(rel.as_str()) {
+            None if count > max => errors.push(format!(
+                "{rel}: {kind} is {count} lines (max {max}); {guidance}"
+            )),
+            None => {}
+            Some(&base) if count > base => errors.push(format!(
+                "{rel}: {kind} grew from baseline {base} to {count}; {guidance}"
+            )),
+            Some(&base) if count < base => errors.push(format!(
+                "{rel}: {kind} dropped from baseline {base} to {count}; refresh the ratchet baseline"
+            )),
+            Some(_) => {}
+        }
+    }
+    for (rel, &base) in &declared {
+        if !actual.contains_key(*rel) {
+            errors.push(format!(
+                "{rel}: stale {kind} baseline of {base} but the file has none"
+            ));
+        }
+    }
+    errors
+}
+
+pub(crate) fn check_exemptions(
+    kind: &str,
+    declared: &[(&str, &str)],
+    used: &BTreeSet<(String, String)>,
+) -> Vec<String> {
+    let mut errors = Vec::new();
+    let mut seen = BTreeSet::new();
+    for &(rel, name) in declared {
+        if !seen.insert((rel, name)) {
+            errors.push(format!("{rel}: duplicate {kind} entry for `{name}`"));
+        }
+        if !used.contains(&(rel.to_string(), name.to_string())) {
+            errors.push(format!(
+                "{rel}: stale {kind} for `{name}` (no matching violation found); remove the entry"
+            ));
+        }
+    }
+    errors
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn standalone_test_files_cover_segments_names_and_suffixes() {
+        for rel in [
+            "crates/a/tests/x.rs",
+            "crates/a/src/tests/x.rs",
+            "crates/a/src/tests.rs",
+            "crates/a/src/foo_tests.rs",
+            "crates/a/src/foo_test.rs",
+        ] {
+            assert!(is_standalone_test_file(rel), "{rel}");
+        }
+        for rel in ["crates/a/src/lib.rs", "crates/a/src/contest.rs"] {
+            assert!(!is_standalone_test_file(rel), "{rel}");
+        }
+    }
+
+    #[test]
+    fn zero_baseline_ratchet_rejects_malformed_baselines() {
+        let actual = BTreeMap::from([("a.rs".to_string(), 1)]);
+        let duplicate: &[(&str, usize)] = &[("a.rs", 1), ("a.rs", 1)];
+        let errors = zero_baseline_ratchet("thing", "fix it", &actual, duplicate);
+        assert!(errors.iter().any(|error| error.contains("duplicate")));
+        let zero: &[(&str, usize)] = &[("a.rs", 0)];
+        let errors = zero_baseline_ratchet("thing", "fix it", &actual, zero);
+        assert!(errors.iter().any(|error| error.contains("remove it")));
+    }
+
+    #[test]
+    fn zero_baseline_ratchet_reports_unregistered_growth_and_stale_entries() {
+        let baseline: &[(&str, usize)] = &[("crates/a/src/lib.rs", 2)];
+        let mut actual = BTreeMap::from([
+            ("crates/a/src/lib.rs".to_string(), 3),
+            ("crates/b/src/lib.rs".to_string(), 1),
+        ]);
+        let errors = zero_baseline_ratchet("thing", "fix it", &actual, baseline);
+        assert_eq!(errors.len(), 2);
+        assert!(
+            errors
+                .iter()
+                .any(|error| error.contains("grew from baseline"))
+        );
+        assert!(errors.iter().any(|error| error.contains("unregistered")));
+
+        actual.remove("crates/b/src/lib.rs");
+        actual.insert("crates/a/src/lib.rs".to_string(), 1);
+        let errors = zero_baseline_ratchet("thing", "fix it", &actual, baseline);
+        assert!(
+            errors
+                .iter()
+                .any(|error| error.contains("dropped from baseline"))
+        );
+
+        let errors = zero_baseline_ratchet("thing", "fix it", &BTreeMap::new(), baseline);
+        assert!(
+            errors
+                .iter()
+                .any(|error| error.contains("stale ratchet entry"))
+        );
+    }
+
+    #[test]
+    fn capped_ratchet_rejects_duplicates_and_in_cap_baselines() {
+        let actual = BTreeMap::from([("a.rs".to_string(), 1200)]);
+        let duplicate: &[(&str, usize)] = &[("a.rs", 1201), ("a.rs", 1202)];
+        let errors = capped_ratchet("production code", "split it", 1000, &actual, duplicate);
+        assert!(errors.iter().any(|error| error.contains("duplicate")));
+
+        let within_cap: &[(&str, usize)] = &[("a.rs", 1000)];
+        let errors = capped_ratchet("production code", "split it", 1000, &actual, within_cap);
+        assert!(
+            errors
+                .iter()
+                .any(|error| error.contains("remove the entry"))
+        );
+    }
+
+    #[test]
+    fn capped_ratchet_reports_over_cap_growth_and_stale_entries() {
+        let baseline: &[(&str, usize)] = &[("crates/a/src/lib.rs", 1200)];
+        let mut actual = BTreeMap::from([
+            ("crates/a/src/lib.rs".to_string(), 1201),
+            ("crates/b/src/lib.rs".to_string(), 1001),
+            ("crates/c/src/lib.rs".to_string(), 1000),
+        ]);
+        let errors = capped_ratchet("production code", "split it", 1000, &actual, baseline);
+        assert_eq!(errors.len(), 2);
+        assert!(errors.iter().any(|error| error.contains("is 1001 lines")));
+        assert!(
+            errors
+                .iter()
+                .any(|error| error.contains("grew from baseline"))
+        );
+
+        actual.insert("crates/a/src/lib.rs".to_string(), 1199);
+        let errors = capped_ratchet("production code", "split it", 1000, &actual, baseline);
+        assert!(
+            errors
+                .iter()
+                .any(|error| error.contains("dropped from baseline"))
+        );
+
+        let errors = capped_ratchet(
+            "production code",
+            "split it",
+            1000,
+            &BTreeMap::new(),
+            baseline,
+        );
+        assert!(
+            errors
+                .iter()
+                .any(|error| error.contains("stale production code"))
+        );
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn windows_paths_normalize_to_posix() {
+        let rel = normalize_rel(
+            Path::new("C:/repo"),
+            Path::new(r"C:\repo\crates\demo\src\lib.rs"),
+        );
+        assert_eq!(rel, "crates/demo/src/lib.rs");
+    }
+}

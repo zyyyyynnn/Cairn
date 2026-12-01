@@ -7,12 +7,13 @@
 
 use std::collections::BTreeMap;
 use std::fs;
-use std::path::{Path, PathBuf};
+use std::path::Path;
 
 use syn::punctuated::Punctuated;
 use syn::spanned::Spanned;
-use syn::{Attribute, Fields, ImplItem, Item, TraitItem};
+use syn::{Fields, ImplItem, Item, TraitItem};
 
+use crate::gate_common::{capped_ratchet, is_standalone_test_file, item_attrs, normalize_rel};
 use crate::hygiene_check::collect_rust_files;
 use crate::visibility::has_cfg_test;
 
@@ -51,7 +52,7 @@ fn check_with_baseline(workspace: &Path, baseline: &[(&str, usize)]) -> Result<(
     files.dedup();
 
     let mut errors = Vec::new();
-    let mut largest: (usize, PathBuf) = (0, PathBuf::new());
+    let mut largest: (usize, String) = (0, String::new());
     let mut production: BTreeMap<String, usize> = BTreeMap::new();
     for file in &files {
         let text =
@@ -59,21 +60,24 @@ fn check_with_baseline(workspace: &Path, baseline: &[(&str, usize)]) -> Result<(
         let count = text.lines().count();
         let parsed = syn::parse_file(&text)
             .map_err(|error| format!("{}: unable to parse Rust: {error}", file.display()))?;
+        let rel = normalize_rel(workspace, file);
         if count > MAX_LINES {
-            errors.push(format!(
-                "{}: {count} lines (max {MAX_LINES})",
-                relative(workspace, file)
-            ));
+            errors.push(format!("{rel}: {count} lines (max {MAX_LINES})"));
         }
         if count > largest.0 {
-            largest = (count, relative_path(workspace, file));
+            largest = (count, rel.clone());
         }
-        let rel = relative(workspace, file);
         if !is_standalone_test_file(&rel) {
             production.insert(rel, production_lines(&parsed, count));
         }
     }
-    errors.extend(compare_prod(&production, baseline, MAX_PROD_LINES));
+    errors.extend(capped_ratchet(
+        "production code",
+        "split the module or reduce production lines",
+        MAX_PROD_LINES,
+        &production,
+        baseline,
+    ));
 
     if !errors.is_empty() {
         return Err(format!(
@@ -86,29 +90,9 @@ fn check_with_baseline(workspace: &Path, baseline: &[(&str, usize)]) -> Result<(
         "size check passed: {} source files, max {} lines ({})",
         files.len(),
         largest.0,
-        largest.1.display()
+        largest.1
     );
     Ok(())
-}
-
-fn relative(workspace: &Path, file: &Path) -> String {
-    file.strip_prefix(workspace)
-        .unwrap_or(file)
-        .to_string_lossy()
-        .replace('\\', "/")
-}
-
-fn relative_path(workspace: &Path, file: &Path) -> PathBuf {
-    file.strip_prefix(workspace).unwrap_or(file).to_path_buf()
-}
-
-fn is_standalone_test_file(rel: &str) -> bool {
-    if rel.split('/').any(|segment| segment == "tests") {
-        return true;
-    }
-    rel.rsplit('/')
-        .next()
-        .is_some_and(|file| file.ends_with("tests.rs"))
 }
 
 fn production_lines(parsed: &syn::File, total: usize) -> usize {
@@ -129,11 +113,11 @@ fn collect_test_ranges(items: &[Item], ranges: &mut Vec<(usize, usize)>) {
                     collect_test_ranges(items, ranges);
                 }
             }
-            Item::Struct(item) => {
-                if let Fields::Named(fields) = &item.fields {
-                    collect_field_ranges(&fields.named, ranges);
-                }
-            }
+            Item::Struct(item) => match &item.fields {
+                Fields::Named(fields) => collect_field_ranges(&fields.named, ranges),
+                Fields::Unnamed(fields) => collect_field_ranges(&fields.unnamed, ranges),
+                Fields::Unit => {}
+            },
             Item::Union(item) => {
                 collect_field_ranges(&item.fields.named, ranges);
             }
@@ -230,59 +214,6 @@ fn covered_lines(ranges: &mut [(usize, usize)]) -> usize {
     covered + current_end - current_start + 1
 }
 
-fn item_attrs(item: &Item) -> &[Attribute] {
-    match item {
-        Item::Const(i) => &i.attrs,
-        Item::Enum(i) => &i.attrs,
-        Item::ExternCrate(i) => &i.attrs,
-        Item::Fn(i) => &i.attrs,
-        Item::ForeignMod(i) => &i.attrs,
-        Item::Impl(i) => &i.attrs,
-        Item::Macro(i) => &i.attrs,
-        Item::Mod(i) => &i.attrs,
-        Item::Static(i) => &i.attrs,
-        Item::Struct(i) => &i.attrs,
-        Item::Trait(i) => &i.attrs,
-        Item::TraitAlias(i) => &i.attrs,
-        Item::Type(i) => &i.attrs,
-        Item::Union(i) => &i.attrs,
-        Item::Use(i) => &i.attrs,
-        _ => &[],
-    }
-}
-
-fn compare_prod(
-    actual: &BTreeMap<String, usize>,
-    baseline: &[(&str, usize)],
-    max: usize,
-) -> Vec<String> {
-    let declared: BTreeMap<&str, usize> = baseline.iter().copied().collect();
-    let mut errors = Vec::new();
-    for (rel, &lines) in actual {
-        match declared.get(rel.as_str()) {
-            None if lines > max => errors.push(format!(
-                "{rel}: production code is {lines} lines (max {max})"
-            )),
-            None => {}
-            Some(&base) if lines > base => errors.push(format!(
-                "{rel}: production code grew from baseline {base} to {lines} lines"
-            )),
-            Some(&base) if lines < base => errors.push(format!(
-                "{rel}: production code dropped from baseline {base} to {lines} lines; refresh the ratchet baseline"
-            )),
-            Some(_) => {}
-        }
-    }
-    for (rel, &base) in &declared {
-        if !actual.contains_key(*rel) {
-            errors.push(format!(
-                "{rel}: stale production baseline of {base} lines but the file is absent"
-            ));
-        }
-    }
-    errors
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -377,13 +308,33 @@ mod tests {
         fs::write(src.join("prod.rs"), file_with_prod_and_test(1001, 3)).expect("write");
         let err =
             check_with_baseline(temp.path(), &[]).expect_err("oversized production must fail");
-        assert!(err.contains("production code is 1001 lines"), "{err}");
+        assert!(err.contains("is 1001 lines"), "{err}");
+    }
+
+    #[test]
+    fn registered_baselines_ratchet_growth_and_drops() {
+        let temp = workspace();
+        let src = temp.path().join("crates").join("demo").join("src");
+        fs::write(src.join("prod.rs"), file_with_prod_and_test(1002, 3)).expect("write");
+        let baseline: &[(&str, usize)] = &[("crates/demo/src/prod.rs", 1001)];
+        let err = check_with_baseline(temp.path(), baseline).expect_err("growth must fail");
+        assert!(err.contains("grew from baseline 1001 to 1002"), "{err}");
+
+        let drop_baseline: &[(&str, usize)] = &[("crates/demo/src/prod.rs", 1003)];
+        let err = check_with_baseline(temp.path(), drop_baseline).expect_err("drops must fail");
+        assert!(err.contains("dropped from baseline 1003 to 1002"), "{err}");
+
+        let stale: &[(&str, usize)] = &[("crates/demo/src/absent.rs", 1100)];
+        let err = check_with_baseline(temp.path(), stale).expect_err("stale entries must fail");
+        assert!(err.contains("stale production code"), "{err}");
     }
 
     #[test]
     fn struct_field_cfg_test_is_not_production() {
-        let source = "struct S {\n    a: u8,\n    #[cfg(test)]\n    b: u8,\n}\n";
-        assert_eq!(production_of(source), 3);
+        let named = "struct S {\n    a: u8,\n    #[cfg(test)]\n    b: u8,\n}\n";
+        assert_eq!(production_of(named), 3);
+        let tuple = "struct S(\n    u8,\n    #[cfg(test)]\n    u8,\n);\n";
+        assert_eq!(production_of(tuple), 3);
     }
 
     #[test]
@@ -392,42 +343,5 @@ mod tests {
         assert_eq!(production_of(stripped), 0);
         let kept = "#[cfg(not(test))]\nmod live {\n    const L: u8 = 0;\n}\n";
         assert_eq!(production_of(kept), 4);
-    }
-
-    #[test]
-    fn prod_ratchet_reports_growth_shrink_and_stale_entries() {
-        let baseline: &[(&str, usize)] = &[("crates/a/src/lib.rs", 1200)];
-        let mut actual = BTreeMap::new();
-        actual.insert("crates/a/src/lib.rs".to_string(), 1201);
-        actual.insert("crates/b/src/lib.rs".to_string(), 1001);
-        let errors = compare_prod(&actual, baseline, MAX_PROD_LINES);
-        assert_eq!(errors.len(), 2);
-        assert!(
-            errors
-                .iter()
-                .any(|error| error.contains("grew from baseline"))
-        );
-        assert!(
-            errors
-                .iter()
-                .any(|error| error.contains("production code is 1001"))
-        );
-
-        actual.insert("crates/a/src/lib.rs".to_string(), 1199);
-        actual.remove("crates/b/src/lib.rs");
-        let errors = compare_prod(&actual, baseline, MAX_PROD_LINES);
-        assert!(
-            errors
-                .iter()
-                .any(|error| error.contains("dropped from baseline"))
-        );
-
-        let empty = BTreeMap::new();
-        let errors = compare_prod(&empty, baseline, MAX_PROD_LINES);
-        assert!(
-            errors
-                .iter()
-                .any(|error| error.contains("stale production baseline"))
-        );
     }
 }
