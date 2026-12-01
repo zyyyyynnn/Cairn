@@ -6,6 +6,9 @@
 //!
 //! Generated from the Windows `CompareStringEx('zh-CN')` ordering of GB2312 level-1 characters.
 //! It contains factual character-to-syllable mappings only, with no third-party code.
+//!
+//! ## Design notes
+//! - `CJK_SYLLABLE_INDEX` holds a syllable ID into `SYLLABLES`, indexed by `codepoint - 0x4E00` across `U+4E00..=U+9FFF`.
 
 pub const SYLLABLES: [&str; 399] = [
     "a", "ai", "an", "ang", "ao", "ba", "bai", "ban", "bang", "bao", "bei", "ben", "beng", "bi",
@@ -42,7 +45,6 @@ pub const SYLLABLES: [&str; 399] = [
     "zun", "zuo",
 ];
 
-/// Syllable ID in [`SYLLABLES`] indexed by `codepoint - 0x4E00` for `U+4E00..=U+9FFF`.
 #[rustfmt::skip]
 pub static CJK_SYLLABLE_INDEX: [u16; 20992] = [
     353, 67, 143, 244, 283, 335, 288, 327, 375, 274, 283, 335, 125, 20, 359, 193, 89, 39, 39, 386, 249, 234, 288, 288,

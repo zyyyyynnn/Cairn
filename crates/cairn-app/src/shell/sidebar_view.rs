@@ -28,17 +28,10 @@ struct SidebarIconMetrics {
     label_offset: Pixels,
 }
 
-/// How far the label's actual glyph ink sits below the centre of its line box.
-/// The line box centres ascent and descent; ideographic ink sits at a different
-/// height. The icon stays on the row centre; the label absorbs this difference.
 fn text_ink_offset(line_ascent: Pixels, line_descent: Pixels, ink_center: Pixels) -> Pixels {
     (line_ascent - line_descent) / 2.0 - ink_center
 }
 
-/// The bundled 24-grid glyph keeps its stroke constant in view-box units, so
-/// the larger 1rem box would also thicken the painted stroke. Serve a sidebar
-/// variant whose 1.75-unit stroke returns the optical weight the glyph had at
-/// 0.875rem without touching the same icons elsewhere in the shell.
 fn sidebar_icon_svg(icon: IconName) -> Option<Arc<[u8]>> {
     thread_local! {
         static CACHE: RefCell<HashMap<SharedString, Option<Arc<[u8]>>>> =
@@ -64,9 +57,6 @@ fn sidebar_icon_svg(icon: IconName) -> Option<Arc<[u8]>> {
     })
 }
 
-/// How far the sample glyph's ink centre sits below the centre of a line box at
-/// the sidebar's label size. The line box centres ascent and descent; the ink
-/// sits elsewhere, so every label and caption lifts by this one measurement.
 fn glyph_ink_offset(window: &Window, sample: &str) -> Pixels {
     let Some(glyph) = sample.chars().next() else {
         return Pixels::ZERO;
@@ -115,10 +105,6 @@ fn glyph_ink_offset(window: &Window, sample: &str) -> Pixels {
     offset
 }
 
-/// The 24-grid Lucide stroke is scaled by the larger icon box and reads heavier
-/// than the 0.875rem label. Keep the approved 1rem box and restore the stroke
-/// weight the icon had at 0.875rem. The vertical seat is derived from the
-/// label's font metrics so the icon shares the text's optical centreline.
 fn sidebar_icon_metrics(window: &Window) -> SidebarIconMetrics {
     SidebarIconMetrics {
         size: window.rem_size() * layout::SIDEBAR_ICON,
@@ -126,15 +112,10 @@ fn sidebar_icon_metrics(window: &Window) -> SidebarIconMetrics {
     }
 }
 
-/// The caption's ink sits a fraction below the centre of its line box.
-/// Centre the line box, then lift the ink by the measured difference so the
-/// label's optical centre lands on the query box's centreline at every zoom.
 fn sidebar_caption_ink_offset(window: &Window, text: &str) -> Pixels {
     glyph_ink_offset(window, text)
 }
 
-/// One fixed leading lane for every sidebar glyph. Keeping the lane fixed means
-/// a larger icon changes the glyph, not the label's shared left edge.
 fn sidebar_icon(icon: IconName, metrics: SidebarIconMetrics) -> Div {
     let glyph = match sidebar_icon_svg(icon) {
         Some(bytes) => Icon::new(icon).data(bytes.as_ref()),
@@ -150,14 +131,6 @@ fn sidebar_icon(icon: IconName, metrics: SidebarIconMetrics) -> Div {
         .child(glyph.size(metrics.size))
 }
 
-/// The visible surface of one sidebar row.
-///
-/// A plain row, not a `SidebarMenuItem`: that component renders its own `TreeItem` with a name and
-/// selected state, and this app wraps every row in the registered control that owns focus,
-/// activation and the accessible name. Nested controls would announce the same row twice, and GPUI
-/// has no `aria_hidden` in this version, so the inner row keeps only its pixels; the wrapper is the
-/// single accessible node. The surface copies the component's icon, selected fill and hover from
-/// the same theme tokens.
 fn sidebar_row(
     icon: IconName,
     label: impl Into<SharedString>,
@@ -168,9 +141,6 @@ fn sidebar_row(
     sidebar_row_with_trailing(icon, label, None, is_active, tokens, icon_metrics)
 }
 
-/// A sidebar row whose label can be followed by one compact state word. The label keeps the
-/// remaining width and truncates; the trailing word stays whole, so a long root path never hides
-/// the state it is in.
 fn sidebar_row_with_trailing(
     icon: IconName,
     label: impl Into<SharedString>,
@@ -182,8 +152,6 @@ fn sidebar_row_with_trailing(
     h_flex()
         .w_full()
         .min_h(rems(layout::ROW_HEIGHT))
-        // The four-pixel vertical padding leaves a 20px content box for the 1rem
-        // glyph and its line; the horizontal inset stays on the shared 12px spine.
         .px(rems(layout::INNER_SPACING))
         .py(rems(layout::TIGHT_LEAD))
         .gap_x(rems(layout::INNER_SPACING))
@@ -224,8 +192,6 @@ fn sidebar_row_with_trailing(
         })
 }
 
-/// A group caption: 位置 heads the location rows. The box fills the search-band height, which puts the
-/// optical centre on the query box's centreline and the first row on the table heading.
 fn sidebar_caption(
     control: &'static accessibility::KeyControl,
     title: SharedString,
@@ -248,21 +214,8 @@ fn sidebar_caption(
         .child(div().relative().top(-ink_offset).child(title))
 }
 
-/// The action a sidebar row runs when the pointer or the keyboard chooses it.
 type SidebarActivate = dyn Fn(&mut CairnApp, &mut Window, &mut Context<'_, CairnApp>);
 
-/// A sidebar row the keyboard can reach.
-///
-/// The registered control wraps the visual row: the wrapper owns focus and activation, the single
-/// accessible name and selected state, and paints its ring over the row instead of adding a border
-/// that would move the label when focus arrives.
-///
-/// Enter and Space both arrive through the wrapper. Enter is the window's own `OpenSelected`
-/// binding, so the wrapper handles that Action first and stops it before the window root could open
-/// a result the person did not point at. Space has no binding: GPUI's own keyboard click turns the
-/// focused element's `on_click` into the activation. A pointer click moves focus to this row before
-/// activating it, so the ring and the next Enter belong to the row the person just pressed, not to
-/// whichever row had focus before.
 struct KeyboardRowChrome<'a> {
     control: ControlElement,
     focus: FocusHandle,
@@ -293,8 +246,6 @@ fn keyboard_row(
         .w_full()
         .flex_shrink_0()
         .rounded(tokens.radius)
-        // The interactive wrapper owns the GPUI hit-test area for hover feedback; the child row
-        // draws only the active fill because hover styles on a non-interactive child do not fire.
         .hover(|this| {
             this.bg(tokens.row_hover)
                 .text_color(tokens.sidebar_accent_foreground)
@@ -388,8 +339,6 @@ impl CairnApp {
             })
             .collect();
 
-        // 回收站 is a location, not a search category: it lists what the shell
-        // has binned and restores from there, so it closes the 位置 section.
         let bin_active = location.is_recycle_bin();
         let bin_control = accessibility::control("sidebar-recycle-bin");
         let bin_name = self.cached_control_name(bin_control);
@@ -422,8 +371,6 @@ impl CairnApp {
             cx,
         );
 
-        // 文件夹源 appears only while a folder source is registered; its rows scope the current
-        // query, and the manager entry at the end owns add/rescan/remove.
         let folder_sources: Vec<_> = folder_source_summaries(&self.service.sources).collect();
         let folder_section = if folder_sources.is_empty() {
             None
@@ -515,8 +462,6 @@ impl CairnApp {
             )
         };
 
-        // Surface non-synced or offline volumes in one compact warning line carrying the worst
-        // state and the count of remaining lagging volumes.
         let unsynced: Vec<_> = self
             .service
             .status
@@ -573,8 +518,6 @@ impl CairnApp {
                     .into_any_element()
             });
 
-        // The content keeps its full width while the outer surface clips it, so
-        // labels and rows never reflow during a collapse or an expand.
         let full_width = f32::from(theme::rem(window) * layout::SIDEBAR_WIDTH);
         let opacity = (sidebar_width / full_width.max(1.0)).clamp(0.0, 1.0);
         let sidebar = v_flex()
@@ -591,9 +534,6 @@ impl CairnApp {
                     .min_h_0()
                     .overflow_y_scroll()
                     .track_scroll(&self.sidebar_scroll)
-                    // The row's own INNER_SPACING supplies the rest of the lead, so icons and
-                    // section labels start on the same 12px baseline as the content column. The
-                    // same 4px viewport inset on the right keeps the row fill symmetric.
                     .pl(rems(layout::SIDEBAR_VIEWPORT_LEAD))
                     .pr(rems(layout::SIDEBAR_VIEWPORT_LEAD))
                     .py(rems(layout::SIDEBAR_VIEWPORT_LEAD))
@@ -616,9 +556,6 @@ impl CairnApp {
             .border_r_1()
             .border_color(tokens.border)
             .opacity(opacity)
-            // The sidebar is another content surface: any press in it leaves the result rows,
-            // including a press on a row that is navigating away. The bin keeps its
-            // identity-keyed selection across these presses.
             .on_mouse_down(
                 MouseButton::Left,
                 cx.listener(|this, _, _, cx| this.dismiss_result_selection_on_chrome_press(cx)),
@@ -628,10 +565,6 @@ impl CairnApp {
     }
 }
 
-/// The icon a file-type row shows. It repeats the words beside it rather than replacing them.
-///
-/// Every name resolves through the scoped asset source in `shell/assets.rs`, which serves GPUI
-/// Kit's default catalog plus the Cairn-specific additions.
 fn category_icon(category: FilterCategory) -> IconName {
     match category {
         FilterCategory::All => IconName::LayoutDashboard,

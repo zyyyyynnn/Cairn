@@ -426,8 +426,6 @@ impl FolderSource {
     }
 
     pub fn set_excluded_paths(&mut self, excluded_paths: &[String]) {
-        // Rule matching is per-rule, so the list order carries no meaning: only a differing
-        // rule set moves the epoch and invalidates live views.
         let same_rules = {
             let mut current = self.excluded_paths.clone();
             current.sort();
@@ -1221,8 +1219,6 @@ pub(crate) fn spawn_folder_watcher(
     let dir_raw = dir_handle.0 as usize;
     let stop_raw = stop_event.0 as usize;
     let io_raw = io_event.0 as usize;
-    // Wait until the first ReadDirectoryChangesW call attaches a notify buffer to dir_handle;
-    // changes written before that call are never buffered by Windows.
     let (ready_tx, ready_rx) = std::sync::mpsc::sync_channel::<bool>(1);
 
     let join = std::thread::Builder::new()
@@ -1348,8 +1344,6 @@ fn parse_notify_buffer(root: &Path, buf: &[u8]) -> Vec<FolderWatchEvent> {
         FILE_ACTION_RENAMED_NEW_NAME, FILE_ACTION_RENAMED_OLD_NAME,
     };
 
-    // NextEntryOffset (u32) + Action (u32) + FileNameLength (u32); struct size_of includes
-    // trailing alignment padding that exceeds a 1-character (14-byte) notification record.
     const FILE_NOTIFY_HEADER_BYTES: usize = 12;
 
     let mut events = Vec::new();

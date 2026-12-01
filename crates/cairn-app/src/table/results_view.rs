@@ -263,8 +263,6 @@ impl CairnApp {
             )
     }
 
-    /// Mounts one shared context menu on the visible row stack so scrolling does not recreate a
-    /// `ContextMenuState` and `FocusHandle` per row on every frame.
     fn render_rows_stack(
         &self,
         band_top: f32,

@@ -22,31 +22,20 @@ use crate::app::{SetupApp, visible_progress};
 use crate::model::{InstalledProduct, Screen};
 use crate::motion::PagePhase;
 
-/// One physical platform surface: the caption row is 34 px at every zoom, like the product shell.
 const TITLE_BAR_HEIGHT: Pixels = px(34.0);
-/// Chrome horizontal inset (12 px), matching the product shell's title bar and footer margins.
 const PAGE_INSET: Pixels = px(12.0);
-/// Single vertical spacing token (16 px) for the main body area between title, description,
-/// and inputs.
 const MAIN_GAP: Pixels = px(16.0);
-/// Inline tight group spacing (8 px) for related controls on the same row.
 const GROUP_GAP: Pixels = px(8.0);
 const PROGRESS_TRACK_HEIGHT: Pixels = px(10.0);
 const PROGRESS_TRACK_RADIUS: Pixels = px(2.0);
 const PROGRESS_TRACK_BORDER: Pixels = px(0.5);
-/// Width of the indeterminate segment, as a fraction of the track.
 const PROGRESS_INDETERMINATE_WIDTH: f32 = 0.28;
-/// Action bar height: 40 px, leaving 6 px around the 28 px medium buttons.
 const FOOTER_HEIGHT: Pixels = px(40.0);
-/// The title-bar app mark token, separate from the 16 px wordmark.
 const TITLE_BAR_ICON: Pixels = cairn_ui::brand::APP_ICON_SIZE;
 
 const PAGE_ICON: Pixels = px(18.0);
 const LOG_ACTION_MARKER: &str = "\u{E000}";
 
-/// The path field's accessible name carries its current validation message because the input
-/// component exposes no description attribute. The visible Alert and the focus returned to the
-/// field remain the primary error treatment.
 fn path_accessible_label(label: &str, error: Option<&str>) -> String {
     match error {
         Some(error) => format!("{label}: {error}"),
@@ -54,8 +43,6 @@ fn path_accessible_label(label: &str, error: Option<&str>) -> String {
     }
 }
 
-/// Whether the failure page offers Try again. A missing product, a damaged payload or package,
-/// and an unsupported package cannot be retried from this window.
 fn failure_offers_retry(error_key: &str) -> bool {
     !matches!(
         error_key,
@@ -68,9 +55,6 @@ fn failure_offers_retry(error_key: &str) -> bool {
     )
 }
 
-/// The line box and baseline offset the text system actually uses for one shaped line.
-/// The title-bar lockup positions both runs from these values, so their baselines coincide
-/// in layout coordinates instead of relying on centered line boxes or a hand-tuned offset.
 fn line_metrics(
     window: &Window,
     text: &str,
@@ -110,8 +94,6 @@ struct Tokens {
     ring: Hsla,
 }
 
-/// One destructive control. The action's identity, label and activation travel together, so the
-/// places that render one cannot pair an id with the wrong sentence.
 struct DangerAction<'a> {
     id: &'static str,
     label_key: &'static str,
@@ -141,9 +123,6 @@ impl Tokens {
     }
 }
 
-/// Returns the normalized leading offset of the indeterminate progress segment.
-/// Under reduced motion (`phase = 0.0`), the segment stays centred in the track rather than
-/// starting clipped outside the leading edge at `-PROGRESS_INDETERMINATE_WIDTH`.
 fn indeterminate_left(phase: f32, reduce_motion: bool) -> f32 {
     if reduce_motion {
         (1.0 - PROGRESS_INDETERMINATE_WIDTH) / 2.0
@@ -181,8 +160,6 @@ fn progress_fill(tokens: &Tokens, progress: f32) -> AnyElement {
         .into_any_element()
 }
 
-/// The track carries determinate progress when MSI provides it and a travelling segment while
-/// the total is unknown. Completion crossfades either state into a solid full track.
 fn progress_bar(
     tokens: &Tokens,
     progress: Option<f32>,
@@ -277,7 +254,6 @@ enum CaptionAction {
     Close,
 }
 
-/// One title-bar control: its stable id, accessible label, glyph and action.
 struct CaptionButton {
     id: &'static str,
     label: String,
@@ -302,8 +278,6 @@ impl SetupApp {
             disabled,
         } = button;
         let is_close = matches!(action, CaptionAction::Close);
-        // The caption buttons are the window's only minimize and close, so they are Tab stops like
-        // any other control: a handle passed to `track_focus` carries its own tab-stop flag.
         let focus = window
             .use_keyed_state((id, disabled as usize), cx, move |_, cx| {
                 cx.focus_handle().tab_stop(!disabled)
@@ -378,12 +352,6 @@ impl Render for SetupApp {
             .size_full()
             .bg(tokens.background)
             .text_color(tokens.foreground)
-            // The window's own key context carries the Escape gesture, so it answers wherever
-            // focus happens to be. It is separate from the title bar's control context, which
-            // belongs to the platform window buttons. The root tracks the window's focus handle:
-            // the keymap reads a binding's context from the dispatch path of the focused node,
-            // and a window with nothing focused resolves to the window chrome's own node, which
-            // does not carry this context. Holding the window's focus keeps it on the path.
             .key_context(crate::app::WINDOW_CONTEXT)
             .track_focus(&self.root_focus)
             .on_action(
@@ -391,9 +359,6 @@ impl Render for SetupApp {
                     this.on_escape(window, cx);
                 }),
             )
-            // Input modality for focus painting. The app-level keystroke interceptor records the
-            // keyboard side, including the Tab the focus walk consumes; a pointer press clears it
-            // before the next frame, so a click never paints the ring.
             .on_mouse_down(
                 MouseButton::Left,
                 cx.listener(|_this, _: &MouseDownEvent, _, cx| {
@@ -581,8 +546,6 @@ impl SetupApp {
         let path_error = self
             .path_error
             .map(|problem| self.i18n.get(problem.message_key()));
-        // The page heading already names the task; the path field reuses it as its accessible
-        // name instead of repeating a visible "Install folder" label under the heading.
         let accessible_label =
             path_accessible_label(&self.i18n.get("location_title"), path_error.as_deref());
         let path_focus = path_input.read(cx).focus_handle(cx);
@@ -597,7 +560,6 @@ impl SetupApp {
         v_flex()
             .gap(MAIN_GAP)
             .child(self.heading("location_title"))
-            // The field and its message use the same compact gap as the progress label and bar.
             .child(
                 v_flex()
                     .gap(GROUP_GAP)
@@ -610,9 +572,6 @@ impl SetupApp {
                                     Input::new(path_input)
                                         .disabled(!self.motion.is_settled())
                                         .aria_label(accessible_label)
-                                        // The field carries its own resting, focused and error
-                                        // strokes, so the component's focus border would paint a
-                                        // second frame on top of them.
                                         .focus_bordered(false)
                                         .border_color(if self.path_error.is_some() {
                                             tokens.danger
@@ -661,8 +620,6 @@ impl SetupApp {
             .into_any_element()
     }
 
-    /// The progress page's shared body: current stage, percentage, and the progress track.
-    /// Setup and uninstall use the same block so their two long-running pages cannot drift.
     fn progress_block(
         &self,
         tokens: &Tokens,
@@ -900,8 +857,6 @@ impl SetupApp {
             .size(PAGE_ICON)
             .text_color(tokens.foreground)
             .into_any_element();
-        // A forced cleanup can finish with the Windows Installer record still in place. The page
-        // says what was removed and what remains instead of claiming a complete uninstall.
         let title = if self.record_remaining {
             "uninstall_files_removed_title"
         } else {
@@ -953,9 +908,6 @@ impl SetupApp {
         window: &mut Window,
         cx: &mut Context<'_, Self>,
     ) -> impl IntoElement {
-        // Only progress/status text stays on the leading edge. Footer actions sit at the trailing
-        // edge. The uninstall confirmation also carries a secondary Cancel, because its primary
-        // action is destructive; other pages leave closing to the title-bar control.
         let mut leading: Vec<AnyElement> = Vec::new();
         let mut actions: Vec<AnyElement> = Vec::new();
 
@@ -1016,8 +968,6 @@ impl SetupApp {
                 let uninstall = self.is_uninstall() || self.uninstall_attempted;
                 let uninstall_invalid = uninstall && self.error == Some("error_msi_invalid");
                 if uninstall_invalid {
-                    // A damaged saved package cannot be retried into working, so the page's one
-                    // recovery is the file cleanup. Closing stays in the title bar and Escape.
                     actions.push(self.danger_action(
                         DangerAction {
                             id: "setup-force-cleanup",
@@ -1041,10 +991,6 @@ impl SetupApp {
                             }))
                             .into_any_element(),
                     );
-                    // A damaged payload or package, a missing product and an unsupported package
-                    // cannot be retried from this window. A failed forced cleanup cannot either:
-                    // it may have stopped because a newer install appeared, and retrying would
-                    // remove that install. Transient MSI failures can be retried.
                     if !self.forced_cleanup && failure_offers_retry(self.error.unwrap_or_default())
                     {
                         actions.push(
@@ -1133,10 +1079,6 @@ impl SetupApp {
             .into_any_element()
     }
 
-    /// The destructive action owns its focus treatment: the framework draws the filled-button
-    /// focus line at 60% of the label ink inside the fill, which measures 2.51:1 on the light
-    /// danger fill. The reserved 1 px foreground frame sits on the component edge, matching the
-    /// product's other focus frames without a gap.
     fn danger_action(
         &self,
         action: DangerAction<'_>,
@@ -1234,8 +1176,6 @@ impl SetupApp {
             .child(self.heading(key))
     }
 
-    /// The page title. It carries the heading role so a screen reader can name the page it is
-    /// on, and its own id so the role reaches the accessibility tree.
     fn heading(&self, key: &'static str) -> Stateful<Div> {
         div()
             .id(key)

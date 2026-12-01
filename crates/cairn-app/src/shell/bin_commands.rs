@@ -21,8 +21,6 @@ use gpui_kit::component::WindowExt as _;
 use gpui_kit::component::button::ButtonVariant;
 use gpui_kit::gpui::*;
 
-/// The shell can report a batch as successful while a progress dialog skipped one item. The
-/// fresh listing is the authority: an item still present after the operation is a failure.
 fn reconcile_bin_items(
     outcome: Result<(), BinOperationError>,
     listing: &Result<Vec<RecycleBinItem>, String>,
@@ -96,26 +94,16 @@ fn should_refresh_after_delete(
 }
 
 impl CairnApp {
-    /// Opens the Recycle Bin view: the shell reports the bin's contents and
-    /// the table renders them. Any query leaves the view.
     pub fn open_recycle_bin(&mut self, _window: &mut Window, cx: &mut Context<'_, Self>) {
         self.discard_rename(cx);
         self.close_group();
-        // Keep the query the person left behind in the current history entry
-        // before the bin replaces the search box with a location.
         self.update_current_nav_state_text();
-        // Invalidate any in-flight query: its answer belongs to the table and
-        // must not replace the listing that is about to be shown.
         self.take_table_for_local_rows();
         self.normalize_local_listing_sort();
-        // The bin is a location, not a search scope. The search box starts
-        // empty and filters this listing in place; it must not run an index
-        // query that would replace the location.
         if !self.query.search_input.text.is_empty() {
             self.query.search_input.clear();
         }
         self.query.active_filter = FilterCategory::All;
-        // The bin is a location of its own, so no index source scopes its listing.
         self.query.source_scope = None;
         self.results.rows_scroll.set_offset(Point::default());
         self.results.table.scroll_top = 0.0;
@@ -123,10 +111,6 @@ impl CairnApp {
         cx.notify();
     }
 
-    /// The Delete command: moves a table selection to the Recycle Bin through
-    /// the native file pipeline. Inside the bin the same key means a permanent
-    /// delete, confirmed by the same project dialog before the shell runs
-    /// without its own prompt.
     pub fn delete_selected(
         &mut self,
         _: &DeleteSelected,
@@ -140,9 +124,6 @@ impl CairnApp {
         self.open_delete_confirmation(self.collect_selected_paths(), window, cx);
     }
 
-    /// Asks before permanently deleting Recycle Bin items. The copy names the
-    /// irreversible result, then the shell runs with its own confirmation
-    /// suppressed; progress and error UI still belong to Windows.
     fn open_bin_delete_confirmation(
         &mut self,
         items: Vec<std::sync::Arc<RecycleBinItem>>,
@@ -190,8 +171,6 @@ impl CairnApp {
         });
     }
 
-    /// Runs the confirmed permanent delete on the dedicated COM apartment and
-    /// installs the listing that follows it.
     pub(crate) fn delete_bin_items_permanently(
         &mut self,
         items: Vec<std::sync::Arc<RecycleBinItem>>,
@@ -219,9 +198,6 @@ impl CairnApp {
         );
     }
 
-    /// Asks before deleting paths. The shell confirmation is suppressed for
-    /// this routine action so the question uses Cairn's own dialog; the shell
-    /// still owns progress and error UI.
     pub(crate) fn open_delete_confirmation(
         &mut self,
         paths: Vec<String>,
@@ -270,9 +246,6 @@ impl CairnApp {
         });
     }
 
-    /// Runs one bin write on a dedicated COM apartment, then installs the listing that follows it.
-    /// The UI thread is only a coordinator: the native progress/confirmation UI stays owned by the
-    /// app window, and the generation gate drops a result after the bin has been left.
     fn spawn_bin_write<F>(
         &mut self,
         title_key: &'static str,
@@ -323,9 +296,6 @@ impl CairnApp {
         .detach();
     }
 
-    /// Puts the selected bin items back through the shell's native restore
-    /// pipeline; the list is re-read so a conflict or a missing original
-    /// directory cannot leave a row claiming a state the shell does not hold.
     pub fn restore_selected(
         &mut self,
         _: &RestoreSelected,
@@ -338,7 +308,6 @@ impl CairnApp {
         self.restore_bin_items(items, cx);
     }
 
-    /// Restores an explicit set of bin items.
     pub(crate) fn restore_bin_items(
         &mut self,
         items: Vec<std::sync::Arc<RecycleBinItem>>,
@@ -375,8 +344,6 @@ impl CairnApp {
         self.restore_all(window, cx);
     }
 
-    /// Confirms restoring all items from the Recycle Bin through Cairn's unified dialog style
-    /// before delegating to the shell's restore pipeline.
     pub(super) fn restore_all(&mut self, window: &mut Window, cx: &mut Context<'_, Self>) {
         if !self.active_location().is_recycle_bin()
             || self.recycle_bin.is_loading()
@@ -421,8 +388,6 @@ impl CairnApp {
         self.restore_bin_items(items, cx);
     }
 
-    /// Confirms emptying the Recycle Bin through Cairn's unified dialog style before
-    /// dispatching the operation to the shell.
     pub(super) fn empty_bin(&mut self, window: &mut Window, cx: &mut Context<'_, Self>) {
         if !self.active_location().is_recycle_bin()
             || self.recycle_bin.is_loading()
@@ -450,9 +415,6 @@ impl CairnApp {
         });
     }
 
-    /// Empties the bin through the shell's own command, then re-reads it. The loading flag is
-    /// set before the background operation starts, so it is also the in-flight guard: a second
-    /// invocation before the first listing lands must not start a second shell empty.
     pub fn execute_empty_bin(&mut self, cx: &mut Context<'_, Self>) {
         if !self.active_location().is_recycle_bin() || self.recycle_bin.is_loading() {
             return;
@@ -471,8 +433,6 @@ impl CairnApp {
         );
     }
 
-    /// Deletes the given paths to the Recycle Bin and reflects the result in
-    /// the result table. Shared by the Delete command and the row actions.
     pub fn delete_paths(&mut self, paths: Vec<String>, cx: &mut Context<'_, Self>) {
         if paths.is_empty() || self.delete_in_flight {
             return;
@@ -503,8 +463,6 @@ impl CairnApp {
         let (tx, rx) = tokio::sync::oneshot::channel();
         std::thread::spawn(move || {
             let delete_result = delete_to_recycle_bin(&task_paths, owner);
-            // Single pass over the filesystem to determine which paths still exist, so a shell
-            // batch that reports success while an item was skipped is reported as a failure.
             let remaining_names: Vec<String> = task_paths
                 .into_iter()
                 .zip(task_names)

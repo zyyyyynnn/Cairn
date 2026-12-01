@@ -144,10 +144,10 @@ pub fn execute_query(
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum GlobToken {
-    Star,       // * matches anything except \ and /
-    DoubleStar, // ** matches anything including \ and /
-    Question,   // ? matches single char except \ and /
-    Char(char), // exact or folded char
+    Star,
+    DoubleStar,
+    Question,
+    Char(char),
 }
 
 #[derive(Clone, Debug)]
@@ -650,13 +650,14 @@ fn evaluate_compiled_term(
     }
 }
 
+const GREEK_CAPITAL_SIGMA: char = '\u{03A3}';
+
 #[inline]
 fn starts_with_ignore_case(target: &str, query_lower: &str) -> bool {
     if query_lower.is_empty() {
         return true;
     }
-    // Greek final sigma (U+03A3) is the only context-sensitive lowercase mapping in Rust stdlib.
-    if target.contains('\u{03A3}') {
+    if target.contains(GREEK_CAPITAL_SIGMA) {
         return target.to_lowercase().starts_with(query_lower);
     }
     let mut target_chars = target.chars().flat_map(char::to_lowercase);
@@ -673,7 +674,7 @@ fn ends_with_ignore_case(target: &str, query_lower: &str) -> bool {
     if query_lower.is_empty() {
         return true;
     }
-    if target.contains('\u{03A3}') {
+    if target.contains(GREEK_CAPITAL_SIGMA) {
         return target.to_lowercase().ends_with(query_lower);
     }
     let mut q_rev = query_lower.chars().rev();
@@ -1079,7 +1080,6 @@ mod tests {
             match_compiled_text(target, None, &plan)
         };
 
-        // Query length 1 vs multi-byte characters in target (must not panic)
         assert!(!check(
             "中文测试.txt",
             SearchTerm {
@@ -1120,7 +1120,6 @@ mod tests {
             },
         ));
 
-        // Unicode case-insensitive matching where characters have different uppercase/lowercase bytes
         assert!(check(
             "Тест_123.txt",
             SearchTerm {
@@ -1174,7 +1173,7 @@ mod tests {
             name_offset,
             name_len,
             ext_offset,
-            volume_id: 2, // 'C'
+            volume_id: 2,
             flags: 0,
             size: 1024,
             modified_ts: 1000,
@@ -1257,8 +1256,6 @@ mod tests {
             generation: 0,
         };
 
-        // Only record 0 carries the content hit for `needle`; the resolver stands in for the
-        // service's per-record hit membership.
         let content_hits = |term: &str, idx| term == "needle" && idx == 0;
         let policy = crate::query::QueryPolicy {
             sort: crate::sort::SortSpec::default(),
@@ -1367,7 +1364,6 @@ mod tests {
         (pool, records)
     }
 
-    /// An unparsable pattern matches nothing, exactly as the per-record compilation did.
     #[test]
     fn test_invalid_regex_matches_nothing() {
         use crate::syntax::parse_query;
@@ -1384,8 +1380,6 @@ mod tests {
         );
     }
 
-    /// The query-wide defaults are executed, not just parsed: hidden and system records drop
-    /// out of the result set, and with the defaults off the result set is unchanged.
     #[test]
     fn test_attribute_defaults_filter_records() {
         use crate::syntax::{QueryDefaults, parse_query_with};
@@ -1403,7 +1397,6 @@ mod tests {
             execute_query(&records, &pool, &path_cache, 'C', &expr, &cancel)
         };
 
-        // Off by default: nothing is filtered, so the existing result set cannot shrink.
         let off = QueryDefaults::default();
         assert_eq!(
             run("", &off),
@@ -1417,7 +1410,6 @@ mod tests {
             ..Default::default()
         };
         assert_eq!(run("txt", &hidden), vec![0], "hidden records must drop out");
-        // A textless query still narrows, which is what makes the toggle usable at all.
         assert_eq!(
             run("", &hidden),
             vec![0, 2],
@@ -1437,15 +1429,12 @@ mod tests {
         };
         assert_eq!(run("", &both), vec![0], "only the plain record survives");
 
-        // The constraint is ANDed with the items, never negated with them: `!plain` keeps
-        // its complement semantics but still refuses hidden records.
         assert_eq!(
             run("!plain", &hidden),
             vec![2],
             "negation must not flip the attribute filter open"
         );
 
-        // A record whose attributes were never recorded (flags 0) is never treated as hidden.
         assert!(!records[0].is_hidden() && !records[0].is_system());
     }
 

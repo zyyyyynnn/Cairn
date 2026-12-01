@@ -123,7 +123,6 @@ fn a_textless_folder_scope_browse_answers_from_the_presorted_view() {
         "the view order follows the requested sort"
     );
 
-    // The materialized path answers the same match set for an unsupported sort column.
     let materialized = engine.execute_search_multi_scoped(
         "",
         &QueryDefaults::default(),

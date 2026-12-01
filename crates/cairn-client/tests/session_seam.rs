@@ -21,7 +21,6 @@ use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::windows::named_pipe::{NamedPipeServer, ServerOptions};
 use tokio::sync::{Mutex, oneshot};
 
-/// The fields a `Query` carries, captured to compare a request with its replay.
 type SentQuery = (
     u64,
     String,
@@ -85,8 +84,6 @@ async fn session_reuses_one_connection_per_slot_across_rpcs() {
     let server_task = tokio::spawn(async move {
         let mut server = server;
         let mut handlers = Vec::new();
-        // The session keeps a control connection beside the query connection, so accept two
-        // clients and serve them concurrently.
         for _ in 0..2 {
             server.connect().await.expect("accept conn");
             accepts_srv.fetch_add(1, Ordering::SeqCst);
@@ -363,7 +360,6 @@ async fn a_retried_query_carries_the_same_request() {
                         first_page_limit,
                         source_scope,
                     ));
-                    // Close before answering: the cached connection dies under the request.
                     break;
                 }
                 other => panic!("unexpected req on conn 1: {other:?}"),
@@ -624,7 +620,6 @@ async fn timed_out_primary_evicts_poisoned_connection() {
                     .await;
                 }
                 ClientRequest::GetStatus => {
-                    // Hang longer than client's timeout, then never reuse this conn.
                     tokio::time::sleep(Duration::from_millis(200)).await;
                     break;
                 }
@@ -708,7 +703,6 @@ async fn oversized_frame_shrinks_read_buf_back_to_baseline_and_reuses_write_buf(
         client.read_buf_capacity()
     );
 
-    // Oversized write should also return write_buf to its baseline.
     let (ok, _) = client
         .submit_service_config(&"y".repeat(256 * 1024))
         .await
@@ -765,7 +759,6 @@ async fn non_idempotent_control_mutation_does_not_retry_after_cached_connection_
                 }
                 ClientRequest::Rescan { .. } => {
                     rescan_srv.fetch_add(1, Ordering::SeqCst);
-                    // Simulate connection loss after request was already received by server.
                     break;
                 }
                 other => panic!("unexpected req on conn 1: {other:?}"),
@@ -799,7 +792,6 @@ async fn non_idempotent_control_mutation_does_not_retry_after_cached_connection_
         .expect_err("mutating call must surface disconnect without automatic retry");
     assert!(matches!(err, ClientError::ConnectionClosed));
 
-    // Poisoned slot must have been evicted so a follow-up call connects cleanly.
     session
         .get_status()
         .await

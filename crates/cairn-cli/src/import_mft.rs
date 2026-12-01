@@ -19,18 +19,12 @@ use std::io::{BufWriter, Write};
 use std::path::Path;
 use std::process::ExitCode;
 
-/// `$MFT` record number of the volume root. The scan skips it with the other system records,
-/// so items it parents stay `ROOT_PARENT` instead of counting as orphans.
 const NTFS_ROOT_RECORD_NUMBER: u64 = 5;
 
-/// Offline records carry no drive identity; this value must never reach the query engine or
-/// the protocol layer.
 const NO_VOLUME_ID: u16 = u16::MAX;
 
-/// Extracted offline index plus the verification counters reported by `import-mft`.
 struct OfflineIndex {
     records: Vec<FileRecord>,
-    /// The parsed `$FILE_NAME` parent reference of every record, parallel to `records`.
     parent_frns: Vec<u64>,
     arena: NamePool,
     path_cache: DirectoryPathCache,
@@ -51,7 +45,6 @@ struct ImportStats {
 }
 
 impl OfflineIndex {
-    /// Reconstructs the volume-relative path of one record under the image root.
     fn full_path_for(&self, index: u32) -> String {
         self.path_cache
             .get_full_path_for_root(&self.records, &self.arena, "\\", index)
@@ -89,8 +82,6 @@ pub(super) fn run_import(
     }
 }
 
-/// Builds the record set the live volume index would hold from the same scan: arena-backed
-/// names, resolved parent links, and recursively aggregated directory sizes.
 fn build_offline_index(items: Vec<ExtractedItem>, bitmap_skipped_records: u64) -> OfflineIndex {
     let name_bytes: usize = items
         .iter()
@@ -183,8 +174,6 @@ fn export_records_csv(imported: &OfflineIndex, csv_path: &Path) -> std::io::Resu
     for (index, record) in imported.records.iter().enumerate() {
         let name = imported.arena.get_name(record.name_offset, record.name_len);
         let path = imported.full_path_for(index as u32);
-        // Names stay byte-exact so two exports of the same image diff cleanly; the csv writer
-        // quotes whatever the raw value would otherwise break.
         writer.write_record([
             name,
             path.as_str(),
@@ -281,8 +270,6 @@ mod tests {
         *cursor += total_len;
     }
 
-    /// The standalone-image layout reads the allocation bitmap from the first record's resident
-    /// `$BITMAP`; this carrier record sits at record number 0, which the scan never parses.
     fn build_bitmap_carrier_record() -> Vec<u8> {
         let mut rec = vec![0u8; RECORD_SIZE];
         rec[0..4].copy_from_slice(b"FILE");
@@ -303,7 +290,6 @@ mod tests {
         size: u64,
     }
 
-    /// Real `$FILE_NAME` parent references carry the parent's sequence number in bits 48-63.
     fn parent_ref(record_number: u64) -> u64 {
         (1u64 << 48) | record_number
     }
@@ -351,10 +337,6 @@ mod tests {
         rec
     }
 
-    /// A bitmap carrier at record 0 plus records 24-28: `24` is a directory at the volume root,
-    /// `25` a file inside it, `26` a hard-linked file with one name under `24` and one under
-    /// `27`, `27` an empty directory, and `28` a file whose parent reference points outside the
-    /// image. Records 1-23 stay zero-filled.
     fn write_sample_image(dir: &Path) -> std::path::PathBuf {
         let records = [
             build_record(RecordSpec {

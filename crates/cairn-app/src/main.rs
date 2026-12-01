@@ -21,7 +21,6 @@ use gpui_kit::gpui::*;
 #[cfg(windows)]
 use std::{cell::RefCell, rc::Rc};
 
-/// The window title. Single-instance activation and tray hiding match by this exact text.
 pub(crate) const WINDOW_TITLE: &str = "Cairn";
 
 #[cfg(windows)]
@@ -56,12 +55,7 @@ fn acquire_single_instance_mutex() -> Option<windows::Win32::Foundation::HANDLE>
 }
 
 fn main() {
-    // The elevated copy of this image has one job and no window. It answers before the single
-    // instance mutex is taken: a copy that found the mutex already held would otherwise return
-    // here and exit as though it had started the service.
     let raw_args: Vec<String> = std::env::args().skip(1).collect();
-    // The exit code is the Win32 code, bit-for-bit: `GetExitCodeProcess` hands it back to the
-    // waiting window as `u32`, which is what decides success there.
     if let Some(code) = service::service_control::elevated_start_reply(&raw_args) {
         std::process::exit(code as i32);
     }
@@ -82,7 +76,6 @@ fn main() {
     let initial_dark = startup.is_dark();
     let initial_zoom = startup.settings.zoom_level;
     let mut startup_slot = Some(startup);
-    // The launch closure is dropped before the event loop; keep the tray in the outer scope.
     #[cfg(windows)]
     let _tray_slot = Rc::new(RefCell::new(None));
     #[cfg(windows)]

@@ -16,8 +16,6 @@ use gpui_kit::gpui::*;
 const RESIZE_HIT_WIDTH: Pixels = px(8.0);
 const RESIZE_LINE_OFFSET: Pixels = px(3.0);
 
-/// Proportional column lane whose `flex_basis(0)` makes flex-grow divide surplus width evenly
-/// between matching header and row cells.
 pub(super) trait ColumnLane {
     fn lane_grow(self, grow: f32) -> Self;
 }

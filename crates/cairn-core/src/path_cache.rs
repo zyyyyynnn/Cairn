@@ -194,8 +194,6 @@ impl DirectoryPathCache {
     }
 }
 
-/// Reconstructs the directory path starting from `dir_idx` upwards to `root`,
-/// reusing any already-cached ancestor prefix and recording intermediate ancestor paths.
 fn reconstruct_dir_path(
     records: &[FileRecord],
     arena: &NamePool,
@@ -357,11 +355,9 @@ mod tests {
             }
         }
 
-        // Accessing one new directory should trigger 25% eviction instead of 100% wipe
         let root = root_path_for_drive('C');
         let _ = cache.get_parent_path_with_root(&records, &arena, &root, 0);
         let len = cache.cache.read().unwrap().len();
-        // Started with 16384, evicted 4096, inserted 1 -> 12289
         assert!(len > (MAX_DIRECTORY_CACHE_ENTRIES * 7 / 10));
         assert!(len <= MAX_DIRECTORY_CACHE_ENTRIES);
     }

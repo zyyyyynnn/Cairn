@@ -134,8 +134,6 @@ impl CairnApp {
         self.commit_sort_spec_change(cx);
     }
 
-    /// Shows or hides one table column in index queries. Locked columns remain visible, and hiding
-    /// a sorted column prunes it from `sort_spec` so the active order stays inspectable.
     pub(crate) fn toggle_table_column(&mut self, col: TableColumn, cx: &mut Context<'_, Self>) {
         if col.is_locked() || !self.location_profile().allows_column_customization {
             return;
@@ -150,8 +148,6 @@ impl CairnApp {
         cx.notify();
     }
 
-    /// Applies a drag on one header boundary, measured from the widths the drag started with so a
-    /// long drag cannot accumulate rounding or fight the minimum clamps.
     pub(crate) fn resize_columns_to(
         &mut self,
         boundary: ColumnBoundary,
@@ -173,7 +169,6 @@ impl CairnApp {
         }
     }
 
-    /// Writes the live widths back to the preferences file once, when the drag ends.
     pub(crate) fn finish_column_resize(&mut self, _cx: &mut Context<'_, Self>) {
         self.store_column_widths();
         self.save_settings();
@@ -190,7 +185,6 @@ impl CairnApp {
             self.results.column_widths.date * crate::app::COLUMN_WIDTH_STORAGE_UNIT;
     }
 
-    /// Reverses the direction of the column that is already sorting the results.
     pub(super) fn toggle_sort_direction(&mut self, cx: &mut Context<'_, Self>) {
         if self.local_listing_is_busy() {
             return;
@@ -265,8 +259,6 @@ impl CairnApp {
     }
 
     pub fn set_filter(&mut self, category: FilterCategory, cx: &mut Context<'_, Self>) {
-        // Clear any active folder scope before the no-op check so returning from a scoped folder
-        // to the same category still drops the scope and replaces the result set.
         let had_scope = self.query.source_scope.take().is_some();
         if self.query.active_filter == category && self.active_location().is_index() && !had_scope {
             self.request_result_set(ResultSetChange::Refresh, cx);
@@ -289,9 +281,6 @@ impl CairnApp {
         self.set_filter(self.query.active_filter.next(), cx);
     }
 
-    /// Persists a theme choice (`system`, `light` or `dark`) and applies its resolved palette.
-    /// Re-selecting `system` also re-reads the OS appearance, so a Windows theme change is picked
-    /// up the next time that menu item is chosen.
     pub(super) fn set_theme_mode(&mut self, mode: &str, cx: &mut Context<'_, Self>) {
         if self.settings.theme == mode && mode != THEME_SYSTEM {
             return;

@@ -5,11 +5,6 @@
 //! What the result region shows: the precedence of rows, the in-flight cover, the empty band and
 //! the offline band.
 
-/// What the result region shows.
-///
-/// The loading cover answers a request that is actually in flight and nothing
-/// else: a service problem or an empty answer is content with its own recovery
-/// actions, and covering it would hide the only way out (SPEC SVC-04).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum ResultSurface {
     Rows,
@@ -25,7 +20,6 @@ pub(crate) enum LocalListingStage {
     Error,
 }
 
-/// Explicit surface owner: either an indexed search query or a shell-backed local listing.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub(crate) enum SurfaceLocation {
     #[default]
@@ -40,8 +34,6 @@ pub(crate) struct ResultSurfaceInputs {
     pub(crate) query_in_flight: bool,
     pub(crate) index_catching_up: bool,
     pub(crate) service_connected: bool,
-    /// The last exchange failed with a service condition (a timeout or protocol
-    /// refusal) even though the connection may still be alive.
     pub(crate) service_issue: bool,
     pub(crate) probing_service: bool,
     pub(crate) has_query: bool,
@@ -62,9 +54,6 @@ impl Default for ResultSurfaceInputs {
     }
 }
 
-/// Decides the result surface from the panel facts, in precedence order: rows in hand win over a
-/// cover, a request actually in flight wins over a band, and only a location that can answer gets
-/// the empty band instead of the offline one.
 pub(crate) fn result_surface(inputs: ResultSurfaceInputs) -> ResultSurface {
     match inputs.location {
         SurfaceLocation::LocalListing(stage) => match stage {

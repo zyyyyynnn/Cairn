@@ -6,6 +6,14 @@
 //!
 //! Palette policy lives in `cairn-ui`, which the installer also uses. This module adds
 //! [`ShellTokens`], the semantic role snapshot a shell view reads once per frame.
+//!
+//! ## Design notes
+//! - `apply_resolved` installs the appearance once during bootstrap, before the window opens; later preference changes go through `set_dark_mode` or `set_zoom`.
+//! - `set_zoom` rescales the shell by moving the theme's base font, so type, spacing, control frames and icons keep the relationships they had at 1.0.
+//! - `rem` is the pixel length every helper in `crate::app::layout` is a multiple of.
+//! - `ShellTokens.control_stroke` is held at 3:1 against the page and muted surfaces.
+//! - `row_background`: the selected row keeps the same `row_hover` fill and relies on its foreground and `aria-selected`, not colour alone, to announce selection.
+//! - `refresh_shell_tokens` refreshes the cached frame tokens after any appearance change so `render` never runs `contrast_ratio` searches per frame.
 
 use gpui_kit::component::{ActiveTheme, Theme};
 use gpui_kit::gpui::{App, Global, Hsla, Pixels, Window};
@@ -17,36 +25,27 @@ pub use cairn_ui::brand::{
 pub use cairn_ui::locale::system_prefers_dark;
 pub use cairn_ui::theme::{clamp_zoom, control_stroke, overlay_scrollbar, warning_ink};
 
-/// Installs the resolved appearance before the window opens. Call once during bootstrap and update
-/// via [`set_dark_mode`] or [`set_zoom`] when preferences change.
 pub fn apply_resolved(is_dark: bool, zoom_level: f32, cx: &mut App) {
     cairn_ui::theme::apply_appearance(is_dark, clamp_zoom(zoom_level), cx);
     refresh_shell_tokens(cx);
 }
 
-/// Switches the light or dark palette and returns the value to persist.
 pub fn set_dark_mode(dark: bool, cx: &mut App) -> bool {
     let resolved = cairn_ui::theme::set_dark_mode(dark, cx);
     refresh_shell_tokens(cx);
     resolved
 }
 
-/// Rescales the whole shell by moving the theme's base font, so type, spacing, control frames and
-/// icons keep the relationships they had at 1.0. Returns the value to persist.
 pub fn set_zoom(zoom: f32, cx: &mut App) -> f32 {
     let resolved = cairn_ui::theme::set_zoom(zoom, cx);
     refresh_shell_tokens(cx);
     resolved
 }
 
-/// The window's current `rem`, in pixels: the length every helper in [`crate::app::layout`] is a
-/// multiple of.
 pub fn rem(window: &Window) -> Pixels {
     cairn_ui::theme::rem(window)
 }
 
-/// The semantic roles the shell reads, taken from the live GPUI Component theme. Every field is a
-/// role, never a palette position.
 #[derive(Clone, Copy, Debug)]
 pub struct ShellTokens {
     pub background: Hsla,
@@ -58,7 +57,6 @@ pub struct ShellTokens {
     pub status_bar: Hsla,
     pub table_head: Hsla,
     pub table_head_foreground: Hsla,
-    /// Editable control outlines, held at 3:1 against the page and muted surfaces.
     pub control_stroke: Hsla,
     pub foreground: Hsla,
     pub muted_foreground: Hsla,
@@ -70,13 +68,10 @@ pub struct ShellTokens {
     pub warning_ink: Hsla,
     pub danger: Hsla,
     pub danger_foreground: Hsla,
-    /// Every app-owned corner: search box, sidebar rows, focus frames.
     pub radius: Pixels,
 }
 
 impl ShellTokens {
-    /// Reads every role the shell uses out of the cached global when the theme key matches, or
-    /// computes once as a fallback when no global cache has been primed yet.
     pub fn current(cx: &App) -> Self {
         let key = ThemeKey::from_theme(cx.theme());
         if let Some(cached) = cx.try_global::<CachedShellTokens>()
@@ -115,9 +110,6 @@ impl ShellTokens {
         }
     }
 
-    /// Row background for the static selected state. Hover and pressed are painted by the same
-    /// `row_hover` fill, so the selected row keeps a single uniform light gray and relies on its
-    /// foreground and `aria-selected` state to announce selection.
     pub fn row_background(&self, is_selected: bool) -> Hsla {
         if is_selected {
             self.row_hover
@@ -171,8 +163,6 @@ fn resolve_cached_tokens<K: PartialEq + Copy, V: Copy>(
     value
 }
 
-/// Refreshes the cached frame tokens after any appearance/palette change so `render` never runs
-/// `contrast_ratio` searches per frame.
 pub fn refresh_shell_tokens(cx: &mut App) {
     let key = ThemeKey::from_theme(cx.theme());
     let mut slot = cx
@@ -182,7 +172,6 @@ pub fn refresh_shell_tokens(cx: &mut App) {
     cx.set_global(CachedShellTokens { key, tokens });
 }
 
-/// Primes the cached frame tokens once if no global snapshot exists yet.
 pub fn ensure_shell_tokens(cx: &mut App) {
     let key = ThemeKey::from_theme(cx.theme());
     let already_valid = cx

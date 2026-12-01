@@ -507,14 +507,6 @@ impl VolumeIndex {
         self.subtree_states_by(|_, record| self.excluded_frns.contains(&record.frn))
     }
 
-    /// Precomputes which records the given single-segment rules remove.
-    ///
-    /// Rebuilding and normalizing a full path for every match just to test a handful of segment
-    /// rules is O(records × path). For a bare directory/file segment such as `$Recycle.Bin` or
-    /// `System Volume Information` the same verdict is a name comparison along the parent chain,
-    /// so one memoized pass produces an O(1) lookup table. Rules with globs, embedded separators,
-    /// or a drive-qualified path never reach this method; `PathExclusions` answers those from the
-    /// parsed rule set against the full path.
     pub(crate) fn segment_excluded_states(&self, segments: &[String]) -> Vec<u8> {
         self.subtree_states_by(|_, record| {
             let name = self.arena.get_name(record.name_offset, record.name_len);

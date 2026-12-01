@@ -28,8 +28,6 @@ const SETUP_ASSET: &str = "CairnSetup.exe";
 const SUMS_ASSET: &str = "SHA256SUMS.txt";
 const CURRENT_VERSION: &str = env!("CARGO_PKG_VERSION");
 
-/// Debug builds may resolve a lower current version, so the available-update toast can be
-/// inspected without publishing a test release. Release builds always use the package version.
 fn current_version() -> String {
     #[cfg(debug_assertions)]
     if let Ok(version) = std::env::var("CAIRN_UPDATE_FAKE_VERSION") {
@@ -405,9 +403,6 @@ pub(crate) fn take_pending_update_target() -> Option<String> {
 }
 
 impl CairnApp {
-    /// Schedules the startup update marker read off the UI thread so the first frame paints
-    /// immediately; if no update toast applies and the global hotkey failed to bind, shows the
-    /// hotkey notice in the shared toast slot.
     pub(crate) fn schedule_startup_notices(
         &mut self,
         hotkey_unavailable: bool,
@@ -510,9 +505,6 @@ impl CairnApp {
         .detach();
     }
 
-    /// Moves the shell into the checking state. The Help menu reopens after the click that started
-    /// it: the popup dismisses itself on activation, so the row that carries the spinner has to be
-    /// shown again. Returns `false` when the updater is not idle.
     fn begin_update_check(
         &mut self,
         window: &mut Window,
@@ -916,8 +908,6 @@ mod tests {
         ));
     }
 
-    /// A manual check reports its progress in the Help menu row, not by taking the toast slot:
-    /// the row already renders a spinner while [`UpdateState::Checking`] is active.
     #[test]
     fn starting_a_check_keeps_the_help_row_loading_instead_of_announcing_a_toast() {
         use crate::shell::command_groups::MenuGroup;
@@ -956,12 +946,9 @@ mod tests {
         });
     }
 
-    /// Network check for HTTP/TLS dependency changes: the real release API must answer through
-    /// the installed crypto provider.
     #[tokio::test]
     #[ignore = "requires network access to the GitHub releases API"]
     async fn the_update_check_reaches_the_release_api() {
-        // No published release is a valid answer; this test guards the HTTP/TLS dependency path.
         let _ = check_latest().await.expect("the release API answers");
     }
 }

@@ -88,7 +88,6 @@ pub(super) fn rescan_submenu_entries(
     entries
 }
 
-/// Builds the rows of one sectioned menu or submenu, omitting empty trailing/leading separators.
 pub(crate) fn menu_entries_from_sections(
     app: &CairnApp,
     view: &Entity<CairnApp>,
@@ -112,9 +111,6 @@ pub(crate) fn menu_entries_from_sections(
     items
 }
 
-/// Builds the rows of one menu. A submenu's own popup is created here because its items carry the
-/// same actions and checked state as the top-level rows; the caller can then hand the whole list to
-/// one `PopupMenu::build`.
 pub(crate) fn menu_entries(
     app: &CairnApp,
     view: &Entity<CairnApp>,
@@ -165,7 +161,6 @@ pub(crate) fn menu_entries(
                 radio: !has_submenu && command.is_radio_choice(),
                 disabled: app.command_is_disabled(command),
                 action: command.action(),
-                // A submenu row owns a nested popup instead of dispatching a command.
                 command: if has_submenu { None } else { Some(command) },
                 on_select: None,
                 hint: command.hint_action(),

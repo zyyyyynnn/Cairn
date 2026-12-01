@@ -41,7 +41,6 @@ impl VolumeIndex {
         }
     }
 
-    /// Ingests parsed extracted items (from MFT scan or test fixtures).
     pub fn ingest_items(&mut self, items: Vec<ExtractedItem>) {
         self.clear();
         self.directory_sizes_valid = false;
@@ -52,13 +51,6 @@ impl VolumeIndex {
         self.status.set(VolumeState::Rebuilding);
     }
 
-    /// Appends extracted items without discarding what the volume already holds. A scan
-    /// delivers batches while it walks, so the table can show rows before the walk finishes;
-    /// the presorted arrays go stale and queries fall back to their full sort until the caller
-    /// finishes the volume scan.
-    ///
-    /// Parents must arrive before their children, which is the order the scanner walks a tree in.
-    /// A parent that is not present stays `ROOT_PARENT`, exactly as in [`Self::ingest_items`].
     pub fn append_items(&mut self, items: Vec<ExtractedItem>) {
         let name_bytes: usize = items
             .iter()
@@ -258,13 +250,10 @@ impl VolumeIndex {
         })
     }
 
-    /// Applies a journal batch, aggregating folder sizes at most once for the whole batch. Live
-    /// polling and cold-start replay use this so `k` kind changes cost one rebuild, not `k`.
     pub fn apply_usn_changes(&mut self, changes: impl IntoIterator<Item = UsnChange>) {
         self.apply_usn_changes_with_journal(changes, None, 0);
     }
 
-    /// Applies a journal batch and optionally appends normalized events to [`IndexJournal`].
     pub fn apply_usn_changes_with_journal(
         &mut self,
         changes: impl IntoIterator<Item = UsnChange>,
@@ -541,9 +530,6 @@ impl VolumeIndex {
                         let record = &mut self.records[idx as usize];
                         record.modified_ts = ts;
                         let was_dir = record.is_dir();
-                        // Directory and reparse bits are replaced from the event; other attribute
-                        // bits are ORed in and re-synced from disk by the debounce pass. The
-                        // tombstone bit always survives.
                         record.flags = (record.flags
                             & !(cairn_core::FLAG_DIRECTORY | cairn_core::FLAG_REPARSE_POINT))
                             | mapped;

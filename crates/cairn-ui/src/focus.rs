@@ -23,7 +23,6 @@ pub const RING_WIDTH: Pixels = px(1.0);
 pub const CAPTION_WIDTH: Pixels = px(34.0);
 pub const CAPTION_FOCUS_SIZE: Pixels = px(22.0);
 
-/// Whether the product's last input was a keystroke.
 struct KeyboardNavigation(bool);
 
 impl Global for KeyboardNavigation {}

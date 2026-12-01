@@ -2,6 +2,8 @@
 // Copyright (c) 2026 Cairn Contributors
 // SPDX-License-Identifier: Apache-2.0
 
+// See docs/engineering/testing.md#二进制夹具偏移
+
 use cairn_core::{
     FLAG_ARCHIVE, FLAG_DIRECTORY, FLAG_HIDDEN, FLAG_READONLY, FLAG_SYSTEM, WIN32_ATTR_ARCHIVE,
     WIN32_ATTR_HIDDEN, WIN32_ATTR_READONLY, WIN32_ATTR_SYSTEM,
@@ -31,7 +33,7 @@ fn push_resident_attr(rec: &mut [u8], cursor: &mut usize, type_id: u32, payload:
     let pos = *cursor;
     rec[pos..pos + 4].copy_from_slice(&type_id.to_le_bytes());
     rec[pos + 4..pos + 8].copy_from_slice(&(total_len as u32).to_le_bytes());
-    rec[pos + 8] = 0; // resident
+    rec[pos + 8] = 0;
     rec[pos + 16..pos + 20].copy_from_slice(&(payload.len() as u32).to_le_bytes());
     rec[pos + 20..pos + 22].copy_from_slice(&24u16.to_le_bytes());
     rec[pos + 24..pos + 24 + payload.len()].copy_from_slice(payload);
@@ -49,7 +51,7 @@ fn push_non_resident_runlist_attr(
     let pos = *cursor;
     rec[pos..pos + 4].copy_from_slice(&type_id.to_le_bytes());
     rec[pos + 4..pos + 8].copy_from_slice(&(total_len as u32).to_le_bytes());
-    rec[pos + 8] = 1; // non-resident
+    rec[pos + 8] = 1;
     rec[pos + 32..pos + 34].copy_from_slice(&64u16.to_le_bytes());
     rec[pos + 40..pos + 48].copy_from_slice(&real_size.to_le_bytes());
     rec[pos + 48..pos + 56].copy_from_slice(&real_size.to_le_bytes());
@@ -73,7 +75,7 @@ fn build_file_record(spec: FileRecordSpec<'_>) -> Vec<u8> {
     rec[0..4].copy_from_slice(b"FILE");
     rec[0x10..0x12].copy_from_slice(&spec.seq.to_le_bytes());
     rec[0x14..0x16].copy_from_slice(&56u16.to_le_bytes());
-    let mut flags = 0x0001u16; // in use
+    let mut flags = 0x0001u16;
     if spec.is_dir {
         flags |= 0x0002;
     }
@@ -96,7 +98,7 @@ fn build_file_record(spec: FileRecordSpec<'_>) -> Vec<u8> {
     fn_buf[16..24].copy_from_slice(&1900i64.to_le_bytes());
     fn_buf[56..60].copy_from_slice(&spec.fn_flags.to_le_bytes());
     fn_buf[64] = utf16.len() as u8;
-    fn_buf[65] = 0x01; // Win32 namespace
+    fn_buf[65] = 0x01;
     for (i, ch) in utf16.iter().enumerate() {
         fn_buf[66 + i * 2..66 + i * 2 + 2].copy_from_slice(&ch.to_le_bytes());
     }
@@ -145,26 +147,22 @@ impl BlockReader for TrackingReader<'_> {
 
 #[test]
 fn volume_image_skips_bitmap_zero_chunks_and_extracts_hidden_system_flags() {
-    // Cluster size 4096 B (4 records per cluster). Reserve 64 records = 16 clusters starting at LCN 4.
     let mft_lcn: usize = 4;
     let mft_offset = mft_lcn * 4096;
     let total_clusters = 64;
     let mut disk = vec![0u8; total_clusters * 4096];
 
-    // Boot sector
     disk[3..11].copy_from_slice(b"NTFS    ");
     disk[0x0B..0x0D].copy_from_slice(&(SECTOR_SIZE as u16).to_le_bytes());
     disk[0x0D] = 8;
-    disk[0x40] = 0xF6; // -10 => 1024 B/record
+    disk[0x40] = 0xF6;
     disk[0x30..0x38].copy_from_slice(&(mft_lcn as i64).to_le_bytes());
 
-    // Record 0 ($MFT): $DATA at LCN 4 for 16 clusters (64 records), plus non-resident $BITMAP at LCN 2.
     let mut rec0 = vec![0u8; RECORD_SIZE];
     rec0[0..4].copy_from_slice(b"FILE");
     rec0[0x14..0x16].copy_from_slice(&56u16.to_le_bytes());
     rec0[0x16..0x18].copy_from_slice(&1u16.to_le_bytes());
     let mut cursor = 56usize;
-    // Non-resident $DATA: length 16 clusters (0x10) at LCN 4 => [0x11, 0x10, 0x04, 0x00]
     push_non_resident_runlist_attr(
         &mut rec0,
         &mut cursor,
@@ -172,7 +170,6 @@ fn volume_image_skips_bitmap_zero_chunks_and_extracts_hidden_system_flags() {
         (64 * RECORD_SIZE) as u64,
         &[0x11, 0x10, 0x04, 0x00],
     );
-    // Non-resident $BITMAP: length 1 cluster at LCN 2 => [0x11, 0x01, 0x02, 0x00]
     push_non_resident_runlist_attr(
         &mut rec0,
         &mut cursor,
@@ -184,14 +181,11 @@ fn volume_image_skips_bitmap_zero_chunks_and_extracts_hidden_system_flags() {
     seal_record_usa(&mut rec0, 0xAA55);
     disk[mft_offset..mft_offset + RECORD_SIZE].copy_from_slice(&rec0);
 
-    // $BITMAP at LCN 2: mark bits 0 (rec 0), 5 (rec 5 root), 24, 25, and 60 allocated. Leave 26..=59 as 0!
     let bitmap_offset = 2 * 4096;
-    disk[bitmap_offset] = 0b0010_0001; // bits 0, 5
-    disk[bitmap_offset + 3] = 0b0000_0011; // bits 24, 25 (bit 26 = 0!)
-    disk[bitmap_offset + 7] = 0b0001_0000; // bit 60
+    disk[bitmap_offset] = 0b0010_0001;
+    disk[bitmap_offset + 3] = 0b0000_0011;
+    disk[bitmap_offset + 7] = 0b0001_0000;
 
-    // Write records:
-    // Record 5 (root `.`): must stay skipped when skip_system_records=true
     let rec5 = build_file_record(FileRecordSpec {
         rec_num: 5,
         seq: 5,
@@ -204,7 +198,6 @@ fn volume_image_skips_bitmap_zero_chunks_and_extracts_hidden_system_flags() {
     });
     disk[mft_offset + 5 * RECORD_SIZE..mft_offset + 6 * RECORD_SIZE].copy_from_slice(&rec5);
 
-    // Record 24: HIDDEN + READONLY in $STANDARD_INFORMATION (even though $FILE_NAME has 0)
     let rec24 = build_file_record(FileRecordSpec {
         rec_num: 24,
         seq: 1,
@@ -217,7 +210,6 @@ fn volume_image_skips_bitmap_zero_chunks_and_extracts_hidden_system_flags() {
     });
     disk[mft_offset + 24 * RECORD_SIZE..mft_offset + 25 * RECORD_SIZE].copy_from_slice(&rec24);
 
-    // Record 25: SYSTEM + ARCHIVE directory
     let rec25 = build_file_record(FileRecordSpec {
         rec_num: 25,
         seq: 1,
@@ -230,7 +222,6 @@ fn volume_image_skips_bitmap_zero_chunks_and_extracts_hidden_system_flags() {
     });
     disk[mft_offset + 25 * RECORD_SIZE..mft_offset + 26 * RECORD_SIZE].copy_from_slice(&rec25);
 
-    // Record 26: stale valid FILE signature on disk, but bitmap bit 26 is 0 -> MUST BE SKIPPED
     let rec26_stale = build_file_record(FileRecordSpec {
         rec_num: 26,
         seq: 9,
@@ -244,7 +235,6 @@ fn volume_image_skips_bitmap_zero_chunks_and_extracts_hidden_system_flags() {
     disk[mft_offset + 26 * RECORD_SIZE..mft_offset + 27 * RECORD_SIZE]
         .copy_from_slice(&rec26_stale);
 
-    // Record 60: allocated far after a chunk of all-zero bitmap bits (records 32..=55)
     let rec60 = build_file_record(FileRecordSpec {
         rec_num: 60,
         seq: 1,
@@ -257,7 +247,6 @@ fn volume_image_skips_bitmap_zero_chunks_and_extracts_hidden_system_flags() {
     });
     disk[mft_offset + 60 * RECORD_SIZE..mft_offset + 61 * RECORD_SIZE].copy_from_slice(&rec60);
 
-    // Use tiny 8-record chunks (8192 B) so records 32..=55 form entire zero-bitmap chunks skipped without read_at!
     let mut reader = TrackingReader::new(&disk);
     let result = scan_mft_from_reader(
         &mut reader,
@@ -289,7 +278,6 @@ fn volume_image_skips_bitmap_zero_chunks_and_extracts_hidden_system_flags() {
 
     assert!(result.stats.bitmap_skipped_records >= 30);
 
-    // Chunk 4 (records 32..40), chunk 5 (40..48), chunk 6 (48..56) have zero bitmap bits -> zero I/O!
     let offsets = reader.read_offsets();
     let chunk4_off = (mft_offset + 32 * RECORD_SIZE) as u64;
     let chunk5_off = (mft_offset + 40 * RECORD_SIZE) as u64;
@@ -301,7 +289,6 @@ fn volume_image_skips_bitmap_zero_chunks_and_extracts_hidden_system_flags() {
 
 #[test]
 fn standalone_mft_image_and_file_build_without_boot_sector() {
-    // 26 sequential records packed directly as an offline $MFT dump (IDX-10)
     let mut mft_bytes = vec![0u8; 26 * RECORD_SIZE];
     let mut rec0 = vec![0u8; RECORD_SIZE];
     rec0[0..4].copy_from_slice(b"FILE");
@@ -309,7 +296,7 @@ fn standalone_mft_image_and_file_build_without_boot_sector() {
     rec0[0x16..0x18].copy_from_slice(&1u16.to_le_bytes());
     rec0[0x1C..0x20].copy_from_slice(&(RECORD_SIZE as u32).to_le_bytes());
     let mut cursor = 56usize;
-    let bitmap = [0b0000_0001u8, 0, 0, 0b0000_0010u8]; // bit 0 & bit 25 only
+    let bitmap = [0b0000_0001u8, 0, 0, 0b0000_0010u8];
     push_resident_attr(&mut rec0, &mut cursor, ATTR_BITMAP, &bitmap);
     rec0[cursor..cursor + 4].copy_from_slice(&0xFFFFFFFFu32.to_le_bytes());
     seal_record_usa(&mut rec0, 0x0042);

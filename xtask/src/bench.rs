@@ -64,8 +64,6 @@ struct QueryMeasurement {
     p95: Duration,
 }
 
-/// Runs `probe` twice to warm caches, samples it `runs` times, and returns the sorted elapsed
-/// times. The median and P95 index arithmetic is shared by every latency table below.
 fn sample_latencies(runs: usize, mut probe: impl FnMut()) -> Vec<Duration> {
     for _ in 0..2 {
         probe();
@@ -228,10 +226,6 @@ fn build_benchmark_engine(items: Vec<ExtractedItem>, index_dir: &Path) -> MultiV
     engine
 }
 
-/// Side-table population at the requested coverage: every Nth eligible file record carries
-/// all five quick properties, mirroring a steady state where `CairnWorker` extracted the
-/// media/document subset of the corpus. Each slot records the record's own `modified_ts`, or
-/// reads would reject it as stale.
 fn build_property_tables(
     volume: &VolumeIndex,
     coverage_stride: u64,
@@ -312,8 +306,6 @@ fn measure_cache_load(
     Ok(())
 }
 
-/// Measures property-memory and property-query costs at the same seam the service executes
-/// through: `cairn_core::query::execute_query` over the volume's `SourceView`.
 fn measure_property_index(
     engine: &MultiVolumeEngine,
     runs: usize,
@@ -687,9 +679,6 @@ mod tests {
         let temp_dir = tempfile::tempdir().expect("tempdir");
         let engine = build_benchmark_engine(items, temp_dir.path());
 
-        // Directory hits resolve to their own parent, so pick a file below the
-        // deepest fixture directory: its resolved parent proves the chain kept
-        // every intermediate level instead of flattening to one component.
         let resolved_parent = engine.with_volumes(|vols| {
             let vol = &vols[&'C'];
             assert!(!vol.records().is_empty(), "the fixture must carry records");
@@ -739,7 +728,6 @@ mod tests {
         }];
         assert!(validate_check_thresholds(&base_idle, &base_warm, &fast).is_ok());
 
-        // Even though records + arena alone look small, bloated frn_lookup pushes total > 125 B/rec.
         let bloated_idle = IndexMemoryFootprint {
             frn_lookup_bytes: 500_000,
             ..base_idle

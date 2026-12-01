@@ -4,7 +4,6 @@
 
 //! Explicit query match modes and plain-text modifier flags.
 
-/// Text matching modifiers valid only when regex mode is disabled.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub(crate) struct TextModifiers {
     pub(crate) pinyin: bool,
@@ -58,7 +57,6 @@ pub(crate) enum TextModifier {
     IgnoreDiacritics,
 }
 
-/// Mutual-exclusion state machine between plain-text modifiers and regular expressions.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum QueryMatchMode {
     Plain(TextModifiers),

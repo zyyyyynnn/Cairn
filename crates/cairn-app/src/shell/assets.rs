@@ -44,8 +44,6 @@ icon_assets!(
     ]
 );
 
-/// Application asset bundle: serves GPUI Kit's default component icons (`Assets`) plus the
-/// Cairn-specific icons via static `icon_assets!`, avoiding embedding unused catalog SVGs.
 #[derive(Clone, Copy, Debug, Default)]
 pub(crate) struct CairnAssets;
 

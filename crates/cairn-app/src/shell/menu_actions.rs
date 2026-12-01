@@ -62,7 +62,6 @@ impl CairnApp {
         }
     }
 
-    /// Pointer arrival on a menu-bar trigger while a group is open.
     pub fn hover_group(
         &mut self,
         group: MenuGroup,
@@ -228,9 +227,7 @@ impl CairnApp {
 
     pub(crate) fn command_label(&self, command: GroupCommand) -> String {
         match command {
-            // The details row reports what the content index holds, in the user's language.
             GroupCommand::ContentSearchDetails => self.content_search_details_label(),
-            // The two facts the popup carries beside that state.
             GroupCommand::ContentSearchUsage => self.content_search_usage_label(),
             GroupCommand::ContentSearchUpdated => self.content_search_updated_label(),
             GroupCommand::PropertyIndexStatus => self.property_index_status_label(),
@@ -241,9 +238,6 @@ impl CairnApp {
         }
     }
 
-    /// What the window knows about the service and the content index right now. The Index menu
-    /// and the result band's empty state both read this one value, so the rows the menu offers and
-    /// the reason the band gives cannot drift apart.
     pub(crate) fn index_menu_state(&self) -> IndexMenuState<'_> {
         IndexMenuState {
             service_connected: self.service.connection.is_connected(),
@@ -280,7 +274,6 @@ impl CairnApp {
         self.i18n.get_text_with_args(known_key, &args)
     }
 
-    /// What the content index currently holds, as one line the user can read.
     fn content_search_details_label(&self) -> String {
         if !self.service.connection.is_connected() {
             return self.i18n.get_text("menu_content_search_unavailable");
@@ -313,7 +306,6 @@ impl CairnApp {
         )
     }
 
-    /// When the content index was last committed.
     fn content_search_updated_label(&self) -> String {
         let committed_at = self.service.content.value.last_updated_ts;
         if !self.service.connection.is_connected()
@@ -364,10 +356,6 @@ impl CairnApp {
         )
     }
 
-    /// Rows that would describe an action the current state cannot take are omitted rather than
-    /// shown disabled row after row: the retry row exists only after a failure, and the clear row
-    /// only when the index holds content or its last build failed. The enable switch stays visible
-    /// and is disabled instead, so its checkmark still reports whether content search is on.
     pub fn command_is_hidden(&self, command: GroupCommand) -> bool {
         if self.location_profile().command_is_hidden(command) {
             return true;
@@ -403,8 +391,6 @@ impl CairnApp {
             GroupCommand::SetLanguage(code) => self.settings.language == code,
             GroupCommand::SetZoom(preset) => ZoomPreset::nearest(self.zoom_level) == preset,
             GroupCommand::ToggleAutostart => self.settings.autostart,
-            // The checkmark means the switch is on, including while the index is still filling;
-            // the details row carries progress and readiness.
             GroupCommand::ToggleContentSearch => index.content_index_is_on(),
             GroupCommand::TogglePropertyIndex => index.property_index_is_on(),
             _ => false,
@@ -461,8 +447,6 @@ impl CairnApp {
         }
     }
 
-    /// Clearing a search needs something the person can see narrowing the view.
-    /// A bin filter and the main query are the visible cases.
     fn can_clear_query(&self) -> bool {
         match self.active_location() {
             ActiveLocation::RecycleBin => !self.query.search_input.text.trim().is_empty(),
@@ -476,8 +460,6 @@ impl CairnApp {
         window: &mut Window,
         cx: &mut Context<'_, Self>,
     ) {
-        // A command the keymap already owns runs through its Action, so the menu item and its
-        // shortcut reach one implementation.
         if let Some(action) = command.action() {
             window.dispatch_action(action, cx);
             return;
@@ -488,8 +470,6 @@ impl CairnApp {
         }
         match command {
             GroupCommand::ClearQuery => {
-                // A command names one action. Running the Escape cascade here would dismiss an
-                // unrelated toast/menu first and leave the query untouched.
                 self.close_group();
                 self.clear_query_and_scope(window, cx);
             }
@@ -523,8 +503,6 @@ impl CairnApp {
                 self.rescan_all(cx);
             }
             GroupCommand::ToggleContentSearch => {
-                // The stable row label names the feature; the checkmark carries whether it is
-                // on, and the click always flips that same fact.
                 let enabled = !self.index_menu_state().content_index_is_on();
                 self.set_content_index_enabled(enabled, cx);
             }

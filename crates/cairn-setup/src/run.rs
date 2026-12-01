@@ -36,8 +36,6 @@ impl AssetSource for SetupAssets {
     }
 }
 
-/// The native window title follows the same bundle as the in-window wordmark, so the taskbar and
-/// accessibility tree use the language the person is reading.
 fn window_title(i18n: &I18n, launch: Launch) -> String {
     let subtitle = match launch {
         Launch::Setup => i18n.get("setup_subtitle"),

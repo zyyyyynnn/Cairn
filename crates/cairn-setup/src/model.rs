@@ -4,6 +4,13 @@
 
 //! Flow state shared by the installer and uninstaller. Pure decisions live here so they can be
 //! tested without a window or an MSI.
+//!
+//! ## Design notes
+//! - `Screen::can_cancel` is false on the pages that run the MSI, because closing mid-transaction would leave the machine half-installed; the title-bar X uses the same busy guard.
+//! - `Stage::from_action` keeps the current stage for actions it does not recognise, so installer internals are never shown.
+//! - `InstalledProduct::is_same_build` requires both version and `ProductCode`: a package built from another commit keeps the version but carries a new product code, so it is not "already installed".
+//! - `uninstall_error_key` maps install-side failure keys to uninstall wording; a person removing Cairn must not read installer wording or a claim that an installation was attempted.
+//! - `program_files_root` and `default_install_dir` come from the OS-known Program Files folder, never from a user environment variable, and the default agrees with the MSI's `ProgramFiles64Folder`.
 
 use std::cmp::Ordering;
 use std::path::PathBuf;
@@ -30,9 +37,6 @@ pub enum Screen {
 }
 
 impl Screen {
-    /// Whether Escape may leave this page. The pages that are running the MSI may not: closing
-    /// the window mid-transaction would leave the machine half-installed. The title-bar X uses
-    /// the same busy guard; this method keeps the keyboard path aligned with it.
     pub fn can_cancel(self) -> bool {
         !matches!(self, Screen::Installing | Screen::Uninstalling)
     }
@@ -58,8 +62,6 @@ impl Stage {
         }
     }
 
-    /// Maps an MSI action to the one sentence a person needs. Unknown actions keep the current
-    /// stage instead of exposing installer internals.
     pub fn from_action(action: &str) -> Option<Self> {
         let action = action.to_ascii_lowercase();
         if action.contains("removeexistingproducts") {
@@ -100,9 +102,6 @@ impl InstalledProduct {
         compare_versions(&self.version, PRODUCT_VERSION) == Ordering::Equal
     }
 
-    /// True when the installed copy is this exact build: same version and same `ProductCode`. A
-    /// package built from another commit keeps the version but carries a new `ProductCode`, so it is
-    /// not "already installed" and has to be installed over the copy on disk.
     pub fn is_same_build(&self, package_product_code: Option<&str>) -> bool {
         if !self.is_same_as_package() {
             return false;
@@ -114,7 +113,6 @@ impl InstalledProduct {
     }
 }
 
-/// What the first screen should be, given what the machine already has.
 pub fn initial_screen(
     launch: Launch,
     installed: Option<&InstalledProduct>,
@@ -130,8 +128,6 @@ pub fn initial_screen(
 
     match installed {
         None => Screen::Location,
-        // The legacy Burn package predates this installer and must be removed before the new MSI
-        // can own the machine. Its version is allowed to look newer than this work line.
         Some(_) if legacy_burn => Screen::Location,
         Some(product)
             if product
@@ -146,10 +142,6 @@ pub fn initial_screen(
     }
 }
 
-/// The uninstall flow names the same failures in uninstall terms. A person who came to remove
-/// Cairn must not read the installer's wording, and the wording must not claim that an
-/// installation was attempted. The install-side key is the input; the uninstall-side key is what
-/// the failure page shows.
 pub fn uninstall_error_key(install_key: &str) -> &'static str {
     match install_key {
         "error_msi_cancelled" => "error_uninstall_msi_cancelled",
@@ -164,13 +156,10 @@ pub fn uninstall_error_key(install_key: &str) -> &'static str {
     }
 }
 
-/// Validates a folder typed or picked by the user. It rejects only paths that cannot be a sensible
-/// machine-wide product folder; an existing non-empty folder is allowed because upgrades reuse it.
 pub fn validate_install_path(raw: &str) -> Result<PathBuf, PathProblem> {
     validate_install_path_under(raw, &program_files_root())
 }
 
-/// The machine-wide Program Files root, from the OS rather than a user environment variable.
 pub fn program_files_root() -> PathBuf {
     #[cfg(windows)]
     {
@@ -193,15 +182,10 @@ pub fn program_files_root() -> PathBuf {
     PathBuf::from(r"C:\Program Files")
 }
 
-/// The machine-wide default. The MSI's `ProgramFiles64Folder` and this value both come from the
-/// OS-known folder, not from an environment variable a standard user can set.
 pub fn default_install_dir() -> PathBuf {
     program_files_root().join("Cairn")
 }
 
-/// Numeric version ordering for the `a.b.c` versions the MSI accepts. Missing components count as
-/// zero; a non-numeric suffix is ignored for ordering. GitHub tag ordering lives in the app's
-/// update checker and uses semver instead.
 fn compare_versions(left: &str, right: &str) -> Ordering {
     let left = version_parts(left);
     let right = version_parts(right);
@@ -243,8 +227,6 @@ mod tests {
             .join(".")
     }
 
-    /// An equal version is not enough: a build from another commit carries a new `ProductCode` and
-    /// must be installed over the copy on disk.
     #[test]
     fn a_same_version_build_is_only_up_to_date_with_the_same_product_code() {
         let installed = InstalledProduct {
@@ -376,8 +358,6 @@ mod tests {
         );
     }
 
-    /// The uninstall page never borrows the installer's sentences: a person who came to remove
-    /// Cairn must read about the removal, and every failure the uninstall can hit has its own key.
     #[test]
     fn the_uninstall_flow_names_its_failures_in_uninstall_terms() {
         for (install_key, uninstall_key) in [
@@ -395,8 +375,6 @@ mod tests {
         }
     }
 
-    /// An install-only failure has no uninstall wording of its own; it falls back to the generic
-    /// uninstall sentence rather than leaking the installer's one.
     #[test]
     fn an_install_only_failure_falls_back_to_the_uninstall_sentence() {
         assert_eq!(

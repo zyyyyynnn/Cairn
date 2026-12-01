@@ -169,7 +169,6 @@ fn parse_duration_ms(s: &str) -> Option<u64> {
         return finite_scaled_u64(v, 1.0);
     }
 
-    // Support compound forms such as `1m30s` or `1h2m3s`.
     if lower.contains(['h', 'm', 's']) {
         let mut total_ms = 0.0f64;
         let mut num_start = 0usize;
@@ -191,7 +190,6 @@ fn parse_duration_ms(s: &str) -> Option<u64> {
                 };
                 total_ms += val * unit_ms;
                 i += 1;
-                // Skip optional "hr"/"min"/"sec" suffix tails.
                 while i < bytes.len() && bytes[i].is_ascii_alphabetic() {
                     i += 1;
                 }
@@ -592,8 +590,7 @@ pub fn parse_date_span(s: &str, now_sec: i64) -> Option<(i64, i64)> {
         _ => None,
     };
     if let Some(target_wd) = weekday_idx {
-        // 1970-01-01 was Thursday (wd=4)
-        let cur_wd = (cur_days + 3).rem_euclid(7) + 1; // 1 = Monday
+        let cur_wd = (cur_days + 3).rem_euclid(7) + 1;
         let diff = target_wd - cur_wd;
         let start = start_of_today + diff * 86400;
         return Some((start, start + 86400));
@@ -824,14 +821,11 @@ mod tests {
         assert!(f_gte.matches(ymd_to_timestamp(2026, 8, 1)));
         assert!(!f_gte.matches(ymd_to_timestamp(2026, 6, 30)));
 
-        // > operator must strictly match after the entire date span
         let f_gt = DateFilter::parse(">2026").unwrap();
         assert!(!f_gt.matches(ymd_to_timestamp(2026, 5, 1)));
         assert!(!f_gt.matches(ymd_to_timestamp(2026, 12, 31)));
         assert!(f_gt.matches(ymd_to_timestamp(2027, 1, 1)));
 
-        // `<` stops before the span and `<=` runs to its trailing boundary; the operator
-        // decides which span edge the comparison uses.
         let f_lt = DateFilter::parse("<07/2026").unwrap();
         let f_lte = DateFilter::parse("<=07/2026").unwrap();
         let last_second = ymd_to_timestamp(2026, 8, 1) - 1;
@@ -841,28 +835,23 @@ mod tests {
         assert!(f_lte.matches(last_second));
         assert!(!f_lte.matches(ymd_to_timestamp(2026, 8, 1)));
 
-        // != operator matches timestamps outside the span
         let f_neq = DateFilter::parse("!=07/2026").unwrap();
         assert!(f_neq.matches(ymd_to_timestamp(2026, 6, 30)));
         assert!(!f_neq.matches(ymd_to_timestamp(2026, 7, 15)));
         assert!(f_neq.matches(ymd_to_timestamp(2026, 8, 1)));
 
-        // Range boundary: July 2026 must not include August 1 00:00:00
         let f_month_exact = DateFilter::parse("07/2026").unwrap();
         assert!(f_month_exact.matches(ymd_to_timestamp(2026, 7, 31) + 86399));
         assert!(!f_month_exact.matches(ymd_to_timestamp(2026, 8, 1)));
 
-        // a-b range syntax
         let f_range_dash = DateFilter::parse("2025-2026").unwrap();
         assert!(f_range_dash.matches(ymd_to_timestamp(2025, 6, 1)));
         assert!(f_range_dash.matches(ymd_to_timestamp(2026, 6, 1)));
         assert!(!f_range_dash.matches(ymd_to_timestamp(2027, 1, 1)));
 
-        // 2-digit year pivot: 99 -> 1999, 26 -> 2026
         let (s99, _) = parse_date_span("990702", 0).unwrap();
         assert_eq!(s99, ymd_to_timestamp(1999, 7, 2));
 
-        // Windows FILETIME conversion in matches
         let unix_sec = ymd_to_timestamp(2025, 7, 1) + 3600;
         let ft = unix_sec * 10_000_000 + 116444736000000000;
         let f_filetime = DateFilter::parse("2025-07-01").unwrap();
@@ -890,7 +879,6 @@ mod tests {
 
         assert!(parse_date_span("0000-01-01", 0).is_none());
         assert!(parse_date_span("999999999999years", 1_000_000_000).is_none());
-        // Check pre-1969 leap year math with negative offset from 1970 using div_euclid.
         assert_eq!(
             ymd_to_timestamp(1968, 3, 1) - ymd_to_timestamp(1968, 2, 28),
             2 * 86400

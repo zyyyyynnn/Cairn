@@ -4,6 +4,18 @@
 
 //! Windows boundaries the flow needs: one setup instance, the folder picker, the unelevated
 //! launch of the installed app, and cleanup of data the MSI does not own.
+//!
+//! ## Design notes
+//! - `MsiExecutionLock` waits on Windows Installer's global `\_MSIExecute` mutex, which the setup's own mutex does not cover; registration-only cleanup rechecks the product list before deleting anything.
+//! - `InstanceLock::Unavailable` (the check itself failed) lets setup proceed and rely on the MSI's transaction mutex instead of failing closed for a user who cannot open another account's named object.
+//! - `activate_window` finds the window by title because the window class is GPUI's shared class.
+//! - `browse_for_folder` returns `None` for a cancelled picker, which is not an error the window reports.
+//! - `launch_installed_app` launches through the shell (`explorer.exe`) so the app inherits the signed-in user's token instead of the elevated installer's.
+//! - `explorer_executable` resolves `explorer.exe` by absolute path because a bare name would resolve against the setup's own user-writable directory first.
+//! - `create_payload_dir` creates the private staging directory for the extracted MSI; it is removed when the install session ends.
+//! - `remove_product_data` removes every profile's data, the machine data and the autostart values of loaded hives; directories are retried because the service may release its index handles just after the MSI reports success.
+//! - `remove_orphan_registration` treats the ARP key as critical because it owns the visible entry; the other leftovers are warnings written to the same uninstall log.
+//! - `spawn_install_dir_cleanup` starts a hidden system PowerShell worker that waits for this process to exit and removes the `PRODUCT_FILES` executables and the empty install folder, without copying this executable.
 
 use std::ffi::OsStr;
 use std::path::{Path, PathBuf};
@@ -69,10 +81,6 @@ impl Drop for InstanceLock {
     }
 }
 
-/// A held Windows Installer execute mutex. Registration-only cleanup must not run while another
-/// `msiexec` transaction is applying an upgrade. The setup's own mutex does not cover a direct MSI
-/// invocation, so the worker waits on the installer's global execute lock and rechecks the product
-/// list before deleting anything.
 pub struct MsiExecutionLock(HANDLE);
 
 impl Drop for MsiExecutionLock {
@@ -101,19 +109,12 @@ pub fn acquire_msi_execution(timeout_ms: u32) -> Option<MsiExecutionLock> {
         None
     }
 }
-/// The result of the single-instance check. `Acquired` holds the mutex until the guard drops;
-/// `Unavailable` means the check itself failed, so setup proceeds and lets the MSI's own
-/// transaction mutex serialize concurrent work instead of failing closed for a user who cannot
-/// access another account's named object.
 pub enum InstanceLock {
-    /// The handle keeps the mutex claim until the guard drops at app exit.
     Acquired(HANDLE),
     Running,
     Unavailable,
 }
 
-/// Keeps one elevated setup or uninstaller instance alive. A second launch brings the existing
-/// window forward instead of racing the first one's MSI transaction.
 pub fn acquire_instance(mutex_name: &str, window_titles: &[&str]) -> InstanceLock {
     let name = wide(OsStr::new(mutex_name));
     // SAFETY: `name` is null-terminated and lives for the `CreateMutexW` call.
@@ -131,12 +132,9 @@ pub fn acquire_instance(mutex_name: &str, window_titles: &[&str]) -> InstanceLoc
         }
         return InstanceLock::Running;
     }
-    // Windows owns the claim until the process exits; closing the handle here would release it.
     InstanceLock::Acquired(handle)
 }
 
-/// Brings an existing `window_title` to the foreground. The window class is GPUI's shared class,
-/// so the product title is the discriminator.
 pub fn activate_window(window_title: &str) -> bool {
     struct Context {
         title: String,
@@ -188,14 +186,10 @@ pub fn activate_window(window_title: &str) -> bool {
     }
 }
 
-/// Opens the Windows folder picker. Returns `None` when the user cancels or the dialog cannot open;
-/// a cancelled picker is not an error the window should report.
 pub fn browse_for_folder(title: &str) -> Option<PathBuf> {
     // SAFETY: calls standard shell COM dialog APIs on the UI thread; `title` stays alive across
     // `SetTitle` and `display` is freed via `CoTaskMemFree`.
     unsafe {
-        // GPUI may already have initialized COM. A different apartment model is not fatal here;
-        // the shell dialog still opens on the UI thread.
         let _ = CoInitializeEx(None, COINIT_APARTMENTTHREADED);
         let dialog: IFileOpenDialog =
             CoCreateInstance(&FileOpenDialog, None, CLSCTX_INPROC_SERVER).ok()?;
@@ -216,8 +210,6 @@ pub fn browse_for_folder(title: &str) -> Option<PathBuf> {
     }
 }
 
-/// Starts the installed GUI through the shell so it inherits the signed-in user's token, not this
-/// elevated installer's. `explorer.exe` is the shell's own launch path and does not re-elevate.
 pub fn launch_installed_app(exe: &Path) -> Result<(), String> {
     Command::new(explorer_executable())
         .arg(exe)
@@ -226,8 +218,6 @@ pub fn launch_installed_app(exe: &Path) -> Result<(), String> {
         .map_err(|err| err.to_string())
 }
 
-/// The shell executable by absolute path. A bare `explorer.exe` is resolved against the directory
-/// of the elevated setup first, which is user-writable when the installer is run from Downloads.
 pub fn explorer_executable() -> PathBuf {
     let mut buffer = [0u16; 260];
     // SAFETY: `buffer` is a writable stack array of MAX_PATH UTF-16 code units.
@@ -296,8 +286,6 @@ fn is_stale_log(name: &str, age: std::time::Duration) -> bool {
     age >= A_WEEK && name.starts_with("CairnSetup-") && name.ends_with(".log")
 }
 
-/// A shell known folder, never an environment variable: an elevated installer must not let a
-/// standard account redirect a machine path to a directory it controls.
 fn known_folder(folder: &windows::core::GUID) -> std::io::Result<PathBuf> {
     use windows::Win32::UI::Shell::{KF_FLAG_DEFAULT, SHGetKnownFolderPath};
 
@@ -330,11 +318,6 @@ fn public_desktop_root() -> std::io::Result<PathBuf> {
     known_folder(&FOLDERID_PublicDesktop)
 }
 
-/// Administrator-owned staging root for the extracted MSI and logs. `%ProgramData%`
-/// grants standard users the right to create children, so the root is created with a protected
-/// DACL and an Administrators owner instead of inheriting the parent. An existing root is re-owned
-/// and re-locked; release builds refuse one that cannot be secured. Debug builds fall back to
-/// `%TEMP%` so a non-elevated development run can still exercise the installer.
 fn staging_root() -> std::io::Result<PathBuf> {
     let root = match program_data_root() {
         Ok(base) => base.join("CairnSetup"),
@@ -388,9 +371,6 @@ fn staging_root() -> std::io::Result<PathBuf> {
     Ok(fallback)
 }
 
-/// The staging tree holds elevated files before the MSI consumes them. SYSTEM and Administrators
-/// get full control through a protected, inheritable DACL; the owner is Administrators so a
-/// standard user who pre-created the path cannot rewrite it.
 const STAGING_SDDL: &str = "O:BAD:P(A;OICI;GA;;;SY)(A;OICI;GA;;;BA)";
 
 struct OwnedDescriptor(PSECURITY_DESCRIPTOR);
@@ -500,7 +480,6 @@ fn normalized_cleanup_path(path: &Path) -> String {
         .to_lowercase()
 }
 
-/// Resolves `.`/`..` and expands Windows 8.3 short names without following reparse points.
 fn expand_expected_cleanup_path(path: &Path) -> std::io::Result<String> {
     let raw_wide = wide(path.as_os_str());
     let mut full_buf = vec![0u16; 32_768];
@@ -703,8 +682,6 @@ fn secure_existing_staging_root(root: &Path, owner: PSID, dacl: *mut ACL) -> std
         return Err(std::io::Error::from_raw_os_error(error.0 as i32));
     }
     let secured = file_identity(handle.0)?;
-    // A pre-owned root can be renamed while the ACL is applied. Re-open the name and require the
-    // same file identity, so a junction swapped into its place is never accepted.
     let named = open_staging_directory(root, false)?;
     check_staging_attributes(staging_attributes(named.0)?)?;
     if file_identity(named.0)? != secured {
@@ -792,9 +769,6 @@ fn verify_staging_root(root: &Path) -> std::io::Result<()> {
     Ok(())
 }
 
-/// Removes stale payload directories and old cleanup copies. Only entries that are unmistakably
-/// ours and a day old are removed, so a concurrent transaction is never disturbed. The `logs`
-/// directory is not part of this sweep.
 fn sweep_stale_staging(root: &Path) {
     let Ok(entries) = std::fs::read_dir(root) else {
         return;
@@ -829,7 +803,6 @@ fn is_stale_staging_entry(name: &str, age: std::time::Duration) -> bool {
             || (name.starts_with("cleanup-") && name.ends_with(".exe")))
 }
 
-/// A private directory for the extracted MSI. It is removed when the install session ends.
 pub fn create_payload_dir() -> std::io::Result<PathBuf> {
     let nanos = SystemTime::now()
         .duration_since(UNIX_EPOCH)
@@ -841,9 +814,6 @@ pub fn create_payload_dir() -> std::io::Result<PathBuf> {
     Ok(dir)
 }
 
-/// Data that belongs to the product but not to the MSI's component tree. The installer is
-/// machine-wide, so uninstalling removes every profile's Cairn data, not just the profile of the
-/// account that happened to provide the administrator token.
 fn product_data_dirs(profiles: &[(String, PathBuf)]) -> Vec<(PathBuf, PathBuf)> {
     let mut dirs = Vec::new();
     if let Ok(base) = program_data_root() {
@@ -909,9 +879,6 @@ fn remove_dir_tree_safe(expected_root: &Path, target: &Path) -> std::io::Result<
     remove_opened_tree(handle, target, false)
 }
 
-/// Removes everything the product wrote outside the MSI's component tree: every profile's data, the
-/// machine data, and the autostart values of loaded user hives. Directories are retried because the
-/// service may release its index handles just after the MSI reports success.
 pub fn remove_product_data() -> Vec<String> {
     let profiles = user_profiles();
     let mut failures = Vec::new();
@@ -950,8 +917,6 @@ pub fn remove_product_data() -> Vec<String> {
 
 const RUN_KEY: &str = r"Software\Microsoft\Windows\CurrentVersion\Run";
 
-/// Deletes the `Cairn` value from every loaded user hive and from the current hive. An absent key,
-/// hive or value is success; a loaded hive that denies the delete is reported.
 fn remove_autostart_values_for(profiles: &[(String, PathBuf)]) -> Vec<String> {
     let mut failures = Vec::new();
     for (sid, _) in profiles {
@@ -997,7 +962,6 @@ fn remove_run_value(root: HKEY, subkey: &str) -> Result<(), String> {
     Ok(())
 }
 
-/// Profile paths from the OS profile registry. A profile that is not present on disk is skipped.
 fn user_profiles() -> Vec<(String, PathBuf)> {
     const PROFILE_LIST: &str = r"SOFTWARE\Microsoft\Windows NT\CurrentVersion\ProfileList";
     let mut profiles = Vec::new();
@@ -1026,9 +990,6 @@ fn user_profiles() -> Vec<(String, PathBuf)> {
 
 const ENVIRONMENT_KEY: &str = r"SYSTEM\CurrentControlSet\Control\Session Manager\Environment";
 
-/// Removes the leftover registration of a Cairn entry whose MSI product record is gone. The ARP
-/// key is critical because it owns the visible entry; the remaining leftovers are reported as
-/// warnings and written to the same uninstall log.
 pub fn remove_orphan_registration(install_dir: &Path) -> Result<Vec<String>, String> {
     remove_hklm_key_tree(r"Software\Microsoft\Windows\CurrentVersion\Uninstall\Cairn")
         .map_err(|error| format!("Apps & features entry: {error}"))?;
@@ -1293,8 +1254,6 @@ fn is_local_profile(path: &Path) -> bool {
     )
 }
 
-/// Starts a hidden system PowerShell worker that waits for this process to exit and removes
-/// leftover product executables and the empty install folder, without copying this executable.
 pub fn spawn_install_dir_cleanup(install_dir: &Path) -> Result<(), String> {
     use std::os::windows::process::CommandExt;
     use std::process::Stdio;
@@ -1543,7 +1502,6 @@ mod tests {
         std::fs::write(&outside_sentinel, b"do-not-delete").unwrap();
         std::fs::create_dir_all(data_dir.parent().unwrap()).unwrap();
 
-        // A junction planted at `data_dir` itself must be refused and leave `outside` untouched.
         let status = std::process::Command::new("cmd")
             .args(["/C", "mklink", "/J"])
             .arg(&data_dir)
@@ -1556,7 +1514,6 @@ mod tests {
         assert!(outside_sentinel.exists());
         std::fs::remove_dir(&data_dir).unwrap();
 
-        // A nested child junction inside a regular `data_dir` is unlinked safely without wiping `outside`.
         std::fs::create_dir_all(data_dir.join("sub")).unwrap();
         std::fs::write(data_dir.join("sub").join("cache.idx"), b"abc").unwrap();
         let nested_link = data_dir.join("child_link");

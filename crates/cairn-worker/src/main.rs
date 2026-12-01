@@ -98,8 +98,6 @@ where
     Ok(())
 }
 
-/// Applies clear, deletions and documents to one writer generation and commits them together.
-/// The caller waits for Tantivy's merges before this process exits.
 fn apply_batches<RB: BufRead, RD: BufRead>(
     extractor: &CompositeExtractor,
     writer: &ContentWriter,
@@ -120,8 +118,6 @@ fn apply_batches<RB: BufRead, RD: BufRead>(
             match serde_json::from_str::<(u64, u64)>(line) {
                 Ok(pair) => deletions.push(pair),
                 Err(err) => {
-                    // Deletion lines share the summary's failure counter so a corrupt batch
-                    // cannot be mistaken for a clean run.
                     failed += 1;
                     error!("Malformed deletion task: {err}");
                 }
@@ -177,8 +173,6 @@ fn main() -> std::process::ExitCode {
     }
 }
 
-/// The dominant failure kind the service uses to decide whether a retry can help. The search
-/// covers wrapped `io::Error`s and the OS codes Tantivy keeps inside its own error variants.
 fn worker_exit_code(error: &(dyn std::error::Error + 'static)) -> u8 {
     use cairn_protocol::worker_exit;
     match cairn_content::raw_os_error(error) {
@@ -206,10 +200,7 @@ fn run_worker<RB: BufRead, RD: BufRead, W: Write>(
     if batch.is_some() || delete_batch.is_some() {
         let (processed, failed) =
             apply_batches(&extractor, &writer, batch, delete_batch, clear, max_bytes)?;
-        // Merges run asynchronously; exiting now would abort them and leave one segment per
-        // commit. The service starts a new worker for every batch, so the merge must finish here.
         writer.finish()?;
-        // The service reads this line; keep it the only stdout output.
         writeln!(
             out,
             "{}",
@@ -404,7 +395,7 @@ mod tests {
         .expect("apply batches");
 
         assert_eq!(processed, 1);
-        assert_eq!(failed, 2); // 1 malformed delete + 1 malformed task
+        assert_eq!(failed, 2);
     }
 
     #[derive(Debug)]
