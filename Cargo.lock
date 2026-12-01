@@ -2621,7 +2621,7 @@ dependencies = [
  "log",
  "presser",
  "thiserror 2.0.21",
- "windows 0.62.2",
+ "windows 0.58.0",
 ]
 
 [[package]]
@@ -3208,8 +3208,7 @@ dependencies = [
 [[package]]
 name = "gpui-pre-windows"
 version = "0.3.14"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "8badbaa4129a88e4d2fdaa1615fc61b2a59d4ebb2ac36e5de51f75598f0dd992"
+source = "git+https://github.com/zyyyyynnn/Cairn.git?rev=922d7931bceb2341115a6f4624753436193f5224#922d7931bceb2341115a6f4624753436193f5224"
 dependencies = [
  "accesskit",
  "accesskit_windows",
@@ -3514,7 +3513,7 @@ dependencies = [
  "tokio",
  "tower-service",
  "tracing",
- "windows-registry 0.6.1",
+ "windows-registry 0.4.0",
 ]
 
 [[package]]
@@ -3529,7 +3528,7 @@ dependencies = [
  "js-sys",
  "log",
  "wasm-bindgen",
- "windows-core 0.62.2",
+ "windows-core 0.58.0",
 ]
 
 [[package]]
@@ -10027,8 +10026,3 @@ dependencies = [
  "syn 3.0.10",
  "winnow 1.0.5",
 ]
-
-[[patch.unused]]
-name = "gpui-pre-windows"
-version = "0.3.12"
-source = "git+https://github.com/zyyyyynnn/Cairn.git?rev=ccdb25a452ba020f051ad8dd6d27fcca6161217b#ccdb25a452ba020f051ad8dd6d27fcca6161217b"
