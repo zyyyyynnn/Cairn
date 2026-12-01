@@ -14,6 +14,7 @@ mod docs_check;
 mod hygiene_check;
 mod i18n_check;
 mod size_check;
+mod tests_gate;
 mod version_check;
 mod visibility;
 
@@ -141,6 +142,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             if !docs_only {
                 i18n_check::check_i18n(&workspace)?;
                 size_check::check_size(&workspace)?;
+                tests_gate::check_tests(&workspace)?;
                 comment_check::check_comments(&workspace)?;
             }
             docs_check::check_docs(&workspace)?;

@@ -6,7 +6,7 @@
 //!
 //! The reference works from the raw query string and shares no lexer or AST with production.
 //! Functions, modifiers, wildcards and regex values are outside its grammar and covered by the
-//! exact-hit cases in `tests/query_filters.rs`.
+//! exact-hit cases in `tests/integration/query_filters.rs`.
 
 use cairn_core::arena::NamePool;
 use cairn_core::engine::{CancellationToken, execute_query};

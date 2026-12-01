@@ -10,6 +10,10 @@ use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::fs;
 use std::path::{Path, PathBuf};
 
+mod source_scan;
+
+pub(crate) use source_scan::{ScannedSource, collect_rust_files, scan_rust_source};
+
 const TESTING_DOC: &str = "docs/engineering/testing.md";
 const CI_WORKFLOW_DOC: &str = ".github/workflows/ci.yml";
 const IGNORED_SECTION_HEADER: &str = "## 被忽略的测试";
@@ -31,11 +35,6 @@ const FORBID_UNSAFE_ENTRYPOINTS: &[&str] = &[
     "xtask/src/lib.rs",
     "xtask/src/main.rs",
 ];
-
-pub(crate) struct ScannedSource {
-    pub(crate) comments: Vec<(usize, String)>,
-    pub(crate) code_lines: Vec<(usize, String)>,
-}
 
 pub fn check_hygiene(workspace: &Path) -> Result<(), String> {
     let mut violations = Vec::new();
@@ -75,6 +74,7 @@ const REQUIRED_RUSTDOC_LINTS: &[(&str, &str)] = &[
     ("private_intra_doc_links", "deny"),
 ];
 const REQUIRED_CLIPPY_LINTS: &[(&str, &str)] = &[
+    ("allow_attributes", "deny"),
     ("allow_attributes_without_reason", "deny"),
     ("undocumented_unsafe_blocks", "deny"),
     ("missing_safety_doc", "deny"),
@@ -88,6 +88,17 @@ const REQUIRED_CLIPPY_LINTS: &[(&str, &str)] = &[
     ("redundant_closure_for_method_calls", "warn"),
     ("unnested_or_patterns", "warn"),
     ("manual_let_else", "warn"),
+];
+const UNSUPPRESSIBLE_CLIPPY_LINTS: &[&str] = &[
+    "allow_attributes_without_reason",
+    "undocumented_unsafe_blocks",
+    "missing_safety_doc",
+    "await_holding_lock",
+    "too_many_arguments",
+    "large_enum_variant",
+    "dbg_macro",
+    "todo",
+    "unimplemented",
 ];
 
 fn check_workspace_lints(workspace: &Path, violations: &mut Vec<String>) -> Result<usize, String> {
@@ -462,10 +473,8 @@ fn check_sources(
 
         for (idx, (line_no, code)) in scanned.code_lines.iter().enumerate() {
             let trimmed = code.trim();
-            if let Some(forbidden_lint) = REQUIRED_CLIPPY_LINTS
+            if let Some(forbidden_lint) = UNSUPPRESSIBLE_CLIPPY_LINTS
                 .iter()
-                .filter(|&&(_, level)| level == "deny")
-                .map(|&(lint, _)| lint)
                 .find(|lint| trimmed.contains(&format!("clippy::{lint}")))
             {
                 violations.push(format!(
@@ -737,10 +746,6 @@ fn backtick_tokens(text: &str) -> Vec<&str> {
     out
 }
 
-fn is_ident_char(ch: char) -> bool {
-    ch.is_ascii_alphanumeric() || ch == '_'
-}
-
 fn check_copy_symbols(workspace: &Path, violations: &mut Vec<String>) -> Result<usize, String> {
     let mut files = Vec::new();
 
@@ -846,262 +851,6 @@ fn is_forbidden_copy_char(ch: char) -> bool {
         || matches!(ch as u32, 0x1F300..=0x1FAFF | 0x2600..=0x27BF)
 }
 
-pub(crate) fn scan_rust_source(source: &str) -> ScannedSource {
-    let chars: Vec<char> = source.chars().collect();
-    let mut comments = Vec::new();
-    let mut code_lines = Vec::new();
-    let mut cur_code = String::new();
-    let mut line = 1usize;
-    let mut i = 0usize;
-
-    while i < chars.len() {
-        let ch = chars[i];
-        if ch == '\n' {
-            code_lines.push((line, std::mem::take(&mut cur_code)));
-            line += 1;
-            i += 1;
-            continue;
-        }
-
-        if let Some((after_open, hashes)) = match_raw_string_start(&chars, i) {
-            i = skip_raw_string(
-                &chars,
-                after_open,
-                hashes,
-                &mut line,
-                &mut code_lines,
-                &mut cur_code,
-            );
-            continue;
-        }
-
-        if ch == '"'
-            || (ch == 'b'
-                && i + 1 < chars.len()
-                && chars[i + 1] == '"'
-                && prev_is_boundary(&chars, i))
-        {
-            if ch == 'b' {
-                i += 2;
-            } else {
-                i += 1;
-            }
-            while i < chars.len() {
-                if chars[i] == '\n' {
-                    code_lines.push((line, std::mem::take(&mut cur_code)));
-                    line += 1;
-                    i += 1;
-                } else if chars[i] == '\\' && i + 1 < chars.len() {
-                    if chars[i + 1] == '\n' {
-                        code_lines.push((line, std::mem::take(&mut cur_code)));
-                        line += 1;
-                    }
-                    i += 2;
-                } else if chars[i] == '"' {
-                    i += 1;
-                    break;
-                } else {
-                    i += 1;
-                }
-            }
-            cur_code.push('"');
-            cur_code.push('"');
-            continue;
-        }
-
-        if ch == '\'' && is_char_literal(&chars, i) {
-            i = skip_char_literal(&chars, i);
-            continue;
-        }
-
-        if ch == '/' && i + 1 < chars.len() && chars[i + 1] == '/' {
-            let start_line = line;
-            let mut buf = String::new();
-            i += 2;
-            while i < chars.len() && chars[i] != '\n' {
-                buf.push(chars[i]);
-                i += 1;
-            }
-            push_comment(&mut comments, start_line, buf);
-            continue;
-        }
-
-        if ch == '/' && i + 1 < chars.len() && chars[i + 1] == '*' {
-            let mut depth = 1usize;
-            let mut cur_line = line;
-            let mut buf = String::new();
-            i += 2;
-            while i < chars.len() && depth > 0 {
-                if chars[i] == '\n' {
-                    push_comment(&mut comments, cur_line, std::mem::take(&mut buf));
-                    code_lines.push((line, std::mem::take(&mut cur_code)));
-                    line += 1;
-                    cur_line = line;
-                    i += 1;
-                } else if chars[i] == '/' && i + 1 < chars.len() && chars[i + 1] == '*' {
-                    depth += 1;
-                    i += 2;
-                } else if chars[i] == '*' && i + 1 < chars.len() && chars[i + 1] == '/' {
-                    depth -= 1;
-                    i += 2;
-                } else {
-                    buf.push(chars[i]);
-                    i += 1;
-                }
-            }
-            if !buf.is_empty() {
-                push_comment(&mut comments, cur_line, buf);
-            }
-            continue;
-        }
-
-        cur_code.push(ch);
-        i += 1;
-    }
-
-    if !cur_code.is_empty() {
-        code_lines.push((line, cur_code));
-    }
-
-    ScannedSource {
-        comments,
-        code_lines,
-    }
-}
-
-fn push_comment(comments: &mut Vec<(usize, String)>, line: usize, mut text: String) {
-    if text.ends_with('\r') {
-        text.pop();
-    }
-    comments.push((line, text));
-}
-
-fn prev_is_boundary(chars: &[char], idx: usize) -> bool {
-    idx == 0 || !is_ident_char(chars[idx - 1])
-}
-
-fn match_raw_string_start(chars: &[char], idx: usize) -> Option<(usize, usize)> {
-    if !prev_is_boundary(chars, idx) {
-        return None;
-    }
-    let mut pos = idx;
-    if chars[pos] == 'b' {
-        pos += 1;
-    }
-    if pos >= chars.len() || chars[pos] != 'r' {
-        return None;
-    }
-    pos += 1;
-    let mut hashes = 0usize;
-    while pos < chars.len() && chars[pos] == '#' {
-        hashes += 1;
-        pos += 1;
-    }
-    (pos < chars.len() && chars[pos] == '"').then(|| (pos + 1, hashes))
-}
-
-fn skip_raw_string(
-    chars: &[char],
-    mut i: usize,
-    hashes: usize,
-    line: &mut usize,
-    code_lines: &mut Vec<(usize, String)>,
-    cur_code: &mut String,
-) -> usize {
-    while i < chars.len() {
-        if chars[i] == '\n' {
-            code_lines.push((*line, std::mem::take(cur_code)));
-            *line += 1;
-            i += 1;
-            continue;
-        }
-        if chars[i] == '"' {
-            let mut matched = 0usize;
-            while matched < hashes && i + 1 + matched < chars.len() && chars[i + 1 + matched] == '#'
-            {
-                matched += 1;
-            }
-            if matched == hashes {
-                cur_code.push('"');
-                cur_code.push('"');
-                return i + 1 + hashes;
-            }
-        }
-        i += 1;
-    }
-    i
-}
-
-fn is_char_literal(chars: &[char], idx: usize) -> bool {
-    let Some(&next) = chars.get(idx + 1) else {
-        return false;
-    };
-    if next == '\\' {
-        return true;
-    }
-    next != '\n' && chars.get(idx + 2) == Some(&'\'')
-}
-
-fn skip_char_literal(chars: &[char], idx: usize) -> usize {
-    let mut i = idx + 1;
-    if i < chars.len() && chars[i] == '\\' {
-        i += 1;
-        if i < chars.len() && chars[i] != '\n' {
-            i += 1;
-        }
-        while i < chars.len() && chars[i] != '\'' && chars[i] != '\n' {
-            i += 1;
-        }
-        if i < chars.len() && chars[i] == '\'' {
-            return i + 1;
-        }
-        return i;
-    }
-    if i + 1 < chars.len() && chars[i + 1] == '\'' {
-        return i + 2;
-    }
-    idx + 1
-}
-
-pub(crate) fn collect_rust_files(workspace: &Path) -> Result<Vec<PathBuf>, String> {
-    for manifest in xtask::versioning::workspace_members(workspace)? {
-        let Some(member) = manifest.parent() else {
-            continue;
-        };
-        fs::read_dir(member).map_err(|err| format!("{}: {err}", member.display()))?;
-    }
-    let mut files = Vec::new();
-    collect_rs_recursive(workspace, &mut files)?;
-    files.sort();
-    files.dedup();
-    Ok(files)
-}
-
-fn collect_rs_recursive(dir: &Path, files: &mut Vec<PathBuf>) -> Result<(), String> {
-    let entries = fs::read_dir(dir).map_err(|err| format!("{}: {err}", dir.display()))?;
-    for entry in entries {
-        let entry = entry.map_err(|err| format!("{}: {err}", dir.display()))?;
-        let path = entry.path();
-        let metadata =
-            fs::symlink_metadata(&path).map_err(|err| format!("{}: {err}", path.display()))?;
-        if metadata.file_type().is_symlink() {
-            continue;
-        }
-        if metadata.is_dir() {
-            if path
-                .file_name()
-                .is_some_and(|name| name == "target" || name == ".git")
-            {
-                continue;
-            }
-            collect_rs_recursive(&path, files)?;
-        } else if path.extension().is_some_and(|ext| ext == "rs") {
-            files.push(path);
-        }
-    }
-    Ok(())
-}
-
 fn inline_module_prefix(lines: &[(usize, String)], end: usize) -> String {
     let mut depth = 0i32;
     let mut modules: Vec<(String, i32)> = Vec::new();
@@ -1199,7 +948,7 @@ mod tests {
 
         fs::write(
             root.join("Cargo.toml"),
-            "[workspace]\nresolver = \"3\"\n[workspace.package]\nedition = \"2024\"\n[workspace.lints.rust]\nunsafe_op_in_unsafe_fn = \"deny\"\nelided_lifetimes_in_paths = \"warn\"\n[workspace.lints.rustdoc]\nbroken_intra_doc_links = \"deny\"\nprivate_intra_doc_links = \"deny\"\n[workspace.lints.clippy]\nallow_attributes_without_reason = \"deny\"\nundocumented_unsafe_blocks = \"deny\"\nmissing_safety_doc = \"deny\"\nawait_holding_lock = \"deny\"\ntoo_many_arguments = \"deny\"\nlarge_enum_variant = \"deny\"\ndbg_macro = \"deny\"\ntodo = \"deny\"\nunimplemented = \"deny\"\nuninlined_format_args = \"warn\"\nredundant_closure_for_method_calls = \"warn\"\nunnested_or_patterns = \"warn\"\nmanual_let_else = \"warn\"\n",
+            "[workspace]\nresolver = \"3\"\n[workspace.package]\nedition = \"2024\"\n[workspace.lints.rust]\nunsafe_op_in_unsafe_fn = \"deny\"\nelided_lifetimes_in_paths = \"warn\"\n[workspace.lints.rustdoc]\nbroken_intra_doc_links = \"deny\"\nprivate_intra_doc_links = \"deny\"\n[workspace.lints.clippy]\nallow_attributes = \"deny\"\nallow_attributes_without_reason = \"deny\"\nundocumented_unsafe_blocks = \"deny\"\nmissing_safety_doc = \"deny\"\nawait_holding_lock = \"deny\"\ntoo_many_arguments = \"deny\"\nlarge_enum_variant = \"deny\"\ndbg_macro = \"deny\"\ntodo = \"deny\"\nunimplemented = \"deny\"\nuninlined_format_args = \"warn\"\nredundant_closure_for_method_calls = \"warn\"\nunnested_or_patterns = \"warn\"\nmanual_let_else = \"warn\"\n",
         )
         .expect("root cargo");
         fs::write(root.join("rustfmt.toml"), "edition = \"2024\"\n").expect("rustfmt");
@@ -1365,7 +1114,7 @@ mod tests {
         seed_valid_workspace(temp.path());
         fs::write(
             temp.path().join("Cargo.toml"),
-            "[workspace]\nresolver = \"3\"\n[workspace.package]\nedition = \"2024\"\n[workspace.lints.rust]\nunsafe_op_in_unsafe_fn = \"deny\"\n[workspace.lints.rustdoc]\nbroken_intra_doc_links = \"deny\"\nprivate_intra_doc_links = \"deny\"\n[workspace.lints.clippy]\nallow_attributes_without_reason = \"deny\"\nundocumented_unsafe_blocks = \"deny\"\nmissing_safety_doc = \"deny\"\nawait_holding_lock = \"deny\"\ntoo_many_arguments = \"deny\"\nlarge_enum_variant = \"deny\"\ndbg_macro = \"deny\"\ntodo = \"deny\"\nunimplemented = \"deny\"\nuninlined_format_args = \"warn\"\nredundant_closure_for_method_calls = \"warn\"\nunnested_or_patterns = \"warn\"\n",
+            "[workspace]\nresolver = \"3\"\n[workspace.package]\nedition = \"2024\"\n[workspace.lints.rust]\nunsafe_op_in_unsafe_fn = \"deny\"\n[workspace.lints.rustdoc]\nbroken_intra_doc_links = \"deny\"\nprivate_intra_doc_links = \"deny\"\n[workspace.lints.clippy]\nallow_attributes = \"deny\"\nallow_attributes_without_reason = \"deny\"\nundocumented_unsafe_blocks = \"deny\"\nmissing_safety_doc = \"deny\"\nawait_holding_lock = \"deny\"\ntoo_many_arguments = \"deny\"\nlarge_enum_variant = \"deny\"\ndbg_macro = \"deny\"\ntodo = \"deny\"\nunimplemented = \"deny\"\nuninlined_format_args = \"warn\"\nredundant_closure_for_method_calls = \"warn\"\nunnested_or_patterns = \"warn\"\n",
         )
         .expect("root cargo");
 
@@ -1600,16 +1349,7 @@ mod tests {
 
     #[test]
     fn all_deny_clippy_suppressions_and_duplicate_ignores_fail() {
-        for lint in [
-            "undocumented_unsafe_blocks",
-            "missing_safety_doc",
-            "await_holding_lock",
-            "too_many_arguments",
-            "large_enum_variant",
-            "dbg_macro",
-            "todo",
-            "unimplemented",
-        ] {
+        for lint in UNSUPPRESSIBLE_CLIPPY_LINTS {
             let temp = tempfile::tempdir().expect("tempdir");
             seed_valid_workspace(temp.path());
             let source = format!("#[allow(clippy::{lint})]\nfn helper() {{}}\n");
@@ -1617,6 +1357,19 @@ mod tests {
             let err = check_hygiene(temp.path()).expect_err("deny clippy suppression must fail");
             assert!(err.contains("forbidden clippy suppression"), "{err}");
         }
+
+        let suppressible = tempfile::tempdir().expect("tempdir");
+        seed_valid_workspace(suppressible.path());
+        let source = format!(
+            "#[allow(clippy::{}_attributes)]\nfn helper() {{}}\n",
+            "allow"
+        );
+        fs::write(
+            suppressible.path().join("crates/demo/src/suppressible.rs"),
+            source,
+        )
+        .expect("write suppressible lint");
+        check_hygiene(suppressible.path()).expect("allow_attributes suppression is permitted");
 
         let distinct = tempfile::tempdir().expect("tempdir");
         seed_valid_workspace(distinct.path());

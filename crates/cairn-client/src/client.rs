@@ -512,9 +512,21 @@ mod tests {
     #[cfg(windows)]
     use tokio::net::windows::named_pipe::{NamedPipeServer, ServerOptions};
 
+    async fn with_test_timeout<T>(fut: impl std::future::Future<Output = T>) -> T {
+        match tokio::time::timeout(std::time::Duration::from_secs(30), fut).await {
+            Ok(value) => value,
+            Err(_) => panic!("test future timed out after 30 seconds"),
+        }
+    }
+
     #[tokio::test]
     #[cfg(windows)]
     async fn a_missing_pipe_fails_without_waiting_out_the_backoff() {
+        with_test_timeout(a_missing_pipe_fails_without_waiting_out_the_backoff_body()).await;
+    }
+
+    #[cfg(windows)]
+    async fn a_missing_pipe_fails_without_waiting_out_the_backoff_body() {
         let started = std::time::Instant::now();
         let pipe = format!(r"\\.\pipe\cairn.client.missing.{}", std::process::id());
         let Err(error) = CairnClient::connect_to(&pipe).await else {
@@ -615,6 +627,12 @@ mod tests {
     #[tokio::test]
     #[cfg(windows)]
     async fn query_sends_defaults_and_sort_spec_over_wire_and_decodes_rows() {
+        with_test_timeout(query_sends_defaults_and_sort_spec_over_wire_and_decodes_rows_body())
+            .await;
+    }
+
+    #[cfg(windows)]
+    async fn query_sends_defaults_and_sort_spec_over_wire_and_decodes_rows_body() {
         use cairn_protocol::message::{
             FileRowData, PropertyKind, QueryDegradedReason, RecordPropertyData, SortColumn,
             SortDirection, SortKey, SortSpec,
@@ -733,6 +751,11 @@ mod tests {
     #[tokio::test]
     #[cfg(windows)]
     async fn cancel_sends_the_query_id() {
+        with_test_timeout(cancel_sends_the_query_id_body()).await;
+    }
+
+    #[cfg(windows)]
+    async fn cancel_sends_the_query_id_body() {
         let (mut server, mut client) = stub_pipe_pair(r"\\.\pipe\cairn.client.stub.cancel").await;
         let task = tokio::spawn(async move { client.cancel(9).await });
 
@@ -762,6 +785,11 @@ mod tests {
     #[tokio::test]
     #[cfg(windows)]
     async fn hello_reports_a_service_of_another_version_as_incompatible() {
+        with_test_timeout(hello_reports_a_service_of_another_version_as_incompatible_body()).await;
+    }
+
+    #[cfg(windows)]
+    async fn hello_reports_a_service_of_another_version_as_incompatible_body() {
         let (mut server, mut client) = stub_pipe_pair(r"\\.\pipe\cairn.client.stub.version").await;
         let reply = ResponsePayload::HelloAck {
             server_protocol_version: 999,
@@ -789,6 +817,11 @@ mod tests {
     #[tokio::test]
     #[cfg(windows)]
     async fn a_foreign_frame_header_is_reported_as_incompatible() {
+        with_test_timeout(a_foreign_frame_header_is_reported_as_incompatible_body()).await;
+    }
+
+    #[cfg(windows)]
+    async fn a_foreign_frame_header_is_reported_as_incompatible_body() {
         let (mut server, mut client) =
             stub_pipe_pair(r"\\.\pipe\cairn.client.stub.foreign_frame").await;
         let task = tokio::spawn(async move { client.get_status().await });
@@ -829,6 +862,11 @@ mod tests {
     #[tokio::test]
     #[cfg(windows)]
     async fn a_rejected_handshake_becomes_an_explainable_client_error() {
+        with_test_timeout(a_rejected_handshake_becomes_an_explainable_client_error_body()).await;
+    }
+
+    #[cfg(windows)]
+    async fn a_rejected_handshake_becomes_an_explainable_client_error_body() {
         let (mut server, mut client) = stub_pipe_pair(r"\\.\pipe\cairn.client.stub.rejected").await;
         let reply = ResponsePayload::Error {
             code: ERROR_CODE_PROTOCOL_VERSION_MISMATCH,
@@ -851,6 +889,11 @@ mod tests {
     #[tokio::test]
     #[cfg(windows)]
     async fn reload_of_a_denied_request_surfaces_unauthorized() {
+        with_test_timeout(reload_of_a_denied_request_surfaces_unauthorized_body()).await;
+    }
+
+    #[cfg(windows)]
+    async fn reload_of_a_denied_request_surfaces_unauthorized_body() {
         let (mut server, mut client) = stub_pipe_pair(r"\\.\pipe\cairn.client.stub.denied").await;
         let reply = ResponsePayload::Error {
             code: ERROR_CODE_UNAUTHORIZED,
@@ -869,6 +912,12 @@ mod tests {
     #[tokio::test]
     #[cfg(windows)]
     async fn successful_handshake_keeps_the_privilege_the_service_observed() {
+        with_test_timeout(successful_handshake_keeps_the_privilege_the_service_observed_body())
+            .await;
+    }
+
+    #[cfg(windows)]
+    async fn successful_handshake_keeps_the_privilege_the_service_observed_body() {
         let (mut server, client) = stub_pipe_pair(r"\\.\pipe\cairn.client.stub.privilege").await;
         let reply = ResponsePayload::HelloAck {
             server_protocol_version: PROTOCOL_VERSION as u32,
@@ -913,6 +962,12 @@ mod tests {
     #[tokio::test]
     #[cfg(windows)]
     async fn platform_control_methods_round_trip_each_request_and_response() {
+        with_test_timeout(platform_control_methods_round_trip_each_request_and_response_body())
+            .await;
+    }
+
+    #[cfg(windows)]
+    async fn platform_control_methods_round_trip_each_request_and_response_body() {
         use cairn_protocol::message::SourceId;
         use cairn_protocol::status::{
             ContentIndexState, IndexJournalEntry, IndexJournalStatus, JournalChangeKind,

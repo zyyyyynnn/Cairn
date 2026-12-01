@@ -1,0 +1,273 @@
+// Cairn - High-performance Windows file search engine
+// Copyright (c) 2026 Cairn Contributors
+// SPDX-License-Identifier: Apache-2.0
+
+//! Lexical Rust source scanner and workspace Rust file collector.
+
+use std::fs;
+use std::path::{Path, PathBuf};
+
+pub(crate) struct ScannedSource {
+    pub(crate) comments: Vec<(usize, String)>,
+    pub(crate) code_lines: Vec<(usize, String)>,
+}
+
+pub(crate) fn scan_rust_source(source: &str) -> ScannedSource {
+    let chars: Vec<char> = source.chars().collect();
+    let mut comments = Vec::new();
+    let mut code_lines = Vec::new();
+    let mut cur_code = String::new();
+    let mut line = 1usize;
+    let mut i = 0usize;
+
+    while i < chars.len() {
+        let ch = chars[i];
+        if ch == '\n' {
+            code_lines.push((line, std::mem::take(&mut cur_code)));
+            line += 1;
+            i += 1;
+            continue;
+        }
+
+        if let Some((after_open, hashes)) = match_raw_string_start(&chars, i) {
+            i = skip_raw_string(
+                &chars,
+                after_open,
+                hashes,
+                &mut line,
+                &mut code_lines,
+                &mut cur_code,
+            );
+            continue;
+        }
+
+        if ch == '"'
+            || (ch == 'b'
+                && i + 1 < chars.len()
+                && chars[i + 1] == '"'
+                && prev_is_boundary(&chars, i))
+        {
+            if ch == 'b' {
+                i += 2;
+            } else {
+                i += 1;
+            }
+            while i < chars.len() {
+                if chars[i] == '\n' {
+                    code_lines.push((line, std::mem::take(&mut cur_code)));
+                    line += 1;
+                    i += 1;
+                } else if chars[i] == '\\' && i + 1 < chars.len() {
+                    if chars[i + 1] == '\n' {
+                        code_lines.push((line, std::mem::take(&mut cur_code)));
+                        line += 1;
+                    }
+                    i += 2;
+                } else if chars[i] == '"' {
+                    i += 1;
+                    break;
+                } else {
+                    i += 1;
+                }
+            }
+            cur_code.push('"');
+            cur_code.push('"');
+            continue;
+        }
+
+        if ch == '\'' && is_char_literal(&chars, i) {
+            i = skip_char_literal(&chars, i);
+            continue;
+        }
+
+        if ch == '/' && i + 1 < chars.len() && chars[i + 1] == '/' {
+            let start_line = line;
+            let mut buf = String::new();
+            i += 2;
+            while i < chars.len() && chars[i] != '\n' {
+                buf.push(chars[i]);
+                i += 1;
+            }
+            push_comment(&mut comments, start_line, buf);
+            continue;
+        }
+
+        if ch == '/' && i + 1 < chars.len() && chars[i + 1] == '*' {
+            let mut depth = 1usize;
+            let mut cur_line = line;
+            let mut buf = String::new();
+            i += 2;
+            while i < chars.len() && depth > 0 {
+                if chars[i] == '\n' {
+                    push_comment(&mut comments, cur_line, std::mem::take(&mut buf));
+                    code_lines.push((line, std::mem::take(&mut cur_code)));
+                    line += 1;
+                    cur_line = line;
+                    i += 1;
+                } else if chars[i] == '/' && i + 1 < chars.len() && chars[i + 1] == '*' {
+                    depth += 1;
+                    i += 2;
+                } else if chars[i] == '*' && i + 1 < chars.len() && chars[i + 1] == '/' {
+                    depth -= 1;
+                    i += 2;
+                } else {
+                    buf.push(chars[i]);
+                    i += 1;
+                }
+            }
+            if !buf.is_empty() {
+                push_comment(&mut comments, cur_line, buf);
+            }
+            continue;
+        }
+
+        cur_code.push(ch);
+        i += 1;
+    }
+
+    if !cur_code.is_empty() {
+        code_lines.push((line, cur_code));
+    }
+
+    ScannedSource {
+        comments,
+        code_lines,
+    }
+}
+
+fn push_comment(comments: &mut Vec<(usize, String)>, line: usize, mut text: String) {
+    if text.ends_with('\r') {
+        text.pop();
+    }
+    comments.push((line, text));
+}
+
+fn prev_is_boundary(chars: &[char], idx: usize) -> bool {
+    idx == 0 || !is_ident_char(chars[idx - 1])
+}
+
+fn is_ident_char(ch: char) -> bool {
+    ch.is_ascii_alphanumeric() || ch == '_'
+}
+
+fn match_raw_string_start(chars: &[char], idx: usize) -> Option<(usize, usize)> {
+    if !prev_is_boundary(chars, idx) {
+        return None;
+    }
+    let mut pos = idx;
+    if chars[pos] == 'b' {
+        pos += 1;
+    }
+    if pos >= chars.len() || chars[pos] != 'r' {
+        return None;
+    }
+    pos += 1;
+    let mut hashes = 0usize;
+    while pos < chars.len() && chars[pos] == '#' {
+        hashes += 1;
+        pos += 1;
+    }
+    (pos < chars.len() && chars[pos] == '"').then(|| (pos + 1, hashes))
+}
+
+fn skip_raw_string(
+    chars: &[char],
+    mut i: usize,
+    hashes: usize,
+    line: &mut usize,
+    code_lines: &mut Vec<(usize, String)>,
+    cur_code: &mut String,
+) -> usize {
+    while i < chars.len() {
+        if chars[i] == '\n' {
+            code_lines.push((*line, std::mem::take(cur_code)));
+            *line += 1;
+            i += 1;
+            continue;
+        }
+        if chars[i] == '"' {
+            let mut matched = 0usize;
+            while matched < hashes && i + 1 + matched < chars.len() && chars[i + 1 + matched] == '#'
+            {
+                matched += 1;
+            }
+            if matched == hashes {
+                cur_code.push('"');
+                cur_code.push('"');
+                return i + 1 + hashes;
+            }
+        }
+        i += 1;
+    }
+    i
+}
+
+fn is_char_literal(chars: &[char], idx: usize) -> bool {
+    let Some(&next) = chars.get(idx + 1) else {
+        return false;
+    };
+    if next == '\\' {
+        return true;
+    }
+    next != '\n' && chars.get(idx + 2) == Some(&'\'')
+}
+
+fn skip_char_literal(chars: &[char], idx: usize) -> usize {
+    let mut i = idx + 1;
+    if i < chars.len() && chars[i] == '\\' {
+        i += 1;
+        if i < chars.len() && chars[i] != '\n' {
+            i += 1;
+        }
+        while i < chars.len() && chars[i] != '\'' && chars[i] != '\n' {
+            i += 1;
+        }
+        if i < chars.len() && chars[i] == '\'' {
+            return i + 1;
+        }
+        return i;
+    }
+    if i + 1 < chars.len() && chars[i + 1] == '\'' {
+        return i + 2;
+    }
+    idx + 1
+}
+
+pub(crate) fn collect_rust_files(workspace: &Path) -> Result<Vec<PathBuf>, String> {
+    for manifest in xtask::versioning::workspace_members(workspace)? {
+        let Some(member) = manifest.parent() else {
+            continue;
+        };
+        fs::read_dir(member).map_err(|err| format!("{}: {err}", member.display()))?;
+    }
+    let mut files = Vec::new();
+    collect_rs_recursive(workspace, &mut files)?;
+    files.sort();
+    files.dedup();
+    Ok(files)
+}
+
+fn collect_rs_recursive(dir: &Path, files: &mut Vec<PathBuf>) -> Result<(), String> {
+    let entries = fs::read_dir(dir).map_err(|err| format!("{}: {err}", dir.display()))?;
+    for entry in entries {
+        let entry = entry.map_err(|err| format!("{}: {err}", dir.display()))?;
+        let path = entry.path();
+        let metadata =
+            fs::symlink_metadata(&path).map_err(|err| format!("{}: {err}", path.display()))?;
+        if metadata.file_type().is_symlink() {
+            continue;
+        }
+        if metadata.is_dir() {
+            if path
+                .file_name()
+                .is_some_and(|name| name == "target" || name == ".git")
+            {
+                continue;
+            }
+            collect_rs_recursive(&path, files)?;
+        } else if path.extension().is_some_and(|ext| ext == "rs") {
+            files.push(path);
+        }
+    }
+    Ok(())
+}
