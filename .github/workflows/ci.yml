@@ -31,6 +31,9 @@ jobs:
     timeout-minutes: 5
     outputs:
       docs_only: ${{ steps.classify.outputs.docs_only }}
+      run_engine: ${{ steps.classify.outputs.run_engine }}
+      run_desktop: ${{ steps.classify.outputs.run_desktop }}
+      run_package: ${{ steps.classify.outputs.run_package }}
     steps:
       - id: filter
         if: github.event_name == 'pull_request'
@@ -38,6 +41,7 @@ jobs:
         with:
           # `some` ignores negated patterns; `every` keeps a docs-only PR out of `code`.
           predicate-quantifier: every
+          list-files: json
           filters: |
             code:
               - '**'
@@ -46,13 +50,41 @@ jobs:
               - '!**/*.md'
       - id: classify
         env:
+          EVENT: ${{ github.event_name }}
           CODE_CHANGED: ${{ steps.filter.outputs.code }}
+          CODE_FILES: ${{ steps.filter.outputs.code_files }}
         run: |
-          if [[ "${{ github.event_name }}" == "pull_request" && "$CODE_CHANGED" == "false" ]]; then
-            echo "docs_only=true" >> "$GITHUB_OUTPUT"
-          else
-            echo "docs_only=false" >> "$GITHUB_OUTPUT"
+          set -euo pipefail
+          if [[ "$EVENT" != "pull_request" ]]; then
+            printf 'docs_only=false\nrun_engine=true\nrun_desktop=true\nrun_package=true\n' >> "$GITHUB_OUTPUT"
+            exit 0
           fi
+          if [[ "$CODE_CHANGED" != "true" ]]; then
+            printf 'docs_only=true\nrun_engine=false\nrun_desktop=false\nrun_package=false\n' >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          engine=false
+          desktop=false
+          packaging=false
+          shared=false
+          other=false
+          while IFS= read -r file; do
+            file="${file%$'\r'}"
+            [[ -z "$file" ]] && continue
+            case "$file" in
+              Cargo.toml|Cargo.lock|rust-toolchain.toml|clippy.toml|deny.toml|.github/workflows/ci.yml) shared=true ;;
+              xtask/src/package.rs|xtask/Cargo.toml|crates/cairn-setup/*|crates/cairn-setup-bin/*) packaging=true ;;
+              crates/cairn-ui/*|crates/cairn-app/*|assets/*) desktop=true ;;
+              crates/cairn-core/*|crates/cairn-protocol/*|crates/cairn-ntfs/*|crates/cairn-content/*|crates/cairn-client/*|crates/cairn-service/*|crates/cairn-worker/*|crates/cairn-cli/*|xtask/*) engine=true ;;
+              *) other=true ;;
+            esac
+          done < <(jq -r '.[]' <<< "${CODE_FILES:-[]}")
+          if $shared || $packaging || $other || $desktop; then
+            engine=true
+            desktop=true
+            packaging=true
+          fi
+          printf 'docs_only=false\nrun_engine=%s\nrun_desktop=%s\nrun_package=%s\n' "$engine" "$desktop" "$packaging" >> "$GITHUB_OUTPUT"
 
   repo-gates:
     name: Repository Gates
@@ -107,6 +139,11 @@ jobs:
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
           persist-credentials: false
+      - name: Exclude build paths from Defender
+        shell: pwsh
+        run: |
+          $paths = @($env:GITHUB_WORKSPACE, $(if ($env:CARGO_HOME) { $env:CARGO_HOME } else { Join-Path $env:USERPROFILE '.cargo' }))
+          Add-MpPreference -ExclusionPath $paths
       - name: Install Rust toolchain
         uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca # stable
         with:
@@ -118,12 +155,22 @@ jobs:
           add-job-id-key: false
           cache-bin: false
           cache-workspace-crates: false
+      - name: Cache NASM
+        id: nasm-cache
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ${{ runner.temp }}/nasm
+          key: nasm-3.02-win64
       - name: Install NASM
+        if: steps.nasm-cache.outputs.cache-hit != 'true'
         shell: pwsh
         run: |
           $zip = Join-Path $env:RUNNER_TEMP 'nasm.zip'
           Invoke-WebRequest -Uri 'https://www.nasm.us/pub/nasm/releasebuilds/3.02/win64/nasm-3.02-win64.zip' -OutFile $zip
           Expand-Archive -Path $zip -DestinationPath (Join-Path $env:RUNNER_TEMP 'nasm') -Force
+      - name: Add NASM to PATH
+        shell: pwsh
+        run: |
           $nasm = Get-ChildItem -Path (Join-Path $env:RUNNER_TEMP 'nasm') -Filter nasm.exe -Recurse | Select-Object -First 1
           Split-Path $nasm.FullName | Out-File -FilePath $env:GITHUB_PATH -Encoding utf8 -Append
       - name: Clippy lint
@@ -187,7 +234,7 @@ jobs:
   test-engine:
     name: Test / Engine & Tooling
     needs: changes
-    if: needs.changes.outputs.docs_only != 'true'
+    if: needs.changes.outputs.docs_only != 'true' && needs.changes.outputs.run_engine == 'true'
     runs-on: windows-latest
     timeout-minutes: 30
     steps:
@@ -195,6 +242,11 @@ jobs:
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
           persist-credentials: false
+      - name: Exclude build paths from Defender
+        shell: pwsh
+        run: |
+          $paths = @($env:GITHUB_WORKSPACE, $(if ($env:CARGO_HOME) { $env:CARGO_HOME } else { Join-Path $env:USERPROFILE '.cargo' }))
+          Add-MpPreference -ExclusionPath $paths
       - name: Install Rust toolchain
         uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca # stable
       - name: Rust cache
@@ -205,17 +257,16 @@ jobs:
           cache-bin: false
           cache-workspace-crates: false
       - name: Run engine and tooling tests
-        run: cargo test -p cairn-protocol -p cairn-core -p cairn-ntfs -p cairn-content -p cairn-client -p cairn-worker -p cairn-service -p cairn-cli -p xtask
-      - name: Run worker end-to-end tests and export installer test binary
         shell: pwsh
         run: |
           $ErrorActionPreference = 'Stop'
+          $packages = @('-p', 'cairn-protocol', '-p', 'cairn-core', '-p', 'cairn-ntfs', '-p', 'cairn-content', '-p', 'cairn-client', '-p', 'cairn-worker', '-p', 'cairn-service', '-p', 'cairn-cli', '-p', 'xtask')
+          $json = cargo test @packages --no-run --message-format=json
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           if (-not (Test-Path -LiteralPath 'target\debug\CairnWorker.exe')) {
             throw "CairnWorker.exe was not produced at target\debug\CairnWorker.exe."
           }
 
-          $json = cargo test -p cairn-protocol -p cairn-core -p cairn-ntfs -p cairn-content -p cairn-client -p cairn-worker -p cairn-service -p cairn-cli -p xtask --no-run --message-format=json
-          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           $artifacts = $json | ForEach-Object { $_ | ConvertFrom-Json } | Where-Object {
             $_.reason -eq 'compiler-artifact' -and $_.executable -and $_.profile.test -eq $true
           }
@@ -239,6 +290,9 @@ jobs:
           if (-not $platformSeamTest) { throw "The platform_seam integration test binary was not produced." }
           Invoke-IgnoredTest -Exe $platformSeamTest.executable -Filter 'property_index_extracts_through_real_worker_and_recovers_from_corrupt_files'
 
+          cargo test @packages
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
           $packageTest = $artifacts | Where-Object { $_.target.name -eq 'xtask' } | Select-Object -Last 1
           if (-not $packageTest) { throw "The installer test binary was not produced." }
           $tests = & $packageTest.executable --list
@@ -257,7 +311,7 @@ jobs:
   test-desktop:
     name: Test / Desktop & Setup
     needs: changes
-    if: needs.changes.outputs.docs_only != 'true'
+    if: needs.changes.outputs.docs_only != 'true' && needs.changes.outputs.run_desktop == 'true'
     runs-on: windows-latest
     timeout-minutes: 30
     steps:
@@ -265,6 +319,11 @@ jobs:
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
           persist-credentials: false
+      - name: Exclude build paths from Defender
+        shell: pwsh
+        run: |
+          $paths = @($env:GITHUB_WORKSPACE, $(if ($env:CARGO_HOME) { $env:CARGO_HOME } else { Join-Path $env:USERPROFILE '.cargo' }))
+          Add-MpPreference -ExclusionPath $paths
       - name: Install Rust toolchain
         uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca # stable
       - name: Rust cache
@@ -274,12 +333,22 @@ jobs:
           add-job-id-key: false
           cache-bin: false
           cache-workspace-crates: false
+      - name: Cache NASM
+        id: nasm-cache
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ${{ runner.temp }}/nasm
+          key: nasm-3.02-win64
       - name: Install NASM
+        if: steps.nasm-cache.outputs.cache-hit != 'true'
         shell: pwsh
         run: |
           $zip = Join-Path $env:RUNNER_TEMP 'nasm.zip'
           Invoke-WebRequest -Uri 'https://www.nasm.us/pub/nasm/releasebuilds/3.02/win64/nasm-3.02-win64.zip' -OutFile $zip
           Expand-Archive -Path $zip -DestinationPath (Join-Path $env:RUNNER_TEMP 'nasm') -Force
+      - name: Add NASM to PATH
+        shell: pwsh
+        run: |
           $nasm = Get-ChildItem -Path (Join-Path $env:RUNNER_TEMP 'nasm') -Filter nasm.exe -Recurse | Select-Object -First 1
           Split-Path $nasm.FullName | Out-File -FilePath $env:GITHUB_PATH -Encoding utf8 -Append
       - name: Run desktop and setup tests
@@ -295,20 +364,32 @@ jobs:
       - name: Verify every test suite
         env:
           DOCS_ONLY: ${{ needs.changes.outputs.docs_only }}
+          RUN_ENGINE: ${{ needs.changes.outputs.run_engine }}
+          RUN_DESKTOP: ${{ needs.changes.outputs.run_desktop }}
+          ENGINE_RESULT: ${{ needs.test-engine.result }}
+          DESKTOP_RESULT: ${{ needs.test-desktop.result }}
         run: |
           if [[ "$DOCS_ONLY" == "true" ]]; then
             echo "Documentation-only change; no test suite is required."
             exit 0
           fi
-          if [[ "${{ needs.test-engine.result }}" != "success" || "${{ needs.test-desktop.result }}" != "success" ]]; then
-            echo "At least one test suite did not succeed."
+          if [[ "$RUN_ENGINE" == "true" && "$ENGINE_RESULT" != "success" ]]; then
+            echo "Engine tests did not succeed."
+            exit 1
+          fi
+          if [[ "$RUN_DESKTOP" == "true" && "$DESKTOP_RESULT" != "success" ]]; then
+            echo "Desktop tests did not succeed."
+            exit 1
+          fi
+          if [[ "$RUN_ENGINE" != "true" && "$RUN_DESKTOP" != "true" ]]; then
+            echo "No test suite was selected for this change."
             exit 1
           fi
 
   release_engine:
     name: Release / Engine
     needs: changes
-    if: needs.changes.outputs.docs_only != 'true'
+    if: needs.changes.outputs.docs_only != 'true' && needs.changes.outputs.run_engine == 'true'
     runs-on: windows-latest
     timeout-minutes: 30
     steps:
@@ -316,6 +397,11 @@ jobs:
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
           persist-credentials: false
+      - name: Exclude build paths from Defender
+        shell: pwsh
+        run: |
+          $paths = @($env:GITHUB_WORKSPACE, $(if ($env:CARGO_HOME) { $env:CARGO_HOME } else { Join-Path $env:USERPROFILE '.cargo' }))
+          Add-MpPreference -ExclusionPath $paths
       - name: Install Rust toolchain
         uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca # stable
       - name: Rust cache
@@ -346,7 +432,7 @@ jobs:
   release_desktop:
     name: Release / Desktop
     needs: changes
-    if: needs.changes.outputs.docs_only != 'true'
+    if: needs.changes.outputs.docs_only != 'true' && needs.changes.outputs.run_desktop == 'true'
     runs-on: windows-latest
     timeout-minutes: 30
     steps:
@@ -354,6 +440,11 @@ jobs:
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
           persist-credentials: false
+      - name: Exclude build paths from Defender
+        shell: pwsh
+        run: |
+          $paths = @($env:GITHUB_WORKSPACE, $(if ($env:CARGO_HOME) { $env:CARGO_HOME } else { Join-Path $env:USERPROFILE '.cargo' }))
+          Add-MpPreference -ExclusionPath $paths
       - name: Install Rust toolchain
         uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca # stable
       - name: Rust cache
@@ -363,15 +454,27 @@ jobs:
           add-job-id-key: false
           cache-bin: false
           cache-workspace-crates: false
+      - name: Cache NASM
+        id: nasm-cache
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ${{ runner.temp }}/nasm
+          key: nasm-3.02-win64
       - name: Install NASM
+        if: steps.nasm-cache.outputs.cache-hit != 'true'
         shell: pwsh
         run: |
           $zip = Join-Path $env:RUNNER_TEMP 'nasm.zip'
           Invoke-WebRequest -Uri 'https://www.nasm.us/pub/nasm/releasebuilds/3.02/win64/nasm-3.02-win64.zip' -OutFile $zip
           Expand-Archive -Path $zip -DestinationPath (Join-Path $env:RUNNER_TEMP 'nasm') -Force
+      - name: Add NASM to PATH
+        shell: pwsh
+        run: |
           $nasm = Get-ChildItem -Path (Join-Path $env:RUNNER_TEMP 'nasm') -Filter nasm.exe -Recurse | Select-Object -First 1
           Split-Path $nasm.FullName | Out-File -FilePath $env:GITHUB_PATH -Encoding utf8 -Append
       - name: Build desktop and installer binaries
+        env:
+          CARGO_PROFILE_RELEASE_LTO: ${{ github.event_name == 'pull_request' && 'off' || 'thin' }}
         run: cargo build --release -p cairn-app -p cairn-setup-bin
       - name: Upload desktop and installer binaries
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
@@ -389,43 +492,43 @@ jobs:
     name: Installer Package
     needs: [changes, release_engine, release_desktop, test-engine]
     if: always()
-    runs-on: ${{ (needs.changes.outputs.docs_only == 'true' || needs.release_engine.result != 'success' || needs.release_desktop.result != 'success' || needs.test-engine.result != 'success') && 'ubuntu-latest' || 'windows-latest' }}
+    runs-on: ${{ (needs.changes.outputs.docs_only == 'true' || needs.changes.outputs.run_package != 'true' || needs.release_engine.result != 'success' || needs.release_desktop.result != 'success' || needs.test-engine.result != 'success') && 'ubuntu-latest' || 'windows-latest' }}
     timeout-minutes: 20
     steps:
-      - name: Documentation-only change
-        if: needs.changes.outputs.docs_only == 'true'
-        run: echo "Documentation-only change; installer packaging is not required."
+      - name: Packaging not required
+        if: needs.changes.outputs.docs_only == 'true' || needs.changes.outputs.run_package != 'true'
+        run: echo "Packaging is not required for this change."
       - name: Verify upstream build artifacts
-        if: needs.changes.outputs.docs_only != 'true' && (needs.release_engine.result != 'success' || needs.release_desktop.result != 'success' || needs.test-engine.result != 'success')
+        if: needs.changes.outputs.run_package == 'true' && (needs.release_engine.result != 'success' || needs.release_desktop.result != 'success' || needs.test-engine.result != 'success')
         run: |
           echo "At least one release or engine test job did not succeed."
           exit 1
       - name: Checkout repository
-        if: needs.changes.outputs.docs_only != 'true'
+        if: needs.changes.outputs.run_package == 'true'
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
           persist-credentials: false
       - name: Download engine binaries
-        if: needs.changes.outputs.docs_only != 'true'
+        if: needs.changes.outputs.run_package == 'true'
         uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
         with:
           name: release-engine-binaries
           path: release-bin
       - name: Download desktop and installer binaries
-        if: needs.changes.outputs.docs_only != 'true'
+        if: needs.changes.outputs.run_package == 'true'
         uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
         with:
           name: release-desktop-binaries
           path: release-bin
       - name: Download installer test binary
-        if: needs.changes.outputs.docs_only != 'true'
+        if: needs.changes.outputs.run_package == 'true'
         uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
         with:
           name: package-test-binary
           path: package-test-bin
       - name: Cache WiX Toolset
         id: wix-cache
-        if: needs.changes.outputs.docs_only != 'true'
+        if: needs.changes.outputs.run_package == 'true'
         uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: |
@@ -433,7 +536,7 @@ jobs:
             ~/.wix
           key: wix-5.0.2-win-x64
       - name: Install WiX
-        if: needs.changes.outputs.docs_only != 'true'
+        if: needs.changes.outputs.run_package == 'true'
         shell: pwsh
         run: |
           $ErrorActionPreference = 'Stop'
@@ -450,7 +553,7 @@ jobs:
           }
           $toolsDir | Out-File -FilePath $env:GITHUB_PATH -Encoding utf8 -Append
       - name: Build and validate the installer
-        if: needs.changes.outputs.docs_only != 'true'
+        if: needs.changes.outputs.run_package == 'true'
         shell: pwsh
         env:
           CAIRN_BIN_DIR: ${{ github.workspace }}/release-bin
