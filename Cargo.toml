@@ -89,6 +89,71 @@ winresource = "0.1.34"
 [patch.crates-io]
 gpui-pre-windows = { git = "https://github.com/zyyyyynnn/Cairn.git", rev = "922d7931bceb2341115a6f4624753436193f5224" }
 
+# Test and check builds skip MSVC debug info for dependencies; workspace crates keep theirs.
+# The named package overrides below are inherited by the `dev-ui` profile.
+[profile.dev.package."*"]
+debug = 0
+
+[profile.dev.package.tantivy]
+opt-level = 2
+
+[profile.dev.package.tantivy-columnar]
+opt-level = 2
+
+[profile.dev.package.tantivy-fst]
+opt-level = 2
+
+[profile.dev.package.tantivy-bitpacker]
+opt-level = 2
+
+[profile.dev.package.tantivy-sstable]
+opt-level = 2
+
+[profile.dev.package.tantivy-stacker]
+opt-level = 2
+
+[profile.dev.package.proptest]
+opt-level = 2
+
+[profile.dev.package.regex]
+opt-level = 2
+
+[profile.dev.package.regex-automata]
+opt-level = 2
+
+[profile.dev.package.aho-corasick]
+opt-level = 2
+
+[profile.dev.package.crc32fast]
+opt-level = 2
+
+[profile.dev.package.postcard]
+opt-level = 2
+
+[profile.dev.package.flate2]
+opt-level = 2
+
+[profile.dev.package.zlib-rs]
+opt-level = 2
+
+[profile.dev.package.miniz_oxide]
+opt-level = 2
+
+[profile.dev.package.zstd]
+opt-level = 2
+
+[profile.dev.package.zstd-sys]
+opt-level = 2
+
+[profile.dev.package.lz4_flex]
+opt-level = 2
+
+[profile.dev.package.sha2]
+opt-level = 2
+
+[profile.dev.package.lopdf]
+opt-level = 2
+
 # The local GUI build (README) needs optimized dependencies: unoptimized GPUI
 # repaints the table at a few frames per second. CI keeps the plain dev profile.
 [profile.dev-ui]
@@ -116,6 +181,7 @@ broken_intra_doc_links = "deny"
 private_intra_doc_links = "deny"
 
 [workspace.lints.clippy]
+allow_attributes = "deny"
 allow_attributes_without_reason = "deny"
 undocumented_unsafe_blocks = "deny"
 missing_safety_doc = "deny"

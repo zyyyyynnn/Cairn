@@ -584,10 +584,17 @@ fn pipe_server_with_pipe_name_sets_custom_name() {
     #[cfg(windows)]
     {
         let rt = tokio::runtime::Builder::new_current_thread()
-            .enable_io()
+            .enable_all()
             .build()
             .unwrap();
-        let instance = rt.block_on(async { server.create_pipe_instance(true) });
+        let instance = rt
+            .block_on(async {
+                tokio::time::timeout(std::time::Duration::from_secs(30), async {
+                    server.create_pipe_instance(true)
+                })
+                .await
+            })
+            .expect("pipe instance creation timed out");
         assert!(
             instance.is_ok(),
             "pipe instance should be created on custom name: {:?}",
@@ -663,24 +670,29 @@ fn slow_query_does_not_block_concurrent_hello_or_status_on_single_worker_runtime
         })
     };
 
-    let mut client_a = rt.block_on(async {
-        let mut client = loop {
-            match ClientOptions::new().open(&custom_pipe) {
-                Ok(c) => break c,
-                Err(_) => tokio::task::yield_now().await,
-            }
-        };
-        let hello_a = send_and_recv(
-            &mut client,
-            &ClientRequest::Hello {
-                client_protocol_version: PROTOCOL_VERSION as u32,
-                pid: std::process::id(),
-            },
-        )
-        .await;
-        assert!(matches!(hello_a.payload, ResponsePayload::HelloAck { .. }));
-        client
-    });
+    let mut client_a = rt
+        .block_on(async {
+            tokio::time::timeout(std::time::Duration::from_secs(30), async {
+                let mut client = loop {
+                    match ClientOptions::new().open(&custom_pipe) {
+                        Ok(c) => break c,
+                        Err(_) => tokio::task::yield_now().await,
+                    }
+                };
+                let hello_a = send_and_recv(
+                    &mut client,
+                    &ClientRequest::Hello {
+                        client_protocol_version: PROTOCOL_VERSION as u32,
+                        pid: std::process::id(),
+                    },
+                )
+                .await;
+                assert!(matches!(hello_a.payload, ResponsePayload::HelloAck { .. }));
+                client
+            })
+            .await
+        })
+        .expect("client A handshake timed out");
 
     let (locked_tx, locked_rx) = std::sync::mpsc::channel::<()>();
     let blocker_engine = engine.clone();
@@ -724,22 +736,27 @@ fn slow_query_does_not_block_concurrent_hello_or_status_on_single_worker_runtime
             .enable_all()
             .build()
             .expect("client_b runtime");
-        client_rt.block_on(async move {
-            let mut client_b = ClientOptions::new().open(&pipe_b).expect("open client b");
-            let hello_b = send_and_recv(
-                &mut client_b,
-                &ClientRequest::Hello {
-                    client_protocol_version: PROTOCOL_VERSION as u32,
-                    pid: std::process::id(),
-                },
-            )
-            .await;
-            assert!(matches!(hello_b.payload, ResponsePayload::HelloAck { .. }));
+        client_rt
+            .block_on(async {
+                tokio::time::timeout(std::time::Duration::from_secs(30), async move {
+                    let mut client_b = ClientOptions::new().open(&pipe_b).expect("open client b");
+                    let hello_b = send_and_recv(
+                        &mut client_b,
+                        &ClientRequest::Hello {
+                            client_protocol_version: PROTOCOL_VERSION as u32,
+                            pid: std::process::id(),
+                        },
+                    )
+                    .await;
+                    assert!(matches!(hello_b.payload, ResponsePayload::HelloAck { .. }));
 
-            let status_b = send_and_recv(&mut client_b, &ClientRequest::GetStatus).await;
-            assert!(matches!(status_b.payload, ResponsePayload::StatusAck));
-            let _ = done_tx.send(());
-        });
+                    let status_b = send_and_recv(&mut client_b, &ClientRequest::GetStatus).await;
+                    assert!(matches!(status_b.payload, ResponsePayload::StatusAck));
+                    let _ = done_tx.send(());
+                })
+                .await
+            })
+            .expect("client B exchange timed out");
     });
 
     done_rx
@@ -962,99 +979,103 @@ fn rejected_hello_does_not_mark_connection_authenticated() {
         .build()
         .unwrap();
     rt.block_on(async {
-        let root = tempfile::tempdir().unwrap();
-        let engine = Arc::new(MultiVolumeEngine::with_paths(
-            &root.path().join("index"),
-            &root.path().join("content"),
-            &root.path().join("service.toml"),
-            vec![],
-            ServiceConfig::default(),
-        ));
-        let sessions = Arc::new(SessionManager::default());
-        let pipe_name = format!(
-            r"\\.\pipe\cairn-test-hello-{}",
-            std::process::id() ^ 0x5A5A_u32
-        );
-        let server = Arc::new(PipeServer::with_pipe_name(
-            Arc::clone(&engine),
-            Arc::clone(&sessions),
-            pipe_name.clone(),
-        ));
-        let srv_task = {
-            let server = Arc::clone(&server);
-            tokio::spawn(async move {
-                let _ = server.run().await;
-            })
-        };
+        tokio::time::timeout(std::time::Duration::from_secs(30), async {
+            let root = tempfile::tempdir().unwrap();
+            let engine = Arc::new(MultiVolumeEngine::with_paths(
+                &root.path().join("index"),
+                &root.path().join("content"),
+                &root.path().join("service.toml"),
+                vec![],
+                ServiceConfig::default(),
+            ));
+            let sessions = Arc::new(SessionManager::default());
+            let pipe_name = format!(
+                r"\\.\pipe\cairn-test-hello-{}",
+                std::process::id() ^ 0x5A5A_u32
+            );
+            let server = Arc::new(PipeServer::with_pipe_name(
+                Arc::clone(&engine),
+                Arc::clone(&sessions),
+                pipe_name.clone(),
+            ));
+            let srv_task = {
+                let server = Arc::clone(&server);
+                tokio::spawn(async move {
+                    let _ = server.run().await;
+                })
+            };
 
-        let mut client = None;
-        for _ in 0..40 {
-            match tokio::net::windows::named_pipe::ClientOptions::new().open(&pipe_name) {
-                Ok(c) => {
-                    client = Some(c);
-                    break;
+            let mut client = None;
+            for _ in 0..40 {
+                match tokio::net::windows::named_pipe::ClientOptions::new().open(&pipe_name) {
+                    Ok(c) => {
+                        client = Some(c);
+                        break;
+                    }
+                    Err(_) => tokio::time::sleep(std::time::Duration::from_millis(25)).await,
                 }
-                Err(_) => tokio::time::sleep(std::time::Duration::from_millis(25)).await,
             }
-        }
-        let mut client = client.expect("connect test client");
+            let mut client = client.expect("connect test client");
 
-        let bad_hello = cairn_protocol::codec::encode_frame(&ClientRequest::Hello {
-            client_protocol_version: u32::from(PROTOCOL_VERSION) + 99,
-            pid: std::process::id(),
+            let bad_hello = cairn_protocol::codec::encode_frame(&ClientRequest::Hello {
+                client_protocol_version: u32::from(PROTOCOL_VERSION) + 99,
+                pid: std::process::id(),
+            })
+            .unwrap();
+            client.write_all(&bad_hello).await.unwrap();
+            client.flush().await.unwrap();
+
+            let mut reply_buf = Vec::new();
+            let mut chunk = [0u8; 4096];
+            let ack: Envelope<ResponsePayload> = loop {
+                let n = client.read(&mut chunk).await.unwrap();
+                assert!(n > 0, "pipe closed unexpectedly after mismatched Hello");
+                reply_buf.extend_from_slice(&chunk[..n]);
+                if let Some((consumed, env)) =
+                    try_decode_frame::<Envelope<ResponsePayload>>(&reply_buf).unwrap()
+                {
+                    reply_buf.drain(0..consumed);
+                    break env;
+                }
+            };
+            assert!(matches!(
+                ack.payload,
+                ResponsePayload::Error {
+                    code: ERROR_CODE_PROTOCOL_VERSION_MISMATCH,
+                    ..
+                }
+            ));
+
+            let follow_up = cairn_protocol::codec::encode_frame(&ClientRequest::GetStatus).unwrap();
+            client.write_all(&follow_up).await.unwrap();
+            client.flush().await.unwrap();
+
+            let next_env: Envelope<ResponsePayload> = loop {
+                if let Some((consumed, env)) =
+                    try_decode_frame::<Envelope<ResponsePayload>>(&reply_buf).unwrap()
+                {
+                    reply_buf.drain(0..consumed);
+                    break env;
+                }
+                let n = client.read(&mut chunk).await.unwrap();
+                assert!(n > 0, "pipe closed unexpectedly before second response");
+                reply_buf.extend_from_slice(&chunk[..n]);
+            };
+            assert!(matches!(
+                next_env.payload,
+                ResponsePayload::Error {
+                    code: ERROR_CODE_HANDSHAKE_REQUIRED,
+                    ..
+                }
+            ));
+
+            srv_task.abort();
+            engine.stop_content_worker();
+            engine.stop_property_extraction();
         })
-        .unwrap();
-        client.write_all(&bad_hello).await.unwrap();
-        client.flush().await.unwrap();
-
-        let mut reply_buf = Vec::new();
-        let mut chunk = [0u8; 4096];
-        let ack: Envelope<ResponsePayload> = loop {
-            let n = client.read(&mut chunk).await.unwrap();
-            assert!(n > 0, "pipe closed unexpectedly after mismatched Hello");
-            reply_buf.extend_from_slice(&chunk[..n]);
-            if let Some((consumed, env)) =
-                try_decode_frame::<Envelope<ResponsePayload>>(&reply_buf).unwrap()
-            {
-                reply_buf.drain(0..consumed);
-                break env;
-            }
-        };
-        assert!(matches!(
-            ack.payload,
-            ResponsePayload::Error {
-                code: ERROR_CODE_PROTOCOL_VERSION_MISMATCH,
-                ..
-            }
-        ));
-
-        let follow_up = cairn_protocol::codec::encode_frame(&ClientRequest::GetStatus).unwrap();
-        client.write_all(&follow_up).await.unwrap();
-        client.flush().await.unwrap();
-
-        let next_env: Envelope<ResponsePayload> = loop {
-            if let Some((consumed, env)) =
-                try_decode_frame::<Envelope<ResponsePayload>>(&reply_buf).unwrap()
-            {
-                reply_buf.drain(0..consumed);
-                break env;
-            }
-            let n = client.read(&mut chunk).await.unwrap();
-            assert!(n > 0, "pipe closed unexpectedly before second response");
-            reply_buf.extend_from_slice(&chunk[..n]);
-        };
-        assert!(matches!(
-            next_env.payload,
-            ResponsePayload::Error {
-                code: ERROR_CODE_HANDSHAKE_REQUIRED,
-                ..
-            }
-        ));
-
-        srv_task.abort();
-        engine.stop_content_worker();
-        engine.stop_property_extraction();
-    });
+        .await
+    })
+    .expect("rejected hello test timed out");
 }
 
 #[test]
@@ -1064,57 +1085,61 @@ fn frame_read_times_out_for_partial_and_idle_connections() {
         .build()
         .unwrap();
     rt.block_on(async {
-        let pipe_name = format!(
-            r"\\.\pipe\cairn-test-timeout-{}",
-            std::process::id() ^ 0xA5A5_u32
-        );
-        let mut server = ServerOptions::new()
-            .first_pipe_instance(true)
-            .create(&pipe_name)
+        tokio::time::timeout(std::time::Duration::from_secs(30), async {
+            let pipe_name = format!(
+                r"\\.\pipe\cairn-test-timeout-{}",
+                std::process::id() ^ 0xA5A5_u32
+            );
+            let mut server = ServerOptions::new()
+                .first_pipe_instance(true)
+                .create(&pipe_name)
+                .unwrap();
+
+            let client_task = tokio::spawn({
+                let pipe_name = pipe_name.clone();
+                async move {
+                    let _client = tokio::net::windows::named_pipe::ClientOptions::new()
+                        .open(&pipe_name)
+                        .unwrap();
+                    tokio::time::sleep(std::time::Duration::from_millis(120)).await;
+                }
+            });
+
+            server.connect().await.unwrap();
+            let mut buf = [0u8; 64];
+
+            let partial_err = read_frame_chunk_with_timeout(
+                &mut server,
+                &mut buf,
+                true,
+                std::time::Duration::from_millis(30),
+            )
+            .await
+            .unwrap_err();
+            assert_eq!(partial_err.kind(), std::io::ErrorKind::TimedOut);
+
+            let idle_err = read_frame_chunk_with_timeout(
+                &mut server,
+                &mut buf,
+                false,
+                std::time::Duration::from_millis(10),
+            )
+            .await
+            .unwrap_err();
+            assert_eq!(idle_err.kind(), std::io::ErrorKind::TimedOut);
+
+            let idle_eof = read_frame_chunk_with_timeout(
+                &mut server,
+                &mut buf,
+                false,
+                std::time::Duration::from_millis(200),
+            )
+            .await
             .unwrap();
-
-        let client_task = tokio::spawn({
-            let pipe_name = pipe_name.clone();
-            async move {
-                let _client = tokio::net::windows::named_pipe::ClientOptions::new()
-                    .open(&pipe_name)
-                    .unwrap();
-                tokio::time::sleep(std::time::Duration::from_millis(120)).await;
-            }
-        });
-
-        server.connect().await.unwrap();
-        let mut buf = [0u8; 64];
-
-        let partial_err = read_frame_chunk_with_timeout(
-            &mut server,
-            &mut buf,
-            true,
-            std::time::Duration::from_millis(30),
-        )
+            assert_eq!(idle_eof, 0);
+            client_task.await.unwrap();
+        })
         .await
-        .unwrap_err();
-        assert_eq!(partial_err.kind(), std::io::ErrorKind::TimedOut);
-
-        let idle_err = read_frame_chunk_with_timeout(
-            &mut server,
-            &mut buf,
-            false,
-            std::time::Duration::from_millis(10),
-        )
-        .await
-        .unwrap_err();
-        assert_eq!(idle_err.kind(), std::io::ErrorKind::TimedOut);
-
-        let idle_eof = read_frame_chunk_with_timeout(
-            &mut server,
-            &mut buf,
-            false,
-            std::time::Duration::from_millis(200),
-        )
-        .await
-        .unwrap();
-        assert_eq!(idle_eof, 0);
-        client_task.await.unwrap();
-    });
+    })
+    .expect("frame timeout test timed out");
 }
