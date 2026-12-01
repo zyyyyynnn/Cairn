@@ -183,7 +183,7 @@
 | NVIDIA GeForce RTX 4070 Laptop GPU | 826.0–3106.1 ms | 未创建 | 否 |
 | Microsoft Basic Render Driver | 2.2–2.6 ms | 仅失败回退时使用 | 否 |
 
-`gpui-pre-windows` 固定 revision 优先请求 `DXGI_GPU_PREFERENCE_MINIMUM_POWER`；设备创建失败时使用 `EnumAdapters`。
+`gpui-pre-windows` 固定 revision 优先请求 `DXGI_GPU_PREFERENCE_MINIMUM_POWER`；设备创建失败时使用 `EnumAdapters`。补丁来源、上游状态与升级流程见 [第三方补丁依赖](third-party-patches.md)。
 
 | 当前启动顺序 | 关键路径成本 |
 |:---|:---|
