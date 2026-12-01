@@ -19,10 +19,6 @@ use gpui_kit::component::{Icon, Sizable as _, h_flex};
 use gpui_kit::gpui::*;
 use gpui_kit::prelude::FluentBuilder as _;
 
-/// The band marks a loading state only while the current view has nothing to show.
-///
-/// A volume that is still catching up does not blank a table that already has rows: that
-/// progress belongs to the index state, and the band keeps showing the result summary.
 fn status_waiting(
     awaiting_results: bool,
     index_loading: bool,
@@ -91,16 +87,12 @@ impl CairnApp {
             SurfaceLocation::Index => {
                 let index_loading = self.service.status.is_any_loading();
                 let awaiting_results = self.results.table.total_rows() == 0;
-                // The band marks only a wait that blocks what the view can show. Once rows are on
-                // screen the table is usable while a volume catches up; that volume state is not a
-                // result-band wait.
                 summary_loading = status_waiting(
                     awaiting_results,
                     index_loading,
                     self.query.is_searching(),
                     self.service.connection.is_probing(),
                 );
-                // Paging keeps the refresh control: rows already on screen are not a first-page wait.
                 icon_loading = summary_loading;
                 if !summary_loading
                     && self.service.connection.is_connected()
@@ -120,8 +112,6 @@ impl CairnApp {
             }
         }
 
-        // A selection replaces the total summary with the count the next bulk action will
-        // actually receive.
         if !summary_loading && !self.results.table.selected_indices.is_empty() {
             let selected = self.results.table.selected_indices.len();
             let mut args = FluentArgs::new();
@@ -139,13 +129,6 @@ impl CairnApp {
             );
         }
 
-        // The native xsmall body is 20px; a 24px minimum would let the hover surface
-        // extend a row above/below the status line.
-        //
-        // While the current view waits for its own data, the refresh button keeps its footprint
-        // and takes the component's own loading state: the RefreshCw glyph becomes the spinner,
-        // the button dims and stops answering clicks. A second circular mark beside the refresh
-        // arrow would read as two loaders.
         let refresh_label = self.cached_text(if icon_loading {
             "status_refreshing"
         } else {
@@ -166,8 +149,6 @@ impl CairnApp {
             }));
         let refresh_slot = div()
             .flex_shrink_0()
-            // The status bar clears the result selection on every left press; the idle refresh is a
-            // control, not a press on the bar itself.
             .on_mouse_down(MouseButton::Left, |_: &MouseDownEvent, _, cx| {
                 cx.stop_propagation();
             })
@@ -205,8 +186,6 @@ impl CairnApp {
             );
         }
 
-        // Opt-in acceptance trace (`CAIRN_PERF_LOG`): the visible summary and the loading state,
-        // never a hidden animated value.
         if crate::shell::perf::enabled() {
             crate::shell::perf::mark(&format!(
                 "status frame summary={summary_aria:?} bytes={} summary_loading={summary_loading} icon_loading={icon_loading} view={view_name} qid={}",
@@ -251,7 +230,6 @@ impl CairnApp {
 
         accessibility::element(bar)
             .aria_label(aria_summary)
-            // Keep chrome pinned at its fixed height when results overflow taller than the window.
             .flex_shrink_0()
             .on_mouse_down(
                 MouseButton::Left,

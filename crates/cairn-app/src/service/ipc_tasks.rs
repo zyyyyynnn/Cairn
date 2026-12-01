@@ -34,14 +34,10 @@ struct FolderSourceErrorCopy {
     stopped: &'static str,
 }
 
-/// Volume status is sampled every 100ms so the loading state stays fresh. Result rows
-/// are not: a query is a full index scan, so a growing index is queried once when it settles, not
-/// on every batch.
 const STATUS_POLL_INTERVAL: Duration = Duration::from_millis(100);
 const STATUS_RETRY_INTERVAL: Duration = Duration::from_millis(250);
 const SUBSYSTEM_BACKFILL_POLL_INTERVAL: Duration = Duration::from_millis(700);
 const STATUS_MAX_CONSECUTIVE_FAILURES: u32 = 3;
-/// 40 x 250 ms covers ~10 s across SCM's 5 s service restart delay.
 const STATUS_MAX_CONNECT_FAILURES: u32 = 40;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -82,7 +78,6 @@ fn status_refresh_decision(
     }
 }
 
-/// Counts alone are not rendered while volumes load; only state/identity/presence transitions need a repaint.
 fn volume_status_visibility_changed(
     previous: &[VolumeStatusSummary],
     next: &[VolumeStatusSummary],
@@ -96,7 +91,6 @@ fn volume_status_visibility_changed(
         })
 }
 
-/// Bounded multi-threaded Tokio runtime for desktop IPC operations.
 pub fn get_tokio_runtime() -> &'static tokio::runtime::Runtime {
     static RT: LazyLock<tokio::runtime::Runtime> = LazyLock::new(|| {
         tokio::runtime::Builder::new_multi_thread()
@@ -178,7 +172,6 @@ fn finish_subsystem_load<S>(
 }
 
 impl CairnApp {
-    /// Probes service reachability without requesting UAC elevation.
     pub fn check_service_connection(&mut self, cx: &mut Context<'_, Self>) {
         if self.service.active_probe.is_some() {
             return;
@@ -239,7 +232,6 @@ impl CairnApp {
         .detach();
     }
 
-    /// Polls the service while any volume is building or catching up.
     pub(crate) fn start_status_refresh(&mut self, cx: &mut Context<'_, Self>) {
         if self.service.is_refreshing_status || !self.service.status.is_any_loading() {
             return;
@@ -364,7 +356,6 @@ impl CairnApp {
         self.refresh_sources(cx);
     }
 
-    /// Checks SCM registration off the main UI thread and attempts one silent start when stopped.
     fn handle_probe_failure(
         &mut self,
         probe_gen: u64,
@@ -438,7 +429,6 @@ impl CairnApp {
         cx.notify();
     }
 
-    /// Asks SCM to start the installed service through one UAC elevation, then polls for its pipe.
     pub fn start_service(&mut self, cx: &mut Context<'_, Self>) {
         if self.service.active_probe.is_some() {
             return;
@@ -715,8 +705,6 @@ impl CairnApp {
         .detach();
     }
 
-    /// Logs the technical failure and reports it through one localized title/body pair. Service
-    /// messages are English protocol text, so they stay in the log instead of the shell.
     fn report_request_failure(
         &mut self,
         title_key: &str,
@@ -1004,8 +992,6 @@ impl CairnApp {
         );
     }
 
-    /// Registers a path as a folder source. The service answers with the complete source list,
-    /// which replaces the local snapshot without a second read.
     pub(crate) fn add_folder_source(&mut self, path: String, cx: &mut Context<'_, Self>) {
         if path.trim().is_empty() || self.service.folder_source_action_pending {
             return;
@@ -1034,8 +1020,6 @@ impl CairnApp {
         );
     }
 
-    /// Unregisters one folder source. Removing the source the query is scoped to releases that
-    /// scope and re-asks the current query across every source.
     pub(crate) fn remove_folder_source(
         &mut self,
         _source_id: SourceId,
@@ -1108,8 +1092,6 @@ impl CairnApp {
         self.repaint_shell_and_overlays(cx);
     }
 
-    /// Installs a sources snapshot, releases a scope whose source no longer exists, refreshes a
-    /// query that can now see a newly active source, and keeps polling while a source builds.
     pub(crate) fn apply_sources_snapshot(
         &mut self,
         sources: Vec<SourceStatusSummary>,

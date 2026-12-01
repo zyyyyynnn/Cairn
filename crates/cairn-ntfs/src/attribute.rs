@@ -135,7 +135,6 @@ pub fn parse_attributes(
                         let fn_len = buf[val_start + 64] as usize;
                         let namespace = buf[val_start + 65];
 
-                        // Skip pure DOS 8.3 short names (NAMESPACE_DOS = 0x02)
                         if namespace != NAMESPACE_DOS
                             && let Some(name_bytes_len) = fn_len.checked_mul(2)
                         {
@@ -165,10 +164,8 @@ pub fn parse_attributes(
                 }
             }
             ATTR_DATA => {
-                // Only consider default unnamed stream (name_len == 0)
                 if name_len == 0 {
                     if !non_resident {
-                        // Resident $DATA
                         if cursor + 24 <= attr_end {
                             let val_len = u32::from_le_bytes([
                                 buf[cursor + 16],
@@ -179,7 +176,6 @@ pub fn parse_attributes(
                             result.default_data_size = Some(val_len);
                         }
                     } else {
-                        // Non-resident $DATA
                         if cursor + 56 <= attr_end {
                             let real_size = u64::from_le_bytes([
                                 buf[cursor + 48],
@@ -244,20 +240,20 @@ pub fn parse_attributes(
 mod tests {
     use super::*;
 
+    // See docs/engineering/testing.md#二进制夹具偏移
+
     #[test]
     fn parse_attributes_ignores_corrupt_length_and_out_of_bounds_value_spans() {
-        // Attribute length overflows buf.len() -> stops cleanly without panic.
         let mut buf = vec![0u8; 64];
         buf[0..4].copy_from_slice(&ATTR_STANDARD_INFORMATION.to_le_bytes());
         buf[4..8].copy_from_slice(&u32::MAX.to_le_bytes());
         assert!(parse_attributes(&buf, 0).is_ok());
 
-        // Resident $FILE_NAME with oversized fn_len that overruns attr_len must be skipped safely.
         let mut fn_buf = vec![0u8; 96];
         fn_buf[0..4].copy_from_slice(&ATTR_FILE_NAME.to_le_bytes());
         fn_buf[4..8].copy_from_slice(&92u32.to_le_bytes());
         fn_buf[20..22].copy_from_slice(&24u16.to_le_bytes());
-        fn_buf[24 + 64] = 250; // 250 * 2 = 500 bytes, well past attr_end
+        fn_buf[24 + 64] = 250;
         let parsed = parse_attributes(&fn_buf, 0).unwrap();
         assert!(parsed.file_names.is_empty());
     }

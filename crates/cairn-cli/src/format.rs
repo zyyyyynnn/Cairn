@@ -114,8 +114,6 @@ where
         emitted += 1;
     }
 
-    // The service pages over the match list by offset, which can be wider than the rows it can
-    // materialize; advancing by the requested limit keeps a sparse page from being re-read.
     let mut offset = first_page.len();
     while emitted < target {
         let limit = (target - emitted).min(CLI_PAGE_SIZE);

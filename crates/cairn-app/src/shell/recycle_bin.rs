@@ -36,18 +36,12 @@ enum RecycleBinState {
     },
 }
 
-/// The Recycle Bin view's own state.
-///
-/// The bin is a location, not a search scope, so every path that leaves it releases the whole
-/// view at once.
 pub(crate) struct RecycleBinView {
     state: RecycleBinState,
-    /// Invalidates a background bin read when the location is left or reloaded again.
     generation: u64,
 }
 
 impl RecycleBinView {
-    /// A bin view that is not the window's current location.
     pub(crate) fn closed() -> Self {
         Self {
             state: RecycleBinState::Closed,
@@ -55,7 +49,6 @@ impl RecycleBinView {
         }
     }
 
-    /// Whether the bin is the window's current location.
     pub(crate) fn is_open(&self) -> bool {
         matches!(self.state, RecycleBinState::Open { .. })
     }
@@ -81,7 +74,6 @@ impl RecycleBinView {
         }
     }
 
-    /// The rows the table renders when ready, or `None` when closed, loading, or failed.
     pub(crate) fn rows(&self) -> Option<&[Arc<RecycleBinItem>]> {
         match &self.state {
             RecycleBinState::Open {
@@ -92,7 +84,6 @@ impl RecycleBinView {
         }
     }
 
-    /// The unfiltered shell listing behind the rendered rows.
     pub(crate) fn all(&self) -> &[Arc<RecycleBinItem>] {
         match &self.state {
             RecycleBinState::Open {
@@ -103,7 +94,6 @@ impl RecycleBinView {
         }
     }
 
-    /// The payload extension of a row, keyed by its display identity.
     pub(crate) fn icon_extension(&self, key: u64) -> Option<&str> {
         match &self.state {
             RecycleBinState::Open {
@@ -116,7 +106,6 @@ impl RecycleBinView {
         }
     }
 
-    /// The identity keys of the rows the person selected.
     pub(crate) fn selected_keys(&self) -> &HashSet<String> {
         static EMPTY: std::sync::LazyLock<HashSet<String>> = std::sync::LazyLock::new(HashSet::new);
         match &self.state {
@@ -125,7 +114,6 @@ impl RecycleBinView {
         }
     }
 
-    /// The reason the listing could not be read.
     pub(crate) fn error(&self) -> Option<&str> {
         match &self.state {
             RecycleBinState::Open {
@@ -136,7 +124,6 @@ impl RecycleBinView {
         }
     }
 
-    /// True while a listing read or bin mutation is in flight.
     pub(crate) fn is_loading(&self) -> bool {
         matches!(
             self.state,
@@ -157,8 +144,6 @@ impl RecycleBinView {
         }
     }
 
-    /// Starts an exclusive shell write on the loaded bin, returning a fresh generation token or
-    /// `None` unless the listing is ready and idle.
     pub(crate) fn begin_mutation(&mut self) -> Option<u64> {
         let RecycleBinState::Open {
             stage: BinStage::Ready { mutating, .. },
@@ -175,12 +160,10 @@ impl RecycleBinView {
         Some(self.generation)
     }
 
-    /// The token a background read must still match to be accepted.
     pub(crate) fn generation(&self) -> u64 {
         self.generation
     }
 
-    /// Releases the view. Returns whether the bin was open.
     pub(crate) fn leave(&mut self) -> bool {
         let was_open = self.is_open();
         self.generation = self.generation.wrapping_add(1);
@@ -188,7 +171,6 @@ impl RecycleBinView {
         was_open
     }
 
-    /// Starts a background shell read. Returns the token the read must match to be accepted.
     pub(crate) fn begin_load(&mut self) -> u64 {
         self.generation = self.generation.wrapping_add(1);
         self.state = RecycleBinState::Open {
@@ -198,7 +180,6 @@ impl RecycleBinView {
         self.generation
     }
 
-    /// Installs the listing a shell read returned, dropping the selection it no longer covers.
     pub(crate) fn install_listing(&mut self, items: Vec<Arc<RecycleBinItem>>) {
         let icon_extensions = bin_icon_extensions(&items);
         let live: HashSet<String> = items.iter().map(|item| item.identity_key()).collect();
@@ -220,7 +201,6 @@ impl RecycleBinView {
         };
     }
 
-    /// Records that the listing could not be read.
     pub(crate) fn fail(&mut self, reason: String) {
         self.state = RecycleBinState::Open {
             stage: BinStage::Failed(reason),
@@ -228,7 +208,6 @@ impl RecycleBinView {
         };
     }
 
-    /// Shows the filtered rows of the current listing.
     pub(crate) fn set_rows(&mut self, next_rows: Vec<Arc<RecycleBinItem>>) {
         if let RecycleBinState::Open {
             stage: BinStage::Ready { rows, .. },
@@ -239,8 +218,6 @@ impl RecycleBinView {
         }
     }
 
-    /// Merges the visible table selection into the identity-keyed selection before the visible
-    /// set changes.
     pub(crate) fn merge_visible_selection(
         &mut self,
         selected_indices: &HashSet<usize>,
@@ -255,7 +232,6 @@ impl RecycleBinView {
         }
     }
 
-    /// Reorders the full listing to the table's current sort.
     pub(crate) fn sort(&mut self, column: SortColumn, ascending: bool) {
         if let RecycleBinState::Open {
             stage: BinStage::Ready { all, .. },
@@ -267,8 +243,6 @@ impl RecycleBinView {
     }
 }
 
-/// Stable key for the icon-extension side table. It mirrors the fields a bin row exposes to the
-/// table, so the name-hidden `.lnk` suffix can be recovered without changing the IPC row format.
 pub(crate) fn bin_icon_key(
     name: &str,
     original_dir: &str,
@@ -304,8 +278,6 @@ pub(crate) fn bin_icon_extensions(items: &[Arc<RecycleBinItem>]) -> HashMap<u64,
         .collect()
 }
 
-/// One bin item in the shape the result table renders. The table's date lane is the deletion
-/// time here, and the path lane is the original location, both stated by the bin's headers.
 pub(crate) fn row_for(item: &RecycleBinItem) -> FileRowData {
     FileRowData {
         frn: 0,
@@ -323,9 +295,6 @@ pub(crate) fn row_for(item: &RecycleBinItem) -> FileRowData {
     }
 }
 
-/// Byte ranges of every case-sensitive or case-insensitive occurrence of the bin filter.
-/// Case folding that changes byte length is skipped rather than mapped to a wrong range;
-/// the row still matches, it simply carries no highlight.
 fn filter_highlight_ranges(text: &str, needle: &str, case_sensitive: bool) -> Vec<(usize, usize)> {
     if needle.is_empty() {
         return Vec::new();
@@ -347,7 +316,6 @@ fn filter_highlight_ranges(text: &str, needle: &str, case_sensitive: bool) -> Ve
         .collect()
 }
 
-/// A bin row with the current local filter's matches marked for the table's text runs.
 pub(crate) fn row_for_filtered(
     item: &RecycleBinItem,
     needle: &str,
@@ -359,8 +327,6 @@ pub(crate) fn row_for_filtered(
     row
 }
 
-/// Orders bin items by a table column. The comparison is independent of the shell's listing
-/// order, so the header the person clicked always describes the order they see.
 pub(crate) fn sort_items(
     items: &mut [std::sync::Arc<RecycleBinItem>],
     column: SortColumn,
@@ -425,9 +391,6 @@ pub(crate) fn sort_items(
     }
 }
 
-/// The rows the bin's search box keeps. Matching the name and the original location makes the
-/// search useful for both "what did I delete" and "where did it come from"; an empty needle keeps
-/// the whole listing.
 pub(crate) fn filter_items(
     items: &[std::sync::Arc<RecycleBinItem>],
     needle: &str,
@@ -454,11 +417,6 @@ pub(crate) fn filter_items(
         .collect()
 }
 
-/// Merges the visible row indices into the identity-keyed selection. `selection_cleared` marks
-/// the snapshot a press on shell chrome left behind — no indices, no focus and no anchor. That
-/// is a transient clear, not a decision to deselect visible items, so the keys must survive it.
-/// A row interaction always leaves focus or the anchor behind, so its empty index list still
-/// removes the keys of the rows the person deselected.
 fn merge_bin_selection_keys(
     items: &[std::sync::Arc<RecycleBinItem>],
     selected_indices: &std::collections::HashSet<usize>,
@@ -479,8 +437,6 @@ fn merge_bin_selection_keys(
 }
 
 impl CairnApp {
-    /// Rebuilds the visible bin rows from the full listing and the current search text. The
-    /// search box filters this location in place instead of launching an index query.
     pub(crate) fn apply_recycle_bin_filter(
         &mut self,
         reset_scroll: bool,
@@ -496,11 +452,6 @@ impl CairnApp {
         self.restore_bin_selection();
     }
 
-    /// Merges the visible table selection into the identity-keyed selection before the visible
-    /// set changes. A key that is temporarily hidden by a filter stays in the set; a visible
-    /// row the person deselected is removed. A wholly absent table selection is not a decision
-    /// to deselect anything: a chrome press clears the indices, focus and anchor together, and
-    /// the keys are then the only record of what the person selected.
     pub(crate) fn sync_bin_selection_keys(&mut self) {
         let selection_cleared = self.results.table.selected_indices.is_empty()
             && self.results.table.focused_idx.is_none()
@@ -529,8 +480,6 @@ impl CairnApp {
         self.results.table.selection_anchor = focused;
     }
 
-    /// Re-filters after a text edit while the bin is open. This is the search band's path in the
-    /// bin, so typing never replaces the location with an index query.
     pub(crate) fn filter_recycle_bin(&mut self, cx: &mut Context<'_, Self>) {
         if !self.recycle_bin.is_open() || self.recycle_bin.error().is_some() {
             return;
@@ -540,7 +489,6 @@ impl CairnApp {
         cx.notify();
     }
 
-    /// Clears the bin's in-place search and keeps the location open.
     pub(crate) fn clear_bin_filter(&mut self, window: &mut Window, cx: &mut Context<'_, Self>) {
         if !self.recycle_bin.is_open() {
             return;
@@ -556,8 +504,6 @@ impl CairnApp {
         cx.notify();
     }
 
-    /// Rebuilds the table's fetched window from the first bin page. `reset_scroll` is false when
-    /// an operation removed or restored a row and the person should stay where they were reading.
     pub(crate) fn install_recycle_bin_rows(
         &mut self,
         reset_scroll: bool,
@@ -591,7 +537,6 @@ impl CairnApp {
         }
     }
 
-    /// Installs the page the viewport needs from the in-memory bin, with no IPC request.
     pub(crate) fn fill_recycle_bin_page(&mut self, row_height: Pixels, cx: &mut Context<'_, Self>) {
         if !self.recycle_bin.is_open() {
             return;
@@ -623,7 +568,6 @@ impl CairnApp {
         cx.notify();
     }
 
-    /// `true` when the bin is showing rows the fetched table window does not hold.
     pub(crate) fn needs_recycle_bin_page(&self, visible: std::ops::Range<usize>) -> bool {
         self.recycle_bin.is_open()
             && self
@@ -633,8 +577,6 @@ impl CairnApp {
                 .is_some()
     }
 
-    /// Reorders the full in-memory listing to the table's current sort and re-applies the
-    /// in-place search from the top.
     pub(crate) fn sort_recycle_bin(&mut self, cx: &mut Context<'_, Self>) {
         if self.recycle_bin.error().is_some() || self.recycle_bin.is_loading() {
             return;
@@ -646,13 +588,8 @@ impl CairnApp {
         cx.notify();
     }
 
-    /// Starts a background shell read for the current bin location. The GPUI thread remains responsive
-    /// while a dedicated COM apartment walks the shell; the generation token discards
-    /// a result that arrives after the person has left or reloaded the location.
     pub(crate) fn begin_recycle_bin_load(&mut self, cx: &mut Context<'_, Self>) {
         let generation = self.recycle_bin.begin_load();
-        // The bin owns the table; an index answer still in flight must not
-        // land on top of its rows.
         self.take_table_for_local_rows();
         self.begin_table_replacement();
         cx.notify();
@@ -672,8 +609,6 @@ impl CairnApp {
         .detach();
     }
 
-    /// Installs the completed background read. Shared by the initial load and by write operations
-    /// that return a fresh listing, so both go through the same generation and error gates.
     pub(crate) fn finish_recycle_bin_load(
         &mut self,
         generation: u64,
@@ -717,10 +652,6 @@ impl CairnApp {
         cx.notify();
     }
 
-    /// The selected bin items, in table order. `None` when the bin view is not open.
-    /// A focused row that was explicitly deselected is not a selection here:
-    /// permanent delete must never act on a row the person just removed from the
-    /// selection.
     pub(crate) fn selected_bin_items(&self) -> Option<Vec<std::sync::Arc<RecycleBinItem>>> {
         let items = self.recycle_bin.rows()?;
         Some(
@@ -731,10 +662,6 @@ impl CairnApp {
         )
     }
 
-    /// Selection indices without the focused-row fallback. The search table uses
-    /// that fallback because a focused row is the row Enter would open; the bin's
-    /// irreversible commands must require an actual selection. The whole listing
-    /// is in memory, so a selection outside the fetched page is still actionable.
     pub(crate) fn explicit_bin_selection_indices(&self) -> Vec<usize> {
         let mut indices: Vec<usize> = self
             .results
@@ -752,11 +679,6 @@ impl CairnApp {
         items.get(self.target_row_ix()?).cloned()
     }
 
-    /// A failed shell operation is reported where the operation was started. Cancellation is not
-    /// a failure: the shell returns `COPYENGINE_E_USER_CANCELLED` when the native warning was
-    /// dismissed, and a toast for that decision would be noise. A real failure names the items the
-    /// shell actually could not process (falling back to the selected set only when it reported
-    /// none) and replaces the raw HRESULT with a readable reason.
     pub(crate) fn notify_bin_operation_error(
         &mut self,
         title_key: &str,
@@ -793,8 +715,6 @@ impl CairnApp {
     }
 }
 
-/// One localized sentence per failure class. The raw diagnostic stays in the log; the toast never
-/// shows an HRESULT to a person.
 fn shell_reason_key(kind: BinErrorKind) -> &'static str {
     match kind {
         BinErrorKind::AccessDenied => "bin_error_access_denied",
@@ -809,9 +729,6 @@ fn shell_reason_key(kind: BinErrorKind) -> &'static str {
     }
 }
 
-/// At most three names keep a toast one glance long; the total count still tells the scale.
-/// Each shown name is clipped by characters, not bytes, so a long CJK name cannot stretch the
-/// card across the helper's fixed measure.
 fn item_names_summary(i18n: &crate::shell::i18n::I18nManager, names: &[String]) -> String {
     const SHOWN: usize = 3;
     const NAME_LIMIT: usize = 48;
@@ -972,20 +889,15 @@ mod tests {
         };
         let mut keys = std::collections::HashSet::from([items[0].identity_key()]);
 
-        // A press on shell chrome clears indices, focus and anchor together. That snapshot is
-        // not a deselect decision: the keys are the only remaining record of the selection.
         merge_bin_selection_keys(&items, &selected(&[]), true, &mut keys);
         assert_eq!(
             keys,
             std::collections::HashSet::from([items[0].identity_key()])
         );
 
-        // A row interaction leaves focus behind, so an empty index list is authoritative and
-        // removes the key of the row the person just deselected.
         merge_bin_selection_keys(&items, &selected(&[]), false, &mut keys);
         assert!(keys.is_empty());
 
-        // A filter only merges the rows it shows; a key hidden by the filter stays selected.
         keys.insert(items[0].identity_key());
         merge_bin_selection_keys(&items[1..], &selected(&[0]), false, &mut keys);
         assert_eq!(
@@ -1105,7 +1017,6 @@ mod tests {
         assert_eq!(map.get(&key).map(String::as_str), Some("lnk"));
     }
 
-    /// A bin that holds a listing, a filtered view, a selection and an icon side table.
     fn open_view() -> RecycleBinView {
         let mut view = RecycleBinView::closed();
         view.begin_load();
@@ -1113,7 +1024,6 @@ mod tests {
             std::sync::Arc::new(item("alpha.txt", r"C:\work", 10, 1)),
             std::sync::Arc::new(item("beta.txt", r"C:\work", 20, 2)),
         ]);
-        // The search box filters this location in place, so the table shows one of the two rows.
         view.set_rows(vec![std::sync::Arc::new(item(
             "alpha.txt",
             r"C:\work",
@@ -1173,7 +1083,6 @@ mod tests {
 
         view.fail("access denied".to_string());
 
-        // The bin stays the current location so the error band can offer the retry path.
         assert!(view.is_open());
         assert_eq!(view.error(), Some("access denied"));
         assert!(view.all().is_empty());

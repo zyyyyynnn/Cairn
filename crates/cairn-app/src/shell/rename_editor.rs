@@ -13,8 +13,6 @@ use fluent_bundle::FluentArgs;
 use gpui_kit::gpui::*;
 
 impl CairnApp {
-    /// Opens the editor on the selected row with its name stem selected. A second request while
-    /// the editor is open returns focus to it instead of discarding what was typed.
     pub fn rename_selected(
         &mut self,
         _: &RenameSelected,
@@ -39,12 +37,9 @@ impl CairnApp {
             .as_ref()
             .is_some_and(|draft| draft.path == path)
         {
-            // A second request on the same row returns to what was typed.
             input.read(cx).focus_handle(cx).focus(window, cx);
             return;
         }
-        // A draft belongs to the row it was opened on; a request on another row
-        // replaces it instead of silently editing the old target.
         if self.rename.draft.take().is_some() {
             self.dismiss_rename_error_toast(cx);
         }
@@ -59,15 +54,12 @@ impl CairnApp {
         cx.notify();
     }
 
-    /// Drops the draft; the editor is a transient surface, not a location.
     pub(crate) fn discard_rename(&mut self, cx: &mut Context<'_, Self>) {
         if self.rename.draft.take().is_some() {
             self.dismiss_rename_error_toast(cx);
         }
     }
 
-    /// Drops the draft when the selection no longer sits on its row, so Enter,
-    /// Escape and the row commands act on the visible selection.
     pub(crate) fn discard_rename_off_row(&mut self, cx: &mut Context<'_, Self>) {
         let Some(draft_path) = self.rename.draft.as_ref().map(|draft| draft.path.clone()) else {
             return;
@@ -81,8 +73,6 @@ impl CairnApp {
         }
     }
 
-    /// Drops the draft when a reloaded window no longer contains its row; the
-    /// editor cannot stay open on a row the table no longer shows.
     pub(crate) fn discard_rename_if_row_unloaded(&mut self, cx: &mut Context<'_, Self>) {
         let Some(draft_path) = self.rename.draft.as_ref().map(|draft| draft.path.clone()) else {
             return;
@@ -98,8 +88,6 @@ impl CairnApp {
         }
     }
 
-    /// Keeps the draft's text in step with the input and retires the previous rejection as soon as
-    /// the person edits.
     pub(crate) fn rename_text_changed(&mut self, cx: &mut Context<'_, Self>) {
         if self.rename.draft.is_none() {
             return;
@@ -112,8 +100,6 @@ impl CairnApp {
         cx.notify();
     }
 
-    /// Closes the editor without writing and hands the keyboard back to the
-    /// table. Escape is the only cancel; a blur keeps the draft.
     pub(crate) fn cancel_rename(&mut self, window: &mut Window, cx: &mut Context<'_, Self>) {
         if self.rename.draft.take().is_none() {
             return;
@@ -123,8 +109,6 @@ impl CairnApp {
         cx.notify();
     }
 
-    /// Validates the edited name and starts the shell write on its own COM apartment. The draft
-    /// stays open with a visible error when the name is rejected or the shell refuses the write.
     pub(crate) fn commit_rename(&mut self, _window: &mut Window, cx: &mut Context<'_, Self>) {
         if self.rename.in_flight {
             return;
@@ -166,8 +150,6 @@ impl CairnApp {
                             this.results.table.rename_row(&old_path, &new_name);
                         }
                         this.dismiss_rename_error_toast(cx);
-                        // Escape during the write may have closed the editor; only a still-open
-                        // one returns the keyboard to the table.
                         if editor_open {
                             this.results.results_focus.focus(window, cx);
                         }
@@ -225,7 +207,6 @@ impl CairnApp {
                     .get_text_with_args("rename_error_invalid_char", &args)
             }
             RenameError::Shell { message } => {
-                // The raw diagnostic is for the log; the toast names a remedy.
                 tracing::warn!("rename failed: {message}");
                 self.i18n.get_text(shell_failure_key(message))
             }
@@ -238,7 +219,6 @@ impl CairnApp {
     }
 }
 
-/// The localized remedy for a shell refusal; the raw reason stays in the log.
 fn shell_failure_key(reason: &str) -> &'static str {
     match BinErrorKind::from_reason(reason) {
         BinErrorKind::AccessDenied => "rename_error_access_denied",
@@ -324,8 +304,6 @@ mod tests {
                             Some(r"C:\work\a.txt".to_string())
                         );
 
-                        // A request on another row replaces the draft; the old
-                        // target is never renamed by a later Enter.
                         this.results.table.select_row(1, false);
                         this.rename_selected(&RenameSelected, window, cx);
                         assert_eq!(
@@ -336,8 +314,6 @@ mod tests {
                         this.escape_query(&EscapeQuery, window, cx);
                         assert!(this.rename.draft.is_none());
 
-                        // Arrow selection moves to another row and closes the
-                        // editor instead of leaving an orphan that eats Escape.
                         this.results.table.select_row(1, false);
                         this.rename_selected(&RenameSelected, window, cx);
                         assert!(this.rename.draft.is_some());
@@ -349,9 +325,6 @@ mod tests {
                         );
                         assert!(this.rename.draft.is_none());
 
-                        // Open is a read command: an editor left without focus
-                        // is dismissed, never submitted by it. The row list is
-                        // emptied so Open has no real file to launch.
                         this.results.table.select_row(0, false);
                         this.rename_selected(&RenameSelected, window, cx);
                         this.results.table.set_rows(Vec::new(), 0);

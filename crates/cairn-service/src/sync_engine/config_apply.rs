@@ -7,13 +7,10 @@ use crate::config::ServiceConfig;
 use std::sync::atomic::Ordering;
 
 impl MultiVolumeEngine {
-    /// Returns the current service configuration.
     pub fn get_config(&self) -> ServiceConfig {
         self.config.read().unwrap().clone()
     }
 
-    /// `true` when the service must answer queries from administrators only (SPEC SVC-02, SVC-05).
-    /// Read per request, so a configuration change takes effect without a new pipe instance.
     pub fn admin_only_query(&self) -> bool {
         self.config.read().unwrap().admin_only_query
     }
@@ -55,7 +52,6 @@ impl MultiVolumeEngine {
         Ok(())
     }
 
-    /// Updates service configuration dynamically without persisting it (IDX-09 hot apply).
     pub fn update_config(&self, new_config: ServiceConfig) {
         let _ = self.apply_config_change(false, |_| Ok(new_config.clone()));
     }
@@ -79,16 +75,11 @@ impl MultiVolumeEngine {
         }
     }
 
-    /// Reloads configuration from the service configuration file and applies it (SVC-05, IDX-09).
     pub fn reload_config(&self) -> Result<(), String> {
         let path = self.config_path.clone();
         self.reload_config_from(&path)
     }
 
-    /// Reloads configuration from an explicit path (IDX-09). A missing file resets the engine to the
-    /// shipped defaults instead of keeping a configuration nobody can account for. The file is read
-    /// under the same serialized apply, so a value submitted at the same time is not overwritten by
-    /// a copy read before it; a reload never rewrites the file.
     pub fn reload_config_from(&self, path: &std::path::Path) -> Result<(), String> {
         if !self.config_trusted.load(Ordering::SeqCst) {
             return Err(
@@ -106,13 +97,6 @@ impl MultiVolumeEngine {
         })
     }
 
-    /// Applies a configuration submitted by a caller: validate, persist with the
-    /// SYSTEM/Administrators descriptor required by SET-02, then hot-apply (SVC-05, IDX-09).
-    ///
-    /// The admin-only comparison, the protected write and the in-memory update happen under one
-    /// serialized configuration write, so a concurrent submission is decided against the value
-    /// that is actually current. `allow_admin_only_query_change` carries whether the caller may
-    /// change that switch; keeping the current value is not a change.
     pub fn apply_config_toml(
         &self,
         config_toml: &str,

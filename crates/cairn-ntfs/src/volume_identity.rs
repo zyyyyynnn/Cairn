@@ -163,8 +163,6 @@ mod win {
             }
         }
 
-        // Supplement with drive-letter enumeration in case a fixed virtual NTFS volume
-        // was excluded from `FindFirstVolumeW` output.
         // SAFETY: GetLogicalDrives takes no pointers and returns a 26-bit mask.
         let mask = unsafe { GetLogicalDrives() };
         for i in 0..26u8 {

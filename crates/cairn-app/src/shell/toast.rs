@@ -22,9 +22,8 @@ use gpui_kit::gpui::*;
 use gpui_kit::prelude::FluentBuilder as _;
 use std::time::{Duration, Instant};
 
-/// The toast is a reading surface, not a panel: one short measure, independent
-/// of the result columns underneath it.
 const TOAST_WIDTH_REM: f32 = 24.0;
+const CLOSE_OPTICAL_INSET: f32 = -layout::SPACE_4;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum ToastKind {
@@ -218,9 +217,6 @@ impl CairnApp {
         self.begin_toast_exit(id, shown_at, cx);
     }
 
-    /// Removes the current toast only when it is the one `title` names. A
-    /// corrected field must not leave its stale validation card behind, and
-    /// an unrelated operation's error must stay readable.
     pub(crate) fn dismiss_toast_titled(&mut self, title: &str, cx: &mut Context<'_, Self>) {
         let matches = self
             .toast
@@ -231,8 +227,6 @@ impl CairnApp {
         }
     }
 
-    /// Keeps the card mounted for one short fade-out, then drops it. The id and
-    /// content instance make every superseded timer a no-op.
     fn begin_toast_exit(&mut self, id: ToastId, shown_at: Instant, cx: &mut Context<'_, Self>) {
         if !self.toast.begin_exit(id, shown_at) {
             return;
@@ -298,12 +292,8 @@ impl CairnApp {
         };
         accessibility::element(control)
             .aria_label(accessible_name)
-            // The shell root paints this after its content, so a click on the
-            // card and its close control never falls through to the table.
             .occlude()
             .absolute()
-            // Above the status bar, not over the query band and table header: the
-            // notification must never occlude the primary input or its clear control.
             .bottom(bottom)
             .right(rems(layout::CONTENT_INSET))
             .w(rems(TOAST_WIDTH_REM))
@@ -335,14 +325,7 @@ impl CairnApp {
                                     .text_color(tokens.foreground)
                                     .child(toast.title),
                             )
-                            .child(
-                                close
-                                    // An icon-only 24px target keeps a 16px glyph
-                                    // inset by 4px on each side; pull the target
-                                    // toward the card edge so the glyph sits on the
-                                    // same 12px padding spine.
-                                    .mr(rems(-layout::SPACE_4)),
-                            ),
+                            .child(close.mr(rems(CLOSE_OPTICAL_INSET))),
                     )
                     .child(
                         div()

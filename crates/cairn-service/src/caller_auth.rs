@@ -167,8 +167,6 @@ mod platform {
     impl Drop for Impersonation {
         fn drop(&mut self) {
             // SAFETY: paired with a successful ImpersonateNamedPipeClient on this same thread.
-            // A failure is logged instead of ignored: the process is LocalSystem, so a leaked
-            // impersonation would make later work on this thread run with client rights.
             if let Err(err) = unsafe { RevertToSelf() } {
                 tracing::error!(
                     "RevertToSelf failed, this thread may still be impersonating a pipe client: {err}"
@@ -348,8 +346,6 @@ mod platform {
         let user_sid =
             sid_to_string(user.User.Sid).unwrap_or_else(|| "<unrenderable-sid>".to_string());
 
-        // Group membership requires SECURITY_IMPERSONATION on the client's CreateFile. At a lower
-        // level the probes fail, and the caller stays a standard user.
         let mut groups_readable = false;
         let mut authorization = CallerAuthorization::StandardUser;
 

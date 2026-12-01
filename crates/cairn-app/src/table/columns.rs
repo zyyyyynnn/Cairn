@@ -2,10 +2,11 @@
 // Copyright (c) 2026 Cairn Contributors
 // SPDX-License-Identifier: Apache-2.0
 
-/// Lane widths the table grows its four columns from, in rem. They are ratios, not fixed extents:
-/// a wider window makes every lane wider in proportion, and a narrower one shrinks them down to
-/// their minima before the band scrolls sideways. Dragging a boundary trades width between the two
-/// neighbours, so the total — and therefore every other lane — stays where it was.
+//! ## Design notes
+//! - `ColumnWidths` are ratios in rem: a wider window widens every lane proportionally, a narrow one shrinks them to their minima before the band scrolls, and a boundary drag trades width between neighbours so the total stays fixed.
+//! - `SortColumnLabel`: the table header and the 排序 menu item read the same Fluent key, so one column never carries two wordings.
+//! - `OptionalColumn` columns appear on demand in index queries and are hidden in the Recycle Bin.
+
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct ColumnWidths {
     pub name: f32,
@@ -14,7 +15,6 @@ pub struct ColumnWidths {
     pub date: f32,
 }
 
-/// The draggable boundary between two visible neighbouring flex lanes.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct ColumnBoundary {
     pub left: usize,
@@ -29,7 +29,6 @@ impl ColumnBoundary {
 }
 
 impl ColumnBoundary {
-    /// Stable element-id suffix, one per visible lane pair.
     pub const fn key(self) -> &'static str {
         match (self.left, self.right) {
             (0, 1) => "name-path",
@@ -48,9 +47,6 @@ impl ColumnBoundary {
 }
 
 impl ColumnWidths {
-    /// Moves `boundary` by `delta` rem, taking width from the lane on its right and giving it to
-    /// the lane on its left. Either lane may stop at its own minimum; the other then keeps the
-    /// remainder, so a drag can never squeeze a column out of existence.
     pub fn resized(self, boundary: ColumnBoundary, delta: f32, minima: [f32; 4]) -> Self {
         let (left, right) = boundary.indices();
         let mut widths = [self.name, self.path, self.size, self.date];
@@ -79,12 +75,9 @@ impl ColumnWidths {
 
 pub use cairn_core::sort::{SortColumn, SortDirection, SortSpec};
 
-/// The Fluent message naming a sort column, shared by its table header and its 排序 item so one
-/// column never carries two wordings.
 pub trait SortColumnLabel {
     fn label_key(self) -> &'static str;
 
-    /// The Recycle Bin caption for the lanes that change meaning there.
     fn recycle_bin_label_key(self) -> &'static str;
 }
 
@@ -114,7 +107,6 @@ impl SortColumnLabel for SortColumn {
     }
 }
 
-/// Optional columns revealed on demand in index queries (hidden in the Recycle Bin).
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum OptionalColumn {
     DateCreated,
@@ -169,7 +161,6 @@ impl OptionalColumn {
     }
 }
 
-/// Column visibility items shared by the View menu and the table header context menu.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum TableColumn {
     Name,

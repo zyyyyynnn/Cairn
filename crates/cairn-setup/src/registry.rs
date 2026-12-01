@@ -16,8 +16,6 @@ pub(crate) fn wide(value: &std::ffi::OsStr) -> Vec<u16> {
     value.encode_wide().chain(std::iter::once(0)).collect()
 }
 
-/// The immediate subkeys below `base` under HKLM, read through `view`. Missing keys read as an
-/// empty list; the caller decides whether that is an error.
 pub(crate) fn subkeys(base: &str, view: REG_SAM_FLAGS) -> Vec<String> {
     let base_wide = wide(std::ffi::OsStr::new(base));
     let mut key = HKEY::default();
@@ -67,8 +65,6 @@ pub(crate) fn subkeys(base: &str, view: REG_SAM_FLAGS) -> Vec<String> {
     names
 }
 
-/// Reads one HKLM string value. `flags` selects the accepted registry types; callers that read
-/// expandable values (profile paths) also accept `RRF_RT_REG_EXPAND_SZ`.
 pub(crate) fn read_hklm_string(
     subkey: &str,
     value: &str,

@@ -9,7 +9,8 @@
 //! are held at their contrast floor, and every neutral role a used component reads is repointed at
 //! the ramp, because an unassigned role keeps the component theme file's own Tailwind gray. The
 //! danger button takes the component's red ramp with the palette's solid label; the chromatic state
-//! roles keep the component palette.
+//! roles keep the component palette. Contrast floors encode WCAG 2.2: 4.5:1 for text ink and
+//! 3:1 for UI boundaries and focus rings.
 
 use gpui_kit::component::scroll::{Scrollbar, ScrollbarMode, ScrollbarStyles};
 use gpui_kit::component::{
@@ -23,14 +24,10 @@ use crate::brand::{BASE_FONT_PX, RADIUS};
 pub const MIN_ZOOM: f32 = 0.9;
 pub const MAX_ZOOM: f32 = 1.1;
 
-/// The contrast floor the product requires of an ink against every surface it carries text on:
-/// WCAG AA for text below the large-text threshold.
 const INK_CONTRAST_FLOOR: f32 = 4.5;
 
-/// The floor for a non-text indicator — the keyboard focus ring.
 const RING_CONTRAST_FLOOR: f32 = 3.0;
 
-/// The floor for a control's own boundary against the page (WCAG 1.4.11).
 const CONTROL_CONTRAST_FLOOR: f32 = 3.0;
 
 /// A neutral stroke for form-control boundaries that clears 3:1 against the page.
@@ -54,8 +51,6 @@ pub fn warning_ink(theme: &Theme) -> Hsla {
     )
 }
 
-/// The floor for a filled control against the surface it sits on — the danger button's fill
-/// against the page and the status bar.
 const SURFACE_CONTRAST_FLOOR: f32 = 3.0;
 
 /// Clamp a persisted or requested zoom into [`MIN_ZOOM`]..=[`MAX_ZOOM`].
@@ -63,7 +58,6 @@ pub fn clamp_zoom(zoom: f32) -> f32 {
     zoom.clamp(MIN_ZOOM, MAX_ZOOM)
 }
 
-/// A rendered sRGB channel on the linear scale every colorimetric calculation below works on.
 fn into_linear(value: f32) -> f32 {
     if value <= 0.04045 {
         value / 12.92
@@ -72,7 +66,6 @@ fn into_linear(value: f32) -> f32 {
     }
 }
 
-/// WCAG relative luminance of a rendered color.
 fn relative_luminance(color: Hsla) -> f32 {
     let rgb = color.to_rgb();
     0.2126 * into_linear(rgb.r) + 0.7152 * into_linear(rgb.g) + 0.0722 * into_linear(rgb.b)
@@ -101,7 +94,6 @@ pub fn lightness_step(left: Hsla, right: Hsla) -> f32 {
 pub fn oklch(color: Hsla) -> (f32, f32, f32) {
     let rgb = color.to_rgb();
     let (r, g, b) = (into_linear(rgb.r), into_linear(rgb.g), into_linear(rgb.b));
-    // The OKLab matrices, carried to the seven significant digits an f32 can hold.
     let l = (0.4122215 * r + 0.5363325 * g + 0.05144385 * b).cbrt();
     let m = (0.2119035 * r + 0.6806995 * g + 0.107397 * b).cbrt();
     let s = (0.08830246 * r + 0.2817188 * g + 0.6299787 * b).cbrt();
@@ -160,8 +152,6 @@ pub fn is_neutral_ramp_step(color: Hsla) -> bool {
     NEUTRAL_RAMP.iter().copied().any(near)
 }
 
-/// Moves `ink` along its own lightness axis until it clears `floor` against every surface in
-/// `surfaces`, and returns it unchanged when it already does.
 fn enforce_contrast_floor(ink: Hsla, surfaces: &[Hsla], floor: f32) -> Hsla {
     let worst = |candidate: Hsla| -> f32 {
         surfaces
@@ -212,7 +202,6 @@ fn enforce_contrast_floor(ink: Hsla, surfaces: &[Hsla], floor: f32) -> Hsla {
 mod gray {
     use gpui_kit::gpui::Hsla;
 
-    /// An achromatic color from its sRGB channel byte.
     const fn step(byte: u8) -> Hsla {
         Hsla {
             h: 0.0,
@@ -222,8 +211,6 @@ mod gray {
         }
     }
 
-    /// A step named by the darkness it carries: `GRAY_76` sits at CIE L\* 24, so the number says
-    /// how far the step is from white and a reader can compare two steps without converting them.
     pub const GRAY_3: Hsla = step(0xF7);
     pub const GRAY_5: Hsla = step(0xF2);
     pub const GRAY_7: Hsla = step(0xEC);
@@ -241,8 +228,6 @@ mod gray {
     pub const GRAY_91: Hsla = step(0x1A);
     pub const GRAY_94: Hsla = step(0x14);
 
-    /// Every step, light to dark. The ramp is walked for monotonicity in tests and published as
-    /// [`super::NEUTRAL_RAMP`] for the neutral-ramp checks.
     pub const ALL: [Hsla; 16] = [
         GRAY_3, GRAY_5, GRAY_7, GRAY_9, GRAY_13, GRAY_17, GRAY_33, GRAY_44, GRAY_53, GRAY_61,
         GRAY_72, GRAY_76, GRAY_81, GRAY_88, GRAY_91, GRAY_94,
@@ -329,8 +314,6 @@ pub const fn mode_palette(dark: bool) -> &'static ModePalette {
     if dark { &DARK_PALETTE } else { &LIGHT_PALETTE }
 }
 
-/// Writes the mode's roles into the component theme. Button fields are written on both the colors
-/// and the tokens: the component reads its fill from the tokens and its label from the colors.
 fn apply_mode_palette(theme: &mut Theme) {
     let palette = mode_palette(theme.mode == ThemeMode::Dark);
     theme.background = palette.content;
@@ -371,18 +354,7 @@ fn apply_mode_palette(theme: &mut Theme) {
     bind_component_neutrals(theme, palette);
 }
 
-/// Writes the neutral roles the components read but this product never assigned.
-///
-/// An unassigned role keeps the component theme file's own Tailwind gray, and those grays are not
-/// this ramp: the dark file's `secondary.foreground` is `neutral-50` (`#FAFAFA`), so every ghost
-/// icon in the title bar lit brighter than the `#E4E4E4` brand beside it, while the light file's
-/// `neutral-900` (`#171717`) sits three bytes from the ramp and the same leak was invisible. The
-/// popover, progress and scrollbar roles leak the same way (`#0A0A0A`, `#F5F5F5`, `#525252`).
-///
-/// Only roles a used component actually reads are written here; the chromatic state roles keep
-/// the component palette.
 fn bind_component_neutrals(theme: &mut Theme, palette: &ModePalette) {
-    // Text and glyphs.
     theme.secondary_foreground = palette.foreground;
     theme.accent_foreground = palette.foreground;
     theme.button_foreground = palette.foreground;
@@ -390,7 +362,6 @@ fn bind_component_neutrals(theme: &mut Theme, palette: &ModePalette) {
     theme.link_hover = palette.muted_foreground;
     theme.link_active = palette.foreground;
 
-    // Surfaces that float over the page.
     let popover = dialog_surface(theme);
     theme.popover = popover;
     theme.tokens.popover = popover.into();
@@ -398,20 +369,16 @@ fn bind_component_neutrals(theme: &mut Theme, palette: &ModePalette) {
     theme.tokens.muted = palette.inset.into();
     theme.tokens.status_bar = palette.frame.into();
 
-    // Fills.
     theme.secondary = palette.secondary;
     theme.tokens.secondary = palette.secondary.into();
     theme.progress_bar = palette.accent;
     theme.tokens.progress_bar = palette.accent.into();
 
-    // The track stays transparent so the thumb reads as part of the content surface. The thumb is
-    // a non-text control, so it takes the ring step, and hover moves to the secondary ink.
     theme.scrollbar = hsla(0.0, 0.0, 0.0, 0.0);
     theme.scrollbar_thumb = palette.ring;
     theme.scrollbar_thumb_hover = palette.muted_foreground;
 }
 
-/// Keeps an explicit scrollbar track transparent in every interaction state.
 fn overlay_scrollbar_styles(styles: ScrollbarStyles) -> ScrollbarStyles {
     let transparent = hsla(0.0, 0.0, 0.0, 0.0);
     styles
@@ -426,8 +393,6 @@ pub fn overlay_scrollbar(scrollbar: Scrollbar) -> Scrollbar {
         .mode(ScrollbarMode::Always)
 }
 
-/// Applies the mode palette and raises the ink roles that render below [`INK_CONTRAST_FLOOR`] on
-/// the surfaces this product actually draws them on.
 fn repair_ink_contrast(theme: &mut Theme) {
     apply_mode_palette(theme);
 
@@ -473,30 +438,13 @@ fn repair_ink_contrast(theme: &mut Theme) {
     );
 }
 
-/// The danger button's own palette: the red fill and the label that sits on it.
-///
-/// The component palette pairs light mode with `red-500` on `neutral-50` and dark mode with
-/// `red-400` on `red-600`. Those pairs measure 3.6:1 and 1.8:1, which leaves the label of a
-/// destructive action as the least legible text in the product. These fills are steps of the
-/// component palette's red ramp, and the label is the mode's solid label.
 struct DangerPalette {
-    /// The fill of the resting button.
     fill: Hsla,
-    /// The fill under the pointer.
     hover: Hsla,
-    /// The fill while the button is held down.
     active: Hsla,
-    /// The label, the same on all three fills.
     label: Hsla,
 }
 
-/// The danger palette for one mode.
-///
-/// Light mode carries a white label, so its fill has to stay deep enough for that label to clear
-/// the text floor; the fill deepens under the pointer and the press, which only widens the gap.
-/// Dark mode has the opposite constraint — its fill has to stay light enough to hold its own 3:1
-/// against the near-black page — so the label turns near-black and the fill lightens under the
-/// pointer and the press instead.
 fn danger_palette(dark: bool) -> DangerPalette {
     let label = mode_palette(dark).solid_label;
     if dark {
@@ -516,15 +464,6 @@ fn danger_palette(dark: bool) -> DangerPalette {
     }
 }
 
-/// Paints the danger button on both sides of the theme.
-///
-/// The button reads its fill from the tokens and its label from the colors, so both sides are
-/// written here, to one value per field.
-///
-/// Every fill is raised until it clears the text floor against the label and the surface floor
-/// against the page and the status bar, and every state after the first is raised until it
-/// measures at least as much against the label as the state before it. The palette already
-/// clears all three, so the raises are the guarantee a later palette edit cannot break.
 fn apply_danger_button_palette(theme: &mut Theme) {
     let DangerPalette {
         fill,
@@ -576,14 +515,11 @@ pub fn set_dark_mode(dark: bool, cx: &mut App) -> bool {
     dark
 }
 
-/// Installs the mode's palette and the overlay layer that belongs to it.
 fn switch_mode(dark: bool, cx: &mut App) {
     set_mode(dark, cx);
     settle_overlay(dark, cx);
 }
 
-/// Re-derives the role colors the mode switch cannot carry: the ink floor, ghost hover and the
-/// danger fill are computed from the palette that just landed.
 fn settle_roles(cx: &mut App) {
     raise_failing_ink(cx);
     strengthen_ghost_hover(cx);
@@ -600,16 +536,9 @@ pub fn dialog_surface(theme: &Theme) -> Hsla {
     }
 }
 
-/// The modal scrim.
-///
-/// The component palette's light overlay is 5% black, which reads as a detached card rather than a
-/// modal, so the scrim is deepened in both modes. Dark stops at 35%: pure black at the deeper alpha
-/// composited the `#141414` page down to `#090909`, within nine bytes of black, and the dialog's own
-/// raised surface and border already carry the separation.
 fn overlay_color(dark: bool) -> Hsla {
     hsla(0., 0., 0., if dark { 0.35 } else { 0.18 })
 }
-/// Writes the scrim, so a modal separates from the page it covers.
 fn settle_overlay(dark: bool, cx: &mut App) {
     Theme::update(cx, move |theme| {
         theme.overlay = overlay_color(dark);
@@ -641,12 +570,6 @@ fn paint_danger_button(cx: &mut App) {
     Theme::update(cx, apply_danger_button_palette);
 }
 
-/// One neutral interaction fill for hover and pressed everywhere.
-///
-/// Rows, list items, the sidebar, ghost controls and menu items all take
-/// [`ModePalette::interaction`]. The step is chosen on the weakest of those readings: the component
-/// paints the `accent` role at half strength over a dark ground, so the dark step has to clear the
-/// floor after that composite, not before it.
 fn apply_unified_interaction_fill(theme: &mut Theme) {
     let palette = mode_palette(theme.is_dark());
     let hover = palette.interaction;
@@ -700,8 +623,6 @@ mod tests {
     use gpui_kit::component::{Theme, ThemeMode};
     use gpui_kit::gpui::Hsla;
 
-    /// A theme built the way the product builds it: the mode palette, the ink floor, the
-    /// interaction fills, and the danger button's own palette.
     fn product_theme(dark: bool) -> Theme {
         let mut theme = Theme::default();
         theme.mode = if dark {
@@ -715,7 +636,6 @@ mod tests {
         theme
     }
 
-    /// The bytes a color renders as, so a palette step can be named in a test.
     fn rgb_bytes(color: Hsla) -> (u8, u8, u8) {
         let rgb = color.to_rgb();
         (
@@ -725,13 +645,8 @@ mod tests {
         )
     }
 
-    /// The L\* step a state fill has to take against the surface it lights before the pointer reads
-    /// as hovering. Light mode's own row hover moves its frame by 5.3, which is the bar.
     const INTERACTION_LIGHTNESS_FLOOR: f32 = 5.0;
 
-    /// The fill a ghost control or a menu item ends up showing: the component paints the `accent`
-    /// role at half strength over its own ground on dark and takes it whole on light, so the floor
-    /// is met by this composite rather than by the role value.
     fn control_hover_fill(accent: Hsla, ground: Hsla, dark: bool) -> Hsla {
         if dark {
             let mut half = accent;
@@ -770,7 +685,6 @@ mod tests {
             "mid gray sits at OKLCH L {lightness}"
         );
         assert!(chroma.abs() < 1e-4, "a neutral carries no chroma");
-        // A pure red sits at OKLCH hue 29 degrees.
         let red = Hsla {
             h: 0.0,
             s: 1.0,
@@ -1286,8 +1200,6 @@ mod tests {
                 );
             }
 
-            // The halved composite is what sets the step. The line tier sits one step below it,
-            // so borrowing that step would leave a ghost control's hover under the floor.
             let line_as_control = lightness_step(
                 control_hover_fill(palette.border, palette.frame, dark),
                 palette.frame,
@@ -1300,10 +1212,6 @@ mod tests {
         }
     }
 
-    /// The component theme file's own grays are not this ramp. Every neutral role a used component
-    /// reads has to resolve to a ramp step, or the window renders two inks at once: the dark file's
-    /// `secondary.foreground` lit ghost icons at `#FAFAFA` beside a `#E4E4E4` brand, and its
-    /// `popover.background` floated menus on `#0A0A0A`, below the page they cover.
     #[test]
     fn no_component_neutral_lives_outside_the_ramp() {
         let ramp = gray::ALL;
@@ -1355,8 +1263,6 @@ mod tests {
                 );
             }
 
-            // Components read several of these roles from the legacy tokens rather than the
-            // colors, so both sides have to name the same step.
             let token_roles = [
                 ("tokens.accent", theme.tokens.accent.color),
                 ("tokens.button_hover", theme.tokens.button_hover.color),

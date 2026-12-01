@@ -24,7 +24,6 @@ pub fn primary_syllable(ch: char) -> Option<&'static str> {
     SYLLABLES.get(idx).copied()
 }
 
-/// Alternate readings for common polyphonic characters beyond their primary collation entry.
 #[inline]
 fn polyphone_readings(ch: char) -> &'static [&'static str] {
     match ch {
@@ -109,7 +108,6 @@ fn polyphone_readings(ch: char) -> &'static [&'static str] {
     }
 }
 
-/// Alternate `v`/`u` spelling accepted by Chinese IME conventions for `ü` finals.
 #[inline]
 fn umlaut_alias(syl: &str) -> Option<&'static str> {
     match syl {

@@ -15,6 +15,17 @@
 //! registered message resolvable). Observing the roles inside a live window — the half that proves
 //! the window reports what the table claims — must be checked in a live window; the app has no
 //! headless UI harness.
+//!
+//! ## Design notes
+//! - `KeyControl::key` is unique inside `KEY_CONTROLS`; the state variants of one control are separate entries because each reports a different role.
+//! - `KeyControl::element` is the GPUI element id exactly as the view gives it; repeated-family members record the assembled id and the state variants of one control share an id.
+//! - `KeyControl::messages` lists the accessible name first and then any announced value or state, and every entry must resolve to non-blank text in both languages.
+//! - `KeyControl::named_by` names the code that supplies the announced text when `messages` is empty — the data the control acts on, or a message map owned by a model.
+//! - `ControlElement` hides the observation wrapper: a live frame wraps every control in gpui-base's element type, so the alias resolves to `Stateful<Div>` or to the wrapper and the view styles a control without knowing which build observes it.
+//! - `component_name` names component-owned controls (an Input, a picker) whose role and element id come from the component; only the words come from the registry.
+//! - `surface` is for elements the tests must see but the registry does not name; only the window root uses it (it holds focus, so a test reads which node has it), while popups and backdrops belong to `Popover` and `PopupMenu`.
+//! - `CONTROL_SHORTCUTS` is the one table the view reads `aria_keyshortcuts` from and the regression test checks against `init_keymap`, with keys written the way `init_keymap` binds them. Only controls that own keys appear; commands inside a component menu name their key in the menu model, and the test unions both sources.
+//! - `label_carries_mnemonic` rejects labels that embed a Windows mnemonic (`文件(F)`, `打开(&O)`): written into a label it is visible text that binds nothing, so the key belongs in the keymap and `aria_keyshortcuts`.
 
 use crate::shell::i18n::I18nManager;
 use gpui_kit::base::{ObservedElement, TestSupportExt};
@@ -22,35 +33,18 @@ use gpui_kit::gpui::{
     Div, InteractiveElement, Role, SharedString, Stateful, StatefulInteractiveElement, div,
 };
 
-/// One key control as assistive technology must see it.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct KeyControl {
-    /// Registry identity, unique inside [`KEY_CONTROLS`]. The state variants of one control are
-    /// separate entries, because each reports a different role.
     pub key: &'static str,
-    /// Element id the view gives the control, exactly as GPUI sees it. Members of a repeated family
-    /// record the id the view assembles, and state variants of one control share an id.
     pub element: &'static str,
-    /// `true` when the view pairs [`element`](KeyControl::element) with a row or source index.
     pub indexed: bool,
-    /// AccessKit role the view must report. Never [`Role::Unknown`]: an unclassified role is not an
-    /// accessible one.
     pub role: Role,
-    /// Fluent messages this control speaks: the accessible name first, then any announced value or
-    /// state. Every one of them has to resolve to non-blank text on both sides.
     pub messages: &'static [&'static str],
-    /// When [`messages`](KeyControl::messages) is empty, the code that supplies the announced text
-    /// instead: the data a control acts on, or a message map owned by a model.
     pub named_by: &'static str,
-    /// SPEC requirement this control answers.
     pub requirement: &'static str,
 }
 
 impl KeyControl {
-    /// The single message carrying this control's accessible name.
-    ///
-    /// A control with no registered message is named by [`named_by`](KeyControl::named_by), and one
-    /// that speaks several picks by state through [`message_at`](KeyControl::message_at).
     pub fn message(&self) -> &'static str {
         assert!(
             self.messages.len() == 1,
@@ -61,7 +55,6 @@ impl KeyControl {
         self.messages[0]
     }
 
-    /// The `index`-th message this control speaks.
     pub fn message_at(&self, index: usize) -> &'static str {
         self.messages.get(index).unwrap_or_else(|| {
             panic!(
@@ -75,8 +68,6 @@ impl KeyControl {
 
 const EMPTY: &[&str] = &[];
 
-/// Every key control of the main window. Adding a control means adding a row here; the tests below
-/// hold its key, role, element id and messages consistent.
 pub const KEY_CONTROLS: &[KeyControl] = &[
     KeyControl {
         key: "sidebar-toggle",
@@ -105,8 +96,6 @@ pub const KEY_CONTROLS: &[KeyControl] = &[
         named_by: "",
         requirement: "UI-01",
     },
-    // Platform caption buttons. They are drawn as squares on the title bar, but they are commands
-    // in every other respect: keyboard-reachable, named, and reported as buttons.
     KeyControl {
         key: "window-minimize",
         element: "window-minimize",
@@ -134,9 +123,6 @@ pub const KEY_CONTROLS: &[KeyControl] = &[
         named_by: "",
         requirement: "UI-01",
     },
-    // The section heading is the view's own element. Custom sidebar rows report `Role::TreeItem`
-    // on their focus wrapper, and the registry names each one by the model key assembled into its
-    // element id so a category cannot gain a sidebar row without a message.
     KeyControl {
         key: "sidebar-locations",
         element: "sidebar-locations",
@@ -227,8 +213,6 @@ pub const KEY_CONTROLS: &[KeyControl] = &[
         named_by: "",
         requirement: "UI-01, DSV-08",
     },
-    // The folder source section exists only while a folder source is registered. Its rows are a
-    // repeated family keyed by the service's source id, and the manager entry ends the section.
     KeyControl {
         key: "sidebar-folder-sources",
         element: "sidebar-folder-sources",
@@ -445,9 +429,6 @@ pub const KEY_CONTROLS: &[KeyControl] = &[
         named_by: "",
         requirement: "UI-02, IDX-12",
     },
-    // The Recycle Bin reuses the path and date lanes for a different value. The
-    // header still has to name what the lane holds, so each value has its own
-    // registered column header rather than borrowing the index table's caption.
     KeyControl {
         key: "column-original-location",
         element: "column-header:col_original_location",
@@ -475,7 +456,6 @@ pub const KEY_CONTROLS: &[KeyControl] = &[
         named_by: "",
         requirement: "UI-02",
     },
-    // A row is named by the path it opens, so no Fluent message can hold its name.
     KeyControl {
         key: "result-row",
         element: "result-row",
@@ -516,8 +496,6 @@ pub const KEY_CONTROLS: &[KeyControl] = &[
         named_by: "",
         requirement: "UI-01, DSV-08, UI-05",
     },
-    // The name cell of the row being renamed becomes this input; the row keeps its identity and
-    // the editor keeps the component's IME and text-selection behavior.
     KeyControl {
         key: "rename-input",
         element: "rename-input",
@@ -536,8 +514,6 @@ pub const KEY_CONTROLS: &[KeyControl] = &[
         named_by: "",
         requirement: "UI-05",
     },
-    // A content query that cannot run offers one state-specific recovery: turn the feature on,
-    // rebuild the index, or re-read the status. Only one label is live at a time.
     KeyControl {
         key: "content-search-action",
         element: "content-search-action",
@@ -551,8 +527,6 @@ pub const KEY_CONTROLS: &[KeyControl] = &[
         named_by: "",
         requirement: "CNT-01, UI-01",
     },
-    // Each service failure is its own entry: the same element has to name the condition it reports,
-    // and that one sentence carries the recovery direction (SVC-03, SVC-04).
     KeyControl {
         key: "service-issue-not-running",
         element: "service-issue",
@@ -598,8 +572,6 @@ pub const KEY_CONTROLS: &[KeyControl] = &[
         named_by: "",
         requirement: "SVC-03, SVC-04",
     },
-    // Inline recovery control shown beside recoverable service alerts (`not_running` / `timeout`),
-    // paired with the band's alert element so pointer and keyboard can both trigger a retry.
     KeyControl {
         key: "service-retry-button",
         element: "service-retry-button",
@@ -609,8 +581,6 @@ pub const KEY_CONTROLS: &[KeyControl] = &[
         named_by: "",
         requirement: "SVC-03, SVC-04, UI-03",
     },
-    // The explicit elevation action. It is shown only when SCM reports the installed service, so
-    // its label can say what the UAC prompt is for.
     KeyControl {
         key: "service-start-button",
         element: "service-start-button",
@@ -676,8 +646,6 @@ pub const KEY_CONTROLS: &[KeyControl] = &[
     },
 ];
 
-/// Registry entry for `key`. An unknown key is a programming error: it panics here rather than
-/// reaching a window unnamed.
 pub fn control(key: &'static str) -> &'static KeyControl {
     KEY_CONTROLS
         .iter()
@@ -687,8 +655,6 @@ pub fn control(key: &'static str) -> &'static KeyControl {
         })
 }
 
-/// Registry entry for the element id the view is about to build. Repeated families use this, because
-/// their members are named by the model key the view assembles into the id.
 pub fn control_at(element: &str) -> &'static KeyControl {
     KEY_CONTROLS
         .iter()
@@ -698,36 +664,20 @@ pub fn control_at(element: &str) -> &'static KeyControl {
         })
 }
 
-/// The element type [`element`] and [`element_at`] hand the view over.
-///
-/// Observation is the registry's job, not the view's: reading a live frame wraps every control in
-/// `gpui-base`'s own element type, so a call site annotated with `Stateful<Div>` would only compile
-/// in one of the two builds. This alias resolves to `Stateful<Div>` when nothing observes the frame
-/// and to the observation wrapper when it does, so the view styles and nests a control without
-/// knowing which of the two it holds.
 pub type ControlElement = ObservedElement<Stateful<Div>>;
 
-/// The element the view builds for `control`: the registered GPUI id, the registered AccessKit role
-/// and the observation binding that makes both readable from a test. The call site adds the
-/// accessible name and its own styling.
 pub fn element(control: &KeyControl) -> ControlElement {
     div().id(control.element).role(control.role).test_support()
 }
 
-/// One modal title: a level-one heading named by the title the caller just localized. It is not a
-/// control, so it has no registry row; keeping its role here still leaves one place that decides it.
 pub(crate) fn heading(element: Stateful<Div>, label: impl Into<SharedString>) -> Stateful<Div> {
     element.role(Role::Heading).aria_level(1).aria_label(label)
 }
 
-/// The accessible name for a component-owned control (an Input, a picker) whose role and element
-/// come from the component; this resolves the words from the registry.
 pub fn component_name(control: &KeyControl, i18n: &I18nManager) -> String {
     name(control, i18n)
 }
 
-/// [`element`] for a control the view repeats inside one parent, where GPUI needs the registered id
-/// paired with the row or source index.
 pub fn element_at(control: &KeyControl, index: usize) -> ControlElement {
     div()
         .id((control.element, index))
@@ -735,39 +685,16 @@ pub fn element_at(control: &KeyControl, index: usize) -> ControlElement {
         .test_support()
 }
 
-/// An element the tests must see but the registry does not name: no registered role, no accessible
-/// name, only the observation binding. The window root is the only one — it holds focus, so a test has
-/// to read which node has it. Popups and their backdrops belong to `Popover` and `PopupMenu`.
 pub fn surface(id: &'static str) -> ControlElement {
     div().id(id).test_support()
 }
 
-/// The keystrokes each control promises, in the order the view announces them. One table so a promise
-/// cannot live in the view and the model at the same time (UI-03).
-///
-/// A control may answer several keys: the query box takes one, while the result table region is moved
-/// by four. Keys are written the way [`crate::shell::commands::init_keymap`] binds them, because that is the
-/// form both AccessKit and the regression test below read.
-///
-/// The view reads its `aria_keyshortcuts` from here, and the regression test reads the same table to
-/// check [`crate::shell::commands::init_keymap`] keeps every promise.
-///
-/// Only controls that own keys appear in this table. Commands listed inside a component menu name their
-/// key in the menu model instead — that menu draws its hint from the binding of the Action it
-/// dispatches, so one definition covers the item, the hint and the key — and the two sources are
-/// unioned by the test that holds the promises to the keymap.
-///
-/// Keys are addressed by the control's [`element`](KeyControl::element), because that is the handle
-/// the render path already holds.
 pub const CONTROL_SHORTCUTS: &[(&str, &[&str])] = &[
     ("search-input", &["ctrl-f"]),
     ("sidebar-toggle", &["ctrl-\\"]),
-    // Advertised on the region, and bound only in `crate::shell::commands::RESULTS_CONTEXT`: the four keys
-    // move the columns while the table holds focus, and move the caret while the query box does.
     ("result-table", &["left", "right", "home", "end"]),
 ];
 
-/// Every keystroke `element_id` promises. Empty when that control promises none.
 pub fn shortcuts_for(element_id: &str) -> &'static [&'static str] {
     CONTROL_SHORTCUTS
         .iter()
@@ -775,20 +702,14 @@ pub fn shortcuts_for(element_id: &str) -> &'static [&'static str] {
         .map_or(&[][..], |(_, shortcuts)| *shortcuts)
 }
 
-/// Accessible name of `control` in the language `i18n` currently speaks.
 pub fn name(control: &KeyControl, i18n: &I18nManager) -> String {
     i18n.get_text(control.message())
 }
 
-/// The `index`-th message `control` speaks, resolved to text: the view picks the one its state needs.
 pub fn name_at(control: &KeyControl, index: usize, i18n: &I18nManager) -> String {
     i18n.get_text(control.message_at(index))
 }
 
-/// `true` when `text` hides a keyboard mnemonic inside brackets — the `文件(F)` / `打开(&O)` shape a
-/// Windows menu draws as an underline while Alt is held. Written into the label it is visible text
-/// that binds nothing, so the naming tests reject it: the key belongs in the keymap and in
-/// `aria_keyshortcuts`, the label carries the words only.
 #[cfg(test)]
 pub fn label_carries_mnemonic(text: &str) -> bool {
     let chars: Vec<char> = text.chars().collect();
@@ -846,8 +767,6 @@ mod tests {
         }
     }
 
-    /// `Unknown` is what an element without a role reports, so registering one would be exactly the
-    /// silent failure NFR-11 exists to prevent. `TextRun` and `Label` are just as empty for a control.
     #[test]
     fn no_registered_control_reports_an_uninformative_role() {
         for entry in KEY_CONTROLS {
@@ -872,7 +791,6 @@ mod tests {
         }
     }
 
-    /// Semantic roles must stay distinct across live-region priority levels and interactive surfaces.
     #[test]
     fn key_control_roles_match_interaction_semantics() {
         let expectations = [
@@ -895,8 +813,6 @@ mod tests {
         }
     }
 
-    /// The controls SPEC NFR-11 and UI-01/02/03 name by requirement. This list is the coverage
-    /// statement: a control that stops being registered fails here, not in a screen reader.
     #[test]
     fn the_registry_covers_the_controls_the_spec_names() {
         let required = [
@@ -930,7 +846,6 @@ mod tests {
             );
         }
 
-        // Every top-bar menu dropdown is a registered trigger, named by the group it opens.
         for spec in menu_groups() {
             let element = format!("toolbar-menu:{}", spec.group.key());
             let entry = KEY_CONTROLS
@@ -948,10 +863,6 @@ mod tests {
         }
     }
 
-    /// A name is only accessible if it resolves. Every registered message has to reach non-blank text
-    /// in zh-CN and in en-US (UI-07), a control with no message must say what names it instead, and no
-    /// label may carry a mnemonic character: `(F)` or `(&O)` in the text is a hint the user reads and
-    /// nothing binds (Design Guides: Interface language, platform fit).
     #[test]
     fn every_registered_name_resolves_to_text_in_both_locales() {
         let zh = zh();
@@ -992,8 +903,6 @@ mod tests {
         );
     }
 
-    /// Structured render contract: every registered control builds a valid `ControlElement` via the
-    /// registry constructors, preserving indexed vs fixed identity conventions.
     #[test]
     fn every_registered_control_constructs_structured_element_and_name() {
         let zh = zh();
@@ -1038,8 +947,6 @@ mod tests {
         assert!(KEY_CONTROLS.iter().filter(|entry| !entry.indexed).count() >= 12);
     }
 
-    /// Each category entry registers exactly its own wording, so a stray message cannot hide in the
-    /// family and a renamed category cannot leave an orphan behind.
     #[test]
     fn each_sidebar_category_speaks_its_own_wording() {
         let categories = [
@@ -1064,10 +971,6 @@ mod tests {
         }
     }
 
-    /// The window reports one element for every service failure. Each entry
-    /// carries its own single sentence, which names the condition and the
-    /// recovery direction, so one condition can never hide behind another's
-    /// wording (SVC-03, SVC-04).
     #[test]
     fn each_service_failure_registers_its_own_condition_and_recovery() {
         let issues = [
@@ -1101,23 +1004,16 @@ mod tests {
         }
     }
 
-    /// A shortcut a control advertises through AccessKit is a promise a screen reader reads out, so the
-    /// keymap has to dispatch it. The promises come from [`CONTROL_SHORTCUTS`] and from the menu model,
-    /// the two places a key is defined, and `init_keymap` is the only place a key can be kept. A menu
-    /// whose mnemonic bound nothing would fail here, not on a manual pass.
     #[test]
     fn every_shortcut_the_controls_advertise_is_bound_in_the_keymap() {
         let advertised = advertised_shortcuts();
 
-        // SPEC UI-03 names these keys, so they must still be on a control; without them the check
-        // below would pass while the window promises nothing.
         for required in ["ctrl-f", "ctrl-i", "ctrl-b", "ctrl-u", "ctrl-r", "ctrl-\\"] {
             assert!(
                 advertised.contains(&required),
                 "{required} is in this list but no control announces it any more"
             );
         }
-        // A top-level menu nobody can reach by keyboard is a pointer-only path (UI-03).
         for spec in menu_groups() {
             assert!(
                 !spec.group.keys().is_empty(),
@@ -1126,8 +1022,6 @@ mod tests {
             );
         }
 
-        // The keymap table is the one place a key can be kept, so an announced shortcut that no
-        // entry binds is a promise the window cannot keep.
         let bindings = crate::shell::commands::key_bindings();
         for shortcut in advertised {
             assert!(
@@ -1137,8 +1031,6 @@ mod tests {
         }
     }
 
-    /// The table is the promise, so a row has to describe a real control and reach a screen reader.
-    /// A key the view passes as an argument would be advertised without being registered here (UI-03).
     #[test]
     fn each_promised_shortcut_belongs_to_one_registered_control() {
         for (element, shortcuts) in CONTROL_SHORTCUTS {
@@ -1179,7 +1071,6 @@ mod tests {
             );
         }
 
-        // The band is named by its model, so its keys must not also be written into this table.
         for spec in menu_groups() {
             let element = format!("toolbar-menu:{}", spec.group.key());
             assert!(
@@ -1189,9 +1080,6 @@ mod tests {
         }
     }
 
-    /// Every keystroke a control puts in front of the user: the registry table, the mnemonics each
-    /// dropdown's model carries, and the keys the commands list beside their own labels. These are the
-    /// three definitions, so the set is their union and nothing else.
     fn advertised_shortcuts() -> Vec<&'static str> {
         let mut found: Vec<&'static str> = CONTROL_SHORTCUTS
             .iter()
@@ -1208,9 +1096,6 @@ mod tests {
         found
     }
 
-    /// What the view calls: `name` reads the registered message in the language the window speaks, and
-    /// `name_at` reads the one its current state selects. Switching language must rename the control,
-    /// not its identity (UI-07).
     #[test]
     fn names_are_read_from_the_registered_messages_in_the_active_language() {
         let zh = zh();

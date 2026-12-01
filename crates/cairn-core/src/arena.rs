@@ -12,8 +12,6 @@ use std::fmt;
 #[derive(Clone, Default, Serialize, Deserialize)]
 pub struct NamePool {
     arena: Vec<u8>,
-    /// Case-folded (lowercase) byte copy for case-insensitive substring searching.
-    /// Strictly maintains a 1:1 byte length correspondence with `arena`.
     folded_arena: Vec<u8>,
 }
 
@@ -27,6 +25,11 @@ impl NamePool {
 
     /// Reconstructs a `NamePool` directly from raw byte vectors.
     pub fn from_raw_parts(arena: Vec<u8>, folded_arena: Vec<u8>) -> Self {
+        debug_assert_eq!(
+            arena.len(),
+            folded_arena.len(),
+            "name arena and folded arena must stay byte-aligned"
+        );
         Self {
             arena,
             folded_arena,
@@ -168,6 +171,13 @@ impl fmt::Debug for NamePool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    #[cfg(debug_assertions)]
+    #[should_panic(expected = "byte-aligned")]
+    fn raw_parts_must_stay_byte_aligned() {
+        let _ = NamePool::from_raw_parts(vec![1], Vec::new());
+    }
 
     #[test]
     fn test_name_pool_insert_and_retrieve() {

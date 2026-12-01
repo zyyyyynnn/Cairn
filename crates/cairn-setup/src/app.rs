@@ -39,19 +39,9 @@ use crate::platform;
 use crate::preview::Preview;
 use crate::quiet;
 
-/// The key context carried by the installer's root. Bindings scoped to it answer wherever focus
-/// happens to be, and a future overlay can override the same key without editing this table.
 pub const WINDOW_CONTEXT: &str = "CairnSetup";
 
-// The window-level Escape gesture. It is declared as an Action so the keymap can bind it and
-// the window can answer it wherever focus happens to be.
-gpui_kit::gpui::actions!(
-    cairn_setup,
-    [
-        /// Leaves a page that offers a Cancel action.
-        CancelSetup,
-    ]
-);
+gpui_kit::gpui::actions!(cairn_setup, [CancelSetup,]);
 
 fn error_key_from_payload(error: &PayloadError) -> &'static str {
     match error {
@@ -66,8 +56,6 @@ fn error_key_from_payload(error: &PayloadError) -> &'static str {
     }
 }
 
-/// MSI progress resets at action boundaries. The visible bar must not jump backwards, so the
-/// displayed percentage is monotonic across one transaction.
 fn progress_percent(previous: Option<f32>, current: u32, total: u32) -> Option<f32> {
     if total == 0 {
         return None;
@@ -76,23 +64,14 @@ fn progress_percent(previous: Option<f32>, current: u32, total: u32) -> Option<f
     Some(previous.map_or(next, |value| value.max(next)))
 }
 
-/// The display value while a transaction is still running. MSI progress totals can grow after a
-/// tick reaches the current total; only `Done` means the work is finished, so the bar never claims
-/// completion before that event.
 pub(crate) fn visible_progress(progress: Option<f32>) -> f32 {
     progress.unwrap_or(0.0).min(99.0)
 }
 
-/// A product whose MSI record is missing can be removed by the cleanup pass. A damaged cached
-/// package is different: it fails before Windows Installer can remove the product, so the page
-/// offers the explicit file cleanup instead of a retry.
 fn uninstall_can_fall_back_to_cleanup(kind: msi::FailureKind) -> bool {
     kind == msi::FailureKind::NotInstalled
 }
 
-/// The disclosure on the uninstall result page. After a forced cleanup, Windows Installer may still
-/// hold the product record it could not remove; the page says so rather than claiming a clean
-/// removal. A failed enumeration cannot confirm the record is gone, so it discloses as well.
 fn record_remaining_after_cleanup(forced: bool, codes: Result<Vec<String>, u32>) -> bool {
     forced && codes.map_or(true, |codes| !codes.is_empty())
 }
@@ -146,30 +125,15 @@ pub struct SetupApp {
     pub(crate) notice: Option<&'static str>,
     pub(crate) cleanup_incomplete: bool,
     pub(crate) restart_required: bool,
-    /// The forced cleanup could not remove the hidden Windows Installer product record.
     pub(crate) record_remaining: bool,
     pub(crate) installed: Option<InstalledProduct>,
     pub(crate) install_dir: Option<PathBuf>,
     pub(crate) uninstall_attempted: bool,
-    /// The products the running removal was started for. A forced cleanup re-checks this set
-    /// under the Windows Installer lock, so a product registered under a new code is refused.
     active_product_codes: Vec<String>,
-    /// The running transaction is a registration-only cleanup after Windows Installer could not
-    /// remove the product itself. It stays set after a failed cleanup so the failure page can
-    /// withhold Retry: a retry could target a newer install that appeared meanwhile.
     pub(crate) forced_cleanup: bool,
-    /// The window's own focus handle. It is not a Tab stop, so it adds no stop to the Tab order;
-    /// it gives the window a focus target so the window's key context stays on the dispatch path
-    /// even when no control holds focus. Without it the keymap only sees the window chrome's own
-    /// context, and the window-level Escape gesture never matches.
     pub(crate) root_focus: FocusHandle,
-    /// The page heading receives focus when the screen changes, so a keyboard or screen-reader
-    /// user lands on the new task instead of the disappearing control that opened it.
     pub(crate) screen_focus: FocusHandle,
-    /// The destructive uninstall action owns its focus ring because the framework's filled-button
-    /// focus line is drawn at reduced opacity inside the danger fill.
     pub(crate) uninstall_focus: FocusHandle,
-    /// The failure page's explicit "remove remaining files" action.
     pub(crate) force_cleanup_focus: FocusHandle,
     pub(crate) focused_screen: Option<Screen>,
     payload_dir: Option<PathBuf>,
@@ -189,9 +153,6 @@ impl SetupApp {
         dark: bool,
     ) -> Self {
         let live_installed = installed::installed_product();
-        // A preview must render the scene it names, independent of what this machine happens to
-        // have installed. Falling back to the live product made a clean-install scene show the
-        // update action and turned the matrix into a property of the capture machine.
         let installed = match preview.as_ref() {
             Some(preview) => preview.installed_product(),
             None => live_installed,
@@ -238,30 +199,16 @@ impl SetupApp {
         let close_flag = installing.clone();
         window.on_window_should_close(cx, move |_, _| !close_flag.get());
 
-        // Escape is the keyboard equivalent of the Cancel button. It is bound on the window's
-        // key context so it answers wherever focus is, and it is a no-op on the pages that are
-        // running the MSI: closing the window mid-transaction would leave the machine
-        // half-installed.
         cx.bind_keys([KeyBinding::new("escape", CancelSetup, Some(WINDOW_CONTEXT))]);
 
-        // The window's own focus handle. The keymap reads a binding's context from the dispatch
-        // path of the focused node, and a window with nothing focused resolves to the window
-        // chrome's own node, which does not carry this window's context. Holding the window's
-        // focus keeps the context on the path, so the Escape gesture answers even when no control
-        // holds focus.
         let root_focus = cx.focus_handle();
         let screen_focus = cx.focus_handle();
         let uninstall_focus = cx.focus_handle().tab_stop(true);
         let force_cleanup_focus = cx.focus_handle().tab_stop(true);
 
-        // Keep the window key context reachable: if a rendered region disappears and focus is
-        // dropped, return it to the window's own handle rather than leaving the commands
-        // unreachable.
         let focus_lost = cx.on_focus_lost(window, |this, window, cx| {
             this.root_focus.focus(window, cx);
         });
-        // Tab is consumed by the focus walk before an element listener runs, so the keyboard
-        // modality is recorded at the app level.
         let keyboard_modality = cairn_ui::focus::observe_keyboard(cx);
         window.focus(&root_focus, cx);
 
@@ -354,19 +301,12 @@ impl SetupApp {
         self.launch == Launch::Uninstall
     }
 
-    /// The one way out of the window. The installer already runs elevated and nothing is written
-    /// to the machine until the MSI transaction starts, so cancelling and closing are the same
-    /// gesture. A page that is running the MSI has no way out: closing the window mid-transaction
-    /// would leave the machine half-installed.
     pub(crate) fn close_window(&mut self, window: &mut Window, _cx: &mut Context<'_, Self>) {
         if !self.is_busy() {
             window.remove_window();
         }
     }
 
-    /// The window-level Escape gesture. It is the keyboard way out of a page; the title-bar X is
-    /// the pointer way out. A page that is running the MSI refuses both, because closing the
-    /// window mid-transaction would leave the machine half-installed.
     pub(crate) fn on_escape(&mut self, window: &mut Window, _cx: &mut Context<'_, Self>) {
         if !self.is_busy() && self.screen.can_cancel() {
             window.remove_window();
@@ -633,8 +573,6 @@ impl SetupApp {
                 return;
             }
         };
-        // Re-scan at the moment of install: the window may have been open across an external
-        // uninstall, and a stale boolean must not leave an old Burn entry behind.
         let legacy = installed::legacy_burn_uninstallers();
         let request = msi::InstallRequest {
             msi,
@@ -669,8 +607,6 @@ impl SetupApp {
         self.active_product_codes.clear();
         self.forced_cleanup = false;
         self.record_remaining = false;
-        // The visible screen may have been opened before another process upgraded or removed
-        // Cairn; the removal decision uses the current registration, not the cached banner state.
         let product = installed::installed_product();
         let Some(product) = product else {
             self.error = Some("error_not_installed");
@@ -786,16 +722,7 @@ impl SetupApp {
         cx.notify();
     }
 
-    /// Completes a removal Windows Installer could not finish. It runs after the product record is
-    /// gone (the automatic fallback) or after the person explicitly chose the file cleanup on the
-    /// failure page. Under the global installer lock it re-checks that every registered product is
-    /// one this removal started with, so a product registered under a new code is refused.
-    ///
-    /// It must not reject a busy screen: the automatic fallback runs from the Done event while the
-    /// progress page still owns the busy state, and refusing there would strand the window.
     pub(crate) fn start_force_cleanup(&mut self, cx: &mut Context<'_, Self>) {
-        // The automatic fallback arrives with the previous session finished; a duplicate call
-        // while this cleanup is already running must not start a second one.
         if self.forced_cleanup && self.is_busy() {
             return;
         }
@@ -873,9 +800,6 @@ impl SetupApp {
                     break;
                 }
             }
-            // The worker sends Done even on failure. A closed channel without it means the worker
-            // ended abnormally. A Done handler may have started a second cleanup session; that
-            // session owns the busy state, so the completed pump must not clear it.
             if !completed {
                 weak.update(cx, SetupApp::handle_msi_channel_closed).ok();
             }
@@ -946,8 +870,6 @@ impl SetupApp {
                             self.start_force_cleanup(cx);
                             return;
                         }
-                        // A forced cleanup has its own failure wording: the page offers no retry,
-                        // because a second attempt could target a newer install.
                         self.error = Some(if was_uninstalling && self.forced_cleanup {
                             "error_msi_cleanup_failed"
                         } else {
@@ -1017,7 +939,6 @@ fn log_scroll_offset(
     line_step: Pixels,
     page_step: Pixels,
 ) -> Point<Pixels> {
-    // GPUI scroll offsets run from 0 at the top down to -max_offset.y at the bottom.
     let min_y = -max_offset.y.max(px(0.0));
     let y = match key {
         "up" => (offset.y + line_step).clamp(min_y, px(0.0)),
@@ -1031,8 +952,6 @@ fn log_scroll_offset(
     Point::new(offset.x, y)
 }
 
-/// One scrollable read-only surface for the installer log. The text is already in memory, so
-/// opening it never touches a user-readable file or the shell's viewer.
 fn show_log_dialog(
     window: &mut Window,
     cx: &mut Context<'_, SetupApp>,
@@ -1354,7 +1273,6 @@ mod tests {
 
             handle
                 .update(cx, |_, window, cx| {
-                    // Opening through the public SetupApp entry point reads the log and mounts a dialog.
                     app.update(cx, |this, cx| this.open_log(window, cx));
                     window.draw(cx).clear(cx);
                     assert!(
@@ -1371,7 +1289,6 @@ mod tests {
                         "Escape must close the log dialog even while the log body holds focus"
                     );
 
-                    // Mount directly to observe the real GPUI ScrollHandle through keyboard scroll events.
                     let scroll = app.update(cx, |_, cx| {
                         show_log_dialog(
                             window,

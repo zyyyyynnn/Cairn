@@ -7,8 +7,10 @@
 //! The category is a stable machine-readable enum: the UI looks up its label through
 //! Fluent, the query builder looks up its macro prefix, and settings persist [`FilterCategory::key`].
 //! No translated text is ever compared, so switching locale cannot strand the filter state.
+//!
+//! ## Design notes
+//! - `FilterCategory::menu_order` is the full list the sidebar shows; `Alt+P` cycles a shorter order over the same categories.
 
-/// File-type categories exposed in the sidebar. `All` means "add no macro to the query".
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum FilterCategory {
     All,
@@ -22,7 +24,6 @@ pub enum FilterCategory {
 }
 
 impl FilterCategory {
-    /// Stable machine-readable key: used for settings persistence and as an element id.
     pub fn key(self) -> &'static str {
         match self {
             FilterCategory::All => "all",
@@ -36,7 +37,6 @@ impl FilterCategory {
         }
     }
 
-    /// Fluent message id carrying the category label for the current locale (UI-07).
     pub fn label_key(self) -> &'static str {
         match self {
             FilterCategory::All => "filter_all",
@@ -50,7 +50,6 @@ impl FilterCategory {
         }
     }
 
-    /// Everything macro prefix injected into the query (QRY-09). `All` contributes nothing.
     pub fn query_macro(self) -> Option<&'static str> {
         match self {
             FilterCategory::All => None,
@@ -64,7 +63,6 @@ impl FilterCategory {
         }
     }
 
-    /// Cycle order across file-type categories.
     pub fn next(self) -> Self {
         match self {
             FilterCategory::All => FilterCategory::Document,
@@ -77,9 +75,6 @@ impl FilterCategory {
         }
     }
 
-    /// The order the sidebar lists its destination rows: the whole set first, then the categories a
-    /// person actually narrows a search to. `Alt+P` cycles a shorter path through the same values;
-    /// this list is the one the navigation column shows in full.
     pub const fn menu_order() -> &'static [FilterCategory] {
         &[
             FilterCategory::All,

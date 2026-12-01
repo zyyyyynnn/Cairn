@@ -148,7 +148,7 @@ fn overlapping_viewport_extends_the_window_without_dropping_visible_rows() {
 fn a_scrollback_jump_pages_to_the_viewport() {
     let mut table = table(200, 1_000_000);
     table.viewport_height = VIEWPORT;
-    table.set_scroll_top(table.scroll_top + 44_000.0, ROW_HEIGHT); // row 2000
+    table.set_scroll_top(table.scroll_top + 44_000.0, ROW_HEIGHT);
     let visible = table.visible_range(ROW_HEIGHT);
     let (offset, limit) = table
         .page_request(visible.clone(), PAGE)

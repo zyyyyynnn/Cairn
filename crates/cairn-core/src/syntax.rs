@@ -106,9 +106,7 @@ impl QueryExpr {
                     s.collect_terms_inner(out);
                 }
             }
-            QueryExpr::Not(_) => {
-                // Do not highlight terms from negated expressions
-            }
+            QueryExpr::Not(_) => {}
         }
     }
 
@@ -212,8 +210,6 @@ impl QueryExpr {
             let QueryExpr::Term(term) = sub else {
                 return None;
             };
-            // Stripping a content-only term leaves no constraint at all; a term that keeps any
-            // metadata constraint, or carries none to strip, is not content-only.
             if sub.strip_content_queries().is_some() {
                 return None;
             }
@@ -523,15 +519,11 @@ pub fn parse_query_with_extensions(
     }
 }
 
-/// Maximum nested `<...>` group depth before deeper groups stop recursing and fail closed.
 const MAX_GROUP_DEPTH: usize = 64;
 
 struct QueryParser<'a> {
     chars: Vec<char>,
     pos: usize,
-    /// Number of `<...>` groups the parser is currently inside. A bare `>` is only a
-    /// terminator while a group is open; outside one it belongs to the search item
-    /// (SPEC QRY-04 numeric operators, e.g. `size:>10mb`).
     group_depth: usize,
     defaults: &'a QueryDefaults,
     quick_filter_extensions: &'a BTreeMap<String, String>,
@@ -576,11 +568,6 @@ impl<'a> QueryParser<'a> {
         }
     }
 
-    /// Whether the parser sits on the `>` that closes the innermost open `<...>` group.
-    ///
-    /// Both the expression loop and the lexer ask this, so the two can never disagree:
-    /// if one treated a bare `>` as a terminator while the other did not, the expression
-    /// loop would stop consuming and spin forever on that character.
     fn at_group_end(&self) -> bool {
         self.group_depth > 0 && self.peek() == Some('>')
     }
@@ -596,7 +583,6 @@ impl<'a> QueryParser<'a> {
             }
 
             self.skip_whitespace();
-            // A closing group bracket ends the expression, but only while a group is open.
             if self.at_group_end() {
                 break;
             }
@@ -616,7 +602,6 @@ impl<'a> QueryParser<'a> {
         or_terms.push(first);
 
         loop {
-            // Check if next non-space character is '|'
             let mut temp_pos = self.pos;
             while temp_pos < self.chars.len() && self.chars[temp_pos].is_whitespace() {
                 temp_pos += 1;
@@ -642,7 +627,7 @@ impl<'a> QueryParser<'a> {
     fn parse_unary(&mut self) -> QueryExpr {
         self.skip_whitespace();
         if self.peek() == Some('!') {
-            self.next(); // consume '!'
+            self.next();
             self.skip_whitespace();
             let inner = self.parse_primary();
             QueryExpr::Not(Box::new(inner))
@@ -654,9 +639,8 @@ impl<'a> QueryParser<'a> {
     fn parse_primary(&mut self) -> QueryExpr {
         self.skip_whitespace();
         if self.peek() == Some('<') {
-            self.next(); // consume '<'
+            self.next();
             if self.group_depth >= MAX_GROUP_DEPTH {
-                // Skip remaining nested tokens inside the over-deep group cleanly and match nothing.
                 let mut depth = 1usize;
                 while let Some(ch) = self.next() {
                     if ch == '<' {
@@ -673,15 +657,13 @@ impl<'a> QueryParser<'a> {
             self.group_depth += 1;
             let expr = self.parse_expression();
             if self.peek() == Some('>') {
-                self.next(); // consume '>'
+                self.next();
             }
             self.group_depth -= 1;
             expr
         } else {
             let token = self.read_token();
             if token.is_empty() {
-                // Dangling operator (`a|`, `a||b`, `!<>`): the item carries no constraint,
-                // so it must not act as "match everything" inside an OR/AND chain.
                 QueryExpr::term(SearchTerm::match_nothing())
             } else {
                 QueryExpr::term(parse_search_term(
@@ -693,11 +675,6 @@ impl<'a> QueryParser<'a> {
         }
     }
 
-    /// Reads a single token until whitespace, `|`, or - only while a `<...>` group is open - `>`.
-    ///
-    /// Double quotes and in-token angle bracket groups (e.g. `content:<abc 123>`) shield their
-    /// terminators. A bare `>` outside any group is ordinary token text, because it is a numeric
-    /// comparison operator in functions such as `size:>10mb` (SPEC QRY-04).
     fn read_token(&mut self) -> String {
         let mut token = String::new();
         let mut in_quotes = false;
@@ -731,7 +708,6 @@ impl<'a> QueryParser<'a> {
     }
 }
 
-/// Modifiers explicitly stated on a token, shielding them from [`QueryDefaults`].
 #[derive(Default)]
 struct StatedModifiers {
     case: bool,
@@ -1131,9 +1107,6 @@ pub fn parse_search_term(
     term
 }
 
-/// Applies the content-term policy shared by the `content:` prefix and the content default: a
-/// term with no text — or a paste-sized one, which the tokenizer would expand into millions of
-/// tokens — constrains nothing and must match nothing.
 fn apply_content_query(term: &mut SearchTerm, raw: &str) {
     let content = raw.trim();
     if content.is_empty() || content.len() > MAX_CONTENT_TERM_BYTES {
@@ -1199,7 +1172,6 @@ mod tests {
     #[test]
     fn test_or_precedence_higher_than_and() {
         let q = parse_query("apple banana|orange");
-        // Must be parsed as: And([apple, Or([banana, orange])])
         match q {
             QueryExpr::And(terms) => {
                 assert_eq!(terms.len(), 2);
@@ -1265,9 +1237,6 @@ mod tests {
         assert!(q_angle.strip_content_queries().is_none());
     }
 
-    /// The request boundary rejects a query by its number of content terms, so the count covers
-    /// every occurrence: a duplicate, a negated term and a term inside a nested group each cost
-    /// one hit set of their own.
     #[test]
     fn content_term_count_counts_every_occurrence() {
         let terms = |n: usize| {
@@ -1296,8 +1265,6 @@ mod tests {
         assert_eq!(parse_query_with("a b", &content).content_term_count(), 2);
     }
 
-    /// The child filter cap bounds distinct patterns because a repeated pattern answers the same
-    /// child lookup; eight distinct patterns pass and a ninth is what the pipe boundary refuses.
     #[test]
     fn child_filter_count_counts_distinct_patterns() {
         assert_eq!(
@@ -1319,9 +1286,6 @@ mod tests {
         assert_eq!(parse_query("ext:md report").child_filter_count(), 0);
     }
 
-    /// A disjunction of positive content-only terms answers to one merged search, so the shape
-    /// must be exact: every leaf a Term whose only constraint is its content query. Metadata,
-    /// negation and nested conjunctions keep the record-by-record evaluator.
     #[test]
     fn pure_content_disjunction_accepts_only_content_only_or_shapes() {
         assert_eq!(
@@ -1360,9 +1324,6 @@ mod tests {
         }
     }
 
-    /// SPEC QRY-04: `<` `<=` `=` `>` `>=` `!=` are comparison operators of function values.
-    /// A bare `>` must therefore stay inside the search item; only an open `<...>` group
-    /// owns it as a terminator.
     #[test]
     fn test_bare_gt_belongs_to_the_search_item() {
         assert_eq!(
@@ -1395,7 +1356,6 @@ mod tests {
             "dc:>2026 lost its operator: {dc:?}"
         );
 
-        // A comparison item inside an AND chain keeps every sibling.
         match parse_query("size:>1mb ext:md") {
             QueryExpr::And(subs) => {
                 assert_eq!(subs.len(), 2);
@@ -1405,7 +1365,6 @@ mod tests {
             other => panic!("Expected And of two terms, got {other:?}"),
         }
 
-        // `>` is ordinary text outside of a group when it is not part of a function value.
         assert_eq!(term_of(&parse_query("a>b")).text, "a>b");
     }
 
@@ -1427,7 +1386,6 @@ mod tests {
             other => panic!("Expected And expression, got {other:?}"),
         }
 
-        // Negated group and nested group still terminate on `>`.
         assert!(matches!(
             parse_query("!<foo bar>"),
             QueryExpr::Not(inner) if matches!(&*inner, QueryExpr::And(g) if g.len() == 2)
@@ -1437,9 +1395,6 @@ mod tests {
             other => panic!("Expected three top-level items, got {other:?}"),
         }
 
-        // Inside an open group `>` still closes it, so `size:>1mb` cannot survive there.
-        // What must hold is that the truncated item is unsatisfiable rather than vacuous:
-        // the query then matches nothing instead of silently returning the whole library.
         match parse_query("<size:>1mb foo>") {
             QueryExpr::And(subs) => {
                 assert!(!subs.is_empty());
@@ -1453,8 +1408,6 @@ mod tests {
         }
     }
 
-    /// An item that carries no parsable constraint is unsatisfiable: it must never let a
-    /// query that does contain a search term fall back to "return everything".
     #[test]
     fn test_items_without_constraints_match_nothing() {
         for broken in [
@@ -1471,7 +1424,6 @@ mod tests {
             assert!(!q.is_empty(), "{broken} must not look like an empty query");
         }
 
-        // A broken sibling cannot erase the rest of the query either.
         match parse_query("foo size:") {
             QueryExpr::And(subs) => {
                 assert_eq!(subs.len(), 2);
@@ -1481,7 +1433,6 @@ mod tests {
             other => panic!("Expected And of two terms, got {other:?}"),
         }
 
-        // Dangling operator: the missing operand is unsatisfiable, not "match all".
         match parse_query("foo|") {
             QueryExpr::Or(subs) => {
                 assert_eq!(subs.len(), 2);
@@ -1490,19 +1441,14 @@ mod tests {
             other => panic!("Expected Or sequence, got {other:?}"),
         }
 
-        // Completely empty input keeps the documented "no query" representation.
         assert!(parse_query("").is_empty());
         assert!(parse_query("   ").is_empty());
 
-        // Boundary of the chosen semantics: an option-only item is not a parse failure,
-        // so `case:` stays a vacuous constraint (Everything-consistent) instead of
-        // becoming unsatisfiable. `file:` / `folder:` are non-empty by construction.
         assert!(!bare("case:").match_nothing);
         assert!(!bare("file:").match_nothing);
         assert!(!bare("size:>1mb").match_nothing);
     }
 
-    /// Parses one token with no query-wide defaults, i.e. the way its own text reads.
     fn bare(raw_token: &str) -> SearchTerm {
         parse_search_term(raw_token, &QueryDefaults::default(), &BTreeMap::new())
     }
@@ -1514,8 +1460,6 @@ mod tests {
         }
     }
 
-    /// The items of a flat `And` chain. Panics on any other shape, which is what the tests
-    /// below want: a default that leaked into the wrong place shows up as a panic.
     fn and_terms(expr: &QueryExpr) -> Vec<&SearchTerm> {
         match expr {
             QueryExpr::And(subs) => subs.iter().map(term_of).collect(),
@@ -1523,9 +1467,6 @@ mod tests {
         }
     }
 
-    /// A written modifier is item-scoped and nothing else (`case:` applies to its own item
-    /// only), while query-wide toggles are passed via [`QueryDefaults`].
-    /// Verifies that `case:` on the first word does not bleed into the second word.
     #[test]
     fn written_modifiers_stay_item_scoped() {
         let expr = parse_query("case:报告 季度");
@@ -1542,7 +1483,6 @@ mod tests {
         assert!(!terms[1].match_path);
     }
 
-    /// A `QueryDefaults` flag reaches every item of the query, not just the first one.
     #[test]
     fn query_defaults_apply_to_every_item() {
         let case = QueryDefaults {
@@ -1583,7 +1523,6 @@ mod tests {
         let terms = and_terms(&expr);
         assert!(terms.iter().all(|t| t.is_regex), "{terms:?}");
 
-        // Items inside a group or an OR sequence are items of the query too.
         let expr = parse_query_with("<报告 季度> size:>1mb", &case);
         match &expr {
             QueryExpr::And(subs) => {
@@ -1608,8 +1547,6 @@ mod tests {
         }
     }
 
-    /// A modifier the query text states itself wins over the query-wide default, including
-    /// the negative forms (`no-case:`, `no-whole-words:`, `no-path:`).
     #[test]
     fn stated_modifiers_override_query_defaults() {
         let all_on = QueryDefaults {
@@ -1626,12 +1563,9 @@ mod tests {
         assert!(!terms[0].case_sensitive);
         assert!(!terms[1].whole_words);
         assert!(!terms[2].match_path);
-        // The unstated item keeps every default.
         assert!(terms[3].case_sensitive && terms[3].whole_words && terms[3].match_path);
         assert!(terms[3].is_regex);
 
-        // A written `content:` states content for its own item only; the sibling still
-        // takes the default.
         let expr = parse_query_with("content:架构 notes", &all_on);
         match &expr {
             QueryExpr::And(subs) => {
@@ -1641,18 +1575,13 @@ mod tests {
             other => panic!("Expected And chain, got {other:?}"),
         }
 
-        // Padding inside the quotes must not leak into the term: the hit resolver keys on the
-        // trimmed text.
         let expr = parse_query("content:< needled >");
         assert_eq!(term_of(&expr).content_query.as_deref(), Some("needled"));
 
-        // A bare `content:` carries no constraint to match on, like any dangling modifier.
         let empty = parse_search_term("content:", &QueryDefaults::default(), &BTreeMap::new());
         assert!(empty.match_nothing);
         assert!(empty.content_query.is_none());
 
-        // A term-sized paste is not a query: the tokenizer would materialize every token, so
-        // the item nullifies itself instead of risking the service's memory.
         let oversized_text = "a".repeat(MAX_CONTENT_TERM_BYTES + 1);
         let oversized = parse_search_term(
             &format!("content:{oversized_text}"),
@@ -1662,7 +1591,6 @@ mod tests {
         assert!(oversized.match_nothing);
         assert!(oversized.content_query.is_none());
 
-        // The content default applies the same policy as the written prefix.
         let content_defaults = QueryDefaults {
             content: true,
             ..Default::default()
@@ -1671,8 +1599,6 @@ mod tests {
         assert!(oversized.match_nothing);
         assert!(oversized.content_query.is_none());
 
-        // `case:` turning the default off is not possible: a default only ever states the
-        // absence of a modifier, so an item that wrote `case:` keeps it.
         let off = QueryDefaults::default();
         let expr = parse_query_with("case:a b", &off);
         let terms = and_terms(&expr);
@@ -1695,7 +1621,6 @@ mod tests {
             assert!(t.text.is_empty(), "{t:?} must not also constrain the name");
         }
 
-        // Function items carry no text, so the content default leaves them alone.
         let expr = parse_query_with("ext:md 报告", &content);
         let terms = and_terms(&expr);
         assert_eq!(terms[0].ext_filter, vec!["md".to_string()]);
@@ -1703,8 +1628,6 @@ mod tests {
         assert_eq!(terms[1].content_query.as_deref(), Some("报告"));
     }
 
-    /// An all-false default is the identity: nothing a hand-written query meant before
-    /// changes because the defaults exist.
     #[test]
     fn empty_defaults_are_the_identity() {
         for query in [
@@ -1727,8 +1650,6 @@ mod tests {
         }
     }
 
-    /// The hidden/system defaults are one more query-wide constraint, AND-combined alongside the
-    /// items and never folded into a negation.
     #[test]
     fn attribute_defaults_are_a_top_level_constraint() {
         let hidden = QueryDefaults {
@@ -1736,12 +1657,9 @@ mod tests {
             ..Default::default()
         };
 
-        // Off by default: an unchanged query keeps its old width, and a plain term is not
-        // itself an attribute constraint.
         assert!(!parse_query("报告").is_empty());
         assert!(QueryExpr::term(SearchTerm::default()).is_empty());
 
-        // A textless query with the filter on is no longer "every record".
         let expr = parse_query_with("", &hidden);
         assert!(
             !expr.is_empty(),
@@ -1751,7 +1669,6 @@ mod tests {
         assert_eq!(terms.len(), 1);
         assert!(terms[0].exclude_hidden && !terms[0].exclude_system);
 
-        // Appended to the front of an existing AND chain, leaving the items untouched.
         let expr = parse_query_with("foo bar", &hidden);
         let terms = and_terms(&expr);
         assert_eq!(terms.len(), 3);
@@ -1761,8 +1678,6 @@ mod tests {
             ("foo", "bar")
         );
 
-        // A negated item does not inherit the constraint: the complement of `foo` is not
-        // "everything that is not hidden and not foo".
         match &parse_query_with("!foo", &hidden) {
             QueryExpr::And(subs) => {
                 assert_eq!(subs.len(), 2);
@@ -1784,7 +1699,6 @@ mod tests {
         let terms = and_terms(&expr);
         assert!(terms[0].exclude_hidden && terms[0].exclude_system);
 
-        // Content/strip helpers keep the constraint item.
         let stripped = parse_query_with("content:架构", &both).strip_content_queries();
         assert!(
             matches!(stripped, Some(QueryExpr::Term(ref t)) if t.exclude_hidden && t.exclude_system),
@@ -1792,7 +1706,6 @@ mod tests {
         );
     }
 
-    /// Size operator carried by a single-term expression, so the assertions above stay short.
     fn size_op(expr: &QueryExpr) -> Option<SizeOp> {
         term_of(expr).size_filter.as_ref().map(|f| f.op.clone())
     }

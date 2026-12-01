@@ -31,7 +31,6 @@ pub(crate) struct SearchCommand {
     pub sort_spec: SortSpec,
     pub page_size: usize,
     pub reset_scroll_on_apply: bool,
-    /// The indexed source the query is restricted to, or `None` for every active source.
     pub source_scope: Option<SourceId>,
 }
 
@@ -42,14 +41,8 @@ pub(crate) trait ServiceTransport {
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum SearchPlan {
-    Dispatched {
-        query_id: u64,
-    },
-    /// Rapid edit was queued behind `delay`; caller should flush with `token` when the timer fires.
-    Debounced {
-        token: u64,
-        delay: Duration,
-    },
+    Dispatched { query_id: u64 },
+    Debounced { token: u64, delay: Duration },
 }
 
 #[derive(Clone, Debug)]
@@ -175,7 +168,6 @@ impl SearchCoordinator {
         previous
     }
 
-    /// Validates an incoming query response, returning `Some(reset_scroll)` if still current.
     pub fn accept_response(&mut self, query_id: u64) -> Option<bool> {
         if query_id != self.current_query_id || self.cancelled {
             return None;

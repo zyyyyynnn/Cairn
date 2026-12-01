@@ -20,10 +20,8 @@ use windows_service::{
     service_dispatcher,
 };
 
-/// Time allowed by the SCM for the service to report the next checkpoint.
+// See docs/engineering/architecture.md#12-多进程协同与权限隔离模型
 const START_WAIT_HINT: Duration = Duration::from_secs(3);
-/// Checkpoints are reported more often than [`START_WAIT_HINT`] so a long cold start (the initial
-/// `$MFT` scan) is not mistaken for a hung service that the SCM may terminate.
 const START_CHECKPOINT_INTERVAL: Duration = Duration::from_secs(2);
 
 define_windows_service!(ffi_service_main, cairn_service_main);
@@ -54,9 +52,6 @@ pub fn cairn_service_main(_arguments: Vec<std::ffi::OsString>) {
         }
     };
 
-    // StartPending is reported before the fallible work below. Only a later Running report tells
-    // the SCM (and therefore MSI's StartServices action) that the service actually started; calling
-    // Running here would turn a failed build into an apparent success.
     let _ = status_handle.set_service_status(pending_status(1));
     let (stop_reporter, reporter) = spawn_start_checkpoint_reporter(status_handle);
 
@@ -78,7 +73,6 @@ pub fn cairn_service_main(_arguments: Vec<std::ffi::OsString>) {
         }
     };
 
-    // A stop requested while the runtime was being built must not be overwritten with Running.
     let stop_requested = shutdown_rx.try_recv().is_ok();
     stop_start_checkpoint_reporter(stop_reporter, reporter);
     if stop_requested {
@@ -96,8 +90,6 @@ pub fn cairn_service_main(_arguments: Vec<std::ffi::OsString>) {
         runtime.run(shutdown).await
     });
 
-    // A control-channel failure is a failed service, not a clean stop: the SCM failure actions and
-    // the operator both key off a non-zero exit code.
     let exit_code = u32::from(served.is_err());
     let _ = status_handle.set_service_status(stopped_status(exit_code));
 }
@@ -127,8 +119,6 @@ impl StartupState {
     }
 }
 
-/// The status a finished startup attempt must report: Running only once the runtime exists,
-/// otherwise Stopped(1). Kept pure so both outcomes are testable without a service control manager.
 fn state_after_startup(runtime_built: bool) -> StartupState {
     if runtime_built {
         StartupState::Running

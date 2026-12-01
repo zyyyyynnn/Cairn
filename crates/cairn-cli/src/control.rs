@@ -15,7 +15,6 @@ use std::cell::{Ref, RefCell, RefMut};
 use std::io::{BufWriter, Write};
 use std::process::ExitCode;
 
-/// Lazily creates a single-thread Tokio runtime and pipe client only when a command executes.
 #[derive(Default)]
 pub(super) struct PipeCliTransport {
     runtime: RefCell<Option<tokio::runtime::Runtime>>,

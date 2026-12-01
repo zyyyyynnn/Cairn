@@ -14,8 +14,6 @@ use cairn_core::model::{FLAG_DIRECTORY, FileRecord};
 use cairn_core::path_cache::DirectoryPathCache;
 use cairn_core::syntax::parse_query;
 
-/// `(name, is_directory)`; names overlap on purpose (`apple` inside `pineapple.txt`,
-/// `orange` inside `orangeade.rs`) so substring mistakes are visible.
 const FILES: &[(&str, bool)] = &[
     ("apple.txt", false),
     ("apple_pie.txt", false),
@@ -63,7 +61,6 @@ impl Index {
         }
     }
 
-    /// Production answer for a raw query: names of the matching records.
     fn matched_names(&self, query: &str) -> Vec<String> {
         let expr = parse_query(query);
         execute_query(
@@ -80,27 +77,19 @@ impl Index {
     }
 }
 
-// Naive reference: raw string in, boolean out. No production parser involved.
-
-/// SPEC QRY-02: whitespace separates AND operands, so the query matches when *every* item
-/// matches. An empty query has no items, which the product resolves to "every record".
 fn reference_matches(name: &str, query: &str) -> bool {
     let items = split_items(query);
     items.iter().all(|item| reference_item(name, item))
 }
 
-/// One item is a disjunction of its top-level `|` separated operands.
 fn reference_item(name: &str, item: &str) -> bool {
     split_or(item)
         .iter()
         .any(|operand| reference_operand(name, operand.trim()))
 }
 
-/// A single operand: optional `!`, optional `<group>` (whose content is a whole expression),
-/// otherwise a quoted or bare literal matched as a case-insensitive substring.
 fn reference_operand(name: &str, operand: &str) -> bool {
     if operand.is_empty() {
-        // Never generated; an absent operand constrains nothing and matches nothing.
         return false;
     }
     if let Some(rest) = operand.strip_prefix('!') {
@@ -115,11 +104,9 @@ fn reference_operand(name: &str, operand: &str) -> bool {
                 if trailing.is_empty() {
                     grouped
                 } else {
-                    // A group glued to more text behaves as an additional AND operand.
                     grouped && reference_item(name, trailing)
                 }
             }
-            // Unterminated group: treat everything after `<` as the group content.
             None => reference_matches(name, rest),
         };
     }
@@ -127,8 +114,6 @@ fn reference_operand(name: &str, operand: &str) -> bool {
     name.to_lowercase().contains(&literal.to_lowercase())
 }
 
-/// Splits on whitespace that is not inside quotes or an angle group. Whitespace next to a `|`
-/// is not a separator, because SPEC QRY-02 ignores spaces around the OR operator.
 fn split_items(query: &str) -> Vec<String> {
     let chars: Vec<char> = query.chars().collect();
     let mut items = Vec::new();
@@ -174,7 +159,6 @@ fn split_items(query: &str) -> Vec<String> {
     items
 }
 
-/// Splits one item on its top-level `|` characters.
 fn split_or(item: &str) -> Vec<String> {
     let chars: Vec<char> = item.chars().collect();
     let mut parts = Vec::new();
@@ -202,8 +186,6 @@ fn split_or(item: &str) -> Vec<String> {
     parts
 }
 
-/// Byte index of the `>` that closes a group whose `<` was already consumed, or `None` when
-/// the group is never closed.
 fn angle_close_byte_index(rest: &str) -> Option<usize> {
     let mut depth = 1usize;
     let mut quoted = false;
@@ -231,7 +213,6 @@ fn strip_quotes(s: &str) -> &str {
     }
 }
 
-/// xorshift64: deterministic, dependency-free, and independent of any production RNG use.
 struct Rng(u64);
 
 impl Rng {
@@ -253,8 +234,6 @@ const WORDS: &[&str] = &[
     "apple", "banana", "orange", "pie", "juice", "grape", "docs", "split",
 ];
 
-/// Literal words only: no `:`, `\`, `*`, `?` or quotes inside, which keeps every generated
-/// item inside the grammar the naive reference models (see the module comment).
 fn gen_word(rng: &mut Rng) -> String {
     rng.pick(WORDS).to_string()
 }
@@ -270,10 +249,9 @@ fn gen_atom(rng: &mut Rng, depth: usize) -> String {
     }
 }
 
-/// One item: one to three operands joined by `|`, glued or spaced.
 fn gen_item(rng: &mut Rng, depth: usize) -> String {
     let mut item = gen_atom(rng, depth);
-    let extra = (rng.next() % 3) as usize; // 0..2 further operands
+    let extra = (rng.next() % 3) as usize;
     for _ in 0..extra {
         if rng.next().is_multiple_of(2) {
             item.push('|');
@@ -285,7 +263,6 @@ fn gen_item(rng: &mut Rng, depth: usize) -> String {
     item
 }
 
-/// An expression: one to three items joined by a single space (AND).
 fn gen_expr(rng: &mut Rng, depth: usize) -> String {
     let count = 1 + (rng.next() % 3) as usize;
     let mut parts = Vec::with_capacity(count);
@@ -300,8 +277,6 @@ fn precedence_rule_has_expected_hit_counts() {
     let index = Index::new();
     let total = FILES.len();
 
-    // SPEC QRY-02: "默认或先于与" - OR binds tighter than AND, the opposite of the usual
-    // convention. `apple banana|orange` therefore means `apple <banana|orange>`.
     for query in ["apple banana|orange", "apple <banana|orange>"] {
         assert_eq!(
             index.matched_names(query),
@@ -310,9 +285,6 @@ fn precedence_rule_has_expected_hit_counts() {
         );
     }
 
-    // The explicitly grouped alternative must differ, otherwise the precedence assertion
-    // above would pass for a parser that ignored operator order entirely: here the AND of
-    // apple and banana becomes one operand of the OR, so every orange name matches too.
     assert_eq!(
         index.matched_names("<apple banana>|orange"),
         vec![
@@ -323,7 +295,6 @@ fn precedence_rule_has_expected_hit_counts() {
         "<apple banana>|orange matches (apple AND banana) OR orange"
     );
 
-    // Negation and grouping counts, hand-derived from the fixture.
     assert_eq!(index.matched_names("apple|orange").len(), 6);
     assert_eq!(index.matched_names("!apple orange").len(), 2);
     assert_eq!(index.matched_names("<apple|pie> !banana").len(), 3);
@@ -364,8 +335,6 @@ fn differential_against_independent_reference() {
         false_outcomes += FILES.len() - reference.len();
     }
 
-    // Anti-vacuity: a reference that answered "true" (or "false") everywhere would agree with
-    // a broken engine, so the mix of outcomes is asserted explicitly.
     let pairs = true_outcomes + false_outcomes;
     assert_eq!(pairs, 10_000 * FILES.len());
     assert!(
@@ -380,7 +349,6 @@ fn differential_against_independent_reference() {
     );
 }
 
-/// Ensures the reference implementation shares no lexer with the production engine.
 #[test]
 fn differential_shares_no_lexer_with_the_engine() {
     let index = Index::new();
@@ -396,13 +364,10 @@ fn differential_shares_no_lexer_with_the_engine() {
 
     for query in ["size:>1mb", "size:>=1mb", "dm:>2026", "dc:>2026"] {
         let production = index.matched_names(query);
-        // Neither side may read these as "no search item at all".
         assert!(
             production.len() < total,
             "{query:?} degraded to the whole library ({total} records): {production:?}"
         );
-        // On this fixture the numeric filters legitimately match nothing, which is exactly
-        // what the independent reference also concludes.
         assert_eq!(
             production,
             reference_names(query),
@@ -411,7 +376,6 @@ fn differential_shares_no_lexer_with_the_engine() {
     }
 }
 
-/// The reference answer for a raw query, as file names.
 fn reference_names(query: &str) -> Vec<String> {
     FILES
         .iter()

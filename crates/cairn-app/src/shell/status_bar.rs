@@ -4,6 +4,10 @@
 
 //! Status model: the result count the bottom band renders once its query has settled, plus the
 //! volume states that decide when the index is still loading (UI-01, IDX-07).
+//!
+//! ## Design notes
+//! - `update_volumes` never seeds the result count: the table's count belongs to its query result set, and the band shows only the exact query total.
+//! - `set_objects_summary` records a completed query's exact count and bytes; the caller clears it when a new result set starts loading so the band never shows stale values.
 
 use crate::shell::i18n::I18nManager;
 use cairn_core::format_size_bytes;
@@ -12,41 +16,30 @@ use fluent_bundle::FluentArgs;
 
 #[derive(Default)]
 pub struct StatusBarModel {
-    /// The last completed result-set total. It is not a running/partial figure: the status band
-    /// renders it only after the query and any index build have settled.
     objects_count: usize,
-    /// Sum of matched entries counted once at each highest hit point, from the same completed query.
     objects_bytes: u64,
     summary_known: bool,
     pub volumes: Vec<VolumeStatusSummary>,
 }
 
 impl StatusBarModel {
-    /// Ingests updated volume status envelopes from the service and returns the live indexed count.
-    ///
-    /// Volume status never seeds the result count: the table's count belongs to its query result
-    /// set, not to the raw volume total. The exact query total is the only value the band shows.
     pub fn update_volumes(&mut self, volumes: Vec<VolumeStatusSummary>) -> usize {
         self.volumes = volumes;
         self.total_indexed()
     }
 
-    /// Sum of indexed objects across all currently tracked volumes, saturated on overflow.
     pub fn total_indexed(&self) -> usize {
         self.volumes.iter().fold(0usize, |acc, v| {
             acc.saturating_add(v.indexed_count as usize)
         })
     }
 
-    /// Records a completed query's exact count and highest-hit byte total. While a new result
-    /// set is loading, the caller clears this first so the band never presents stale values.
     pub fn set_objects_summary(&mut self, count: usize, bytes: u64) {
         self.objects_count = count;
         self.objects_bytes = bytes;
         self.summary_known = true;
     }
 
-    /// Marks the current result summary unknown, for a new result set or a failed query.
     pub fn clear_objects_count(&mut self) {
         self.objects_count = 0;
         self.objects_bytes = 0;
@@ -66,8 +59,6 @@ impl StatusBarModel {
         self.objects_count
     }
 
-    /// `true` while at least one volume is still building or catching up. This is a loading state,
-    /// not a warning.
     pub fn is_any_loading(&self) -> bool {
         self.volumes.iter().any(|volume| {
             matches!(
@@ -77,7 +68,6 @@ impl StatusBarModel {
         })
     }
 
-    /// Localized summary for a completed result set: item count plus matched-file bytes.
     pub fn objects_summary_text(&self, i18n: &I18nManager) -> String {
         let mut args = FluentArgs::new();
         args.set("count", self.objects_count);
@@ -91,7 +81,6 @@ impl StatusBarModel {
     }
 }
 
-/// Groups integer digits so million-scale counts remain scannable in both locales.
 pub(crate) fn format_count(count: usize) -> String {
     let digits = count.to_string();
     let mut grouped = String::with_capacity(digits.len() + digits.len() / 3);

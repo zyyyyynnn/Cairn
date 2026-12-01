@@ -23,7 +23,6 @@ use gpui_kit::component::switch::Switch;
 use gpui_kit::component::{ActiveTheme as _, Sizable as _, WindowExt as _, h_flex, v_flex};
 use gpui_kit::gpui::*;
 
-/// Key for the concise change-type label rendered beside each journal entry.
 pub(crate) const fn change_kind_label_key(kind: JournalChangeKind) -> &'static str {
     match kind {
         JournalChangeKind::Created => "journal_kind_created",
@@ -35,7 +34,6 @@ pub(crate) const fn change_kind_label_key(kind: JournalChangeKind) -> &'static s
     }
 }
 
-/// One-line recording status summary displayed next to the recording switch.
 pub(crate) fn journal_summary_text(
     i18n: &I18nManager,
     connected: bool,
@@ -62,7 +60,6 @@ pub(crate) fn journal_summary_text(
 }
 
 impl CairnApp {
-    /// Opens the read-only Index Journal dialog and refreshes recent entries from the service.
     pub(crate) fn open_index_journal_dialog(
         &mut self,
         window: &mut Window,

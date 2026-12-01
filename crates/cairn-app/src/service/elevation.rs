@@ -9,33 +9,28 @@
 //! update installer to the elevated setup. Keeping both entrypoints in one module keeps the consent
 //! prompt, the wait and the exit-code reading in one place instead of spreading `ShellExecuteExW`
 //! calls across the shell.
+//!
+//! ## Design notes
+//! - `run_elevated_self` elevates the image the window already runs from, so the UAC dialog names Cairn; the path comes from the process, never from `PATH` or an argument, and the elevated copy accepts exactly one action and refuses anything else.
+//! - `lock_verified_installer` holds the verified installer open with write and delete denied through the UAC prompt, so the same-user process that requested the update cannot replace it between the checksum and the consent dialog.
+//! - `launch_elevated_installer` uses the silent, restart-on-finish contract; the caller must hold the verified handle through the call, and setup re-verifies its own hash and extracts from a handle that denies replacement.
 
 use std::path::Path;
 
 #[cfg(windows)]
 use crate::win32::{WIN32_ERROR_USER_CANCELLED, to_wide_literal, win32_code_from_hresult};
 
-/// Why an explicit elevation request did not complete.
 #[derive(Clone, Debug, PartialEq, Eq, thiserror::Error)]
 pub enum ElevationError {
-    /// The user dismissed the UAC consent dialog. Nothing was started.
     #[error("the elevation request was cancelled at the UAC prompt")]
     Cancelled,
-    /// The elevated process could not be started, or its result could not be read.
     #[error("the elevated command did not complete: {message}")]
     Failed {
-        /// Win32 last-error code behind the failure, when the failure is one.
         os_error: Option<u32>,
-        /// Technical reason for logs and for the status band's detail line.
         message: String,
     },
 }
 
-/// Runs this same executable once, elevated, with `parameters`, and waits for it to finish.
-///
-/// The image is the one this window is already running from, so the consent dialog names Cairn and
-/// shows its icon. The path comes from the process itself, never from `PATH` or from an argument,
-/// and the elevated copy accepts exactly one action and refuses anything else.
 #[cfg(windows)]
 pub fn run_elevated_self(parameters: &str) -> Result<u32, ElevationError> {
     use windows::Win32::Foundation::{CloseHandle, GetLastError, WAIT_OBJECT_0};
@@ -60,8 +55,6 @@ pub fn run_elevated_self(parameters: &str) -> Result<u32, ElevationError> {
 
     let mut exec_info = SHELLEXECUTEINFOW {
         cbSize: std::mem::size_of::<SHELLEXECUTEINFOW>() as u32,
-        // Without the process handle the wait below would be the optimistic "started, therefore
-        // running" answer instead of the observed one.
         fMask: SEE_MASK_NOCLOSEPROCESS,
         hwnd: windows::Win32::Foundation::HWND(std::ptr::null_mut()),
         lpVerb: PCWSTR(wide_verb.as_ptr()),
@@ -131,8 +124,6 @@ pub fn run_elevated_self(_parameters: &str) -> Result<u32, ElevationError> {
     })
 }
 
-/// Holds the verified installer with write and delete denied, so the same-user process that
-/// requested the update cannot replace it between the checksum and the UAC prompt.
 #[cfg(windows)]
 pub fn lock_verified_installer(
     installer: &Path,
@@ -180,9 +171,6 @@ fn installer_parameters(expected_sha256: &str) -> String {
     format!("/quiet /restart-app /expected-sha256 {expected_sha256}")
 }
 
-/// Starts a downloaded Cairn installer with the silent, restart-on-finish contract. The caller
-/// holds the verified file handle through this call, so the UAC prompt cannot be raced. The setup
-/// then verifies its own hash and extracts from a handle that denies replacement.
 #[cfg(windows)]
 pub fn launch_elevated_installer(
     installer: &Path,

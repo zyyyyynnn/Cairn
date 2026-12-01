@@ -51,7 +51,6 @@ pub fn parse_mft_record(
 
     let is_dir = (flags & RECORD_FLAG_IS_DIR) != 0;
 
-    // Record number: offset 0x2C in NTFS 3.1, or fall back to default_record_num
     let record_num = if record_buf.len() >= 48 {
         let rec_num_32 = u32::from_le_bytes([
             record_buf[0x2C],
@@ -92,7 +91,6 @@ pub fn parse_mft_record(
             core_flags |= cairn_core::FLAG_REPARSE_POINT;
         }
 
-        // Prefer timestamps from $STANDARD_INFORMATION, falling back to $FILE_NAME
         let created_ts = attrs.created_ts.unwrap_or(fn_attr.created_ts);
         let modified_ts = attrs.modified_ts.unwrap_or(fn_attr.modified_ts);
 

@@ -10,7 +10,6 @@ use crate::shell::command_groups::GroupCommand;
 use crate::shell::settings::ColumnSettings;
 use crate::table::columns::{SortColumn, SortColumnLabel, TableColumn};
 
-/// Top-level window location owning the result list.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum ActiveLocation {
     Index,
@@ -47,7 +46,6 @@ pub(crate) const RECYCLE_BIN_CONTEXT_COMMANDS: &[GroupCommand] = &[
     GroupCommand::DeleteSelected,
 ];
 
-/// Declarative location capabilities governing commands, columns, and table chrome.
 #[derive(Clone, Copy, Debug)]
 pub(crate) struct LocationProfile {
     pub(crate) kind: ActiveLocation,

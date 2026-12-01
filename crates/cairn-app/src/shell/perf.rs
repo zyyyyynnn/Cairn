@@ -36,7 +36,6 @@ pub fn mark(label: &str) {
     }
 }
 
-/// Logs the time its scope lived, so a function can be timed with one guard.
 pub struct Scope {
     label: &'static str,
     started: Instant,

@@ -58,7 +58,6 @@ pub fn validate_install_path_under(
     {
         return Err(PathProblem::Invalid);
     }
-    // A colon is legal only as the drive prefix of an absolute path.
     if raw[2..].contains(':') {
         return Err(PathProblem::Invalid);
     }
@@ -102,8 +101,6 @@ pub fn validate_install_path_under(
         return Err(PathProblem::System);
     }
 
-    // A machine-wide service and PATH entry must live under an administrator-owned root. Allowing
-    // a user-writable folder would let a standard user replace the service binary after elevation.
     if !is_under(&normalized, program_files) {
         return Err(PathProblem::OutsideProgramFiles);
     }

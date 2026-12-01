@@ -14,15 +14,12 @@ pub const FILETIME_UNIX_EPOCH_TICKS: u64 = 116_444_736_000_000_000;
 /// The 100 ns ticks in one second.
 pub const FILETIME_TICKS_PER_SECOND: u64 = 10_000_000;
 
-/// A stored timestamp above this many seconds is a Windows FILETIME, not a Unix second count.
-/// Ten billion seconds is the year 2286, so every Unix second count stays below it.
 const UNIX_SECONDS_CEILING: i64 = 10_000_000_000;
 
 /// Converts a stored timestamp to Unix seconds. A timestamp may carry either Unix seconds or a
 /// Windows FILETIME (100-ns intervals since Jan 1, 1601).
 pub fn timestamp_to_unix_seconds(ts: i64) -> i64 {
     if ts > UNIX_SECONDS_CEILING {
-        // Both constants fit an i64 exactly, so the narrowing is lossless.
         (ts - FILETIME_UNIX_EPOCH_TICKS as i64) / FILETIME_TICKS_PER_SECOND as i64
     } else {
         ts
