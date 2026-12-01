@@ -28,7 +28,7 @@
 6. `cargo run --release -p xtask -- bench-query --check`（release 编译后直接运行同机 `CairnXtask.exe bench-query --check`，执行全账本内存与查询延迟回归门禁）
 7. 版本治理：`cargo run -p xtask -- check` 校验当前产品版本字面量只允许出现在 `Cargo.toml`、`Cargo.lock` 与 `CHANGELOG.md`（若存在）；外部依赖版本仅在依赖名与版本相邻时豁免；成员 manifest 必须使用 `version.workspace = true`；`check` 与 `package` 同时校验数字三段式、前导零与 MSI 字段上限；`check` 同时校验 `release.md` §6.1 登记的来源路径存在。
 
-变异测试不阻塞合入：本地先 `git diff origin/main > changes.diff`，再运行 `cargo mutants -p cairn-core -p cairn-ntfs --in-diff changes.diff` 抽检改动行的断言强度；完整扫描经 GitHub Actions 手动工作流 `mutants.yml`（`workflow_dispatch`）触发，报告以 `mutants-report` 上传并保留 7 天。
+变异测试不阻塞合入：本地先 `git diff origin/main --output=scratch/changes.diff`，再运行 `cargo mutants -p cairn-core -p cairn-ntfs --in-diff scratch/changes.diff` 抽检改动行的断言强度；完整扫描经 GitHub Actions 手动工作流 `mutants.yml`（`workflow_dispatch`）触发，报告以 `mutants-report` 上传并保留 7 天。
 
 Rust 注释只允许许可证头（每个 `.rs` 必须存在）、crate/module 文档、仅从库目标公开模块链或 `pub use` 重导出可达的 `pub` 项 rustdoc、Clap/unsafe 工具消费文档、邻接 `unsafe {` 块的 `SAFETY:` 注释与经验证的决策链接；bin-only crate、`pub(crate)` 模块与 `#[cfg(test)]` 项的 rustdoc 不属于公开契约。注释中的 `TODO`/`FIXME`/`XXX`/`HACK`、编号步骤（`N.`、`N)`）、`Issue #`/`PR #` 编号及 `Seam`/`Phase`/`Round`/`Step` 阶段标记（含 `Seam-6` 等变体）一律拒绝，其余全仓 `.rs` 注释由 `check-comments` 拒绝。
 

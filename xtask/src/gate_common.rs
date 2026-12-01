@@ -18,10 +18,10 @@ pub(crate) fn normalize_rel(workspace: &Path, path: &Path) -> String {
 }
 
 pub(crate) fn is_standalone_test_file(rel: &str) -> bool {
-    if rel.split('/').any(|segment| segment == "tests") {
+    if rel.split(['/', '\\']).any(|segment| segment == "tests") {
         return true;
     }
-    rel.rsplit('/').next().is_some_and(|file| {
+    rel.rsplit(['/', '\\']).next().is_some_and(|file| {
         file == "tests.rs" || file.ends_with("_tests.rs") || file.ends_with("_test.rs")
     })
 }
@@ -76,6 +76,9 @@ pub(crate) fn zero_baseline_ratchet(
         }
     }
     for (rel, &count) in actual {
+        if count == 0 {
+            continue;
+        }
         match declared.get(rel.as_str()) {
             None => errors.push(format!(
                 "{rel}: unregistered {kind} ({count} occurrence(s)); {guidance}"
@@ -90,7 +93,7 @@ pub(crate) fn zero_baseline_ratchet(
         }
     }
     for (rel, &base) in &declared {
-        if !actual.contains_key(*rel) {
+        if actual.get(*rel).copied().unwrap_or(0) == 0 {
             errors.push(format!(
                 "{rel}: stale ratchet entry of {base} {kind} but the file has none"
             ));
@@ -152,6 +155,7 @@ pub(crate) fn check_exemptions(
     for &(rel, name) in declared {
         if !seen.insert((rel, name)) {
             errors.push(format!("{rel}: duplicate {kind} entry for `{name}`"));
+            continue;
         }
         if !used.contains(&(rel.to_string(), name.to_string())) {
             errors.push(format!(
@@ -180,6 +184,18 @@ mod tests {
         for rel in ["crates/a/src/lib.rs", "crates/a/src/contest.rs"] {
             assert!(!is_standalone_test_file(rel), "{rel}");
         }
+        assert!(is_standalone_test_file(r"crates\a\tests\x.rs"));
+        assert!(is_standalone_test_file(r"crates\a\src\foo_tests.rs"));
+        assert!(!is_standalone_test_file(r"crates\a\src\contest.rs"));
+    }
+
+    #[test]
+    fn zero_counts_in_actual_are_ignored() {
+        let baseline: &[(&str, usize)] = &[("a.rs", 2)];
+        let actual = BTreeMap::from([("a.rs".to_string(), 0), ("b.rs".to_string(), 0)]);
+        let errors = zero_baseline_ratchet("thing", "fix it", &actual, baseline);
+        assert_eq!(errors.len(), 1);
+        assert!(errors[0].contains("stale ratchet entry"));
     }
 
     #[test]

@@ -107,20 +107,17 @@ fn attr_start_paused(attrs: &[Attribute]) -> bool {
         let syn::Meta::List(list) = &attr.meta else {
             return false;
         };
-        let Ok(args) = Punctuated::<syn::MetaNameValue, Token![,]>::parse_terminated
-            .parse2(list.tokens.clone())
+        let Ok(args) =
+            Punctuated::<syn::Meta, Token![,]>::parse_terminated.parse2(list.tokens.clone())
         else {
             return false;
         };
         args.iter().any(|arg| {
-            arg.path.is_ident("start_paused")
-                && matches!(&arg.value, Expr::Lit(lit) if is_bool_literal(lit, true))
+            matches!(arg, syn::Meta::NameValue(pair)
+                if pair.path.is_ident("start_paused")
+                    && matches!(&pair.value, Expr::Lit(lit) if is_bool_literal(lit, true)))
         })
     })
-}
-
-fn is_bool_expr(expr: &Expr) -> bool {
-    matches!(expr, Expr::Lit(lit) if matches!(lit.lit, syn::Lit::Bool(_)))
 }
 
 fn is_bool_literal(lit: &syn::ExprLit, value: bool) -> bool {
@@ -161,18 +158,36 @@ fn path_ends_with(path: &[String], suffix: &[&str]) -> bool {
             .all(|(actual, expected)| actual == expected)
 }
 
-fn is_is_err_call(expr: &Expr) -> bool {
-    matches!(expr, Expr::MethodCall(call) if call.method == "is_err")
+fn is_err_polarity(expr: &Expr) -> Option<bool> {
+    match expr {
+        Expr::Paren(paren) => is_err_polarity(paren.expr.as_ref()),
+        Expr::MethodCall(call) if call.method == "is_err" && call.args.is_empty() => Some(true),
+        Expr::Unary(unary) if matches!(unary.op, syn::UnOp::Not(_)) => {
+            is_err_polarity(unary.expr.as_ref()).map(|polarity| !polarity)
+        }
+        _ => None,
+    }
 }
 
-fn is_err_check(expr: &Expr) -> bool {
-    match expr {
-        Expr::MethodCall(call) => call.method == "is_err",
-        Expr::Unary(unary) => {
-            matches!(unary.op, syn::UnOp::Not(_)) && is_is_err_call(unary.expr.as_ref())
-        }
-        _ => false,
-    }
+fn is_err_assertion(name: &str, left: &Expr, right: &Expr) -> bool {
+    [(left, right), (right, left)]
+        .iter()
+        .any(|&(candidate, other)| {
+            let Some(polarity) = is_err_polarity(candidate) else {
+                return false;
+            };
+            let Expr::Lit(lit) = other else {
+                return false;
+            };
+            let syn::Lit::Bool(value) = &lit.lit else {
+                return false;
+            };
+            if name == "assert_eq" {
+                polarity == value.value
+            } else {
+                polarity != value.value
+            }
+        })
 }
 
 fn first_ci_literal_arg(call: &ExprCall) -> bool {
@@ -204,7 +219,6 @@ fn if_chain_has_final_else(if_expr: &ExprIf) -> bool {
 
 struct FnVisitor<'a> {
     in_test: bool,
-    start_paused: bool,
     rel: &'a str,
     is_err_lines: Vec<usize>,
     sleep_lines: Vec<usize>,
@@ -221,7 +235,6 @@ impl FnVisitor<'_> {
     fn new(in_test: bool, start_paused: bool, rel: &str) -> FnVisitor<'_> {
         FnVisitor {
             in_test,
-            start_paused,
             rel,
             is_err_lines: Vec::new(),
             sleep_lines: Vec::new(),
@@ -230,7 +243,7 @@ impl FnVisitor<'_> {
             skip_lines: Vec::new(),
             has_return: false,
             cond_depth: 0,
-            tokio_paused: false,
+            tokio_paused: start_paused,
             fn_has_ci_guard: false,
         }
     }
@@ -244,7 +257,9 @@ impl FnVisitor<'_> {
             "assert" => {
                 if let Some(args) = macro_args(mac)
                     && self.in_test
-                    && args.first().is_some_and(is_err_check)
+                    && args
+                        .first()
+                        .is_some_and(|expr| is_err_polarity(expr) == Some(true))
                 {
                     self.is_err_lines.push(line);
                 }
@@ -255,12 +270,10 @@ impl FnVisitor<'_> {
             "assert_eq" | "assert_ne" => {
                 if let Some(args) = macro_args(mac)
                     && let (Some(left), Some(right)) = (args.first(), args.iter().nth(1))
+                    && self.in_test
+                    && is_err_assertion(&name, left, right)
                 {
-                    let compares_err_with_bool = (is_err_check(left) && is_bool_expr(right))
-                        || (is_bool_expr(left) && is_err_check(right));
-                    if self.in_test && compares_err_with_bool {
-                        self.is_err_lines.push(line);
-                    }
+                    self.is_err_lines.push(line);
                 }
                 if self.in_test && self.cond_depth > 0 {
                     self.cond_lines.push(line);
@@ -283,24 +296,18 @@ impl FnVisitor<'_> {
         if is_ci_guard_call(call) {
             self.fn_has_ci_guard = true;
         }
-        if path_ends_with(&path, &["tokio", "time", "pause"])
-            || path_ends_with(&path, &["time", "pause"])
-        {
+        if path_ends_with(&path, &["time", "pause"]) {
             self.tokio_paused = true;
-        } else if path_ends_with(&path, &["tokio", "time", "resume"])
-            || path_ends_with(&path, &["time", "resume"])
-        {
+        } else if path_ends_with(&path, &["time", "resume"]) {
             self.tokio_paused = false;
         }
         if !self.in_test {
             return;
         }
         let thread_sleep = path_ends_with(&path, &["thread", "sleep"]);
-        let tokio_sleep = path_ends_with(&path, &["tokio", "time", "sleep"])
-            || path_ends_with(&path, &["tokio", "time", "sleep_until"])
-            || path_ends_with(&path, &["time", "sleep"])
+        let tokio_sleep = path_ends_with(&path, &["time", "sleep"])
             || path_ends_with(&path, &["time", "sleep_until"]);
-        if thread_sleep || (tokio_sleep && !self.start_paused && !self.tokio_paused) {
+        if thread_sleep || (tokio_sleep && !self.tokio_paused) {
             self.sleep_lines.push(call.span().start().line);
         }
     }
@@ -320,14 +327,23 @@ impl FnVisitor<'_> {
     }
 
     fn isolated<F: FnOnce(&mut Self)>(&mut self, visit: F) {
-        let saved = (self.has_return, self.cond_depth, self.tokio_paused);
+        let saved = (
+            self.has_return,
+            self.cond_depth,
+            self.tokio_paused,
+            self.fn_has_ci_guard,
+            std::mem::take(&mut self.skip_lines),
+        );
         self.has_return = false;
         self.cond_depth = 0;
         self.tokio_paused = false;
+        self.fn_has_ci_guard = false;
         visit(self);
         self.has_return = saved.0;
         self.cond_depth = saved.1;
         self.tokio_paused = saved.2;
+        self.fn_has_ci_guard = saved.3;
+        self.skip_lines = saved.4;
     }
 }
 
@@ -336,13 +352,62 @@ impl<'ast> Visit<'ast> for FnVisitor<'_> {
         match expr {
             Expr::If(if_expr) => {
                 let guarded = if_chain_has_final_else(if_expr);
+                self.visit_expr(if_expr.cond.as_ref());
                 if !guarded {
                     self.cond_depth += 1;
                 }
-                visit::visit_expr_if(self, if_expr);
+                let saved_paused = self.tokio_paused;
+                self.visit_block(&if_expr.then_branch);
+                let then_paused = self.tokio_paused;
+                let exit_paused = if let Some((_, else_expr)) = &if_expr.else_branch {
+                    self.tokio_paused = saved_paused;
+                    self.visit_expr(else_expr.as_ref());
+                    then_paused && self.tokio_paused
+                } else {
+                    saved_paused && then_paused
+                };
+                self.tokio_paused = exit_paused;
                 if !guarded {
                     self.cond_depth -= 1;
                 }
+                return;
+            }
+            Expr::Match(match_expr) => {
+                self.visit_expr(match_expr.expr.as_ref());
+                let saved_paused = self.tokio_paused;
+                let mut arms_paused = !match_expr.arms.is_empty();
+                for arm in &match_expr.arms {
+                    self.tokio_paused = saved_paused;
+                    if let Some((_, guard)) = &arm.guard {
+                        self.visit_expr(guard.as_ref());
+                    }
+                    self.visit_expr(arm.body.as_ref());
+                    arms_paused &= self.tokio_paused;
+                }
+                self.tokio_paused = arms_paused;
+                return;
+            }
+            Expr::Loop(loop_expr) => {
+                let saved_paused = self.tokio_paused;
+                self.visit_block(&loop_expr.body);
+                let body_paused = self.tokio_paused;
+                self.tokio_paused = saved_paused && body_paused;
+                return;
+            }
+            Expr::While(while_expr) => {
+                self.visit_expr(while_expr.cond.as_ref());
+                let saved_paused = self.tokio_paused;
+                self.visit_block(&while_expr.body);
+                let body_paused = self.tokio_paused;
+                self.tokio_paused = saved_paused && body_paused;
+                return;
+            }
+            Expr::ForLoop(for_expr) => {
+                self.visit_expr(for_expr.expr.as_ref());
+                let saved_paused = self.tokio_paused;
+                self.visit_block(&for_expr.body);
+                let body_paused = self.tokio_paused;
+                self.tokio_paused = saved_paused && body_paused;
                 return;
             }
             Expr::Macro(mac) => {
@@ -376,11 +441,13 @@ impl<'ast> Visit<'ast> for FnVisitor<'_> {
     }
 
     fn visit_item(&mut self, node: &'ast Item) {
-        if let Item::Fn(f) = node {
-            self.isolated(|visitor| visit::visit_item_fn(visitor, f));
-            return;
+        match node {
+            Item::Fn(f) => self.isolated(|visitor| visit::visit_item_fn(visitor, f)),
+            Item::Impl(item) => self.isolated(|visitor| visit::visit_item_impl(visitor, item)),
+            Item::Trait(item) => self.isolated(|visitor| visit::visit_item_trait(visitor, item)),
+            Item::Mod(item) => self.isolated(|visitor| visit::visit_item_mod(visitor, item)),
+            _ => visit::visit_item(self, node),
         }
-        visit::visit_item(self, node);
     }
 }
 
@@ -400,13 +467,13 @@ fn run_fn(
     out.failures.extend(visitor.color_lines.iter().map(|line| {
         format!("{rel}:{line}: raw GPUI color literal; use cairn_ui::theme semantic tokens")
     }));
-    if is_test && !visitor.skip_lines.is_empty() && visitor.has_return {
+    if is_test && !visitor.skip_lines.is_empty() && visitor.has_return && !visitor.fn_has_ci_guard {
         if SILENT_SKIP_EXEMPTIONS
             .iter()
             .any(|&(exempt_rel, exempt_name)| exempt_rel == rel && exempt_name == name)
         {
             out.exemptions.insert((rel.to_string(), name.to_string()));
-        } else if !visitor.fn_has_ci_guard {
+        } else {
             out.failures.push(format!(
                 "{rel}:{}: silent skip in `{name}` without a CI guard; panic in CI instead of returning",
                 visitor.skip_lines[0]
@@ -645,12 +712,48 @@ mod tests {
     }
 
     #[test]
-    fn assert_messages_and_boolean_comparisons_follow_the_ast() {
-        let message = "#[cfg(test)]\nmod tests {\n    #[test]\n    fn t() {\n        let res: Result<u8, u8> = Ok(1);\n        assert!(res.is_ok(), \"expected .is_err() here\");\n    }\n}\n";
-        assert_eq!(scan("crates/demo/src/lib.rs", message).is_err, 0);
+    fn assert_polarity_follows_the_ast() {
+        let source = "#[cfg(test)]\nmod tests {\n    #[test]\n    fn t(res: Result<u8, u8>, flag: bool) {\n        assert!(res.is_ok(), \"expected .is_err() here\");\n        assert!(!res.is_err());\n        assert_eq!(res.is_err(), false);\n        assert_ne!(res.is_err(), true);\n        assert_eq!(!res.is_err(), true);\n        assert_ne!(!res.is_err(), false);\n        assert_eq!(res.is_err(), flag);\n        assert_eq!(res.is_err(), true);\n        assert_eq!(true, res.is_err());\n        assert_ne!(res.is_err(), false);\n        assert!(res.is_err());\n    }\n}\n";
+        assert_eq!(scan("crates/demo/src/lib.rs", source).is_err, 4);
+    }
 
-        let compared = "#[cfg(test)]\nmod tests {\n    #[test]\n    fn t(res: Result<u8, u8>, flag: bool) {\n        assert_eq!(res.is_err(), true);\n        assert_eq!(true, res.is_err());\n        assert_ne!(res.is_err(), false);\n        assert_eq!(!res.is_err(), false);\n        assert_eq!(res.is_err(), flag);\n    }\n}\n";
-        assert_eq!(scan("crates/demo/src/lib.rs", compared).is_err, 4);
+    #[test]
+    fn start_paused_resume_reenables_sleep_detection() {
+        let source = "#[cfg(test)]\nmod tests {\n    #[tokio::test(start_paused = true)]\n    async fn t() { tokio::time::resume(); tokio::time::sleep(std::time::Duration::from_millis(1)).await; }\n}\n";
+        assert_eq!(scan("crates/demo/src/lib.rs", source).sleep, 1);
+    }
+
+    #[test]
+    fn branch_and_loop_pause_state_stays_conservative() {
+        let if_without_else = "#[cfg(test)]\nmod tests {\n    #[tokio::test]\n    async fn t(cond: bool) { if cond { tokio::time::pause(); } tokio::time::sleep(std::time::Duration::from_millis(1)).await; }\n}\n";
+        assert_eq!(scan("crates/demo/src/lib.rs", if_without_else).sleep, 1);
+
+        let else_branch = "#[cfg(test)]\nmod tests {\n    #[tokio::test]\n    async fn t(cond: bool) { if cond { tokio::time::pause(); } else { tokio::time::sleep(std::time::Duration::from_millis(1)).await; } }\n}\n";
+        assert_eq!(scan("crates/demo/src/lib.rs", else_branch).sleep, 1);
+
+        let both_branches = "#[cfg(test)]\nmod tests {\n    #[tokio::test]\n    async fn t(cond: bool) { if cond { tokio::time::pause(); } else { tokio::time::pause(); } tokio::time::sleep(std::time::Duration::from_millis(1)).await; }\n}\n";
+        assert_eq!(scan("crates/demo/src/lib.rs", both_branches).sleep, 0);
+
+        let partial_match = "#[cfg(test)]\nmod tests {\n    #[tokio::test]\n    async fn t(cond: bool) { match cond { true => { tokio::time::pause(); } false => {} } tokio::time::sleep(std::time::Duration::from_millis(1)).await; }\n}\n";
+        assert_eq!(scan("crates/demo/src/lib.rs", partial_match).sleep, 1);
+
+        let full_match = "#[cfg(test)]\nmod tests {\n    #[tokio::test]\n    async fn t(cond: bool) { match cond { true => { tokio::time::pause(); } false => { tokio::time::pause(); } } tokio::time::sleep(std::time::Duration::from_millis(1)).await; }\n}\n";
+        assert_eq!(scan("crates/demo/src/lib.rs", full_match).sleep, 0);
+
+        let loop_body = "#[cfg(test)]\nmod tests {\n    #[tokio::test]\n    async fn t(cond: bool) { while cond { tokio::time::pause(); } tokio::time::sleep(std::time::Duration::from_millis(1)).await; }\n}\n";
+        assert_eq!(scan("crates/demo/src/lib.rs", loop_body).sleep, 1);
+    }
+
+    #[test]
+    fn assertions_inside_if_conditions_are_not_conditional() {
+        let source = "#[cfg(test)]\nmod tests {\n    #[test]\n    fn t(v: u8) {\n        if { assert!(v > 0); v > 0 } { }\n    }\n}\n";
+        assert_eq!(scan("crates/demo/src/lib.rs", source).cond, 0);
+    }
+
+    #[test]
+    fn closure_ci_guards_do_not_cover_the_outer_silent_skip() {
+        let source = "#[cfg(test)]\nmod tests {\n    #[test]\n    fn t() {\n        let _guard = || std::env::var(\"CI\").is_ok();\n        eprintln!(\"skipping the fixture\");\n        return;\n    }\n}\n";
+        assert_eq!(scan("crates/demo/src/lib.rs", source).failures.len(), 1);
     }
 
     #[test]
@@ -690,7 +793,7 @@ mod tests {
     }
 
     #[test]
-    fn stale_exemptions_and_empty_baselines_are_rejected() {
+    fn stale_or_duplicate_exemptions_are_rejected() {
         let errors = check_exemptions(
             "silent-skip exemption",
             SILENT_SKIP_EXEMPTIONS,
@@ -698,6 +801,17 @@ mod tests {
         );
         assert_eq!(errors.len(), 1);
         assert!(errors[0].contains("stale"));
+
+        let (exempt_rel, exempt_name) = SILENT_SKIP_EXEMPTIONS[0];
+        let guarded = format!(
+            "#[cfg(test)]\nmod tests {{\n    fn is_ci() -> bool {{ true }}\n    #[test]\n    fn {exempt_name}() {{\n        if is_ci() {{ panic!(\"missing fixture\"); }}\n        eprintln!(\"not exercised\");\n        return;\n    }}\n}}\n"
+        );
+        let scanned = scan(exempt_rel, &guarded);
+        assert!(scanned.failures.is_empty());
+        assert!(
+            scanned.exemptions.is_empty(),
+            "an exemption guarded by CI must no longer count as used"
+        );
 
         let duplicate: &[(&str, &str)] = &[("a", "b"), ("a", "b")];
         let used = BTreeSet::from([("a".to_string(), "b".to_string())]);
