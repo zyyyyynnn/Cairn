@@ -7,20 +7,19 @@
 //! The issue is the window's vocabulary for a service that is unusable (SVC-03, SVC-04). It
 //! carries the condition and the recovery the copy may name, so it is derived from the client
 //! error type rather than from a string match on a message.
+//!
+//! ## Design notes
+//! - `ServiceIssue::NotRunning` also covers a registered service whose pipe is not answering yet.
+//! - `ServiceIssue::accessibility_key` names an entry of the NFR-11 announcement registry, not a Fluent key; each issue has its own entry.
+//! - `should_try_silent_start` allows one silent SCM start per connection-loss episode and never for a missing service, which gets install guidance instead of elevation.
+//! - `ServiceBandAction` offers only actions that can change the outcome (SVC-04); issues cleared outside the app make the band name that recovery and offer no control.
 
-/// Why the window cannot show results, so the copy can name the condition and the recovery (SVC-03,
-/// SVC-04). Derived from the client error type, never from a string match on a message.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ServiceIssue {
-    /// The service is installed but not running (or its pipe is not answering yet).
     NotRunning,
-    /// The service is not registered; the user has to run the installer.
     NotInstalled,
-    /// The service answered, but the protocol versions do not match.
     ProtocolIncompatible,
-    /// The service refused this Windows account.
     Unauthorized,
-    /// The service is reachable but did not answer within the client budget.
     Timeout,
 }
 
@@ -46,8 +45,6 @@ impl ServiceIssue {
         }
     }
 
-    /// Registry entry naming the announcement this issue makes in the result region (NFR-11). Each
-    /// issue gets its own entry because each names a different condition.
     pub const fn accessibility_key(self) -> &'static str {
         match self {
             ServiceIssue::NotRunning => "service-issue-not-running",
@@ -58,8 +55,6 @@ impl ServiceIssue {
         }
     }
 
-    /// The message the result band states for this issue: the condition and the recovery the
-    /// person can take outside the app.
     pub const fn message_key(self) -> &'static str {
         match self {
             ServiceIssue::NotRunning => "service_not_running_title",
@@ -71,16 +66,10 @@ impl ServiceIssue {
     }
 }
 
-/// One silent SCM start per connection-loss episode, and only when the service exists and is
-/// merely stopped. A missing service must show install guidance, not request elevation.
 pub fn should_try_silent_start(issue: ServiceIssue, already_attempted: bool) -> bool {
     issue == ServiceIssue::NotRunning && !already_attempted
 }
 
-/// What the result band may offer for an issue. An action has to be able to change the outcome:
-/// re-probing only helps while the service might answer next time, and starting it only helps when
-/// the service exists but is stopped. The remaining issues are cleared outside the app, so the band
-/// names that recovery in its sentence and offers no control (SVC-04).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ServiceBandAction {
     Start,

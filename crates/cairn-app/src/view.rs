@@ -14,6 +14,11 @@
 //! [`crate::search::bar_view`] because the platform IME drives it through
 //! `impl EntityInputHandler for CairnApp` (SPEC SM-3); the result band is drawn in
 //! [`crate::table`].
+//!
+//! ## Design notes
+//! - `MenuEntry` is resolved before the menu is built, so the builder closure never borrows the view it renders for and a menu cannot show a checkmark for a flag that changed after it opened.
+//! - `MenuEntry.hint` names the Action whose key binding draws the row's hint while `command` owns the click: `ClearQuery` advertises Escape, but clicking must clear immediately instead of running the dismissal cascade.
+//! - `build_menu` dispatches Action rows into `action_context`, the query box's focus region inside the window context: the command reaches the same handlers as a keystroke, and dismissing the menu returns focus to the box.
 
 use crate::app::{CairnApp, element_id, layout};
 use crate::shell::accessibility::{self, ControlElement, KeyControl};
@@ -61,9 +66,6 @@ fn render_window_control(
         focus,
     } = control;
     let is_close = matches!(area, WindowControlArea::Close);
-    // The caption is a div with a window-control hit target, so Enter/Space run the action here;
-    // `WINDOW_CONTROL_CONTEXT` binds those keys to `NoAction` to keep the window's open-result
-    // command from also firing.
     let action: std::rc::Rc<dyn Fn(&mut Window)> = std::rc::Rc::new(on_click);
     let click_action = action.clone();
     let key_action = action;
@@ -109,39 +111,20 @@ static FIRST_ROWS_FRAME: AtomicBool = AtomicBool::new(false);
 
 pub type MenuSelectHandler = Rc<dyn Fn(&mut CairnApp, &mut Window, &mut Context<'_, CairnApp>)>;
 
-/// One row of a command-group menu, already resolved to what this frame shows.
-///
-/// Labels, checkmarks and availability are read out of the window *before* the menu is built, so the
-/// builder closure never borrows the view it renders for, and a menu cannot show a checkmark for a
-/// flag that changed after it opened.
 pub struct MenuEntry {
     pub label: SharedString,
     pub checked: bool,
-    /// `true` when the active state represents a mutually exclusive 1-of-N choice, so the gutter
-    /// renders a radio dot instead of a checkmark.
     pub radio: bool,
     pub disabled: bool,
-    /// The Action this row dispatches, when the keymap already owns the row's click behaviour.
     pub action: Option<Box<dyn Action>>,
-    /// The command to run when there is no Action of its own, i.e. every choice in a family.
     pub command: Option<GroupCommand>,
-    /// Runtime click handler for dynamically generated submenu rows (for example indexed sources).
     pub on_select: Option<MenuSelectHandler>,
-    /// The Action whose key binding draws this row's hint while `command` owns the click.
-    ///
-    /// A menu row whose key is a broader gesture than the command names it here instead of
-    /// dispatching it: `ClearQuery` advertises Escape, but clicking must clear now rather than run
-    /// the dismissal cascade and stop at an open menu or toast.
     pub hint: Option<Box<dyn Action>>,
-    /// The nested menu a submenu row opens. The entity is built with the bar's menu.
     pub submenu: Option<Entity<PopupMenu>>,
-    /// Trailing status or action icon on the row (`Loading` while busy, `Download` when ready).
     pub trailing: MenuTrailing,
-    /// `true` on the first row of a section after the first, where one separator belongs.
     pub separates: bool,
 }
 
-/// Trailing indicator shown on the right edge of a menu row.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum MenuTrailing {
     #[default]
@@ -150,9 +133,6 @@ pub enum MenuTrailing {
     Download,
 }
 
-/// Builds one group's menu. Rows that carry an Action dispatch it into `action_context`, the query
-/// box's focus region: it sits inside the window key context, so the command reaches the same
-/// handlers as a keystroke, and dismissing the menu returns focus to the box the user types in.
 pub fn build_menu(
     menu: PopupMenu,
     entries: &[MenuEntry],
@@ -232,8 +212,6 @@ pub fn build_menu(
                         item = item.icon(Icon::default().path(RADIO_DOT_ICON_PATH));
                     }
                     if let Some(hint) = entry.hint.as_ref() {
-                        // `PopupMenuItem` runs the click handler instead of the action, so the
-                        // action only contributes the binding that draws the hint.
                         item = item.action(hint.boxed_clone());
                     }
                     menu.item(item.on_click(move |_, window, cx| {
@@ -279,7 +257,6 @@ fn rounded_panel_corners(radius: Pixels, color: Hsla) -> impl IntoElement {
             if r <= 0.0 {
                 return;
             }
-            // Control offset that turns a cubic segment into a quarter circle.
             let k = r * 0.552_284_8;
             let left = f32::from(bounds.origin.x);
             let top = f32::from(bounds.origin.y);
@@ -654,8 +631,6 @@ impl CairnApp {
             .accessibility_label(name)
             .ghost()
             .small()
-            // The trigger takes the control step so hover/active fill the menu item, but never
-            // exceeds the platform bar: at 110% the control step is taller than the 34px bar.
             .h(rems(layout::CONTROL_HEIGHT))
             .max_h(layout::TITLE_BAR_HEIGHT)
             .label(self.cached_text(group.label_key()))
@@ -678,10 +653,6 @@ impl CairnApp {
                 let view = click_view.clone();
                 view.update(cx, |this, cx| this.toggle_group(group, window, cx));
             })
-            // The trigger sits outside the PopupMenu element, so the popup's own hover-out never
-            // sees the pointer land here. While a group is open, arriving on a trigger is the
-            // menu-bar navigation step: the same trigger drops the popup's item selection (closing
-            // any submenu), a different one switches the open group.
             .on_hover(move |hovered, window, cx| {
                 if !*hovered {
                     return;
@@ -696,9 +667,6 @@ impl CairnApp {
             .items_center()
             .child(trigger)
             .when_some(menu.filter(|_| is_open), |this, menu| {
-                // `PopupMenu` paints and dismisses itself with `deferred`; a `Popover` wrapper
-                // would take its focus and leave its Up/Down/Enter handling unreachable. Anchor
-                // the menu below the trigger and focus it in `build_group_menu`.
                 this.child(deferred(
                     anchored()
                         .anchor(Anchor::TopLeft)
@@ -943,9 +911,6 @@ impl CairnApp {
             )
     }
 
-    /// Drops a resize cover once the window's size has stopped changing.
-    ///
-    /// See docs/engineering/frontend.md#壳层布局与动效.
     pub(crate) fn watch_window_resize(&mut self, epoch: u64, cx: &mut Context<'_, Self>) {
         cx.spawn(async move |this, cx| {
             for _ in 0..WindowResizeTracker::max_polls() {
@@ -1047,7 +1012,6 @@ impl CairnApp {
             .child(query)
             .child(results_surface);
 
-        // Wrapping this column alters its GlobalElementId path, which forces nested rows to flicker.
         column.into_any_element()
     }
 }

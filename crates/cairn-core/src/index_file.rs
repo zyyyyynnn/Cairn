@@ -160,7 +160,6 @@ mod tests {
         encode_record(&record, &mut bytes);
         assert_eq!(decode_record(&bytes), record);
 
-        // Independent field bytes: the first eight are the little-endian FRN.
         assert_eq!(&bytes[0..8], &0x1122_3344_5566_7788u64.to_le_bytes());
         assert_eq!(&bytes[22..24], &0x0B0Cu16.to_le_bytes());
     }

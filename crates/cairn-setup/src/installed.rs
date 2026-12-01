@@ -6,6 +6,13 @@
 //!
 //! The MSI's own registration is authoritative for version and product code. The registry values
 //! are the fast path and the place the legacy Burn entry is found.
+//!
+//! ## Design notes
+//! - `find_product_code` returns the MSI `ProductCode` the uninstaller passes to `MsiConfigureProductW`; it is never derived from a version string.
+//! - `find_product_codes` returns every product under the upgrade code: a failed side-by-side install can leave more than one, and uninstalling only the first would leave a second entry and its service behind.
+//! - `find_product_codes_checked` keeps an installer API failure distinct from "no products"; a damaged or unavailable MSI database must never trigger the registration-only cleanup path.
+//! - `legacy_burn_uninstallers`: the old Burn entries cannot be upgraded by the new MSI, so setup removes every one before installing, and a failed migration can leave several.
+//! - `split_command_line` parses the Windows `CreateProcess` command-line form of a legacy uninstall entry, not shell syntax.
 
 use std::path::PathBuf;
 
@@ -28,8 +35,6 @@ const UNINSTALL_KEYS: [&str; 2] = [
     r"SOFTWARE\WOW6432Node\Microsoft\Windows\CurrentVersion\Uninstall",
 ];
 
-/// Reads the installed product from the MSI registration, falling back to the registry values the
-/// MSI writes for the custom Apps & features entry.
 pub fn installed_product() -> Option<InstalledProduct> {
     if let Some(product_code) = find_product_code() {
         let version = product_info(&product_code, INSTALLPROPERTY_VERSIONSTRING)
@@ -69,25 +74,18 @@ pub fn installed_product() -> Option<InstalledProduct> {
     Some(InstalledProduct {
         version: version.unwrap_or_default(),
         install_dir: install_dir.map_or_else(default_install_dir, PathBuf::from),
-        // The MSI registration is authoritative. A custom ARP key without a product code is a
-        // leftover, not an uninstallable product; setup treats it as a repair case.
         product_code: None,
     })
 }
 
-/// The upgrade code in the braced form `MsiEnumRelatedProductsW` requires.
 pub(crate) fn upgrade_code_guid() -> String {
     format!("{{{}}}", crate::MSI_UPGRADE_CODE)
 }
 
-/// The `ProductCode` of the installed Cairn MSI, if any. This is what the uninstaller passes to
-/// `MsiConfigureProductW`; it is not guessed from a version string.
 pub fn find_product_code() -> Option<String> {
     find_product_codes().into_iter().next()
 }
 
-/// Every product registered under Cairn's upgrade code. A failed side-by-side install can leave
-/// more than one; uninstalling only the first would leave a second entry and its service behind.
 pub fn find_product_codes() -> Vec<String> {
     find_product_codes_checked().unwrap_or_else(|err| {
         tracing::warn!(
@@ -97,15 +95,10 @@ pub fn find_product_codes() -> Vec<String> {
     })
 }
 
-/// Whether every product registered now was part of the removal that started with `expected`.
-/// A product registered under a code the removal did not start with belongs to a newer install
-/// and is refused; a record that disappeared meanwhile is still safe to clean up.
 pub(crate) fn all_products_are_expected(current: &[String], expected: &[String]) -> bool {
     current.iter().all(|code| expected.contains(code))
 }
 
-/// The checked form keeps an installer API failure distinct from "no products". A damaged or
-/// unavailable MSI database must never trigger the registration-only cleanup path.
 pub fn find_product_codes_checked() -> Result<Vec<String>, u32> {
     let upgrade = wide(std::ffi::OsStr::new(&upgrade_code_guid()));
     let mut codes = Vec::new();
@@ -135,9 +128,6 @@ pub fn find_product_codes_checked() -> Result<Vec<String>, u32> {
     }
 }
 
-/// The old Burn bundles registered their own Apps & features entries and launched `CairnSetup.exe`.
-/// Those entries cannot be upgraded by the new MSI, so setup removes every one before installing.
-/// More than one can exist after a failed migration or a side-by-side legacy Burn install.
 pub fn legacy_burn_uninstallers() -> Vec<LegacyUninstall> {
     let mut found = Vec::new();
     for (base, view) in UNINSTALL_KEYS
@@ -170,8 +160,6 @@ pub fn legacy_burn_uninstallers() -> Vec<LegacyUninstall> {
             let Some(parent) = program.parent() else {
                 continue;
             };
-            // The legacy command is about to run with the installer's administrator token. Only
-            // accept an executable that still sits in an administrator-owned product folder.
             if crate::model::validate_install_path(&parent.to_string_lossy()).is_err()
                 || !program.is_file()
             {
@@ -196,7 +184,6 @@ fn product_info(product_code: &str, attribute: PCWSTR) -> Option<String> {
     let status =
         unsafe { MsiGetProductInfoW(PCWSTR(product.as_ptr()), attribute, None, Some(&mut length)) };
     if status != ERROR_SUCCESS.0 && status != 234 {
-        // 234 is ERROR_MORE_DATA: the first call reports the required size.
         return None;
     }
     let mut buffer = vec![0u16; length as usize + 1];
@@ -225,8 +212,6 @@ fn utf16_until_nul(buffer: &[u16]) -> String {
     String::from_utf16_lossy(&buffer[..length])
 }
 
-/// Splits the command string recorded in the old bundle's uninstall entry into a program and its
-/// arguments. The syntax is the Windows `CreateProcess` form, not a shell script.
 pub fn split_command_line(input: &str) -> Vec<String> {
     let mut parts = Vec::new();
     let mut current = String::new();

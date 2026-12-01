@@ -8,12 +8,14 @@
 
 #[cfg(feature = "bench")]
 mod bench;
+mod comment_check;
 mod corpus;
 mod docs_check;
 mod hygiene_check;
 mod i18n_check;
 mod size_check;
 mod version_check;
+mod visibility;
 
 use clap::{Parser, Subcommand};
 use std::path::PathBuf;
@@ -41,7 +43,7 @@ fn parse_property_ratio(value: &str) -> Result<f64, String> {
 
 #[derive(Subcommand)]
 enum Commands {
-    /// Run all fast repository gates (check-i18n, check-docs, check-size, check-hygiene, version governance)
+    /// Run all fast repository gates (check-i18n, check-docs, check-size, check-comments, check-hygiene, version governance)
     Check {
         /// The workspace root to check.
         #[arg(default_value = ".")]
@@ -68,7 +70,13 @@ enum Commands {
         #[arg(default_value = ".")]
         workspace: PathBuf,
     },
-    /// Check workspace lint inheritance, ignored-test registry parity, comment markers, copy symbols, and version identities
+    /// Check that every Rust file carries the license header and every comment is crate/module documentation, library-public/Clap/unsafe rustdoc, a SAFETY directive adjacent to an unsafe operation, or a validated decision link
+    CheckComments {
+        /// The workspace root to inspect.
+        #[arg(default_value = ".")]
+        workspace: PathBuf,
+    },
+    /// Check workspace lint inheritance, ignored-test registry parity, copy symbols, and version identities
     CheckHygiene {
         /// The workspace root to inspect.
         #[arg(default_value = ".")]
@@ -133,6 +141,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             if !docs_only {
                 i18n_check::check_i18n(&workspace)?;
                 size_check::check_size(&workspace)?;
+                comment_check::check_comments(&workspace)?;
             }
             docs_check::check_docs(&workspace)?;
             hygiene_check::check_hygiene(&workspace)?;
@@ -150,6 +159,9 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         Commands::CheckHygiene { workspace } => {
             hygiene_check::check_hygiene(&workspace)?;
             version_check::check_versions(&workspace)?;
+        }
+        Commands::CheckComments { workspace } => {
+            comment_check::check_comments(&workspace)?;
         }
         #[cfg(feature = "package")]
         Commands::Package { out_dir } => {

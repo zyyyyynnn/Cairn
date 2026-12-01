@@ -50,7 +50,6 @@ pub enum AllFilesOrigin {
     Folder,
 }
 
-/// The staleness anchors and ordered read a paged view consults on one source.
 struct SourceSnapshot<'a> {
     generation: u64,
     presorted_version: u64,
@@ -255,8 +254,6 @@ impl AllFilesView {
         self.visit_visible_until(volume, offset, limit, || false, visit)
     }
 
-    /// Collects the visible record indices in column order and warms the view's block-prefix
-    /// table with their per-block counts. `None` means the query was cancelled.
     fn materialize_visible(
         &self,
         column: &[u32],
@@ -860,8 +857,6 @@ impl MultiVolumeEngine {
         }
     }
 
-    /// Answers a textless folder-scope browse from the source's presorted order, mirroring the
-    /// volume view: exact totals over the visible set and a warmed block-prefix table.
     fn folder_all_files_outcome(
         folder: &FolderSource,
         applied_sort: SortSpec,

@@ -7,18 +7,14 @@
 //! These live in their own leaf module so neither layer has to depend on the other for a string
 //! conversion or an error-code unpacking. The module depends on nothing but `windows`.
 
-/// Null-terminated UTF-16 without the `\\?\` prefix a path conversion adds. The command line of a
-/// child process is *not* a path, so the prefix would be handed to the argument parser verbatim.
 #[cfg(windows)]
 pub(crate) fn to_wide_literal(value: &str) -> Vec<u16> {
     value.encode_utf16().chain(std::iter::once(0)).collect()
 }
 
-/// `ERROR_CANCELLED`: the user dismissed a consent prompt.
 #[cfg(windows)]
 pub(crate) const WIN32_ERROR_USER_CANCELLED: u32 = 1223;
 
-/// Recovers the Win32 error from an `HRESULT_FROM_WIN32` value (facility 7).
 #[cfg(windows)]
 pub(crate) const fn win32_code_from_hresult(code: i32) -> Option<u32> {
     let bits = code as u32;
@@ -37,7 +33,6 @@ mod tests {
 
     #[test]
     fn an_hresult_from_win32_carries_the_win32_code() {
-        // HRESULT_FROM_WIN32(ERROR_ACCESS_DENIED)
         assert_eq!(win32_code_from_hresult(0x8007_0005u32 as i32), Some(5));
         assert_eq!(win32_code_from_hresult(0), None);
         assert_eq!(win32_code_from_hresult(0x8004_0000u32 as i32), None);

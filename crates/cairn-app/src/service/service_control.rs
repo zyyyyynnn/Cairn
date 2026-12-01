@@ -8,30 +8,26 @@
 //! and can request one elevated start when the offline band offers it. That start is a second copy
 //! of this same executable, launched elevated with `--start-service`, so the consent dialog names
 //! Cairn and carries its icon instead of naming a system tool.
+//!
+//! ## Design notes
+//! - `elevated_start_reply` refuses any argument mixture beside `--start-service` instead of falling through, because a fall-through would open the GUI with the administrator token meant for one service start.
+//! - `ServiceState::Unreadable` exists so an unreadable SCM query is never reported as an absent service.
+//! - `service_state` reads only the registration; the running state comes from the pipe connection, not from SCM.
+//! - `start_service_elevated` runs only from the offline band's explicit button; opening the window never requests elevation and the window itself stays unprivileged.
+//! - `try_start_installed_service` starts with the caller's token and no UAC prompt; an access-denied answer is expected for a standard user because the service's default DACL usually admits only administrators, so the explicit elevated button owns the decision.
 
 use crate::service::elevation::{ElevationError, run_elevated_self};
 
-/// The installed service name, shared with the service, the installer and the WiX template;
-/// the value itself lives in `cairn_protocol::message`.
 pub use cairn_protocol::message::SERVICE_NAME;
 
-/// The single argument that turns this process into the elevated start command.
 pub const START_SERVICE_FLAG: &str = "--start-service";
 
-/// `ERROR_INVALID_ARGUMENT`: the start flag arrived alongside something else, so this process was
-/// not asked for exactly the one action it may perform.
 const ERROR_INVALID_ARGUMENT: u32 = 87;
 
-/// Whether `args` is exactly the elevated start command. Anything else alongside the flag is
-/// refused, so an elevated copy of the GUI can never be aimed at a query, a path or another action.
 fn is_start_service_request(args: &[String]) -> bool {
     args.len() == 1 && args[0] == START_SERVICE_FLAG
 }
 
-/// The exit code for a process launched as the elevated start command, or `None` when this is an
-/// ordinary window. The flag claims the process as soon as it appears: with any other argument
-/// beside it the process refuses instead of falling through, because a fall-through would open the
-/// GUI with the administrator token it was asked to spend on one service.
 pub fn elevated_start_reply(args: &[String]) -> Option<u32> {
     if !args.iter().any(|arg| arg == START_SERVICE_FLAG) {
         return None;
@@ -43,26 +39,17 @@ pub fn elevated_start_reply(args: &[String]) -> Option<u32> {
     })
 }
 
-/// `ERROR_SERVICE_ALREADY_RUNNING`: the action raced a service that was already up. That is the
-/// outcome the user asked for, not a failure.
 const ERROR_SERVICE_ALREADY_RUNNING: u32 = 1056;
 
-/// `ERROR_SERVICE_DOES_NOT_EXIST`: the service is not registered on this machine.
 const ERROR_SERVICE_DOES_NOT_EXIST: u32 = 1060;
 
-/// What the machine knows about the service registration right now.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ServiceState {
-    /// The service is not registered on this machine.
     NotInstalled,
-    /// The service is registered on this machine.
     Registered,
-    /// The registration could not be read, so the window cannot claim the service is absent.
     Unreadable,
 }
 
-/// The service registration as SCM reports it: present, absent, or unreadable. Running state comes
-/// from the pipe connection, not from this check.
 #[cfg(windows)]
 pub fn service_state() -> ServiceState {
     use windows::Win32::System::Services::{
@@ -77,13 +64,9 @@ pub fn service_state() -> ServiceState {
         };
         let name = HSTRING::from(SERVICE_NAME);
         let service = OpenServiceW(scm, &name, SERVICE_QUERY_STATUS);
-        // The error is read before the manager handle is closed: closing a handle is another call
-        // that may touch the thread's last error.
         let open_error = windows::Win32::Foundation::GetLastError().0;
         let _ = CloseServiceHandle(scm);
         let Ok(service) = service else {
-            // The service is simply not there. Anything else (an access-denied SCM, a machine
-            // policy) is a registration this window cannot reason about.
             return match open_error {
                 ERROR_SERVICE_DOES_NOT_EXIST => ServiceState::NotInstalled,
                 _ => ServiceState::Unreadable,
@@ -107,10 +90,6 @@ fn start_exit_code_is_success(code: u32) -> bool {
     code == 0 || code == ERROR_SERVICE_ALREADY_RUNNING
 }
 
-/// Starts the service through one UAC elevation of this same executable and waits for it to exit.
-///
-/// The window itself stays unprivileged. This is only called from the offline band's explicit
-/// button; opening the window never requests elevation.
 pub fn start_service_elevated() -> Result<(), ElevationError> {
     let code = run_elevated_self(START_SERVICE_FLAG)?;
     if start_exit_code_is_success(code) {
@@ -123,10 +102,6 @@ pub fn start_service_elevated() -> Result<(), ElevationError> {
     }
 }
 
-/// Asks SCM to start the service with this process's own token and answers with the Win32 code: 0
-/// when it started, `ERROR_SERVICE_ALREADY_RUNNING` when it was already up, the refusal otherwise.
-/// The service name is never an argument, so an elevated caller cannot reach any other
-/// registration on the machine.
 fn start_service_exit_code() -> u32 {
     #[cfg(windows)]
     // SAFETY: every handle opened here is closed before returning, and StartServiceW only asks SCM
@@ -148,8 +123,6 @@ fn start_service_exit_code() -> u32 {
             let _ = CloseServiceHandle(scm);
             return error;
         };
-        // The code is read before either handle is closed: closing a handle is another call that
-        // may touch the thread's last error.
         let code = match StartServiceW(service, None) {
             Ok(()) => 0,
             Err(_) => GetLastError().0,
@@ -165,9 +138,6 @@ fn start_service_exit_code() -> u32 {
     }
 }
 
-/// Best-effort start with the caller's own token, without a UAC prompt. The installed service's
-/// default DACL usually lets only administrators start it, so an access-denied answer is expected
-/// for a standard user and simply hands the decision to the explicit button.
 pub fn try_start_installed_service() -> Result<(), String> {
     match start_service_exit_code() {
         0 | ERROR_SERVICE_ALREADY_RUNNING => Ok(()),

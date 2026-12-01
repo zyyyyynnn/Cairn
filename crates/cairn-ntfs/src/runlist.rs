@@ -35,7 +35,7 @@ pub fn parse_runlist(bytes: &[u8], mut current_lcn: i64) -> Result<Vec<DataRun>,
         cursor += 1;
 
         if header == 0 {
-            break; // 0x00 marks end of runlist
+            break;
         }
 
         let len_bytes = (header & 0x0F) as usize;
@@ -58,7 +58,6 @@ pub fn parse_runlist(bytes: &[u8], mut current_lcn: i64) -> Result<Vec<DataRun>,
             return Err(RunlistError::UnexpectedEnd(cursor));
         }
 
-        // Read cluster count (unsigned LE)
         let mut cluster_count = 0u64;
         for i in 0..len_bytes {
             cluster_count |= (bytes[cursor + i] as u64) << (i * 8);
@@ -68,9 +67,8 @@ pub fn parse_runlist(bytes: &[u8], mut current_lcn: i64) -> Result<Vec<DataRun>,
         }
         cursor += len_bytes;
 
-        // Read LCN delta (signed LE, two's complement)
         let run_lcn = if offset_bytes == 0 {
-            None // Sparse run
+            None
         } else {
             let mut delta = 0i64;
             for i in 0..offset_bytes {
@@ -109,9 +107,6 @@ mod tests {
 
     #[test]
     fn test_parse_runlist() {
-        // Run 1: len_bytes=1, offset_bytes=2 (0x21). Length=4, offset=16 -> LCN 16
-        // Run 2: len_bytes=1, offset_bytes=2 (0x21). Length=8, offset=32 -> LCN 48
-        // End: 0x00
         let bytes = vec![0x21, 0x04, 0x10, 0x00, 0x21, 0x08, 0x20, 0x00, 0x00];
         let runs = parse_runlist(&bytes, 0).expect("runlist should parse");
         assert_eq!(runs.len(), 2);
@@ -133,19 +128,15 @@ mod tests {
 
     #[test]
     fn parse_runlist_rejects_zero_clusters_8byte_overflow_and_negative_lcn() {
-        // Zero cluster count
         assert!(parse_runlist(&[0x11, 0x00, 0x04, 0x00], 0).is_err());
-        // 8-byte offset shift must not panic; negative LCN result must return Err
         let neg_delta = [
             0x81, 0x04, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0x00,
         ];
         assert!(parse_runlist(&neg_delta, 0).is_err());
-        // Signed overflow past i64::MAX
         let pos_overflow = [
             0x81, 0x02, 0x10, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
         ];
         assert!(parse_runlist(&pos_overflow, i64::MAX).is_err());
-        // Oversized field count (> 8)
         assert!(parse_runlist(&[0x91, 0x01, 0x01], 0).is_err());
     }
 }

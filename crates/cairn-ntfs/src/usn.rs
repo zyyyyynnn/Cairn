@@ -122,7 +122,6 @@ pub fn parse_usn_records(buf: &[u8]) -> Result<(i64, Vec<UsnChange>), UsnError> 
         return Err(UsnError::MalformedRecord(0));
     }
 
-    // The first 8 bytes of the buffer contain the NextUsn to use for subsequent queries
     let next_usn = i64::from_le_bytes(buf[0..8].try_into().unwrap());
     let mut changes = Vec::new();
     let mut utf16_scratch: Vec<u16> = Vec::with_capacity(256);
@@ -146,8 +145,6 @@ pub fn parse_usn_records(buf: &[u8]) -> Result<(i64, Vec<UsnChange>), UsnError> 
                 return Err(UsnError::MalformedRecord(cursor));
             }
             let reason = u32::from_le_bytes(buf[cursor + 40..cursor + 44].try_into().unwrap());
-            // SPEC IDX-03: Process only final CLOSE records or rename pair records before
-            // touching parent/name fields so intermediate unclosed churn costs a single branch.
             let is_close = (reason & USN_REASON_CLOSE) != 0;
             let is_rename =
                 (reason & (USN_REASON_RENAME_NEW_NAME | USN_REASON_RENAME_OLD_NAME)) != 0;
@@ -194,7 +191,6 @@ pub fn parse_usn_records(buf: &[u8]) -> Result<(i64, Vec<UsnChange>), UsnError> 
                 Ok(name)
             };
 
-            // MUST prioritize USN_REASON_FILE_DELETE
             if (reason & USN_REASON_FILE_DELETE) != 0 {
                 changes.push(UsnChange::Deleted { frn });
             } else if (reason & USN_REASON_FILE_CREATE) != 0 {
@@ -252,14 +248,15 @@ mod tests {
         WIN32_ATTR_ARCHIVE, WIN32_ATTR_HIDDEN, WIN32_ATTR_SYSTEM,
     };
 
+    // See docs/engineering/testing.md#二进制夹具偏移
+
     #[test]
     fn test_delete_priority() {
-        // When both FILE_CREATE and FILE_DELETE are present, DELETE must be chosen
         let mut buf = vec![0u8; 80];
-        buf[0..8].copy_from_slice(&1000i64.to_le_bytes()); // NextUsn
-        buf[8..12].copy_from_slice(&72u32.to_le_bytes()); // RecordLength
-        buf[12..14].copy_from_slice(&2u16.to_le_bytes()); // MajorVersion = 2
-        buf[16..24].copy_from_slice(&42u64.to_le_bytes()); // FRN
+        buf[0..8].copy_from_slice(&1000i64.to_le_bytes());
+        buf[8..12].copy_from_slice(&72u32.to_le_bytes());
+        buf[12..14].copy_from_slice(&2u16.to_le_bytes());
+        buf[16..24].copy_from_slice(&42u64.to_le_bytes());
         let reason = USN_REASON_FILE_CREATE | USN_REASON_FILE_DELETE | USN_REASON_CLOSE;
         buf[48..52].copy_from_slice(&reason.to_le_bytes());
 
@@ -320,18 +317,18 @@ mod tests {
         let name_bytes = name.len() * 2;
         let record_len = (60 + name_bytes + 7) & !7;
         let mut buf = vec![0u8; 8 + record_len];
-        buf[0..8].copy_from_slice(&2000i64.to_le_bytes()); // NextUsn
+        buf[0..8].copy_from_slice(&2000i64.to_le_bytes());
         buf[8..12].copy_from_slice(&(record_len as u32).to_le_bytes());
-        buf[12..14].copy_from_slice(&2u16.to_le_bytes()); // MajorVersion = 2
-        buf[16..24].copy_from_slice(&77u64.to_le_bytes()); // FRN
-        buf[24..32].copy_from_slice(&42u64.to_le_bytes()); // Parent FRN
-        buf[40..48].copy_from_slice(&1234i64.to_le_bytes()); // Timestamp
+        buf[12..14].copy_from_slice(&2u16.to_le_bytes());
+        buf[16..24].copy_from_slice(&77u64.to_le_bytes());
+        buf[24..32].copy_from_slice(&42u64.to_le_bytes());
+        buf[40..48].copy_from_slice(&1234i64.to_le_bytes());
         let reason = USN_REASON_FILE_CREATE | USN_REASON_CLOSE;
         buf[48..52].copy_from_slice(&reason.to_le_bytes());
-        let attributes = FILE_ATTRIBUTE_REPARSE_POINT | 0x20; // REPARSE_POINT | ARCHIVE
+        let attributes = FILE_ATTRIBUTE_REPARSE_POINT | 0x20;
         buf[60..64].copy_from_slice(&attributes.to_le_bytes());
         buf[64..66].copy_from_slice(&(name_bytes as u16).to_le_bytes());
-        buf[66..68].copy_from_slice(&60u16.to_le_bytes()); // NameOffset
+        buf[66..68].copy_from_slice(&60u16.to_le_bytes());
         for (i, unit) in name.iter().enumerate() {
             let at = 8 + 60 + i * 2;
             buf[at..at + 2].copy_from_slice(&unit.to_le_bytes());
@@ -383,7 +380,6 @@ mod tests {
         assert_eq!(parsed.next_usn, 500);
         assert_eq!(parsed.lowest_valid_usn, 50);
 
-        // Buffer too small should error
         assert!(UsnJournalData::parse(&buf[..40]).is_err());
     }
 
@@ -415,7 +411,6 @@ mod tests {
         let mut buf = Vec::new();
         buf.extend_from_slice(&5000i64.to_le_bytes());
 
-        // Unclosed non-rename record must be skipped even with non-UTF-16 odd payload.
         push_record(
             &mut buf,
             10,
@@ -424,7 +419,6 @@ mod tests {
             0,
             &[0xFF, 0x00, 0xAA],
         );
-        // Deleted closed record carries no name; odd filename bytes must be ignored.
         push_record(
             &mut buf,
             11,
@@ -445,7 +439,6 @@ mod tests {
             0,
             &unicode_bytes,
         );
-        // Rename old & new (without USN_REASON_CLOSE, because rename records arrive unclosed).
         let old_bytes: Vec<u8> = "old.txt"
             .encode_utf16()
             .flat_map(u16::to_le_bytes)
@@ -456,7 +449,6 @@ mod tests {
             .collect();
         push_record(&mut buf, 13, 1, USN_REASON_RENAME_OLD_NAME, 0, &old_bytes);
         push_record(&mut buf, 13, 2, USN_REASON_RENAME_NEW_NAME, 0, &new_bytes);
-        // DataChanged & BasicInfoChanged carry no filename.
         push_record(
             &mut buf,
             14,

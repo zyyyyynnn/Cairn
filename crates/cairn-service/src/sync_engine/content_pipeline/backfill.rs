@@ -206,7 +206,6 @@ impl MultiVolumeEngine {
         out
     }
 
-    /// Batches and drains pending data changes across all volumes (CNT-05).
     pub fn drain_pending_data_changes(&self) -> HashMap<char, HashSet<u64>> {
         let mut result = HashMap::new();
         let mut lock = self.volumes.write().unwrap();
@@ -288,9 +287,6 @@ impl MultiVolumeEngine {
         }
     }
 
-    /// Processes debounced data changes. Metadata is display data and is refreshed even when the
-    /// content switch is off; eligible changed files are handed to the content thread instead of
-    /// being extracted inline in the service.
     pub fn process_pending_data_changes(&self) {
         let changes_by_drive = self.drain_pending_data_changes();
         let pending_deletions = self.drain_pending_content_deletions();
@@ -442,7 +438,6 @@ impl MultiVolumeEngine {
         }
 
         if tasks.is_empty() {
-            // A deletion-only cycle still has to run the worker once so its deletions are committed.
             match run_batch(&[], deletions, false) {
                 BatchOutcome::Completed => {}
                 BatchOutcome::Cancelled => {

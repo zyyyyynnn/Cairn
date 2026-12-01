@@ -53,7 +53,6 @@ pub const SERIF_FONT_FAMILY_CJK: &str = "Noto Serif SC";
 /// The platform system fallback covers any glyph the embedded subset does not contain.
 pub const SERIF_FONT_FALLBACK_SYSTEM: &str = ".SystemUIFont";
 
-/// Embedded OpenType files from the official Cormorant v4.002 release.
 const CORMORANT_REGULAR: &[u8] = include_bytes!("../../../assets/fonts/Cormorant-Regular.otf");
 const CORMORANT_SEMIBOLD: &[u8] = include_bytes!("../../../assets/fonts/Cormorant-SemiBold.otf");
 const CJK_SERIF_REGULAR: &[u8] = include_bytes!("../../../assets/fonts/NotoSerifSC-Regular.ttf");
@@ -111,8 +110,6 @@ fn resolve_serif() -> &'static SerifConfig {
     static CONFIG: LazyLock<SerifConfig> = LazyLock::new(|| {
         let primary = SharedString::from(SERIF_FONT_FAMILY_WESTERN);
 
-        // GPUI resolves fallback families against the system font collection, so the embedded
-        // CJK face cannot appear here; `heading_text` runs it as a primary family instead.
         let fallbacks = vec![SERIF_FONT_FALLBACK_SYSTEM.to_string()];
 
         SerifConfig {
@@ -169,10 +166,6 @@ pub fn heading_text(text: impl Into<SharedString>, latin_weight: FontWeight) -> 
         .into_any_element()
 }
 
-/// Splits a heading into CJK and Latin runs. Punctuation shared by both scripts follows the
-/// CJK face only when the heading itself contains Chinese, so `删除“报告”` keeps Song quotes
-/// while an English title keeps Cormorant quotes. Apostrophes stay Latin so names such as
-/// `Cairn's` never borrow a Chinese glyph.
 fn split_scripts(text: &str) -> Vec<(bool, &str)> {
     let cjk_context = text.chars().any(is_cjk);
     let mut segments = Vec::new();
@@ -199,7 +192,6 @@ fn split_scripts(text: &str) -> Vec<(bool, &str)> {
     segments
 }
 
-/// Punctuation that reads correctly in either script and takes the heading's dominant face.
 fn is_shared_punctuation(ch: char) -> bool {
     matches!(
         ch,

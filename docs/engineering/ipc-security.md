@@ -28,6 +28,7 @@
 - 无法推导身份的连接在 Windows 上直接断开，不服务任何帧；`CallerAuthorization::Unauthenticated` 仅用于非 Windows 构建与单元测试，除握手外的请求一律拒绝。
 - `Hello` 与 `Cancel` 始终允许；索引配置是本地用户操作，`admin_only_query` 是唯一需要管理员的配置项，由配置写锁内的比较保护，并发提交不会各自基于过期值判断。
 - 组枚举依赖客户端 `CreateFile` 授予 `SECURITY_IMPERSONATION`；级别不足时探针失败，调用方按标准用户处理。身份判决使用 `CheckTokenMembership`（计入禁用与 deny-only 组），`TokenGroups` 只用于日志审计。
+- 调用方识别全程同步：`ImpersonateNamedPipeClient` 与 `Impersonation::drop` 的 `RevertToSelf` 之间没有 `.await`，tokio worker 不会在执行中切换线程，impersonation 不会越过本次调用。
 - 管道拒绝远程客户端；DACL 由当前配置生成，DACL 变更对之后创建的实例生效。`admin_only_query` 变更在配置写锁内提交，下一次请求即生效；既有连接上的每个请求都会再次授权。
 - 连接数与重请求并发分别由信号量限额，避免连接洪泛与 O(records) 请求同时占用内存和卷读锁。
 - 协议版本：帧头与 `Hello` 握手携带显式 `PROTOCOL_VERSION`，与产品版本解耦，只在 wire 布局或消息语义变化时递增，防止未升级旧端误读错位字段。连接必须先完成 `Hello` 握手；协议版本不一致、未握手和未授权分别返回专用错误码。帧头版本在任何反序列化之前校验，版本不一致时按对端版本回帧。
@@ -51,6 +52,7 @@
 ## 4. 权限使用
 
 - `SeRestorePrivilege`：服务数据目录 owner 修复所必需；只有该特权允许把任意有效 SID 设为 owner。`SeTakeOwnershipPrivilege` 单独只能把 owner 设为自己可合法声明的 SID，只有它时 elevated `--console` 会以 `ERROR_INVALID_OWNER` 失败。仅本次启用的场景在修复完成后恢复到原状态；账户（`LocalSystem`）原本持有的启用状态不被改变，长期索引进程也不会新增保留该权限。
+- `AdjustTokenPrivileges` 可能在未分配全部权限时仍返回成功；必须以 `ERROR_NOT_ALL_ASSIGNED` 判定失败，不能只检查返回值。
 - 服务数据目录的 ACL 只允许 SYSTEM 与内置 Administrators；桌面客户端不写入服务数据目录。
 - 服务数据根整体受保护，配置与日志随根目录覆盖，不逐个子目录枚举；启动时未被认证的 `service.toml` 不会因后续 reload 重新读取而变为可信。
 - `Path::exists()` 不能用于创建决策：它把“不存在”和“存在但无权查询”都报为 `false`。存在性按 I/O 错误类型区分，只有 `NotFound` 才是缺失；`PermissionDenied` 表示目录存在但不可列出，应直接进入 ACL 检查而不是 `create_dir_all`。

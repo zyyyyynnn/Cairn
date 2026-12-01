@@ -44,7 +44,6 @@ pub enum ClientError {
     Timeout,
 }
 
-/// `ERROR_PIPE_BUSY`: every instance of the pipe is occupied; the next open may succeed.
 const ERROR_PIPE_BUSY: i32 = 231;
 
 const READ_BUF_BASELINE: usize = 65_536;
@@ -107,14 +106,10 @@ impl CairnClient {
                         server_protocol_version: 0,
                         caller_is_admin: false,
                     };
-                    // Negotiate protocol; `hello` records the confirmed version and privilege.
                     client.hello().await?;
                     return Ok(client);
                 }
                 Err(e) => {
-                    // Only a busy pipe is transient: every server instance is occupied and the
-                    // next open may succeed. A missing pipe means the service is not running, or
-                    // not installed, which no amount of waiting can fix.
                     if !pipe_is_busy(&e) {
                         return Err(ClientError::ConnectFailed(e));
                     }
@@ -129,18 +124,13 @@ impl CairnClient {
         }
     }
 
-    /// Opens a pipe to `pipe_name` requesting the impersonation security quality of service.
-    ///
-    /// The service authorizes requests from the *access token of this process*, which it can only
-    /// read (including group membership) when the client asks for `SECURITY_IMPERSONATION` while
-    /// opening the pipe. Without it the service treats the caller as a standard user and refuses
-    /// privileged requests (SPEC SVC-02, SVC-05).
     fn open_pipe_to(pipe_name: &str) -> std::io::Result<NamedPipeClient> {
         #[cfg(windows)]
         {
             use windows::Win32::Storage::FileSystem::{
                 SECURITY_IMPERSONATION, SECURITY_SQOS_PRESENT,
             };
+            // See docs/engineering/ipc-security.md#3-授权与协议
             ClientOptions::new()
                 .security_qos_flags(SECURITY_IMPERSONATION.0 | SECURITY_SQOS_PRESENT.0)
                 .open(pipe_name)
@@ -184,8 +174,6 @@ impl CairnClient {
                         client_protocol_version: u32::from(PROTOCOL_VERSION),
                     });
                 }
-                // Record what the service actually confirmed. Privileged calls rely on this;
-                // the client never asserts a privilege the service did not report.
                 self.server_protocol_version = *server_protocol_version;
                 self.caller_is_admin = *caller_is_admin;
                 Ok(resp)
@@ -199,7 +187,6 @@ impl CairnClient {
         Self::service_error(code, message.to_string())
     }
 
-    /// The one code-to-error mapping both the handshake and the reply envelope use.
     fn service_error(code: u32, message: String) -> ClientError {
         match code {
             ERROR_CODE_PROTOCOL_VERSION_MISMATCH | ERROR_CODE_HANDSHAKE_REQUIRED => {
@@ -215,7 +202,6 @@ impl CairnClient {
         }
     }
 
-    /// Turns a service denial payload into a typed error, leaving successful payloads alone.
     fn unwrap_service_error(payload: ResponsePayload) -> Result<ResponsePayload, ClientError> {
         match payload {
             ResponsePayload::Error { code, message } => Err(Self::service_error(code, message)),
@@ -494,8 +480,6 @@ impl CairnClient {
                     return Ok(envelope);
                 }
                 Ok(None) => {}
-                // A frame whose header declares another version is a protocol mismatch, not a
-                // transport failure: say so, so the GUI can show an update hint (SVC-03).
                 Err(CodecError::IncompatibleVersion { received }) => {
                     self.reset_read_buf();
                     return Err(ClientError::IncompatibleProtocolVersion {
@@ -554,9 +538,6 @@ mod tests {
 
     #[test]
     fn service_denials_are_classified_for_the_frontend() {
-        // The client-side mapping of the codes the service uses. The gates themselves are
-        // exercised end to end over a real named pipe by the `stub_pipe_pair` tests below and
-        // by cairn-service's caller-authentication tests.
         let unauthorized = ClientError::Unauthorized {
             message: "denied".to_string(),
         };
@@ -575,14 +556,12 @@ mod tests {
         };
         assert!(rejected.is_protocol_incompatible());
 
-        // A standard user on a multi-user machine is not a protocol problem and not a service outage.
         let admin_only = CairnClient::unwrap_service_response(ResponsePayload::Error {
             code: ERROR_CODE_ADMIN_ONLY_QUERY,
             message: "administrators-only query mode".to_string(),
         });
         assert!(matches!(admin_only, Err(ClientError::Unauthorized { .. })));
 
-        // Accepted payloads pass through untouched.
         let accepted = CairnClient::unwrap_service_response(ResponsePayload::ConfigResult {
             config_toml: "x = 1".to_string(),
         });
@@ -601,8 +580,6 @@ mod tests {
         }
     }
 
-    /// Opens a pipe pair on a private name. `ClientOptions::open` blocks until an instance is ready,
-    /// so it runs on a blocking thread while the test task arms the server.
     #[cfg(windows)]
     async fn stub_pipe_pair(name: &str) -> (NamedPipeServer, CairnClient) {
         let server = ServerOptions::new()
@@ -617,7 +594,6 @@ mod tests {
         (server, client_over(pipe))
     }
 
-    /// Answers exactly one request with `reply`, using the real codec.
     #[cfg(windows)]
     async fn answer_one_request(server: &mut NamedPipeServer, reply: ResponsePayload) {
         server.connect().await.expect("stub connect");
@@ -636,8 +612,6 @@ mod tests {
         server.flush().await.expect("stub flush");
     }
 
-    /// The toggles travel as structured defaults, never spliced into the query text: the
-    /// service must receive the text the user typed plus the flags separately.
     #[tokio::test]
     #[cfg(windows)]
     async fn query_sends_defaults_and_sort_spec_over_wire_and_decodes_rows() {
@@ -927,7 +901,6 @@ mod tests {
         let read = server.read(&mut buf).await.expect("stub read");
         assert!(read > 0);
 
-        // Advance time beyond DEFAULT_READ_TIMEOUT without server writing any response
         tokio::time::advance(CairnClient::DEFAULT_READ_TIMEOUT + Duration::from_secs(1)).await;
 
         let result = task.await.expect("task must complete");

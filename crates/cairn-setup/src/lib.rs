@@ -72,6 +72,5 @@ pub const PRODUCT_FILES: [&str; 6] = [
     "CairnUninstall.exe",
 ];
 
-/// The product version this setup binary installs.
 #[cfg(feature = "gui")]
 pub(crate) const PRODUCT_VERSION: &str = env!("CARGO_PKG_VERSION");

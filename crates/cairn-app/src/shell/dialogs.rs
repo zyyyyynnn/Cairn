@@ -15,7 +15,6 @@ use gpui_kit::component::v_flex;
 use gpui_kit::component::{ActiveTheme as _, Theme};
 use gpui_kit::gpui::*;
 
-/// Seats the fixed surface in the vertical middle of the window, below the caption bar.
 pub(crate) fn top_offset(window: &Window) -> Pixels {
     top_offset_for_height(
         window.viewport_size().height,
@@ -32,9 +31,6 @@ pub(crate) fn top_offset_for_height(
     ((viewport_height - dialog_height) / 2.).max(minimum)
 }
 
-/// The two footer actions of an alert, with their labels and treatments. Both keep the shared
-/// medium frame; the lighter neutral plate is painted one device pixel inside it so the two
-/// actions read as the same optical size.
 pub(crate) struct DialogActions {
     ok: SharedString,
     ok_variant: ButtonVariant,
@@ -56,8 +52,6 @@ impl DialogActions {
     }
 }
 
-/// The one frame every alert shares: fixed width, seated below the caption bar, with the common
-/// entrance. The caller supplies the action labels and treatments.
 pub(crate) fn alert_surface(
     alert: AlertDialog,
     window: &mut Window,
@@ -104,8 +98,6 @@ pub(crate) fn confirmation_alert_with_variant(
     alert_surface(alert, window, cx, surface, actions)
 }
 
-/// The footer order matches the stock alert: cancel on the left, commit on the right. A pair has
-/// an optical inset only when both actions are present, so a lone commit stays at full size.
 fn dialog_footer(
     window: &mut Window,
     cx: &mut App,
@@ -147,8 +139,6 @@ fn dialog_footer(
     footer.child(inset_action(button, inset, surface, cx))
 }
 
-/// A standard medium button that dispatches the dialog's own Confirm/Cancel action from a
-/// rendered anchor, so the alert's callbacks and key bindings stay in charge.
 fn action_button(
     id: &'static str,
     label: SharedString,
@@ -175,14 +165,12 @@ fn action_button(
         })
 }
 
-/// Which action of a pair carries the optical inset.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum InsetTarget {
     Ok,
     Cancel,
 }
 
-/// The fill an action variant paints, when it is one of the footer's filled roles.
 fn action_fill(theme: &Theme, variant: ButtonVariant) -> Option<Hsla> {
     match variant {
         ButtonVariant::Primary => Some(theme.tokens.button_primary.color),
@@ -191,10 +179,6 @@ fn action_fill(theme: &Theme, variant: ButtonVariant) -> Option<Hsla> {
     }
 }
 
-/// A light plate reads larger than a dark plate of the same size. The lighter neutral action is
-/// therefore painted one device pixel inside its frame; a chromatic action keeps its full plate,
-/// because its fill is not the flat bright surface that blooms. The comparison uses the fills'
-/// own lightness, so each theme picks the pair's lighter neutral action independently.
 fn inset_target(ok_fill: Option<Hsla>, cancel_fill: Hsla) -> Option<InsetTarget> {
     let ok = ok_fill?;
     let ok_neutral = ok.s <= f32::EPSILON;
@@ -208,9 +192,6 @@ fn inset_target(ok_fill: Option<Hsla>, cancel_fill: Hsla) -> Option<InsetTarget>
     }
 }
 
-/// Masks the outer device pixel of the lighter action with the dialog's own surface, so its
-/// painted plate shrinks by one pixel per side while the frame, hit area and hover fill stay
-/// unchanged. No stroke is drawn: the mask color is the surface behind the footer.
 fn inset_action(button: Button, inset: bool, surface: Hsla, cx: &App) -> AnyElement {
     let button = button.into_any_element();
     if !inset {
@@ -232,7 +213,6 @@ fn inset_action(button: Button, inset: bool, surface: Hsla, cx: &App) -> AnyElem
         .into_any_element()
 }
 
-/// One title recipe: the window's UI face at heading weight, shaped as one line.
 pub(crate) fn title(title: String, window: &Window) -> AnyElement {
     let color = window.text_style().color;
     accessibility::heading(div().id("dialog-title"), title.clone())
@@ -244,8 +224,6 @@ pub(crate) fn title(title: String, window: &Window) -> AnyElement {
         .into_any_element()
 }
 
-/// The title and explanation share one body. The dialog wraps this body in its scroll area, so a
-/// long filename or a two-line explanation never clips inside the fixed surface.
 pub(crate) fn body(title: String, description: String, window: &Window) -> AnyElement {
     v_flex()
         .w_full()

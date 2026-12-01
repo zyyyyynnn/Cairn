@@ -20,7 +20,6 @@ use crate::persistence;
 const MAX_USN_REPLAY_BACKLOG_BYTES: i64 = 64 * 1024 * 1024;
 
 impl MultiVolumeEngine {
-    /// Rescans every volume running in `SnapshotMode` (IDX-08) and reports how many were rebuilt.
     pub fn rescan_snapshot_volumes(&self) -> usize {
         let snapshot_drives: Vec<char> = {
             let vols = self.volumes.read().unwrap();
@@ -76,9 +75,6 @@ impl MultiVolumeEngine {
         }
     }
 
-    /// Rebuilds one volume from a full `$MFT` scan (IDX-08). Errors whenever the volume is not
-    /// tracked, the scan yields nothing, or its result cannot be reconciled with the change journal,
-    /// so a rescan is never reported as a silent success.
     pub fn rescan_volume(&self, drive: char) -> Result<usize, String> {
         #[cfg(windows)]
         {
@@ -139,7 +135,6 @@ impl MultiVolumeEngine {
         }
     }
 
-    /// Mutates one tracked volume; `false` when it is not indexed (or is excluded by configuration).
     pub fn update_volume<F: FnOnce(&mut VolumeIndex)>(&self, drive: char, update: F) -> bool {
         let mut lock = self.volumes.write().unwrap();
         match lock.get_mut(&drive) {
@@ -151,9 +146,6 @@ impl MultiVolumeEngine {
         }
     }
 
-    /// Adds or replaces a volume in the multi-volume engine. A replacement starts one generation
-    /// past the table it hides, so a query session created against the old table cannot page into
-    /// records that now belong to the new one.
     pub fn add_volume(&self, mut vol: VolumeIndex) {
         let cfg = self.config.read().unwrap();
         if cfg
@@ -183,7 +175,6 @@ impl MultiVolumeEngine {
         }
     }
 
-    /// Atomically saves all non-empty volume indexes to disk.
     pub fn save_all_indexes(&self) -> Result<(), persistence::PersistenceError> {
         let _persist = self.persist_lock.lock().unwrap();
         let vols = self.volumes.read().unwrap();
@@ -215,8 +206,6 @@ impl MultiVolumeEngine {
         next_usn.saturating_sub(last_usn) > MAX_USN_REPLAY_BACKLOG_BYTES
     }
 
-    /// `true` while at least one volume is replaying changes, so the poll loop can shorten its
-    /// interval and drain the backlog quickly.
     pub fn is_catching_up(&self) -> bool {
         self.volumes.read().unwrap().values().any(|volume| {
             matches!(
@@ -226,7 +215,6 @@ impl MultiVolumeEngine {
         })
     }
 
-    /// Polls real-time USN change journal on all supported fixed NTFS volumes.
     pub fn poll_usn_changes(self: &std::sync::Arc<Self>) {
         let mut property_sources: Vec<SourceId> = Vec::new();
         let mut property_changes: Vec<(SourceId, Vec<u64>)> = Vec::new();

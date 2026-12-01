@@ -172,8 +172,6 @@ mod tests {
         }
     }
 
-    /// The query-wide toggles are part of the request on the wire, not encoded in its text:
-    /// a frame must carry them to the service unchanged.
     #[test]
     fn query_request_round_trips_its_defaults() {
         let defaults = cairn_core::syntax::QueryDefaults {
@@ -229,8 +227,6 @@ mod tests {
             other => panic!("Unexpected decoded request: {other:?}"),
         }
 
-        // Every flag is individually addressable on the wire: one differing bit is one
-        // different request, so a toggled switch cannot be lost silently.
         let mut flipped = defaults;
         flipped.case_sensitive = false;
         let other = ClientRequest::Query {
@@ -385,7 +381,6 @@ mod tests {
         assert_eq!(header.version, PROTOCOL_VERSION + 1);
         assert_eq!(header.total_len(), foreign.len());
 
-        // A header that has not fully arrived yet is not an error: the reader waits for more bytes.
         assert_eq!(
             peek_frame_header(&foreign[..HEADER_SIZE - 1]).unwrap(),
             None
@@ -464,6 +459,16 @@ mod wire_layout {
 
     #[test]
     fn the_query_wire_layout_is_pinned() {
+        const QUERY_VARIANT: u8 = 1;
+        const QUERY_ID: u8 = 7;
+        const RAW_QUERY: &[u8] = b"rs";
+        const QUERY_DEFAULTS_TOGGLES: [u8; 11] = [0; 11];
+        const SORT_KEY_COUNT: u8 = 1;
+        const SORT_COLUMN: &[u8] = b"size";
+        const SORT_ASCENDING: u8 = 0;
+        const FIRST_PAGE_LIMIT: u8 = 50;
+        const SOURCE_SCOPE_NONE: u8 = 0;
+
         let req = ClientRequest::Query {
             query_id: 7,
             raw_query: "rs".to_string(),
@@ -472,22 +477,19 @@ mod wire_layout {
             first_page_limit: 50,
             source_scope: None,
         };
-        let mut expected = vec![25, 0, 0, 0]; // payload length
+        let mut payload = vec![QUERY_VARIANT, QUERY_ID, RAW_QUERY.len() as u8];
+        payload.extend_from_slice(RAW_QUERY);
+        payload.extend_from_slice(&QUERY_DEFAULTS_TOGGLES);
+        payload.extend_from_slice(&[SORT_KEY_COUNT, SORT_COLUMN.len() as u8]);
+        payload.extend_from_slice(SORT_COLUMN);
+        payload.extend_from_slice(&[SORT_ASCENDING, FIRST_PAGE_LIMIT, SOURCE_SCOPE_NONE]);
+
+        let mut expected = (payload.len() as u32).to_le_bytes().to_vec();
         expected.extend_from_slice(&PROTOCOL_VERSION.to_le_bytes());
-        expected.extend_from_slice(&[
-            1, // Query variant
-            7, // query_id
-            2, b'r', b's', // raw_query
-            0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, // QueryDefaults toggles, in declaration order
-            1, 4, b's', b'i', b'z', b'e', 0,  // sort_spec: 1 key, column="size", Ascending(0)
-            50, // first_page_limit
-            0,  // source_scope: None
-        ]);
+        expected.extend_from_slice(&payload);
         assert_eq!(encode_frame(&req).expect("encode"), expected);
     }
 
-    /// The scope travels as a postcard `Option`: a present id appends the variant tag and the
-    /// varint the protocol already publishes for `SourceId` elsewhere.
     #[test]
     fn a_scoped_query_appends_the_source_id_to_the_pinned_payload() {
         let req = ClientRequest::Query {
@@ -522,8 +524,6 @@ mod wire_layout {
         );
     }
 
-    /// The typed column keeps the released field shape: the enum's postcard encoding is exactly
-    /// the key string it stands for, and an unknown value is refused rather than defaulted.
     #[test]
     fn the_typed_sort_column_travels_as_its_key_string() {
         let enum_bytes = postcard::to_extend(&SortColumn::Size, Vec::new()).expect("encode enum");

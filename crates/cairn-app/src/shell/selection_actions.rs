@@ -16,16 +16,11 @@ use crate::table::model::SELECT_ALL_LIMIT;
 use fluent_bundle::FluentArgs;
 use gpui_kit::gpui::*;
 
-/// Which way the keyboard asks the table to move across the axis the window cannot show.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum TableScroll {
-    /// One [`crate::app::layout::TABLE_SCROLL_STEP_FACTOR`] of the visible width towards the left edge.
     Left,
-    /// The same step towards the right edge.
     Right,
-    /// The table's leftmost column back against the frame's left edge.
     Start,
-    /// The table's rightmost column against the frame's right edge.
     End,
 }
 
@@ -37,9 +32,6 @@ impl CairnApp {
         row_height: Pixels,
         cx: &mut Context<'_, Self>,
     ) {
-        // Arrow keys are the table's keyboard path; moving through rows is what makes the focus
-        // ring meaningful, and a pointer press must not suppress keyboard navigation. Focus
-        // follows the selection so F2 and the row actions act on the chosen row.
         cairn_ui::focus::set_keyboard_navigation(true, cx);
         self.results.snippet_preview = None;
         let before = self.results.table.focused_idx;
@@ -89,8 +81,6 @@ impl CairnApp {
         self.focus_table_after_arrow(window, cx);
     }
 
-    /// Arrow-key selection moves the keyboard into the table, where F2 and the
-    /// row commands live; the search box keeps its text.
     pub(super) fn focus_table_after_arrow(&self, window: &mut Window, cx: &mut Context<'_, Self>) {
         if self.results.table.focused_idx.is_some() {
             self.results.results_focus.focus(window, cx);
@@ -164,9 +154,6 @@ impl CairnApp {
         cx.notify();
     }
 
-    /// Clears the result selection and its keyboard anchor. The result rows stop the pointer
-    /// press that selects them, so every other content surface can call this on its own press
-    /// without deselecting the row the person just clicked.
     pub(crate) fn dismiss_result_selection(&mut self, cx: &mut Context<'_, Self>) {
         if self.results.table.selected_indices.is_empty()
             && self.results.table.focused_idx.is_none()
@@ -180,19 +167,12 @@ impl CairnApp {
         cx.notify();
     }
 
-    /// The outside-click dismissal every chrome surface runs on its own press. The Recycle Bin
-    /// is the exception: its selection is carried by item identity, and the next filter or sort
-    /// merges the row indices into those keys. Clearing the indices on a press that is not a
-    /// row would therefore delete the keys and drop the selection instead of preserving it.
     pub(crate) fn dismiss_result_selection_on_chrome_press(&mut self, cx: &mut Context<'_, Self>) {
         if !self.location_profile().preserves_selection_on_chrome_press {
             self.dismiss_result_selection(cx);
         }
     }
 
-    /// Clears the query text and the filter attached to it, then returns focus to the search box.
-    /// Both the clear affordance and Escape land here, so focus never stays on the clear button as
-    /// it unmounts.
     pub(crate) fn clear_query_and_scope(
         &mut self,
         window: &mut Window,
@@ -253,9 +233,6 @@ impl CairnApp {
         crate::app::hide_main_window();
     }
     pub fn select_all(&mut self, _: &SelectAll, window: &mut Window, cx: &mut Context<'_, Self>) {
-        // A row click keeps the search box focused so typing continues there.
-        // An existing row selection is the signal that the result list, not the
-        // query text, is the surface Ctrl+A should act on.
         let results_active = !self.results.table.selected_indices.is_empty()
             || self.results.results_focus.contains_focused(window, cx);
         if self.query.search_focus.is_focused(window) && !results_active {
@@ -306,8 +283,6 @@ impl CairnApp {
         window: &mut Window,
         cx: &mut Context<'_, Self>,
     ) {
-        // Open is a read action: let a focused inline rename handle Enter itself,
-        // otherwise dismiss the unfocused editor before opening the row.
         if self.rename.draft.is_some() {
             if self
                 .rename
@@ -375,8 +350,6 @@ impl CairnApp {
         self.results.table.is_loaded(ix).then_some(ix)
     }
 
-    /// The one row an in-place rename may edit. The bin is a location with its
-    /// own surface, and a row outside the fetched window has no name to load into the editor.
     pub fn rename_target_ix(&self) -> Option<usize> {
         if !self.location_profile().supports_rename {
             return None;
@@ -423,9 +396,6 @@ impl CairnApp {
     }
 
     pub fn show_selected_properties(&mut self, cx: &mut Context<'_, Self>) {
-        // The properties sheet of a bin payload describes the `$R` file, not
-        // the item Explorer shows; the bin hides this command rather than
-        // presenting a misleading name and location.
         if !self.location_profile().supports_properties_dialog {
             return;
         }
@@ -455,7 +425,6 @@ impl CairnApp {
         if !self.results.table.selected_indices.contains(&ix) {
             self.results.table.select_row(ix, false);
         }
-        // The editor on another row closes; the menu describes this row.
         self.discard_rename_off_row(cx);
     }
 

@@ -73,13 +73,10 @@ impl ContentSearcher {
     }
 
     fn from_index(index: Index, index_dir: &Path) -> Result<Self, ContentIndexError> {
-        // Register custom CJK bigram + Latin mixed tokenizer
         index
             .tokenizers()
             .register(CJK_BIGRAM_LATIN_TOKENIZER, CjkBigramLatinTokenizer);
 
-        // Resolve the fields from the on-disk schema: a searcher must never invent a schema that
-        // disagrees with the segments it is about to read.
         let fields = ContentFields::from_schema(&index.schema())?;
 
         let reader = index
@@ -286,8 +283,6 @@ impl ContentSearcher {
         Ok(BooleanQuery::new(clauses))
     }
 
-    /// One Should clause per parsed term. Parsing each term on its own keeps a term's boolean
-    /// syntax from regrouping its siblings, which a joined string would allow.
     fn union_query(&self, terms: &[String]) -> Result<BooleanQuery, ContentIndexError> {
         let mut clauses = Vec::with_capacity(terms.len());
         for term in terms {
@@ -304,15 +299,10 @@ impl ContentSearcher {
         query_parser.set_conjunction_by_default();
         match query_parser.parse_query(query_str) {
             Ok(query) => Ok(query),
-            // Content text is data, not a query language. Syntax the parser rejects — a path
-            // with a colon, a lone `-`, an unbalanced bracket — degrades to its literal tokens,
-            // so the term constrains itself instead of nullifying the whole query.
             Err(_) => Ok(Box::new(self.plain_text_query(query_str)?)),
         }
     }
 
-    /// Builds a conjunction of the term's body tokens. An empty token stream yields an empty
-    /// `BooleanQuery`, which matches nothing.
     fn plain_text_query(&self, text: &str) -> Result<BooleanQuery, ContentIndexError> {
         let mut analyzer = self.index.tokenizer_for_field(self.f_body)?;
         let mut stream = analyzer.token_stream(text);
@@ -378,8 +368,6 @@ impl ContentSearcher {
     }
 }
 
-/// Collects every matching document and reads `(volume_id, frn)` from the FAST fields, so a full
-/// hit set needs neither scoring nor a stored-document read.
 struct FrnSetCollector {
     volume_field: String,
     frn_field: String,
@@ -459,8 +447,6 @@ impl ContentFields {
     }
 }
 
-/// Write paths feed documents serially from a single thread, so a single writer thread near
-/// Tantivy's per-thread arena floor prevents multi-thread over-allocation.
 const CONTENT_WRITER_THREADS: usize = 1;
 const CONTENT_WRITER_MEMORY_BUDGET: usize = 16 * 1024 * 1024;
 
@@ -537,8 +523,6 @@ impl ContentWriter {
             .lock()
             .map_err(|_| ContentIndexError::WriterPoisoned)?;
 
-        // Remove the previous document for this (volume_id, frn). Deleting by FRN alone would
-        // remove a same-numbered record on another volume, whose IDs are only unique per volume.
         Self::delete_from(
             &mut writer,
             self.fields.volume_id,
@@ -725,14 +709,11 @@ impl ContentIndex {
     /// that exits right after `commit` aborts its merge threads and leaves one segment per commit.
     pub fn finish(self) -> Result<(), ContentIndexError> {
         let ContentIndex { searcher, writer } = self;
-        // The reader's segment mappings are not needed once the writer is about to finish.
         drop(searcher);
         writer.finish()
     }
 }
 
-/// How many query anchors one snippet scans for. A content term may hold thousands of words;
-/// each hit needs only one to anchor its snippet, so the scan is bounded like the term count.
 const MAX_SNIPPET_NEEDLES: usize = 16;
 
 /// Builds up to `max_count` deduplicated, non-overlapping context snippets from `body`
@@ -1211,8 +1192,6 @@ mod tests {
     fn content_writer_updates_deletes_and_clears_for_subsequent_searcher() {
         let temp = tempdir().unwrap();
 
-        // First write pass creates the index, registers the CJK tokenizer, and writes two volumes
-        // sharing the same FRN.
         let writer = ContentWriter::open_or_create(temp.path()).expect("open content writer");
         writer
             .index_document_deferred(1, 42, 10, 100, r"C:\notes.md", "架构设计 文档")
@@ -1223,7 +1202,6 @@ mod tests {
         writer.commit().unwrap();
         writer.finish().unwrap();
 
-        // Update volume 1's FRN 42 and delete volume 2's FRN 42 using a fresh ContentWriter.
         let writer = ContentWriter::open_or_create(temp.path()).expect("reopen content writer");
         writer
             .index_document_deferred(1, 42, 30, 300, r"C:\notes.md", "新版 索引架构")
@@ -1239,7 +1217,6 @@ mod tests {
         assert_eq!((cjk_hits[0].volume_id, cjk_hits[0].frn), (1, 42));
         assert!(searcher.search("副本", 10).unwrap().is_empty());
 
-        // Clear via ContentWriter leaves zero documents on reopen.
         drop(searcher);
         let writer = ContentWriter::open_or_create(temp.path()).expect("open for clear");
         writer.clear().unwrap();
@@ -1269,7 +1246,6 @@ mod tests {
             index.commit().unwrap();
         }
 
-        // The service keeps this reader open while a separate worker process writes and merges.
         index.finish().expect("seed writer");
         let searcher = ContentSearcher::open(temp.path()).expect("long-lived searcher");
         let writer = ContentIndex::open_or_create(temp.path()).expect("worker index");
@@ -1386,7 +1362,6 @@ mod tests {
         let searcher = ContentSearcher::open(&index_dir).expect("open searcher");
         let base_size = searcher.index_size_bytes();
 
-        // Create an NTFS junction inside index_dir pointing to external_dir.
         let junction_path = index_dir.join("loop_junction");
         let status = std::process::Command::new("cmd")
             .args(["/C", "mklink", "/J"])

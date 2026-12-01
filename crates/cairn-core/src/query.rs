@@ -459,7 +459,6 @@ fn collect_hierarchy_needs(
     }
 }
 
-/// Bounds a corrupt or cyclic parent chain; real directory depth stays far below this.
 const MAX_PARENT_CHAIN: usize = 256;
 
 fn compute_depths(records: &[FileRecord], root: &str, cancel: &CancellationToken) -> Vec<u16> {
@@ -691,7 +690,7 @@ mod tests {
         let (off, len, ext) = arena.insert("loopdir");
         let records = vec![FileRecord {
             frn: 10,
-            parent_idx: 0, // self-parent cycle
+            parent_idx: 0,
             name_offset: off,
             name_len: len,
             ext_offset: ext,

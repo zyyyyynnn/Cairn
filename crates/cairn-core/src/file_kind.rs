@@ -52,9 +52,6 @@ pub enum FileKind {
     Other,
 }
 
-/// Build files whose extension would otherwise point at another kind
-/// (`CMakeLists.txt` would read as a document, `Cargo.toml`/`package.json` as
-/// unknown configuration).
 const SOURCE_FILE_NAMES: &[&str] = &[
     "Makefile",
     "Dockerfile",
@@ -63,13 +60,8 @@ const SOURCE_FILE_NAMES: &[&str] = &[
     "package.json",
 ];
 
-/// Files named after their role rather than their format; matched on the stem so
-/// `README`, `README.md` and `LICENSE.txt` all resolve to the same kind.
 const DOCUMENT_FILE_STEMS: &[&str] = &["README", "LICENSE", "NOTICE"];
 
-/// The extension table is the only extension source: the last dot-separated
-/// segment of a name selects the first kind whose list contains it, compared
-/// ASCII case-insensitively.
 const EXTENSION_TABLE: &[(FileKind, &[&str])] = &[
     (FileKind::Driver, &["sys", "drv", "efi"]),
     (FileKind::SystemFile, &["mui", "cat", "inf", "pnf"]),

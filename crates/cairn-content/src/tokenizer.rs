@@ -88,9 +88,6 @@ impl TokenStream for CjkBigramLatinTokenStream<'_> {
                 self.token.text.clear();
                 for c in rest.chars() {
                     if c.is_alphanumeric() && !is_cjk(c) {
-                        // Unicode only lowercases the Greek capital sigma by position: a
-                        // word-final sigma becomes the final form. Peek one character so the
-                        // stream matches a whole-word lowercase without buffering the word.
                         let word_final = rest[consumed + c.len_utf8()..]
                             .chars()
                             .next()
@@ -129,12 +126,21 @@ impl TokenStream for CjkBigramLatinTokenStream<'_> {
     }
 }
 
+const CJK_UNIFIED_START: char = '\u{4E00}';
+const CJK_UNIFIED_END: char = '\u{9FFF}';
+const CJK_EXTENSION_A_START: char = '\u{3400}';
+const CJK_EXTENSION_A_END: char = '\u{4DBF}';
+const CJK_EXTENSION_B_START: char = '\u{20000}';
+const CJK_EXTENSION_B_END: char = '\u{2A6DF}';
+const CJK_COMPATIBILITY_START: char = '\u{F900}';
+const CJK_COMPATIBILITY_END: char = '\u{FAFF}';
+
 fn is_cjk(c: char) -> bool {
     matches!(c,
-        '\u{4E00}'..='\u{9FFF}' |   // CJK Unified Ideographs
-        '\u{3400}'..='\u{4DBF}' |   // CJK Extension A
-        '\u{20000}'..='\u{2A6DF}' | // CJK Extension B
-        '\u{F900}'..='\u{FAFF}'     // CJK Compatibility Ideographs
+        CJK_UNIFIED_START..=CJK_UNIFIED_END |
+        CJK_EXTENSION_A_START..=CJK_EXTENSION_A_END |
+        CJK_EXTENSION_B_START..=CJK_EXTENSION_B_END |
+        CJK_COMPATIBILITY_START..=CJK_COMPATIBILITY_END
     )
 }
 
@@ -237,14 +243,12 @@ mod tests {
                     tok("你", 0, 3, 0),
                     tok("你好", 0, 6, 1),
                     tok("好", 3, 6, 2),
-                    // Full-width comma '，' is 3 bytes at 6..9
                     tok("世", 9, 12, 3),
                     tok("世界", 9, 15, 4),
                     tok("界", 12, 15, 5),
                 ],
             ),
             (
-                // Ext-A (3B), Ext-B surrogate-outside BMP (4B), Compat (3B), accented Latin
                 "\u{3400}\u{20000}\u{F900} CAFÉ_alpha-42",
                 vec![
                     tok("\u{3400}", 0, 3, 0),
@@ -281,7 +285,6 @@ mod tests {
         let mut tokenizer = CjkBigramLatinTokenizer;
         let mut stream = tokenizer.token_stream(&large);
 
-        // Prime longest token capacity from first cycle so buffer does not need to grow later.
         let mut warm_tokens = 0usize;
         while warm_tokens < 40 && stream.advance() {
             warm_tokens += 1;

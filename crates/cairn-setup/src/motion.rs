@@ -17,8 +17,6 @@ use gpui_kit::gpui::{
 
 use crate::model::PathProblem;
 
-/// Marker passed to Fluent's `progress_percent` template to split prefix and suffix affixes
-/// around the rolling digit slots without hardcoding locale ordering.
 pub(crate) const PERCENT_DIGITS_MARKER: &str = "\u{E001}";
 
 pub(crate) const PAGE_EXIT: Duration = Duration::from_millis(120);
@@ -46,7 +44,6 @@ pub(crate) fn fade_exit(duration: Duration) -> Transition {
     cairn_ui::motion::flow_exit(duration)
 }
 
-/// Tracks settled caption and incoming replacement across stage updates.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct CaptionSwap {
     current: SharedString,
@@ -87,7 +84,6 @@ impl CaptionSwap {
     }
 }
 
-/// One digit column inside [`PercentReel`].
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) struct DigitSlot {
     pub(crate) previous: Option<u8>,
@@ -107,7 +103,6 @@ enum ReelState {
     },
 }
 
-/// Tracks percentage readout visibility and independent per-digit vertical transitions.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct PercentReel {
     appear_counter: u64,
@@ -259,7 +254,6 @@ pub(crate) enum PagePhase {
     Entering,
 }
 
-/// All animation epochs and reel state owned by [`crate::app::SetupApp`].
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct SetupMotion {
     transition_epoch: u64,
@@ -409,8 +403,6 @@ pub(crate) fn caption_swap_frames(exit_progress: f32, enter_progress: f32) -> Ca
     }
 }
 
-/// Samples a `0.0 → 1.0` transition keyed by `(prefix, epoch)`. Epoch `0` settles immediately so
-/// the window's initial open frame never flashes from transparent.
 pub(crate) fn sample_progress(
     prefix: &'static str,
     epoch: u64,
@@ -707,7 +699,6 @@ mod tests {
         let mut reel = PercentReel::new(None);
         assert_eq!(reel.value(), None);
 
-        // Initial appearance fades in without rolling from a fake prior digit.
         reel.update(8.0);
         let (_, tens, ones) = reel.slots().expect("visible at 8%");
         assert!(tens.is_none());
@@ -715,7 +706,6 @@ mod tests {
         assert_eq!(ones.previous, None);
         let ones_epoch = ones.epoch;
 
-        // 8 -> 9 rolls ones only.
         reel.update(9.0);
         let (_, tens, ones) = reel.slots().expect("visible at 9%");
         assert!(tens.is_none());
@@ -724,7 +714,6 @@ mod tests {
         assert!(ones.epoch > ones_epoch);
         let ones_9_epoch = ones.epoch;
 
-        // 9 -> 10 introduces tens from below and rolls ones 9 -> 0.
         reel.update(10.0);
         let (_, tens, ones) = reel.slots().expect("visible at 10%");
         let tens = tens.expect("tens slot");
@@ -736,7 +725,6 @@ mod tests {
         assert_eq!(ones.current, 0);
         assert!(ones.epoch > tens_epoch);
 
-        // 10 -> 14 keeps tens stationary and rolls ones 0 -> 4.
         reel.update(14.0);
         let (_, tens_14, ones_14) = reel.slots().expect("visible at 14%");
         let tens_14 = tens_14.expect("tens slot");
@@ -745,11 +733,9 @@ mod tests {
         assert_eq!(ones_14.current, 4);
         assert!(ones_14.epoch > ones.epoch);
 
-        // Fractional delta within the same rounded integer is ignored.
         reel.update(14.4);
         assert_eq!(reel.slots(), Some((None, Some(tens_14), ones_14)));
 
-        // 14 -> 24 rolls tens 1 -> 2 and keeps ones stationary.
         reel.update(24.0);
         let (_, tens_24, ones_24) = reel.slots().expect("visible at 24%");
         let tens_24 = tens_24.expect("tens slot");
@@ -758,7 +744,6 @@ mod tests {
         assert!(tens_24.epoch > ones_14.epoch);
         assert_eq!(ones_24, ones_14);
 
-        // 24 -> 68 rolls both columns once.
         reel.update(68.0);
         let (_, tens_68, ones_68) = reel.slots().expect("visible at 68%");
         let tens_68 = tens_68.expect("tens slot");
@@ -768,7 +753,6 @@ mod tests {
         assert_eq!(ones_68.current, 8);
         assert!(ones_68.epoch > tens_68.epoch);
 
-        // Resetting for a retry hides the reel while keeping epochs strictly newer next run.
         let prev_max_epoch = ones_68.epoch;
         reel.reset();
         assert_eq!(reel.value(), None);
@@ -777,7 +761,6 @@ mod tests {
         let (_, _, ones_retry) = reel.slots().expect("visible on retry");
         assert!(ones_retry.epoch > prev_max_epoch);
 
-        // Initialized from a static value starts without a roll.
         let preset = PercentReel::new(Some(42.0));
         let (_, preset_tens, preset_ones) = preset.slots().expect("preset visible");
         assert_eq!(preset_tens.expect("tens").current, 4);

@@ -11,6 +11,22 @@
 //! This module holds no behaviour and no translated text. A [`GroupCommand`] names a window
 //! command; the view runs it through the same owner method the keyboard already reaches, and reads
 //! its label through Fluent at the call site.
+//!
+//! ## Design notes
+//! - `MenuGroup`: one top-level popup is open at a time, the way a desktop menu bar behaves.
+//! - `MenuGroup::key` is the stable machine-readable identity and part of the trigger's and its menu's element ids, so renaming one renames the exposed elements.
+//! - `ZoomPreset` exposes only three named sizes; the value is the ratio the theme stores, and the keyboard zoom step lands on the same band, so the menu never shows a free number.
+//! - `ZoomPreset::nearest` maps a persisted or stepped zoom onto the closest allowed size, so an out-of-band value still leaves the menu with a checkmark.
+//! - `ManageFolderSources` stays available even when no folder source exists yet.
+//! - `RescanMenu` is built dynamically by the view at open time (all locations plus individual indexed sources), unlike the static sectioned submenus.
+//! - `ClearContentSearch` removes the indexed contents only; the file-name index is untouched.
+//! - `CheckForUpdates` checks the latest stable release when idle and otherwise downloads, verifies and launches the elevated installer.
+//! - `GroupCommand::label_key` reuses the result context menu's messages so one action never carries two wordings; live index fact rows are formatted by the owner and fall back to this key only for coverage checks.
+//! - `GroupCommand::action` returns the keymap Action when one owns the command so the hint comes from the keymap instead of a repeated keystroke; single-owner families (sort columns, settings choices, headings, `ClearQuery`) return `None` and the view wires the click to the owner method.
+//! - `hint_action`: `ClearQuery` is click-only because Escape belongs to the window's dismissal cascade, so dispatching it from the Edit menu would close the menu (or a toast) and leave the query; the row only advertises the hint.
+//! - `shortcut` derives hints from `key_bindings` because `PopupMenu` resolves a row's hint from its Action binding; the test helper asserts the menu model and the keymap agree.
+//! - `MenuGroupSpec` sections are separated from the one before them inside the popup, which is why a menu is a slice of slices rather than one flat list.
+//! - `all_commands` walks every listed command so the i18n and registry tests catch a command whose wording key would otherwise ship untranslated.
 
 use crate::search::{QueryToggle, TextModifier};
 use crate::shell::commands::{
@@ -26,8 +42,6 @@ use crate::shell::settings::{
 use crate::table::columns::{SortColumn, SortColumnLabel, TableColumn};
 use gpui_kit::gpui::Action;
 
-/// One top-level menu in the title bar. One popup is open at a time, the way a desktop menu bar
-/// behaves.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum MenuGroup {
     File,
@@ -40,7 +54,6 @@ pub enum MenuGroup {
 }
 
 impl MenuGroup {
-    /// Stable machine-readable identity: part of the element id of the trigger and its menu.
     pub const fn key(self) -> &'static str {
         match self {
             MenuGroup::File => "file",
@@ -53,7 +66,6 @@ impl MenuGroup {
         }
     }
 
-    /// Fluent message naming the trigger.
     pub const fn label_key(self) -> &'static str {
         match self {
             MenuGroup::File => "menu_file",
@@ -66,7 +78,6 @@ impl MenuGroup {
         }
     }
 
-    /// The Action that toggles this menu from the keyboard.
     #[cfg(test)]
     pub fn open_action(self) -> Box<dyn Action> {
         use crate::shell::commands::{
@@ -84,7 +95,6 @@ impl MenuGroup {
         }
     }
 
-    /// The Alt mnemonic that opens this menu, derived from [`crate::shell::commands::key_bindings`].
     #[cfg(test)]
     pub fn keys(self) -> Vec<&'static str> {
         let action_name = self.open_action().name();
@@ -96,8 +106,6 @@ impl MenuGroup {
     }
 }
 
-/// The three named interface sizes. The value is the ratio the theme stores; the menu never shows
-/// a free number, and the keyboard step lands on the same band.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ZoomPreset {
     Compact,
@@ -128,8 +136,6 @@ impl ZoomPreset {
         }
     }
 
-    /// The preset a persisted or stepped zoom points at. An out-of-band value still lands on the
-    /// closest allowed size instead of leaving the menu with no checkmark.
     pub fn nearest(zoom: f32) -> ZoomPreset {
         Self::ALL
             .into_iter()
@@ -157,9 +163,6 @@ impl ZoomPreset {
     }
 }
 
-/// One command a menu lists. Every variant reaches an owner method the keyboard or a table header
-/// already drives, so an item is another entry point to one behaviour, never a second
-/// implementation.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum GroupCommand {
     OpenSelected,
@@ -193,48 +196,30 @@ pub enum GroupCommand {
     ToggleColumn(TableColumn),
     SetTheme(&'static str),
     SetZoom(ZoomPreset),
-    /// A labelled submenu and its sectioned rows. Sections are separated inside the nested popup.
     Submenu(&'static str, &'static [&'static [GroupCommand]]),
     SetLanguage(&'static str),
     ToggleAutostart,
-    /// Opens the read-only Index Journal viewer dialog.
     OpenIndexJournal,
-    /// Opens the folder-source manager even when no source exists yet.
     ManageFolderSources,
-    /// Dynamic rescan submenu listing all locations plus individual indexed sources.
     RescanMenu,
-    /// Triggers a full rescan across all indexed sources.
     RescanAll,
-    /// Submenu grouping the content-search switch, status facts, and recovery actions.
     ContentIndexMenu,
-    /// The single "Search file contents" switch.
     ToggleContentSearch,
-    /// Whether the content index is off, backfilling, ready or failed.
     ContentSearchDetails,
-    /// How much space the content index takes on disk.
     ContentSearchUsage,
-    /// When the content index was last committed.
     ContentSearchUpdated,
-    /// Restarts a content index that failed.
     RetryContentSearch,
-    /// Removes the indexed contents without touching the file-name index.
     ClearContentSearch,
-    /// Submenu grouping extended-property indexing switch and status facts.
     PropertyIndexMenu,
-    /// Master switch for extended-property indexing.
     TogglePropertyIndex,
     PropertyIndexStatus,
     PropertyIndexUsage,
-    /// Checks the latest stable release when idle, or downloads, verifies, and launches the
-    /// elevated installer when an update is available.
     CheckForUpdates,
     About,
 }
 
-/// Static children for the Rescan submenu; individual indexed sources follow dynamically in the view.
 pub(crate) const RESCAN_SECTIONS: &[&[GroupCommand]] = &[&[GroupCommand::RescanAll]];
 
-/// Sections inside the Content Index submenu: toggle, live facts, and conditional recovery actions.
 pub(crate) const CONTENT_INDEX_SECTIONS: &[&[GroupCommand]] = &[
     &[GroupCommand::ToggleContentSearch],
     &[
@@ -248,7 +233,6 @@ pub(crate) const CONTENT_INDEX_SECTIONS: &[&[GroupCommand]] = &[
     ],
 ];
 
-/// Sections inside the Property Index submenu: toggle and live status/storage facts.
 pub(crate) const PROPERTY_INDEX_SECTIONS: &[&[GroupCommand]] = &[
     &[GroupCommand::TogglePropertyIndex],
     &[
@@ -258,11 +242,6 @@ pub(crate) const PROPERTY_INDEX_SECTIONS: &[&[GroupCommand]] = &[
 ];
 
 impl GroupCommand {
-    /// The Fluent message that names this command, visible and announced alike. A command the result
-    /// context menu already speaks reuses that message, so one action never carries two wordings.
-    ///
-    /// Live index fact rows are formatted dynamically by the owner; this is their fallback name for
-    /// coverage checks.
     pub fn label_key(self) -> &'static str {
         match self {
             GroupCommand::OpenSelected => "ctx_open",
@@ -319,7 +298,6 @@ impl GroupCommand {
         }
     }
 
-    /// Maps query-flag menu commands onto their unified [`QueryToggle`].
     pub(crate) const fn query_toggle(self) -> Option<QueryToggle> {
         match self {
             Self::ToggleCase => Some(QueryToggle::Case),
@@ -340,14 +318,6 @@ impl GroupCommand {
         }
     }
 
-    /// The Action this item runs, when a keymap Action already owns the command. Dispatching it lets
-    /// the menu read its hint from the keymap instead of repeating a keystroke here, and keeps the
-    /// item and its shortcut on one implementation.
-    ///
-    /// A command with no Action of its own — every choice in a single-owner family such as the sort
-    /// columns, the settings choices, the headings, and `ClearQuery` — returns `None` and the view
-    /// wires its click to the owner method directly. `ClearQuery`'s key is the dismissal cascade
-    /// rather than this command, so it advertises the key through [`Self::hint_action`].
     pub fn action(self) -> Option<Box<dyn Action>> {
         match self {
             GroupCommand::OpenSelected => Some(Box::new(OpenSelected)),
@@ -372,11 +342,6 @@ impl GroupCommand {
         }
     }
 
-    /// The Action whose binding supplies this row's hint while the click runs the command.
-    ///
-    /// `ClearQuery` is click-only: Escape belongs to the window's dismissal cascade, so dispatching
-    /// it from the Edit menu would close the menu (or a toast) and leave the query in place. The
-    /// row still advertises Escape through this hint, without dispatching it.
     pub fn hint_action(self) -> Option<Box<dyn Action>> {
         match self {
             GroupCommand::ClearQuery => Some(Box::new(EscapeQuery)),
@@ -390,11 +355,6 @@ impl GroupCommand {
         }
     }
 
-    /// The primary keystroke the keymap binds for this item's Action (or hint Action).
-    ///
-    /// A dropdown item drawn by [`gpui_kit::component::menu::PopupMenu`] resolves its own hint from
-    /// the binding of its Action, so deriving the shortcut from [`crate::shell::commands::key_bindings`]
-    /// keeps the menu model and the keymap on one definition.
     #[cfg(test)]
     pub fn shortcut(self) -> Option<&'static str> {
         let action = self.action().or_else(|| self.hint_action())?;
@@ -405,7 +365,6 @@ impl GroupCommand {
             .map(|entry| entry.shortcut)
     }
 
-    /// `true` when this command is a 1-of-N mutually exclusive selection rendered with a radio dot.
     pub const fn is_radio_choice(self) -> bool {
         matches!(
             self,
@@ -416,7 +375,6 @@ impl GroupCommand {
         )
     }
 
-    /// Sectioned rows of a static submenu, or an empty slice for non-submenu commands.
     pub const fn submenu_sections(self) -> &'static [&'static [GroupCommand]] {
         match self {
             GroupCommand::Submenu(_, sections) => sections,
@@ -448,8 +406,6 @@ fn language_label_key(code: &str) -> &'static str {
     }
 }
 
-/// One top-level menu: its identity and the command sections it lists in order. A section is
-/// separated from the one before it, so a long menu still reads as groups rather than one list.
 pub struct MenuGroupSpec {
     pub group: MenuGroup,
     pub sections: &'static [&'static [GroupCommand]],
@@ -607,12 +563,10 @@ pub static DEFAULT_GROUPS: &[MenuGroupSpec] = &[
     },
 ];
 
-/// The menu bar groups, in the order the title bar lists their triggers.
 pub fn menu_groups() -> &'static [MenuGroupSpec] {
     DEFAULT_GROUPS
 }
 
-/// The spec of one group, so the view never searches for the menu it is about to build.
 pub fn group_spec(group: MenuGroup) -> &'static MenuGroupSpec {
     menu_groups()
         .iter()
@@ -620,8 +574,6 @@ pub fn group_spec(group: MenuGroup) -> &'static MenuGroupSpec {
         .unwrap_or_else(|| panic!("{group:?} has no command group to render"))
 }
 
-/// Every command the shell lists, in declaration order. The i18n and registry checks walk this so a
-/// command that gained a wording key cannot ship untranslated.
 #[cfg(test)]
 pub fn all_commands() -> Vec<GroupCommand> {
     fn visit(command: GroupCommand, out: &mut Vec<GroupCommand>) {
@@ -732,8 +684,6 @@ mod tests {
         );
     }
 
-    /// An item that resolves to no text is a silent failure, and a command the user cannot name is a
-    /// command they cannot find in a screen reader.
     #[test]
     fn every_command_resolves_to_text_in_both_locales() {
         let commands = all_commands();
@@ -761,7 +711,6 @@ mod tests {
         }
     }
 
-    /// Each group is addressed by exactly one key, and a key names the group the shell opens for it.
     #[test]
     fn group_keys_are_unique_and_each_group_is_reachable() {
         let mut keys: Vec<&str> = Vec::new();
@@ -775,8 +724,6 @@ mod tests {
         assert_eq!(keys.len(), count, "two groups share one element key");
     }
 
-    /// The Edit menu's 清空搜索 row dispatches the command itself; Escape is only the hint beside
-    /// its label. Dispatching `EscapeQuery` would close the menu and return before touching the query.
     #[test]
     fn clear_query_runs_as_a_command_and_borrows_escape_only_as_a_hint() {
         use crate::shell::commands::EscapeQuery;
@@ -845,8 +792,6 @@ mod tests {
         }
     }
 
-    /// Two menus on one key would open whichever the keymap reaches last, so the mnemonic table has
-    /// to stay one-to-one, and every mnemonic has to parse as a keystroke the keymap can bind.
     #[test]
     fn group_and_command_keys_are_unique_and_parseable_keystrokes() {
         use gpui_kit::gpui::Keystroke;
@@ -882,8 +827,6 @@ mod tests {
         }
     }
 
-    /// The base sort commands cover every QRY-05 column, so the 查看 menu cannot drift from the
-    /// required sort order.
     #[test]
     fn base_sort_columns_are_listed_once() {
         let listed: Vec<SortColumn> = all_commands()

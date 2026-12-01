@@ -1,3 +1,7 @@
+// Cairn - High-performance Windows file search engine
+// Copyright (c) 2026 Cairn Contributors
+// SPDX-License-Identifier: Apache-2.0
+
 use std::env;
 use std::path::{Path, PathBuf};
 use std::process::Command;
@@ -37,7 +41,6 @@ fn main() {
 
         match status {
             Ok(s) if s.success() => {
-                // Link resource ONLY into the CairnService binary, NEVER into the library (which would pollute downstream crates like xtask)
                 println!(
                     "cargo:rustc-link-arg-bin=CairnService={}",
                     res_path.display()
