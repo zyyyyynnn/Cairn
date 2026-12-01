@@ -21,7 +21,7 @@ env:
   CARGO_INCREMENTAL: "0"
 
 # Rust caches include root Cargo.toml in shared-key (v2.9.3 does not hash virtual workspace root
-# manifests) and avoid per-commit target saving; sccache caches workspace crates across runs/jobs.
+# manifests) with workspace crates excluded, keeping total repo cache well under the 10 GiB limit.
 
 jobs:
   changes:
@@ -126,16 +126,12 @@ jobs:
       - name: Install Rust toolchain
         uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca # stable
       - name: Rust cache
-        id: rust-cache
         uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
         with:
           shared-key: ubuntu-xtask-${{ hashFiles('Cargo.toml', 'xtask/Cargo.toml') }}
           add-job-id-key: false
           cache-bin: false
           cache-workspace-crates: true
-      - name: Enable offline Cargo
-        if: steps.rust-cache.outputs.cache-hit == 'true'
-        run: echo "CARGO_NET_OFFLINE=true" >> "$GITHUB_ENV"
       - name: Run repository gates
         env:
           DOCS_ONLY: ${{ needs.changes.outputs.docs_only }}
@@ -167,17 +163,12 @@ jobs:
         with:
           components: clippy
       - name: Rust cache
-        id: rust-cache
         uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
         with:
           shared-key: windows-lint-${{ hashFiles('Cargo.toml', 'clippy.toml') }}
           add-job-id-key: false
           cache-bin: false
           cache-workspace-crates: false
-      - name: Enable offline Cargo
-        if: steps.rust-cache.outputs.cache-hit == 'true'
-        shell: pwsh
-        run: '"CARGO_NET_OFFLINE=true" >> $env:GITHUB_ENV'
       - name: Cache NASM
         id: nasm-cache
         uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
@@ -284,27 +275,12 @@ jobs:
           Copy-Item -LiteralPath $rustLld -Destination (Join-Path $binDir 'lld-link.exe') -Force
           "RUSTFLAGS=-C linker=lld-link.exe -C linker-flavor=msvc" >> $env:GITHUB_ENV
       - name: Rust cache
-        id: rust-cache
         uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
         with:
           shared-key: windows-test-engine-${{ hashFiles('Cargo.toml') }}
           add-job-id-key: false
           cache-bin: false
           cache-workspace-crates: false
-      - name: Enable offline Cargo
-        if: steps.rust-cache.outputs.cache-hit == 'true'
-        shell: pwsh
-        run: '"CARGO_NET_OFFLINE=true" >> $env:GITHUB_ENV'
-      - name: Setup sccache
-        uses: Mozilla-Actions/sccache-action@fc920bf0ec8de6ee65d409111f7ec508035751ba # v0.0.11
-        with:
-          version: v0.20.1
-      - name: Enable sccache
-        shell: pwsh
-        run: |
-          "RUSTC_WRAPPER=sccache" >> $env:GITHUB_ENV
-          "SCCACHE_GHA_ENABLED=true" >> $env:GITHUB_ENV
-          "SCCACHE_GHA_VERSION=2" >> $env:GITHUB_ENV
       - name: Run engine and tooling tests
         shell: pwsh
         run: |
@@ -397,27 +373,12 @@ jobs:
           Copy-Item -LiteralPath $rustLld -Destination (Join-Path $binDir 'lld-link.exe') -Force
           "RUSTFLAGS=-C linker=lld-link.exe -C linker-flavor=msvc" >> $env:GITHUB_ENV
       - name: Rust cache
-        id: rust-cache
         uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
         with:
           shared-key: windows-test-desktop-${{ hashFiles('Cargo.toml') }}
           add-job-id-key: false
           cache-bin: false
           cache-workspace-crates: false
-      - name: Enable offline Cargo
-        if: steps.rust-cache.outputs.cache-hit == 'true'
-        shell: pwsh
-        run: '"CARGO_NET_OFFLINE=true" >> $env:GITHUB_ENV'
-      - name: Setup sccache
-        uses: Mozilla-Actions/sccache-action@fc920bf0ec8de6ee65d409111f7ec508035751ba # v0.0.11
-        with:
-          version: v0.20.1
-      - name: Enable sccache
-        shell: pwsh
-        run: |
-          "RUSTC_WRAPPER=sccache" >> $env:GITHUB_ENV
-          "SCCACHE_GHA_ENABLED=true" >> $env:GITHUB_ENV
-          "SCCACHE_GHA_VERSION=2" >> $env:GITHUB_ENV
       - name: Cache NASM
         id: nasm-cache
         uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
@@ -467,7 +428,6 @@ jobs:
           Copy-Item -LiteralPath $rustLld -Destination (Join-Path $binDir 'lld-link.exe') -Force
           "RUSTFLAGS=-C linker=lld-link.exe -C linker-flavor=msvc" >> $env:GITHUB_ENV
       - name: Rust cache
-        id: rust-cache
         uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
         with:
           shared-key: windows-release-engine-${{ hashFiles('Cargo.toml') }}
@@ -475,20 +435,6 @@ jobs:
           cache-bin: false
           cache-workspace-crates: false
           save-if: false
-      - name: Enable offline Cargo
-        if: steps.rust-cache.outputs.cache-hit == 'true'
-        shell: pwsh
-        run: '"CARGO_NET_OFFLINE=true" >> $env:GITHUB_ENV'
-      - name: Setup sccache
-        uses: Mozilla-Actions/sccache-action@fc920bf0ec8de6ee65d409111f7ec508035751ba # v0.0.11
-        with:
-          version: v0.20.1
-      - name: Enable sccache
-        shell: pwsh
-        run: |
-          "RUSTC_WRAPPER=sccache" >> $env:GITHUB_ENV
-          "SCCACHE_GHA_ENABLED=true" >> $env:GITHUB_ENV
-          "SCCACHE_GHA_VERSION=2" >> $env:GITHUB_ENV
       - name: Build and run query regression benchmark
         shell: pwsh
         run: |
@@ -562,27 +508,12 @@ jobs:
           Copy-Item -LiteralPath $rustLld -Destination (Join-Path $binDir 'lld-link.exe') -Force
           "RUSTFLAGS=-C linker=lld-link.exe -C linker-flavor=msvc" >> $env:GITHUB_ENV
       - name: Rust cache
-        id: rust-cache
         uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
         with:
           shared-key: windows-release-engine-${{ hashFiles('Cargo.toml') }}
           add-job-id-key: false
           cache-bin: false
           cache-workspace-crates: false
-      - name: Enable offline Cargo
-        if: steps.rust-cache.outputs.cache-hit == 'true'
-        shell: pwsh
-        run: '"CARGO_NET_OFFLINE=true" >> $env:GITHUB_ENV'
-      - name: Setup sccache
-        uses: Mozilla-Actions/sccache-action@fc920bf0ec8de6ee65d409111f7ec508035751ba # v0.0.11
-        with:
-          version: v0.20.1
-      - name: Enable sccache
-        shell: pwsh
-        run: |
-          "RUSTC_WRAPPER=sccache" >> $env:GITHUB_ENV
-          "SCCACHE_GHA_ENABLED=true" >> $env:GITHUB_ENV
-          "SCCACHE_GHA_VERSION=2" >> $env:GITHUB_ENV
       - name: Build engine release binaries
         run: cargo build --release -p cairn-service -p cairn-cli -p cairn-worker
       - name: Upload engine binaries
@@ -624,27 +555,12 @@ jobs:
           Copy-Item -LiteralPath $rustLld -Destination (Join-Path $binDir 'lld-link.exe') -Force
           "RUSTFLAGS=-C linker=lld-link.exe -C linker-flavor=msvc" >> $env:GITHUB_ENV
       - name: Rust cache
-        id: rust-cache
         uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
         with:
           shared-key: windows-release-app-${{ hashFiles('Cargo.toml') }}
           add-job-id-key: false
           cache-bin: false
           cache-workspace-crates: false
-      - name: Enable offline Cargo
-        if: steps.rust-cache.outputs.cache-hit == 'true'
-        shell: pwsh
-        run: '"CARGO_NET_OFFLINE=true" >> $env:GITHUB_ENV'
-      - name: Setup sccache
-        uses: Mozilla-Actions/sccache-action@fc920bf0ec8de6ee65d409111f7ec508035751ba # v0.0.11
-        with:
-          version: v0.20.1
-      - name: Enable sccache
-        shell: pwsh
-        run: |
-          "RUSTC_WRAPPER=sccache" >> $env:GITHUB_ENV
-          "SCCACHE_GHA_ENABLED=true" >> $env:GITHUB_ENV
-          "SCCACHE_GHA_VERSION=2" >> $env:GITHUB_ENV
       - name: Cache NASM
         id: nasm-cache
         uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
@@ -701,27 +617,12 @@ jobs:
           Copy-Item -LiteralPath $rustLld -Destination (Join-Path $binDir 'lld-link.exe') -Force
           "RUSTFLAGS=-C linker=lld-link.exe -C linker-flavor=msvc" >> $env:GITHUB_ENV
       - name: Rust cache
-        id: rust-cache
         uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
         with:
           shared-key: windows-release-setup-${{ hashFiles('Cargo.toml') }}
           add-job-id-key: false
           cache-bin: false
           cache-workspace-crates: false
-      - name: Enable offline Cargo
-        if: steps.rust-cache.outputs.cache-hit == 'true'
-        shell: pwsh
-        run: '"CARGO_NET_OFFLINE=true" >> $env:GITHUB_ENV'
-      - name: Setup sccache
-        uses: Mozilla-Actions/sccache-action@fc920bf0ec8de6ee65d409111f7ec508035751ba # v0.0.11
-        with:
-          version: v0.20.1
-      - name: Enable sccache
-        shell: pwsh
-        run: |
-          "RUSTC_WRAPPER=sccache" >> $env:GITHUB_ENV
-          "SCCACHE_GHA_ENABLED=true" >> $env:GITHUB_ENV
-          "SCCACHE_GHA_VERSION=2" >> $env:GITHUB_ENV
       - name: Build setup binary
         run: cargo build --release -p cairn-setup-bin --bin CairnSetup
       - name: Upload setup binary
@@ -760,7 +661,6 @@ jobs:
           Copy-Item -LiteralPath $rustLld -Destination (Join-Path $binDir 'lld-link.exe') -Force
           "RUSTFLAGS=-C linker=lld-link.exe -C linker-flavor=msvc" >> $env:GITHUB_ENV
       - name: Rust cache
-        id: rust-cache
         uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
         with:
           shared-key: windows-release-setup-${{ hashFiles('Cargo.toml') }}
@@ -768,20 +668,6 @@ jobs:
           cache-bin: false
           cache-workspace-crates: false
           save-if: false
-      - name: Enable offline Cargo
-        if: steps.rust-cache.outputs.cache-hit == 'true'
-        shell: pwsh
-        run: '"CARGO_NET_OFFLINE=true" >> $env:GITHUB_ENV'
-      - name: Setup sccache
-        uses: Mozilla-Actions/sccache-action@fc920bf0ec8de6ee65d409111f7ec508035751ba # v0.0.11
-        with:
-          version: v0.20.1
-      - name: Enable sccache
-        shell: pwsh
-        run: |
-          "RUSTC_WRAPPER=sccache" >> $env:GITHUB_ENV
-          "SCCACHE_GHA_ENABLED=true" >> $env:GITHUB_ENV
-          "SCCACHE_GHA_VERSION=2" >> $env:GITHUB_ENV
       - name: Build uninstaller and install guard binaries
         run: cargo build --release -p cairn-setup-bin --bin CairnUninstall --bin CairnInstallGuard
       - name: Upload uninstaller and install guard binaries
