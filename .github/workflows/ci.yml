@@ -20,8 +20,10 @@ env:
   CARGO_TERM_COLOR: always
   CARGO_INCREMENTAL: "0"
 
-# Rust caches include root Cargo.toml in shared-key (v2.9.3 does not hash virtual workspace root
-# manifests) with workspace crates excluded, keeping total repo cache well under the 10 GiB limit.
+# Rust caches hash root Cargo.toml explicitly (v2.9.3 omits virtual workspace root manifests).
+# Sparse registry index is cached separately after rust-cache so CARGO_NET_OFFLINE=true can skip
+# network index checks on cache hits. PR release builds use lto=off while main/merge_group use
+# ThinLTO, each under isolated shared-keys well below the 10 GiB repo cache budget.
 
 jobs:
   changes:
@@ -126,12 +128,22 @@ jobs:
       - name: Install Rust toolchain
         uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca # stable
       - name: Rust cache
+        id: rust-cache
         uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
         with:
           shared-key: ubuntu-xtask-${{ hashFiles('Cargo.toml', 'xtask/Cargo.toml') }}
           add-job-id-key: false
           cache-bin: false
           cache-workspace-crates: true
+      - name: Cache Cargo registry index
+        id: cargo-index-cache
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ${{ env.CARGO_HOME }}/registry/index
+          key: cargo-index-v1-${{ runner.os }}-${{ hashFiles('Cargo.lock') }}
+      - name: Enable offline Cargo
+        if: steps.rust-cache.outputs.cache-hit == 'true' && steps.cargo-index-cache.outputs.cache-hit == 'true'
+        run: echo "CARGO_NET_OFFLINE=true" >> "$GITHUB_ENV"
       - name: Run repository gates
         env:
           DOCS_ONLY: ${{ needs.changes.outputs.docs_only }}
@@ -163,12 +175,23 @@ jobs:
         with:
           components: clippy
       - name: Rust cache
+        id: rust-cache
         uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
         with:
           shared-key: windows-lint-${{ hashFiles('Cargo.toml', 'clippy.toml') }}
           add-job-id-key: false
           cache-bin: false
           cache-workspace-crates: false
+      - name: Cache Cargo registry index
+        id: cargo-index-cache
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ${{ env.CARGO_HOME }}/registry/index
+          key: cargo-index-v1-${{ runner.os }}-${{ hashFiles('Cargo.lock') }}
+      - name: Enable offline Cargo
+        if: steps.rust-cache.outputs.cache-hit == 'true' && steps.cargo-index-cache.outputs.cache-hit == 'true'
+        shell: pwsh
+        run: '"CARGO_NET_OFFLINE=true" >> $env:GITHUB_ENV'
       - name: Cache NASM
         id: nasm-cache
         uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
@@ -275,12 +298,23 @@ jobs:
           Copy-Item -LiteralPath $rustLld -Destination (Join-Path $binDir 'lld-link.exe') -Force
           "RUSTFLAGS=-C linker=lld-link.exe -C linker-flavor=msvc" >> $env:GITHUB_ENV
       - name: Rust cache
+        id: rust-cache
         uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
         with:
           shared-key: windows-test-engine-${{ hashFiles('Cargo.toml') }}
           add-job-id-key: false
           cache-bin: false
           cache-workspace-crates: false
+      - name: Cache Cargo registry index
+        id: cargo-index-cache
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ${{ env.CARGO_HOME }}/registry/index
+          key: cargo-index-v1-${{ runner.os }}-${{ hashFiles('Cargo.lock') }}
+      - name: Enable offline Cargo
+        if: steps.rust-cache.outputs.cache-hit == 'true' && steps.cargo-index-cache.outputs.cache-hit == 'true'
+        shell: pwsh
+        run: '"CARGO_NET_OFFLINE=true" >> $env:GITHUB_ENV'
       - name: Run engine and tooling tests
         shell: pwsh
         run: |
@@ -373,12 +407,23 @@ jobs:
           Copy-Item -LiteralPath $rustLld -Destination (Join-Path $binDir 'lld-link.exe') -Force
           "RUSTFLAGS=-C linker=lld-link.exe -C linker-flavor=msvc" >> $env:GITHUB_ENV
       - name: Rust cache
+        id: rust-cache
         uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
         with:
           shared-key: windows-test-desktop-${{ hashFiles('Cargo.toml') }}
           add-job-id-key: false
           cache-bin: false
           cache-workspace-crates: false
+      - name: Cache Cargo registry index
+        id: cargo-index-cache
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ${{ env.CARGO_HOME }}/registry/index
+          key: cargo-index-v1-${{ runner.os }}-${{ hashFiles('Cargo.lock') }}
+      - name: Enable offline Cargo
+        if: steps.rust-cache.outputs.cache-hit == 'true' && steps.cargo-index-cache.outputs.cache-hit == 'true'
+        shell: pwsh
+        run: '"CARGO_NET_OFFLINE=true" >> $env:GITHUB_ENV'
       - name: Cache NASM
         id: nasm-cache
         uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
@@ -406,6 +451,8 @@ jobs:
     if: needs.changes.outputs.docs_only != 'true' && needs.changes.outputs.run_engine == 'true'
     runs-on: windows-latest
     timeout-minutes: 20
+    env:
+      CARGO_PROFILE_RELEASE_LTO: ${{ github.event_name == 'pull_request' && 'off' || 'thin' }}
     steps:
       - name: Exclude build paths from Defender
         shell: pwsh
@@ -428,13 +475,23 @@ jobs:
           Copy-Item -LiteralPath $rustLld -Destination (Join-Path $binDir 'lld-link.exe') -Force
           "RUSTFLAGS=-C linker=lld-link.exe -C linker-flavor=msvc" >> $env:GITHUB_ENV
       - name: Rust cache
+        id: rust-cache
         uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
         with:
-          shared-key: windows-release-engine-${{ hashFiles('Cargo.toml') }}
+          shared-key: windows-bench-query-${{ github.event_name == 'pull_request' && 'pr' || 'main' }}-${{ hashFiles('Cargo.toml') }}
           add-job-id-key: false
           cache-bin: false
           cache-workspace-crates: false
-          save-if: false
+      - name: Cache Cargo registry index
+        id: cargo-index-cache
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ${{ env.CARGO_HOME }}/registry/index
+          key: cargo-index-v1-${{ runner.os }}-${{ hashFiles('Cargo.lock') }}
+      - name: Enable offline Cargo
+        if: steps.rust-cache.outputs.cache-hit == 'true' && steps.cargo-index-cache.outputs.cache-hit == 'true'
+        shell: pwsh
+        run: '"CARGO_NET_OFFLINE=true" >> $env:GITHUB_ENV'
       - name: Build and run query regression benchmark
         shell: pwsh
         run: |
@@ -486,6 +543,8 @@ jobs:
     if: needs.changes.outputs.docs_only != 'true' && needs.changes.outputs.run_engine == 'true'
     runs-on: windows-latest
     timeout-minutes: 30
+    env:
+      CARGO_PROFILE_RELEASE_LTO: ${{ github.event_name == 'pull_request' && 'off' || 'thin' }}
     steps:
       - name: Exclude build paths from Defender
         shell: pwsh
@@ -508,12 +567,23 @@ jobs:
           Copy-Item -LiteralPath $rustLld -Destination (Join-Path $binDir 'lld-link.exe') -Force
           "RUSTFLAGS=-C linker=lld-link.exe -C linker-flavor=msvc" >> $env:GITHUB_ENV
       - name: Rust cache
+        id: rust-cache
         uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
         with:
-          shared-key: windows-release-engine-${{ hashFiles('Cargo.toml') }}
+          shared-key: windows-release-engine-${{ github.event_name == 'pull_request' && 'pr' || 'main' }}-${{ hashFiles('Cargo.toml') }}
           add-job-id-key: false
           cache-bin: false
           cache-workspace-crates: false
+      - name: Cache Cargo registry index
+        id: cargo-index-cache
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ${{ env.CARGO_HOME }}/registry/index
+          key: cargo-index-v1-${{ runner.os }}-${{ hashFiles('Cargo.lock') }}
+      - name: Enable offline Cargo
+        if: steps.rust-cache.outputs.cache-hit == 'true' && steps.cargo-index-cache.outputs.cache-hit == 'true'
+        shell: pwsh
+        run: '"CARGO_NET_OFFLINE=true" >> $env:GITHUB_ENV'
       - name: Build engine release binaries
         run: cargo build --release -p cairn-service -p cairn-cli -p cairn-worker
       - name: Upload engine binaries
@@ -533,6 +603,8 @@ jobs:
     if: needs.changes.outputs.docs_only != 'true' && needs.changes.outputs.run_desktop == 'true'
     runs-on: windows-latest
     timeout-minutes: 30
+    env:
+      CARGO_PROFILE_RELEASE_LTO: ${{ github.event_name == 'pull_request' && 'off' || 'thin' }}
     steps:
       - name: Exclude build paths from Defender
         shell: pwsh
@@ -555,12 +627,23 @@ jobs:
           Copy-Item -LiteralPath $rustLld -Destination (Join-Path $binDir 'lld-link.exe') -Force
           "RUSTFLAGS=-C linker=lld-link.exe -C linker-flavor=msvc" >> $env:GITHUB_ENV
       - name: Rust cache
+        id: rust-cache
         uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
         with:
-          shared-key: windows-release-app-${{ hashFiles('Cargo.toml') }}
+          shared-key: windows-release-app-${{ github.event_name == 'pull_request' && 'pr' || 'main' }}-${{ hashFiles('Cargo.toml') }}
           add-job-id-key: false
           cache-bin: false
           cache-workspace-crates: false
+      - name: Cache Cargo registry index
+        id: cargo-index-cache
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ${{ env.CARGO_HOME }}/registry/index
+          key: cargo-index-v1-${{ runner.os }}-${{ hashFiles('Cargo.lock') }}
+      - name: Enable offline Cargo
+        if: steps.rust-cache.outputs.cache-hit == 'true' && steps.cargo-index-cache.outputs.cache-hit == 'true'
+        shell: pwsh
+        run: '"CARGO_NET_OFFLINE=true" >> $env:GITHUB_ENV'
       - name: Cache NASM
         id: nasm-cache
         uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
@@ -595,6 +678,8 @@ jobs:
     if: needs.changes.outputs.docs_only != 'true' && needs.changes.outputs.run_desktop == 'true'
     runs-on: windows-latest
     timeout-minutes: 30
+    env:
+      CARGO_PROFILE_RELEASE_LTO: ${{ github.event_name == 'pull_request' && 'off' || 'thin' }}
     steps:
       - name: Exclude build paths from Defender
         shell: pwsh
@@ -617,12 +702,23 @@ jobs:
           Copy-Item -LiteralPath $rustLld -Destination (Join-Path $binDir 'lld-link.exe') -Force
           "RUSTFLAGS=-C linker=lld-link.exe -C linker-flavor=msvc" >> $env:GITHUB_ENV
       - name: Rust cache
+        id: rust-cache
         uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
         with:
-          shared-key: windows-release-setup-${{ hashFiles('Cargo.toml') }}
+          shared-key: windows-release-setup-${{ github.event_name == 'pull_request' && 'pr' || 'main' }}-${{ hashFiles('Cargo.toml') }}
           add-job-id-key: false
           cache-bin: false
           cache-workspace-crates: false
+      - name: Cache Cargo registry index
+        id: cargo-index-cache
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ${{ env.CARGO_HOME }}/registry/index
+          key: cargo-index-v1-${{ runner.os }}-${{ hashFiles('Cargo.lock') }}
+      - name: Enable offline Cargo
+        if: steps.rust-cache.outputs.cache-hit == 'true' && steps.cargo-index-cache.outputs.cache-hit == 'true'
+        shell: pwsh
+        run: '"CARGO_NET_OFFLINE=true" >> $env:GITHUB_ENV'
       - name: Build setup binary
         run: cargo build --release -p cairn-setup-bin --bin CairnSetup
       - name: Upload setup binary
@@ -639,6 +735,8 @@ jobs:
     if: needs.changes.outputs.docs_only != 'true' && needs.changes.outputs.run_desktop == 'true'
     runs-on: windows-latest
     timeout-minutes: 30
+    env:
+      CARGO_PROFILE_RELEASE_LTO: ${{ github.event_name == 'pull_request' && 'off' || 'thin' }}
     steps:
       - name: Exclude build paths from Defender
         shell: pwsh
@@ -661,13 +759,24 @@ jobs:
           Copy-Item -LiteralPath $rustLld -Destination (Join-Path $binDir 'lld-link.exe') -Force
           "RUSTFLAGS=-C linker=lld-link.exe -C linker-flavor=msvc" >> $env:GITHUB_ENV
       - name: Rust cache
+        id: rust-cache
         uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
         with:
-          shared-key: windows-release-setup-${{ hashFiles('Cargo.toml') }}
+          shared-key: windows-release-setup-${{ github.event_name == 'pull_request' && 'pr' || 'main' }}-${{ hashFiles('Cargo.toml') }}
           add-job-id-key: false
           cache-bin: false
           cache-workspace-crates: false
           save-if: false
+      - name: Cache Cargo registry index
+        id: cargo-index-cache
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ${{ env.CARGO_HOME }}/registry/index
+          key: cargo-index-v1-${{ runner.os }}-${{ hashFiles('Cargo.lock') }}
+      - name: Enable offline Cargo
+        if: steps.rust-cache.outputs.cache-hit == 'true' && steps.cargo-index-cache.outputs.cache-hit == 'true'
+        shell: pwsh
+        run: '"CARGO_NET_OFFLINE=true" >> $env:GITHUB_ENV'
       - name: Build uninstaller and install guard binaries
         run: cargo build --release -p cairn-setup-bin --bin CairnUninstall --bin CairnInstallGuard
       - name: Upload uninstaller and install guard binaries
