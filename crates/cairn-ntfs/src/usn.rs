@@ -248,6 +248,8 @@ mod tests {
         WIN32_ATTR_ARCHIVE, WIN32_ATTR_HIDDEN, WIN32_ATTR_SYSTEM,
     };
 
+    // See docs/engineering/testing.md#二进制夹具偏移
+
     #[test]
     fn test_delete_priority() {
         let mut buf = vec![0u8; 80];

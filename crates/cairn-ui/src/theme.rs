@@ -9,7 +9,8 @@
 //! are held at their contrast floor, and every neutral role a used component reads is repointed at
 //! the ramp, because an unassigned role keeps the component theme file's own Tailwind gray. The
 //! danger button takes the component's red ramp with the palette's solid label; the chromatic state
-//! roles keep the component palette.
+//! roles keep the component palette. Contrast floors encode WCAG 2.2: 4.5:1 for text ink and
+//! 3:1 for UI boundaries and focus rings.
 
 use gpui_kit::component::scroll::{Scrollbar, ScrollbarMode, ScrollbarStyles};
 use gpui_kit::component::{

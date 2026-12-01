@@ -30,6 +30,12 @@ pub(crate) fn check_comments(workspace: &Path) -> Result<(), String> {
 
         for (line, comment) in scan_rust_source(&text).comments {
             let trimmed = comment.trim_start();
+            if let Some(marker) = banned_marker(&comment) {
+                violations.push(format!(
+                    "{rel}:{line}: forbidden marker `{marker}` in comment"
+                ));
+                continue;
+            }
             if trimmed.starts_with("SAFETY:") {
                 safety_line = Some(line);
                 continue;
@@ -45,15 +51,24 @@ pub(crate) fn check_comments(workspace: &Path) -> Result<(), String> {
             if comment.starts_with('!') {
                 continue;
             }
-            if trimmed.starts_with("rustfmt::skip") {
+            if trimmed == "rustfmt::skip" {
                 continue;
             }
             if let Some(target) = trimmed.strip_prefix("See ") {
-                let target = target
-                    .split_whitespace()
-                    .next()
-                    .unwrap_or("")
-                    .trim_end_matches(['.', ',', ';', ':']);
+                let mut parts = target.split_whitespace();
+                let Some(target) = parts.next() else {
+                    violations.push(format!(
+                        "{rel}:{line}: unvalidated decision link `{comment}`"
+                    ));
+                    continue;
+                };
+                if parts.next().is_some() {
+                    violations.push(format!(
+                        "{rel}:{line}: unvalidated decision link `{comment}`"
+                    ));
+                    continue;
+                }
+                let target = target.trim_end_matches(['.', ',', ';', ':']);
                 if decision_link_is_valid(workspace, target) {
                     continue;
                 }
@@ -89,13 +104,103 @@ fn license_header_lines(text: &str) -> BTreeSet<usize> {
         .take(4)
         .enumerate()
         .filter_map(|(index, line)| {
-            let line = line.trim_start();
-            (line.starts_with("// Cairn")
-                || line.starts_with("// Copyright")
-                || line.starts_with("// SPDX"))
+            let line = line.trim_end_matches('\r');
+            matches!(
+                line,
+                "// Cairn - High-performance Windows file search engine"
+                    | "// Copyright (c) 2026 Cairn Contributors"
+                    | "// SPDX-License-Identifier: Apache-2.0"
+            )
             .then_some(index + 1)
         })
         .collect()
+}
+
+fn banned_marker(comment: &str) -> Option<&'static str> {
+    let is_doc = comment.starts_with('/') || comment.starts_with('!');
+    let comment = comment.trim_start_matches(['/', '!']).trim_start();
+    if !is_doc && starts_with_numbered_step(comment) {
+        return Some("numbered step narration");
+    }
+    ["TODO", "FIXME", "XXX", "HACK"]
+        .into_iter()
+        .find(|marker| contains_word(comment, marker))
+        .or_else(|| {
+            ["next milestone", "the old code"]
+                .into_iter()
+                .find(|phrase| contains_phrase_ci(comment, phrase))
+        })
+        .or_else(|| {
+            ["Issue #", "PR #"]
+                .into_iter()
+                .find(|prefix| contains_numbered_tag(comment, prefix, false))
+        })
+        .or_else(|| {
+            ["Seam", "Phase", "Round", "Step"]
+                .into_iter()
+                .find(|tag| contains_numbered_tag(comment, tag, true))
+        })
+}
+
+fn starts_with_numbered_step(comment: &str) -> bool {
+    let digit_len = comment.chars().take_while(char::is_ascii_digit).count();
+    digit_len > 0 && comment[digit_len..].starts_with(". ")
+}
+
+fn contains_phrase_ci(haystack: &str, phrase: &str) -> bool {
+    haystack
+        .to_ascii_lowercase()
+        .contains(&phrase.to_ascii_lowercase())
+}
+
+fn contains_word(haystack: &str, needle: &str) -> bool {
+    let mut start = 0;
+    while let Some(offset) = haystack[start..].find(needle) {
+        let abs = start + offset;
+        let end = abs + needle.len();
+        let prev_ok = haystack[..abs]
+            .chars()
+            .next_back()
+            .is_none_or(|ch| !is_ident_char(ch));
+        let next_ok = haystack[end..]
+            .chars()
+            .next()
+            .is_none_or(|ch| !is_ident_char(ch));
+        if prev_ok && next_ok {
+            return true;
+        }
+        let step = haystack[abs..].chars().next().map_or(1, char::len_utf8);
+        start = abs + step;
+    }
+    false
+}
+
+fn contains_numbered_tag(haystack: &str, tag: &str, require_space: bool) -> bool {
+    let lower = haystack.to_ascii_lowercase();
+    let needle = tag.to_ascii_lowercase();
+    let mut start = 0;
+    while let Some(offset) = lower[start..].find(&needle) {
+        let abs = start + offset;
+        let prev_ok = lower[..abs]
+            .chars()
+            .next_back()
+            .is_none_or(|ch| !is_ident_char(ch));
+        if prev_ok {
+            let rest = &lower[abs + needle.len()..];
+            let has_sep = !require_space || rest.starts_with(char::is_whitespace);
+            let after_ws = rest.trim_start();
+            if has_sep && after_ws.starts_with(|ch: char| ch.is_ascii_digit()) {
+                return true;
+            }
+        }
+        let step = lower[abs..].chars().next().map_or(1, char::len_utf8);
+        start = abs + step;
+    }
+    false
+}
+
+fn is_ident_char(ch: char) -> bool {
+    ch.is_ascii_alphanumeric() || ch == '_'
 }
 
 fn decision_link_is_valid(workspace: &Path, target: &str) -> bool {
@@ -460,15 +565,28 @@ mod tests {
         .expect("decision doc");
         fs::write(
             dir.path().join("crates/demo/src/lib.rs"),
-            "// Cairn - demo\n// Copyright (c) 2026 Cairn Contributors\n// SPDX-License-Identifier: Apache-2.0\n\n//! Module contract.\n\n/// Public API.\npub fn public_api() {}\n\n/// Private prose.\nfn private_helper() {}\n\n// SAFETY: caller guarantees the operation is valid.\n// The guard outlives the unsafe call.\nfn safety_contract() {}\n\n// See docs/engineering/ipc-security.md#ipc\nfn linked_constraint() {}\n\n// See docs/engineering/ipc-security.md#missing\nfn bad_link() {}\n\n// Redundant prose.\nfn redundant() {}\n",
+            "// Cairn - High-performance Windows file search engine\n// Copyright (c) 2026 Cairn Contributors\n// SPDX-License-Identifier: Apache-2.0\n\n//! TODO stale module marker\n//! XXX stale module marker\n// HACK stale\n// 1. numbered step\n// Issue #42\n// PR #9\n// Seam 6\n// next milestone fixes this\n\n/// 1. Public numbered documentation.\npub fn numbered_doc() {}\n\n/// Public API.\npub fn public_api() {}\n\n/// Private prose.\nfn private_helper() {}\n\n// SAFETY: caller guarantees the operation is valid.\n// The guard outlives the unsafe call.\nfn safety_contract() {}\n\n// SAFETY: valid unsafe rationale.\n// FIXME stale continuation\nfn stale_safety() {}\n\n// See docs/engineering/ipc-security.md#ipc\nfn linked_constraint() {}\n\n// See docs/engineering/ipc-security.md#missing\nfn bad_link() {}\n\n// See docs/engineering/ipc-security.md#ipc extra prose\nfn prose_link() {}\n\n// Redundant prose.\nfn redundant() {}\n",
         )
         .expect("source");
 
         let report = check_comments(dir.path()).expect_err("prose must be rejected");
         assert!(report.contains("Private prose"), "{report}");
         assert!(report.contains("Redundant prose"), "{report}");
+        assert!(report.contains("forbidden marker"), "{report}");
+        assert!(report.contains("TODO"), "{report}");
+        assert!(report.contains("FIXME"), "{report}");
+        assert!(report.contains("XXX"), "{report}");
+        assert!(report.contains("HACK"), "{report}");
+        assert!(report.contains("numbered step narration"), "{report}");
+        assert!(report.contains("Issue #"), "{report}");
+        assert!(report.contains("PR #"), "{report}");
+        assert!(report.contains("Seam"), "{report}");
         assert!(report.contains("unvalidated decision link"), "{report}");
         assert!(!report.contains("Public API"), "{report}");
+        assert!(
+            !report.contains("Public numbered documentation"),
+            "{report}"
+        );
         assert!(!report.contains("caller guarantees"), "{report}");
         assert!(!report.contains("guard outlives"), "{report}");
         assert!(!report.contains("linked_constraint"), "{report}");

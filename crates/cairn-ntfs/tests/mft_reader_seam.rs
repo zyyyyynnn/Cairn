@@ -2,6 +2,8 @@
 // Copyright (c) 2026 Cairn Contributors
 // SPDX-License-Identifier: Apache-2.0
 
+// See docs/engineering/testing.md#二进制夹具偏移
+
 use cairn_core::{
     FLAG_ARCHIVE, FLAG_DIRECTORY, FLAG_HIDDEN, FLAG_READONLY, FLAG_SYSTEM, WIN32_ATTR_ARCHIVE,
     WIN32_ATTR_HIDDEN, WIN32_ATTR_READONLY, WIN32_ATTR_SYSTEM,

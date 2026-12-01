@@ -98,39 +98,48 @@ pub fn apply_fixup(buf: &mut [u8], sector_size: usize) -> Result<(), FixupError>
 mod tests {
     use super::*;
 
+    // See docs/engineering/testing.md#二进制夹具偏移
+
+    const SIGNATURE_AT: usize = 0;
+    const USA_OFFSET_AT: usize = 4;
+    const USA_COUNT_AT: usize = 6;
+    const USA_ARRAY_AT: usize = 48;
+    const SECTOR_1_TAIL: usize = 510;
+    const SECTOR_2_TAIL: usize = 1022;
+
     #[test]
     fn test_apply_fixup_success() {
         let mut record = vec![0u8; 1024];
-        record[0..4].copy_from_slice(b"FILE");
-        record[4..6].copy_from_slice(&48u16.to_le_bytes());
-        record[6..8].copy_from_slice(&3u16.to_le_bytes());
+        record[SIGNATURE_AT..SIGNATURE_AT + 4].copy_from_slice(b"FILE");
+        record[USA_OFFSET_AT..USA_OFFSET_AT + 2].copy_from_slice(&48u16.to_le_bytes());
+        record[USA_COUNT_AT..USA_COUNT_AT + 2].copy_from_slice(&3u16.to_le_bytes());
 
         let usn: u16 = 0x4242;
-        record[48..50].copy_from_slice(&usn.to_le_bytes());
-        record[50..52].copy_from_slice(&[0x11, 0x22]);
-        record[52..54].copy_from_slice(&[0x33, 0x44]);
+        record[USA_ARRAY_AT..USA_ARRAY_AT + 2].copy_from_slice(&usn.to_le_bytes());
+        record[USA_ARRAY_AT + 2..USA_ARRAY_AT + 4].copy_from_slice(&[0x11, 0x22]);
+        record[USA_ARRAY_AT + 4..USA_ARRAY_AT + 6].copy_from_slice(&[0x33, 0x44]);
 
-        record[510..512].copy_from_slice(&usn.to_le_bytes());
-        record[1022..1024].copy_from_slice(&usn.to_le_bytes());
+        record[SECTOR_1_TAIL..SECTOR_1_TAIL + 2].copy_from_slice(&usn.to_le_bytes());
+        record[SECTOR_2_TAIL..SECTOR_2_TAIL + 2].copy_from_slice(&usn.to_le_bytes());
 
         apply_fixup(&mut record, 512).expect("fixup should succeed");
 
-        assert_eq!(&record[510..512], &[0x11, 0x22]);
-        assert_eq!(&record[1022..1024], &[0x33, 0x44]);
+        assert_eq!(&record[SECTOR_1_TAIL..SECTOR_1_TAIL + 2], &[0x11, 0x22]);
+        assert_eq!(&record[SECTOR_2_TAIL..SECTOR_2_TAIL + 2], &[0x33, 0x44]);
     }
 
     #[test]
     fn apply_fixup_rejects_excessive_usa_count_and_undersized_sector() {
         let mut record = vec![0u8; 1024];
-        record[0..4].copy_from_slice(b"FILE");
-        record[4..6].copy_from_slice(&48u16.to_le_bytes());
-        record[6..8].copy_from_slice(&4u16.to_le_bytes());
+        record[SIGNATURE_AT..SIGNATURE_AT + 4].copy_from_slice(b"FILE");
+        record[USA_OFFSET_AT..USA_OFFSET_AT + 2].copy_from_slice(&48u16.to_le_bytes());
+        record[USA_COUNT_AT..USA_COUNT_AT + 2].copy_from_slice(&4u16.to_le_bytes());
         assert!(matches!(
             apply_fixup(&mut record, 512),
             Err(FixupError::UsaOutOfBounds { .. })
         ));
 
-        record[6..8].copy_from_slice(&1u16.to_le_bytes());
+        record[USA_COUNT_AT..USA_COUNT_AT + 2].copy_from_slice(&1u16.to_le_bytes());
         assert!(matches!(
             apply_fixup(&mut record, 512),
             Err(FixupError::UsaOutOfBounds { .. })

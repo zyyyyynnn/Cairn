@@ -173,6 +173,7 @@ mod tests {
     use super::*;
 
     #[test]
+    #[cfg(debug_assertions)]
     #[should_panic(expected = "byte-aligned")]
     fn raw_parts_must_stay_byte_aligned() {
         let _ = NamePool::from_raw_parts(vec![1], Vec::new());

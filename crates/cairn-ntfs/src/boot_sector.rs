@@ -104,6 +104,8 @@ impl NtfsBootSector {
 mod tests {
     use super::*;
 
+    // See docs/engineering/testing.md#二进制夹具偏移
+
     #[test]
     fn test_parse_ntfs_boot_sector() {
         let mut buf = vec![0u8; 512];

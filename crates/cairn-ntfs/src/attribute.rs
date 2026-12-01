@@ -240,6 +240,8 @@ pub fn parse_attributes(
 mod tests {
     use super::*;
 
+    // See docs/engineering/testing.md#二进制夹具偏移
+
     #[test]
     fn parse_attributes_ignores_corrupt_length_and_out_of_bounds_value_spans() {
         let mut buf = vec![0u8; 64];

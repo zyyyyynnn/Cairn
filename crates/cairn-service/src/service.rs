@@ -20,6 +20,7 @@ use windows_service::{
     service_dispatcher,
 };
 
+// See docs/engineering/architecture.md#12-多进程协同与权限隔离模型
 const START_WAIT_HINT: Duration = Duration::from_secs(3);
 const START_CHECKPOINT_INTERVAL: Duration = Duration::from_secs(2);
 

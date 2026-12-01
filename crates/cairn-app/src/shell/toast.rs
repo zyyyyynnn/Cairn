@@ -23,6 +23,7 @@ use gpui_kit::prelude::FluentBuilder as _;
 use std::time::{Duration, Instant};
 
 const TOAST_WIDTH_REM: f32 = 24.0;
+const CLOSE_OPTICAL_INSET: f32 = -layout::SPACE_4;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum ToastKind {
@@ -324,7 +325,7 @@ impl CairnApp {
                                     .text_color(tokens.foreground)
                                     .child(toast.title),
                             )
-                            .child(close.mr(rems(-layout::SPACE_4))),
+                            .child(close.mr(rems(CLOSE_OPTICAL_INSET))),
                     )
                     .child(
                         div()

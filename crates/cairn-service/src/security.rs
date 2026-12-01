@@ -771,6 +771,7 @@ mod windows_acl {
         // SAFETY: `token.0` stays live because the guard owns it for the whole call; `request` and
         // `previous` are one-entry `TOKEN_PRIVILEGES` values that outlive it, and the buffer length
         // passed is the exact size of `previous`, so nothing is written outside it.
+        // See docs/engineering/ipc-security.md#4-权限使用
         unsafe {
             SetLastError(ERROR_SUCCESS);
             AdjustTokenPrivileges(

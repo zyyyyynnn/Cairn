@@ -459,6 +459,16 @@ mod wire_layout {
 
     #[test]
     fn the_query_wire_layout_is_pinned() {
+        const QUERY_VARIANT: u8 = 1;
+        const QUERY_ID: u8 = 7;
+        const RAW_QUERY: &[u8] = b"rs";
+        const QUERY_DEFAULTS_TOGGLES: [u8; 11] = [0; 11];
+        const SORT_KEY_COUNT: u8 = 1;
+        const SORT_COLUMN: &[u8] = b"size";
+        const SORT_ASCENDING: u8 = 0;
+        const FIRST_PAGE_LIMIT: u8 = 50;
+        const SOURCE_SCOPE_NONE: u8 = 0;
+
         let req = ClientRequest::Query {
             query_id: 7,
             raw_query: "rs".to_string(),
@@ -467,12 +477,16 @@ mod wire_layout {
             first_page_limit: 50,
             source_scope: None,
         };
-        let mut expected = vec![25, 0, 0, 0];
+        let mut payload = vec![QUERY_VARIANT, QUERY_ID, RAW_QUERY.len() as u8];
+        payload.extend_from_slice(RAW_QUERY);
+        payload.extend_from_slice(&QUERY_DEFAULTS_TOGGLES);
+        payload.extend_from_slice(&[SORT_KEY_COUNT, SORT_COLUMN.len() as u8]);
+        payload.extend_from_slice(SORT_COLUMN);
+        payload.extend_from_slice(&[SORT_ASCENDING, FIRST_PAGE_LIMIT, SOURCE_SCOPE_NONE]);
+
+        let mut expected = (payload.len() as u32).to_le_bytes().to_vec();
         expected.extend_from_slice(&PROTOCOL_VERSION.to_le_bytes());
-        expected.extend_from_slice(&[
-            1, 7, 2, b'r', b's', 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1, 4, b's', b'i', b'z', b'e', 0,
-            50, 0,
-        ]);
+        expected.extend_from_slice(&payload);
         assert_eq!(encode_frame(&req).expect("encode"), expected);
     }
 

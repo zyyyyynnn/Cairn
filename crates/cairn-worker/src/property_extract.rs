@@ -898,6 +898,8 @@ mod tests {
     use super::*;
     use std::io::Write;
 
+    // See docs/engineering/testing.md#二进制夹具偏移
+
     fn build_office_zip(
         entry_name: &str,
         payload: &[u8],

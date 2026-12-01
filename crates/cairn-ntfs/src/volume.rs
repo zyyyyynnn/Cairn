@@ -236,6 +236,8 @@ mod tests {
     use super::*;
     use crate::mft_reader::locate_mft_clusters_from_reader;
 
+    // See docs/engineering/testing.md#二进制夹具偏移
+
     struct MockReader<F>(F);
 
     impl<F> BlockReader for MockReader<F>

@@ -4,6 +4,8 @@
 
 //! Integration seam tests for isolated extended property extraction (`IDX-12`).
 
+// See docs/engineering/testing.md#二进制夹具偏移
+
 use cairn_core::property_store::{RecordPropertyData, SourceId};
 use cairn_protocol::{PropertyExtractResult, PropertyExtractTask};
 use cairn_worker::property_extract::{extract_file_properties, parse_properties_from_bytes};
