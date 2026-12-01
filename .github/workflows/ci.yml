@@ -418,18 +418,18 @@ jobs:
         shell: pwsh
         run: |
           $ErrorActionPreference = 'Stop'
-          cargo build -p cairn-worker --bin CairnWorker
+          $packages = @('-p', 'cairn-service', '-p', 'cairn-cli', '-p', 'xtask')
+          $json = cargo test @packages -p cairn-worker --no-run --message-format=json
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           if (-not (Test-Path -LiteralPath 'target\debug\CairnWorker.exe')) {
             throw "CairnWorker.exe was not produced at target\debug\CairnWorker.exe."
           }
 
-          $packages = @('-p', 'cairn-service', '-p', 'cairn-cli', '-p', 'xtask')
-          $json = cargo test @packages --no-run --message-format=json
-          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-
           $artifacts = $json | ForEach-Object { $_ | ConvertFrom-Json } | Where-Object {
-            $_.reason -eq 'compiler-artifact' -and $_.executable -and $_.profile.test -eq $true
+            $_.reason -eq 'compiler-artifact' -and
+            $_.executable -and
+            $_.profile.test -eq $true -and
+            $_.manifest_path -notmatch '[\\/]cairn-worker[\\/]Cargo\.toml$'
           }
 
           function Invoke-IgnoredTest {
