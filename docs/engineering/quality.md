@@ -30,6 +30,8 @@
 
 变异测试不阻塞合入：本地先 `New-Item -ItemType Directory -Force scratch | Out-Null`，再 `git diff origin/main --output=scratch/changes.diff`，随后运行 `cargo mutants -p cairn-core -p cairn-ntfs --in-diff scratch/changes.diff` 抽检改动行的断言强度；完整扫描经 GitHub Actions 手动工作流 `mutants.yml`（`workflow_dispatch`）触发，报告以 `mutants-report` 上传并保留 7 天。
 
+CI 路径分流（`.github/workflows/ci.yml`）：`changes` 输出 `run_engine`、`run_desktop`、`run_package`。`push` 到 `main` 与 `merge_group` 无条件执行全量门禁；PR 仅触及引擎链路时跳过桌面测试、桌面 release 与 WiX 打包，`Domain & System Test Suite` 与 `Installer Package` 仍作为必需汇总检查返回 `success`。共享配置、打包链路、桌面/安装器或未分类路径变更保守执行全量。PR 的 `Release / Desktop` 以 `CARGO_PROFILE_RELEASE_LTO=off` 构建，`Release / Engine` 与 `push`/`merge_group` 保持 ThinLTO。
+
 Rust 注释只允许许可证头（每个 `.rs` 必须存在）、crate/module 文档、仅从库目标公开模块链或 `pub use` 重导出可达的 `pub` 项 rustdoc、Clap/unsafe 工具消费文档、邻接 `unsafe {` 块的 `SAFETY:` 注释与经验证的决策链接；bin-only crate、`pub(crate)` 模块与 `#[cfg(test)]` 项的 rustdoc 不属于公开契约。注释中的 `TODO`/`FIXME`/`XXX`/`HACK`、编号步骤（`N.`、`N)`）、`Issue #`/`PR #` 编号及 `Seam`/`Phase`/`Round`/`Step` 阶段标记（含 `Seam-6` 等变体）一律拒绝，其余全仓 `.rs` 注释由 `check-comments` 拒绝。
 
 `deny.toml` 只针对 `x86_64-pc-windows-msvc`；许可证白名单与 GPUI 栈的 unmaintained 例外均有理由记录。漏洞与 yanked 不设全局忽略，新增 ignore 必须附上游依据。
