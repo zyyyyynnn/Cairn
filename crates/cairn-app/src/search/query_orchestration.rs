@@ -3,6 +3,10 @@
 // SPDX-License-Identifier: Apache-2.0
 
 //! Query orchestration: search triggering, query lifecycle, paging requests, and highlight slicing.
+//!
+//! ## Design notes
+//! - `query_has_content` parses with the service's own grammar (`cairn_core::syntax`), so quoted and grouped `content:` terms count exactly as in the executed query.
+//! - `QueryRejection` is stated by the results band: the refusal belongs to the query, not to a content-index state the query never reached.
 
 use crate::app::{CairnApp, HighlightSpan, layout};
 use crate::search::coordinator::{MonotonicClock, SearchCommand, SearchPlan, ServiceTransport};
@@ -35,7 +39,6 @@ impl ServiceTransport for QueuedTransport {
     }
 }
 
-/// Slices a file name into alternating highlighted and plain spans based on byte offsets.
 pub fn split_name_highlights<'a>(
     name: &'a str,
     highlights: &[(usize, usize)],
@@ -156,28 +159,22 @@ pub fn split_name_highlights<'a>(
     spans
 }
 
-/// Whether anything at all narrows the result set.
 pub fn narrows_the_result_set(text: &str, filter_macro: Option<&str>) -> bool {
     !text.trim().is_empty() || filter_macro.is_some()
 }
 
-/// Whether the typed text carries a `content:` term. The service's own parser decides, so quoted
-/// literals and grouped terms follow the same grammar as the executed query.
 pub fn query_has_content(text: &str) -> bool {
     !cairn_core::syntax::parse_query(text.trim())
         .extract_content_queries()
         .is_empty()
 }
 
-/// A query the service refused to evaluate. The refusal belongs to the query itself, so the
-/// results band states it instead of a content-index state the query never reached.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum QueryRejection {
     TooManyContentTerms,
 }
 
 impl QueryRejection {
-    /// The rejection a service error code names, if any.
     pub fn from_error_code(code: u32) -> Option<Self> {
         match code {
             cairn_protocol::message::ERROR_CODE_QUERY_TOO_COMPLEX => {
@@ -187,7 +184,6 @@ impl QueryRejection {
         }
     }
 
-    /// The Fluent message that states this rejection.
     pub fn message_key(self) -> &'static str {
         match self {
             Self::TooManyContentTerms => "query_too_complex_title",

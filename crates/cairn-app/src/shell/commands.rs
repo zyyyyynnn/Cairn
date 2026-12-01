@@ -8,27 +8,21 @@
 //! window root owns the `on_action` handlers, so a menu item, a chrome button and the keyboard all
 //! reach the same owner method. Handlers therefore fire for *any* focused descendant, not only
 //! when the search box happens to hold focus.
+//!
+//! ## Design notes
+//! - `RESULTS_CONTEXT` scopes `left`, `right`, `home`, `end`, `delete`, `f2` and `alt-space` to the focused result table: a window-scoped Action resolves before the query box's own key handler and would take the caret keys away (SPEC UI-03).
+//! - `WINDOW_CONTROL_CONTEXT` binds enter and space to `NoAction` so a focused caption button activates through its own click handler instead of also running the window-scoped `enter` (open the selected result).
+//! - `KeyBindingEntry` keeps the key table as data so the advertised shortcut, the action it reaches and its context can be read and compared without a running application.
+//! - `KeyBindingEntry.shortcut` is spelled exactly as the accesskit announcement spells it.
+//! - `key_bindings` is the single definition of every window key; the shortcuts a control advertises and the keymap are both checked against it.
+//! - `init_keymap` runs once during bootstrap, before any window or menu is built, because `Keymap` reads the bindings as they are installed.
 
 use gpui_kit::gpui::*;
 
-/// Key context carried by the main window root. Bindings are scoped to it so an overlay can
-/// override a key later without editing this table.
 pub const WINDOW_CONTEXT: &str = "Cairn";
 
-/// Key context carried by the result table region, and present only while that region holds focus.
-///
-/// The keys bound here belong to the table alone. `left`, `right`, `home` and `end` are the query
-/// box's text-editing keys — the box is where the window's focus normally sits — so a window-scoped
-/// binding would take them away from the caret: a keystroke resolves to an Action before it reaches
-/// the focused element's own key handler, and an Action handler stops propagation by default.
-/// Scoping them to the region is what lets the box keep them while the table still answers the
-/// keyboard (SPEC UI-03; Design Guides *Interaction states*: "Match familiar desktop shortcuts" and
-/// the Accessibility checklist's "every action is reachable and operable by keyboard").
 pub const RESULTS_CONTEXT: &str = "CairnResults";
 
-/// Key context carried by the platform caption buttons. Enter and Space are consumed here so the
-/// focused caption activates itself through its own click handler instead of also running the
-/// window-scoped `enter` command (open the selected result) while it has focus.
 pub const WINDOW_CONTROL_CONTEXT: &str = "CairnWindowControl";
 
 actions!(
@@ -85,17 +79,9 @@ actions!(
     ]
 );
 
-/// One key the window binds.
-///
-/// The table is data rather than a sequence of calls, so the announcement a control makes and the
-/// dispatch the key performs can be read without a running application: the shortcut, the action
-/// it reaches and the context it is scoped to are all in one place.
 pub struct KeyBindingEntry {
-    /// The keystroke, spelled the way the accesskit announcement spells it.
     pub shortcut: &'static str,
-    /// The action the key dispatches.
     pub action: &'static str,
-    /// The key context the binding is scoped to.
     pub context: &'static str,
     binding: KeyBinding,
 }
@@ -109,11 +95,6 @@ fn bind<A: Action>(shortcut: &'static str, action: A, context: &'static str) -> 
     }
 }
 
-/// Every key the window binds, with the action and the context each one is scoped to.
-///
-/// This table is the one place a key is defined. A control that advertises a shortcut and the
-/// keymap that dispatches it are compared through it, so neither side has to be read as source
-/// text to be checked.
 pub fn key_bindings() -> Vec<KeyBindingEntry> {
     vec![
         bind("up", SelectPreviousRow, WINDOW_CONTEXT),
@@ -175,8 +156,6 @@ pub fn key_bindings() -> Vec<KeyBindingEntry> {
     ]
 }
 
-/// Binds every SPEC UI-03 key to its action. Call once during bootstrap, before any window or menu
-/// is built: `Keymap` reads the bindings when they are installed.
 pub fn init_keymap(cx: &mut App) {
     let entries = key_bindings();
     let mut claimed: std::collections::HashMap<(&'static str, &'static str), &'static str> =
@@ -192,9 +171,6 @@ pub fn init_keymap(cx: &mut App) {
     cx.bind_keys(entries.into_iter().map(|entry| entry.binding));
 }
 
-/// The keys that belong to the result table region alone, with the action each must resolve to. Used
-/// by the keymap regression tests, which check that the region answers them and that the window —
-/// where the query box sits — does not.
 #[cfg(test)]
 pub fn results_region_bindings() -> Vec<(&'static str, &'static str)> {
     vec![

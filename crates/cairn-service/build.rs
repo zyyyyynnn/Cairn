@@ -1,3 +1,7 @@
+// Cairn - High-performance Windows file search engine
+// Copyright (c) 2026 Cairn Contributors
+// SPDX-License-Identifier: Apache-2.0
+
 use std::env;
 use std::path::{Path, PathBuf};
 use std::process::Command;

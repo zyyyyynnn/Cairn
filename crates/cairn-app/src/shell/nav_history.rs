@@ -3,6 +3,9 @@
 // SPDX-License-Identifier: Apache-2.0
 
 //! Navigation history: back, forward, and state preservation.
+//!
+//! ## Design notes
+//! - `NavHistory` upholds `!entries.is_empty() && index < entries.len()` at all times.
 
 use crate::app::CairnApp;
 use crate::search::ResultSetChange;
@@ -11,10 +14,8 @@ use crate::shell::location::ActiveLocation;
 use cairn_protocol::status::SourceKind;
 use gpui_kit::gpui::{Context, Window};
 
-/// Maximum number of navigation history states preserved in memory.
 pub const MAX_NAV_HISTORY: usize = 50;
 
-/// One step of navigation history, preserved for Back and Forward commands.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct NavState {
     pub text: String,
@@ -22,7 +23,6 @@ pub struct NavState {
     pub source_scope: Option<cairn_protocol::message::SourceId>,
 }
 
-/// Non-empty bounded navigation history cursor upholding `!entries.is_empty() && index < entries.len()`.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct NavHistory {
     entries: Vec<NavState>,

@@ -3,15 +3,18 @@
 // SPDX-License-Identifier: Apache-2.0
 
 //! Client user preferences persistence in `%APPDATA%\Cairn\settings.toml` (SET-01, UI-02).
+//!
+//! ## Design notes
+//! - `LANGUAGE_SYSTEM`, `LANGUAGE_ZH_CN` and `LANGUAGE_EN_US` are the only stored language values; the Settings menu, the startup selection and the persisted value all read them, so a third locale cannot be offered before the bundle can resolve it.
+//! - `effective_language` passes any non-`system` value through unchanged: only supported locale codes are ever persisted.
+//! - `system_language` reduces the Windows UI language to the two shipped locales; any non-Chinese language uses the English bundle rather than a half-translated third locale.
+//! - `ColumnSettings` stores widths in `crate::app::COLUMN_WIDTH_STORAGE_UNIT`; load and save both convert through it, so the factor cancels while the shell's rem follows zoom.
 
 use crate::table::columns::{OptionalColumn, TableColumn};
 use serde::{Deserialize, Serialize};
 use std::fs;
 use std::path::{Path, PathBuf};
 
-/// The interface languages `AppSettings::language` stores and the `I18nManager` selects its bundle
-/// with. The Settings menu's option list, the startup selection and the persisted value all read
-/// these, so a third locale cannot be offered before it can be resolved.
 pub const LANGUAGE_SYSTEM: &str = "system";
 pub const LANGUAGE_ZH_CN: &str = "zh-CN";
 pub const LANGUAGE_EN_US: &str = "en-US";
@@ -28,8 +31,6 @@ fn default_theme() -> String {
     THEME_SYSTEM.to_string()
 }
 
-/// The language the window should speak for a stored choice. `system` resolves through the Windows
-/// UI language; every other value is already a supported locale code.
 pub fn effective_language(choice: &str) -> String {
     if choice == LANGUAGE_SYSTEM {
         system_language().to_string()
@@ -38,8 +39,6 @@ pub fn effective_language(choice: &str) -> String {
     }
 }
 
-/// The OS UI language, reduced to the two locales this application ships. Any non-Chinese UI
-/// language uses the English bundle rather than showing a half-translated third locale.
 pub fn system_language() -> &'static str {
     cairn_ui::locale::system_language()
 }
@@ -72,8 +71,6 @@ fn default_true() -> bool {
     true
 }
 
-/// Stored column widths use the fixed unit in `crate::app::COLUMN_WIDTH_STORAGE_UNIT`; load and
-/// save both convert through it, so the factor cancels while the shell's rem follows zoom.
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
 pub struct ColumnSettings {
     #[serde(default = "default_name_width")]
@@ -218,7 +215,6 @@ pub fn default_settings_path() -> PathBuf {
     PathBuf::from("settings.toml")
 }
 
-/// Configures current-user autostart via Windows Registry HKCU Run key (SET-03).
 #[cfg(windows)]
 pub fn set_autostart_registry(enable: bool) -> Result<(), Box<dyn std::error::Error>> {
     use windows::Win32::System::Registry::{
@@ -272,8 +268,6 @@ pub fn set_autostart_registry(_enable: bool) -> Result<(), Box<dyn std::error::E
 }
 
 impl AppSettings {
-    /// `true` when the persisted choice resolves to the dark palette. `system` defers to the OS
-    /// appearance passed in by the caller, which reads it once per application run.
     pub fn is_dark(&self, system_dark: bool) -> bool {
         match self.theme.as_str() {
             THEME_DARK => true,
@@ -282,7 +276,6 @@ impl AppSettings {
         }
     }
 
-    /// The concrete locale code for the persisted language choice.
     pub fn effective_language(&self) -> String {
         effective_language(&self.language)
     }

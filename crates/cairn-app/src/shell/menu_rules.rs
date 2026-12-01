@@ -32,7 +32,6 @@ impl SubsystemMenuAccess {
     }
 }
 
-/// What the menu knows about the service and index subsystems right now.
 pub struct IndexMenuState<'a> {
     pub service_connected: bool,
     pub service_control_pending: bool,
@@ -54,7 +53,6 @@ impl IndexMenuState<'_> {
         self.content.facts_disabled(self.service_connected)
     }
 
-    /// Whether the content index is on (including while filling).
     pub fn content_index_is_on(&self) -> bool {
         matches!(
             self.content_state,

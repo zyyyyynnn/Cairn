@@ -22,7 +22,6 @@ use std::path::{Component, Path, PathBuf};
 
 const LOCALE_NAMES: [&str; 2] = ["zh-CN", "en-US"];
 
-/// Checks every crate in the workspace that owns a locale pair.
 pub fn check_i18n(workspace: &Path) -> Result<(), String> {
     let mut report = String::new();
     let mut checked = 0usize;

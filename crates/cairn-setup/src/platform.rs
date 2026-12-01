@@ -4,6 +4,18 @@
 
 //! Windows boundaries the flow needs: one setup instance, the folder picker, the unelevated
 //! launch of the installed app, and cleanup of data the MSI does not own.
+//!
+//! ## Design notes
+//! - `MsiExecutionLock` waits on Windows Installer's global `\_MSIExecute` mutex, which the setup's own mutex does not cover; registration-only cleanup rechecks the product list before deleting anything.
+//! - `InstanceLock::Unavailable` (the check itself failed) lets setup proceed and rely on the MSI's transaction mutex instead of failing closed for a user who cannot open another account's named object.
+//! - `activate_window` finds the window by title because the window class is GPUI's shared class.
+//! - `browse_for_folder` returns `None` for a cancelled picker, which is not an error the window reports.
+//! - `launch_installed_app` launches through the shell (`explorer.exe`) so the app inherits the signed-in user's token instead of the elevated installer's.
+//! - `explorer_executable` resolves `explorer.exe` by absolute path because a bare name would resolve against the setup's own user-writable directory first.
+//! - `create_payload_dir` creates the private staging directory for the extracted MSI; it is removed when the install session ends.
+//! - `remove_product_data` removes every profile's data, the machine data and the autostart values of loaded hives; directories are retried because the service may release its index handles just after the MSI reports success.
+//! - `remove_orphan_registration` treats the ARP key as critical because it owns the visible entry; the other leftovers are warnings written to the same uninstall log.
+//! - `spawn_install_dir_cleanup` starts a hidden system PowerShell worker that waits for this process to exit and removes the `PRODUCT_FILES` executables and the empty install folder, without copying this executable.
 
 use std::ffi::OsStr;
 use std::path::{Path, PathBuf};
@@ -69,10 +81,6 @@ impl Drop for InstanceLock {
     }
 }
 
-/// A held Windows Installer execute mutex. Registration-only cleanup must not run while another
-/// `msiexec` transaction is applying an upgrade. The setup's own mutex does not cover a direct MSI
-/// invocation, so the worker waits on the installer's global execute lock and rechecks the product
-/// list before deleting anything.
 pub struct MsiExecutionLock(HANDLE);
 
 impl Drop for MsiExecutionLock {
@@ -101,19 +109,12 @@ pub fn acquire_msi_execution(timeout_ms: u32) -> Option<MsiExecutionLock> {
         None
     }
 }
-/// The result of the single-instance check. `Acquired` holds the mutex until the guard drops;
-/// `Unavailable` means the check itself failed, so setup proceeds and lets the MSI's own
-/// transaction mutex serialize concurrent work instead of failing closed for a user who cannot
-/// access another account's named object.
 pub enum InstanceLock {
-    /// The handle keeps the mutex claim until the guard drops at app exit.
     Acquired(HANDLE),
     Running,
     Unavailable,
 }
 
-/// Keeps one elevated setup or uninstaller instance alive. A second launch brings the existing
-/// window forward instead of racing the first one's MSI transaction.
 pub fn acquire_instance(mutex_name: &str, window_titles: &[&str]) -> InstanceLock {
     let name = wide(OsStr::new(mutex_name));
     // SAFETY: `name` is null-terminated and lives for the `CreateMutexW` call.
@@ -134,8 +135,6 @@ pub fn acquire_instance(mutex_name: &str, window_titles: &[&str]) -> InstanceLoc
     InstanceLock::Acquired(handle)
 }
 
-/// Brings an existing `window_title` to the foreground. The window class is GPUI's shared class,
-/// so the product title is the discriminator.
 pub fn activate_window(window_title: &str) -> bool {
     struct Context {
         title: String,
@@ -187,8 +186,6 @@ pub fn activate_window(window_title: &str) -> bool {
     }
 }
 
-/// Opens the Windows folder picker. Returns `None` when the user cancels or the dialog cannot open;
-/// a cancelled picker is not an error the window should report.
 pub fn browse_for_folder(title: &str) -> Option<PathBuf> {
     // SAFETY: calls standard shell COM dialog APIs on the UI thread; `title` stays alive across
     // `SetTitle` and `display` is freed via `CoTaskMemFree`.
@@ -213,8 +210,6 @@ pub fn browse_for_folder(title: &str) -> Option<PathBuf> {
     }
 }
 
-/// Starts the installed GUI through the shell so it inherits the signed-in user's token, not this
-/// elevated installer's. `explorer.exe` is the shell's own launch path and does not re-elevate.
 pub fn launch_installed_app(exe: &Path) -> Result<(), String> {
     Command::new(explorer_executable())
         .arg(exe)
@@ -223,8 +218,6 @@ pub fn launch_installed_app(exe: &Path) -> Result<(), String> {
         .map_err(|err| err.to_string())
 }
 
-/// The shell executable by absolute path. A bare `explorer.exe` is resolved against the directory
-/// of the elevated setup first, which is user-writable when the installer is run from Downloads.
 pub fn explorer_executable() -> PathBuf {
     let mut buffer = [0u16; 260];
     // SAFETY: `buffer` is a writable stack array of MAX_PATH UTF-16 code units.
@@ -810,7 +803,6 @@ fn is_stale_staging_entry(name: &str, age: std::time::Duration) -> bool {
             || (name.starts_with("cleanup-") && name.ends_with(".exe")))
 }
 
-/// A private directory for the extracted MSI. It is removed when the install session ends.
 pub fn create_payload_dir() -> std::io::Result<PathBuf> {
     let nanos = SystemTime::now()
         .duration_since(UNIX_EPOCH)
@@ -887,9 +879,6 @@ fn remove_dir_tree_safe(expected_root: &Path, target: &Path) -> std::io::Result<
     remove_opened_tree(handle, target, false)
 }
 
-/// Removes everything the product wrote outside the MSI's component tree: every profile's data, the
-/// machine data, and the autostart values of loaded user hives. Directories are retried because the
-/// service may release its index handles just after the MSI reports success.
 pub fn remove_product_data() -> Vec<String> {
     let profiles = user_profiles();
     let mut failures = Vec::new();
@@ -1001,9 +990,6 @@ fn user_profiles() -> Vec<(String, PathBuf)> {
 
 const ENVIRONMENT_KEY: &str = r"SYSTEM\CurrentControlSet\Control\Session Manager\Environment";
 
-/// Removes the leftover registration of a Cairn entry whose MSI product record is gone. The ARP
-/// key is critical because it owns the visible entry; the remaining leftovers are reported as
-/// warnings and written to the same uninstall log.
 pub fn remove_orphan_registration(install_dir: &Path) -> Result<Vec<String>, String> {
     remove_hklm_key_tree(r"Software\Microsoft\Windows\CurrentVersion\Uninstall\Cairn")
         .map_err(|error| format!("Apps & features entry: {error}"))?;
@@ -1268,8 +1254,6 @@ fn is_local_profile(path: &Path) -> bool {
     )
 }
 
-/// Starts a hidden system PowerShell worker that waits for this process to exit and removes
-/// leftover product executables and the empty install folder, without copying this executable.
 pub fn spawn_install_dir_cleanup(install_dir: &Path) -> Result<(), String> {
     use std::os::windows::process::CommandExt;
     use std::process::Stdio;

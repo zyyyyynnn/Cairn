@@ -211,8 +211,6 @@ mod gray {
         }
     }
 
-    /// A step named by the darkness it carries: `GRAY_76` sits at CIE L\* 24, so the number says
-    /// how far the step is from white and a reader can compare two steps without converting them.
     pub const GRAY_3: Hsla = step(0xF7);
     pub const GRAY_5: Hsla = step(0xF2);
     pub const GRAY_7: Hsla = step(0xEC);
@@ -230,8 +228,6 @@ mod gray {
     pub const GRAY_91: Hsla = step(0x1A);
     pub const GRAY_94: Hsla = step(0x14);
 
-    /// Every step, light to dark. The ramp is walked for monotonicity in tests and published as
-    /// [`super::NEUTRAL_RAMP`] for the neutral-ramp checks.
     pub const ALL: [Hsla; 16] = [
         GRAY_3, GRAY_5, GRAY_7, GRAY_9, GRAY_13, GRAY_17, GRAY_33, GRAY_44, GRAY_53, GRAY_61,
         GRAY_72, GRAY_76, GRAY_81, GRAY_88, GRAY_91, GRAY_94,

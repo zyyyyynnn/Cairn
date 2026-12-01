@@ -4,6 +4,13 @@
 
 //! Flow state shared by the installer and uninstaller. Pure decisions live here so they can be
 //! tested without a window or an MSI.
+//!
+//! ## Design notes
+//! - `Screen::can_cancel` is false on the pages that run the MSI, because closing mid-transaction would leave the machine half-installed; the title-bar X uses the same busy guard.
+//! - `Stage::from_action` keeps the current stage for actions it does not recognise, so installer internals are never shown.
+//! - `InstalledProduct::is_same_build` requires both version and `ProductCode`: a package built from another commit keeps the version but carries a new product code, so it is not "already installed".
+//! - `uninstall_error_key` maps install-side failure keys to uninstall wording; a person removing Cairn must not read installer wording or a claim that an installation was attempted.
+//! - `program_files_root` and `default_install_dir` come from the OS-known Program Files folder, never from a user environment variable, and the default agrees with the MSI's `ProgramFiles64Folder`.
 
 use std::cmp::Ordering;
 use std::path::PathBuf;
@@ -30,9 +37,6 @@ pub enum Screen {
 }
 
 impl Screen {
-    /// Whether Escape may leave this page. The pages that are running the MSI may not: closing
-    /// the window mid-transaction would leave the machine half-installed. The title-bar X uses
-    /// the same busy guard; this method keeps the keyboard path aligned with it.
     pub fn can_cancel(self) -> bool {
         !matches!(self, Screen::Installing | Screen::Uninstalling)
     }
@@ -58,8 +62,6 @@ impl Stage {
         }
     }
 
-    /// Maps an MSI action to the one sentence a person needs. Unknown actions keep the current
-    /// stage instead of exposing installer internals.
     pub fn from_action(action: &str) -> Option<Self> {
         let action = action.to_ascii_lowercase();
         if action.contains("removeexistingproducts") {
@@ -100,9 +102,6 @@ impl InstalledProduct {
         compare_versions(&self.version, PRODUCT_VERSION) == Ordering::Equal
     }
 
-    /// True when the installed copy is this exact build: same version and same `ProductCode`. A
-    /// package built from another commit keeps the version but carries a new `ProductCode`, so it is
-    /// not "already installed" and has to be installed over the copy on disk.
     pub fn is_same_build(&self, package_product_code: Option<&str>) -> bool {
         if !self.is_same_as_package() {
             return false;
@@ -114,7 +113,6 @@ impl InstalledProduct {
     }
 }
 
-/// What the first screen should be, given what the machine already has.
 pub fn initial_screen(
     launch: Launch,
     installed: Option<&InstalledProduct>,
@@ -144,10 +142,6 @@ pub fn initial_screen(
     }
 }
 
-/// The uninstall flow names the same failures in uninstall terms. A person who came to remove
-/// Cairn must not read the installer's wording, and the wording must not claim that an
-/// installation was attempted. The install-side key is the input; the uninstall-side key is what
-/// the failure page shows.
 pub fn uninstall_error_key(install_key: &str) -> &'static str {
     match install_key {
         "error_msi_cancelled" => "error_uninstall_msi_cancelled",
@@ -162,13 +156,10 @@ pub fn uninstall_error_key(install_key: &str) -> &'static str {
     }
 }
 
-/// Validates a folder typed or picked by the user. It rejects only paths that cannot be a sensible
-/// machine-wide product folder; an existing non-empty folder is allowed because upgrades reuse it.
 pub fn validate_install_path(raw: &str) -> Result<PathBuf, PathProblem> {
     validate_install_path_under(raw, &program_files_root())
 }
 
-/// The machine-wide Program Files root, from the OS rather than a user environment variable.
 pub fn program_files_root() -> PathBuf {
     #[cfg(windows)]
     {
@@ -191,8 +182,6 @@ pub fn program_files_root() -> PathBuf {
     PathBuf::from(r"C:\Program Files")
 }
 
-/// The machine-wide default. The MSI's `ProgramFiles64Folder` and this value both come from the
-/// OS-known folder, not from an environment variable a standard user can set.
 pub fn default_install_dir() -> PathBuf {
     program_files_root().join("Cairn")
 }

@@ -39,8 +39,6 @@ use crate::platform;
 use crate::preview::Preview;
 use crate::quiet;
 
-/// The key context carried by the installer's root. Bindings scoped to it answer wherever focus
-/// happens to be, and a future overlay can override the same key without editing this table.
 pub const WINDOW_CONTEXT: &str = "CairnSetup";
 
 gpui_kit::gpui::actions!(cairn_setup, [CancelSetup,]);

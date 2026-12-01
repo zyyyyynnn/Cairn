@@ -7,10 +7,18 @@
 //! The write itself runs through the shell file operation ([`crate::shell::os::rename_path`]).
 //! Everything here decides what may be submitted, and keeps a rejected or failed attempt open so
 //! the person can correct it without reopening the editor.
+//!
+//! ## Design notes
+//! - `MAX_NAME_UTF16_UNITS`: Windows limits one name component to 255 UTF-16 code units.
+//! - `RenameError::TrailingDotOrSpace`: Windows strips a trailing dot or space, so the name is rejected instead of being written under a different name than typed.
+//! - `RenameError::Cancelled` means the native operation was dismissed before it wrote anything; it is a decision, not a failure, and carries no message.
+//! - `RenameError::Shell` keeps the raw diagnostic for the log while the toast shows a localized remedy chosen from the classified reason.
+//! - `RenameError::message_key` returns `None` for a dismissal, which has nothing to explain, and for a shell refusal, whose remedy is chosen from its classified reason.
+//! - `RenameDraft::stem_range` covers everything before the last dot that has something after it; a leading or trailing dot stays part of the whole name, so `.gitignore` and `name.` select their entire text instead of an empty stem.
+//! - `validate_name` checks one proposed name component against the rules Windows enforces and returns a legal name exactly as typed, never trimmed; a rejection stays on the draft so the editor can remain open.
 
 use std::ops::Range;
 
-/// Windows limits one name component to 255 UTF-16 code units.
 pub const MAX_NAME_UTF16_UNITS: usize = 255;
 
 const INVALID_CHARS: [char; 9] = ['<', '>', ':', '"', '/', '\\', '|', '?', '*'];
@@ -20,33 +28,20 @@ const RESERVED_STEMS: [&str; 22] = [
     "COM9", "LPT1", "LPT2", "LPT3", "LPT4", "LPT5", "LPT6", "LPT7", "LPT8", "LPT9",
 ];
 
-/// Why a proposed name cannot be written, or why the shell refused the write.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum RenameError {
-    /// Empty, or only whitespace.
     Empty,
-    /// The text still names the item exactly as it already is.
     Unchanged,
-    /// A character Windows forbids in a name component.
     InvalidChar(char),
-    /// The name ends in a dot or a space, which Windows strips.
     TrailingDotOrSpace,
-    /// A DOS device name such as `CON` or `LPT1`, at any case and with any extension.
     ReservedName,
-    /// More than [`MAX_NAME_UTF16_UNITS`] UTF-16 units.
     TooLong,
-    /// Another item in the same directory already carries that name.
     TargetExists,
-    /// The native operation was dismissed before it wrote anything.
     Cancelled,
-    /// The shell refused the write. The diagnostic is kept for the log; the
-    /// toast names a localized remedy.
     Shell { message: String },
 }
 
 impl RenameError {
-    /// The message that explains a rejected name. `None` for a dismissed operation (nothing to
-    /// explain) and for a shell refusal, whose remedy is chosen from its classified reason.
     pub fn message_key(&self) -> Option<&'static str> {
         match self {
             Self::Empty => Some("rename_error_empty"),
@@ -61,16 +56,11 @@ impl RenameError {
     }
 }
 
-/// The editor's retained state: the item it renames, the text being edited, and the last rejection.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct RenameDraft {
-    /// Full path of the item before the write.
     pub path: String,
-    /// The name the item carries now, so submitting it unchanged is caught before any write.
     pub current: String,
-    /// The text the editor holds.
     pub text: String,
-    /// The last rejection; cleared as soon as the text changes.
     pub error: Option<RenameError>,
 }
 
@@ -85,9 +75,6 @@ impl RenameDraft {
         }
     }
 
-    /// Byte range of the name stem: everything before the last dot that has something after it.
-    /// A leading dot and a trailing dot are part of the whole name, so `.gitignore` and `name.`
-    /// select their entire text instead of an empty stem.
     pub fn stem_range(&self) -> Range<usize> {
         match self.current.rfind('.') {
             Some(dot) if dot > 0 && dot + 1 < self.current.len() => 0..dot,
@@ -95,28 +82,22 @@ impl RenameDraft {
         }
     }
 
-    /// Replaces the edited text and forgets the previous rejection.
     pub fn set_text(&mut self, text: impl Into<String>) {
         self.text = text.into();
         self.error = None;
     }
 
-    /// Validates the current text. A rejection is kept on the draft so the editor can remain open
-    /// and show it; the returned name is exactly the text to write.
     pub fn commit_candidate(&mut self) -> Result<String, RenameError> {
         let result = validate_name(&self.current, &self.text);
         self.error = result.as_ref().err().cloned();
         result
     }
 
-    /// Records a failed write without discarding the text the person typed.
     pub fn fail(&mut self, error: RenameError) {
         self.error = Some(error);
     }
 }
 
-/// Checks one proposed name component against the rules Windows enforces. A legal name is returned
-/// exactly as typed; the editor's text is never trimmed here.
 pub fn validate_name(current: &str, proposed: &str) -> Result<String, RenameError> {
     if proposed.chars().all(char::is_whitespace) {
         return Err(RenameError::Empty);

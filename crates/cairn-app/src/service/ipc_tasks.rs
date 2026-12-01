@@ -91,7 +91,6 @@ fn volume_status_visibility_changed(
         })
 }
 
-/// Bounded multi-threaded Tokio runtime for desktop IPC operations.
 pub fn get_tokio_runtime() -> &'static tokio::runtime::Runtime {
     static RT: LazyLock<tokio::runtime::Runtime> = LazyLock::new(|| {
         tokio::runtime::Builder::new_multi_thread()

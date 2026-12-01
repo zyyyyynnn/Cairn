@@ -9,6 +9,21 @@
 //! The GUI itself is never elevated. Index configuration goes through the service pipe; UAC is
 //! requested only by those explicit actions: "Start service" elevates a second copy of this
 //! executable and waits for its exit code, and an update install elevates the installer.
+//!
+//! ## Design notes
+//! - `active_window_handle` returns the foreground HWND as a plain `isize` so a worker thread can own it on its own STA without sharing a GPUI handle.
+//! - `RecycleBinItem::fs_path` is the bin payload path (`C:\$Recycle.Bin\...\$R...`); restore and open-from-bin act on it.
+//! - `RecycleBinItem::deleted_ts` is Unix epoch seconds, `0` when unreported, the same unit `FileRowData::modified_ts` and `format_timestamp` use.
+//! - `RecycleBinItem::size` is the logical byte size, `0` when the shell reports none.
+//! - `RecycleBinItem::identity_key` is the stable identity for selection across sort, filter and reload: the payload path when reported, otherwise a composite key so different items never share one empty string.
+//! - `BinOperationError` separates cancellation from failure — a dismissal is a decision, not an error — and a failed batch carries only the items it could not process so the toast does not blame items that succeeded.
+//! - `BinErrorKind` classifies a shell failure once, where the diagnostic is produced; the UI localizes by kind, so no user-facing path parses HRESULT text.
+//! - `list_recycle_bin` returns items as Explorer's 回收站 folder presents them, newest deletion first.
+//! - `restore_from_recycle_bin` moves through `IFileOperation::MoveItem`, the native restore pipeline with its conflict and progress UI, and locates each shell item again by its payload path so the bin namespace — not a raw `$R` parse — is the move source.
+//! - `delete_permanently_from_recycle_bin` passes `FOF_NOCONFIRMATION` because the app already confirmed the irreversible action; progress and error UI stay native.
+//! - `empty_recycle_bin` uses `SHEmptyRecycleBinW` with `SHERB_NOCONFIRMATION` because the unified dialog already confirmed, while native progress and the deletion sound stay.
+//! - `delete_to_recycle_bin` runs the native `IFileOperation` pipeline with `FOF_NOCONFIRMATION` after the app's themed confirmation; directories are deleted whole and progress and error UI stay with Windows.
+//! - `rename_path` writes through `IFileOperation::RenameItem` so the rename gets Explorer's undo and error semantics without the index service; name rules are already enforced by `crate::shell::rename`, and an existing neighbour is returned as `TargetExists` before the shell would accept the collision silently.
 
 #[cfg(windows)]
 use windows::Win32::Foundation::{FILETIME, HWND, PROPERTYKEY};
@@ -41,8 +56,6 @@ use crate::shell::rename::RenameError;
 #[cfg(windows)]
 use crate::win32::{WIN32_ERROR_USER_CANCELLED, win32_code_from_hresult};
 
-/// The app's active top-level window, used as the owner of native Shell dialogs. Returned as a
-/// plain integer so a worker thread can carry it to its own STA without sharing a GPUI handle.
 pub fn active_window_handle() -> isize {
     #[cfg(windows)]
     {
@@ -60,7 +73,6 @@ fn owner_hwnd(owner: isize) -> HWND {
     HWND(owner as *mut std::ffi::c_void)
 }
 
-/// Invokes the system default associated application to open the file (`ShellExecuteExW`).
 pub fn open_file(path: &str) -> Result<(), Box<dyn std::error::Error>> {
     #[cfg(windows)]
     {
@@ -91,7 +103,6 @@ pub fn open_file(path: &str) -> Result<(), Box<dyn std::error::Error>> {
     Ok(())
 }
 
-/// Opens an HTTP or HTTPS URL in the user's default browser via the Windows shell.
 pub fn open_url(url: &str) -> Result<(), Box<dyn std::error::Error>> {
     if !url.starts_with("https://") && !url.starts_with("http://") {
         return Err("refusing to open non-HTTP URL".into());
@@ -99,7 +110,6 @@ pub fn open_url(url: &str) -> Result<(), Box<dyn std::error::Error>> {
     open_file(url)
 }
 
-/// Opens the parent directory in Windows Explorer and selects (highlights) the item.
 pub fn open_folder_and_select(path: &str) -> Result<(), Box<dyn std::error::Error>> {
     #[cfg(windows)]
     {
@@ -137,7 +147,6 @@ pub fn open_folder_and_select(path: &str) -> Result<(), Box<dyn std::error::Erro
     Ok(())
 }
 
-/// Displays the native Windows properties dialog for the specified file (`SEE_MASK_INVOKEIDLIST`).
 pub fn show_properties_dialog(path: &str) -> Result<(), Box<dyn std::error::Error>> {
     #[cfg(windows)]
     {
@@ -168,7 +177,6 @@ pub fn show_properties_dialog(path: &str) -> Result<(), Box<dyn std::error::Erro
     Ok(())
 }
 
-/// Extracts the lowercase file extension without the leading dot, or an empty string if none.
 pub fn extract_extension_lower(name: &str) -> String {
     match name.as_bytes().iter().rposition(|&b| b == b'.') {
         Some(dot_idx) if dot_idx + 1 < name.len() => name[dot_idx + 1..].to_lowercase(),
@@ -191,34 +199,20 @@ fn recycle_bin_extension_lower(name: &str, fs_path: &str, is_dir: bool) -> Strin
     extract_extension_lower(name)
 }
 
-/// One item currently in the Windows Recycle Bin, as the shell reports it.
 #[derive(Clone, Debug)]
 pub struct RecycleBinItem {
-    /// Original name, as Explorer shows it in the bin.
     pub name: String,
-    /// Lowercased [`name`](Self::name) for the bin's case-insensitive filter.
     pub name_lower: String,
-    /// Lowercased extension without the leading dot, for extension sorting.
     pub extension_lower: String,
-    /// The directory the item was deleted from.
     pub original_dir: String,
-    /// Lowercased [`original_dir`](Self::original_dir) for the bin's case-insensitive filter.
     pub original_dir_lower: String,
-    /// Filesystem path of the bin payload (`C:\$Recycle.Bin\...\$R...`),
-    /// what restore and open-from-bin act on.
     pub fs_path: String,
-    /// Deletion time in Unix epoch seconds; `0` when unreported. This is
-    /// the unit `FileRowData.modified_ts` and `format_timestamp` already use.
     pub deleted_ts: i64,
-    /// Logical size in bytes; `0` when unreported.
     pub size: u64,
     pub is_dir: bool,
 }
 
 impl RecycleBinItem {
-    /// Stable identity for selection across sort, filter and reload. The
-    /// payload path is unique when the shell reports one; shells that cannot
-    /// provide it get a composite key instead of sharing an empty string.
     pub fn identity_key(&self) -> String {
         if self.fs_path.is_empty() {
             format!(
@@ -231,10 +225,6 @@ impl RecycleBinItem {
     }
 }
 
-/// A native file-operation outcome that the UI can distinguish from a plain
-/// diagnostic. Cancellation is a decision, not a failure, and a failed batch
-/// carries the items it could not process so the toast does not blame items
-/// that succeeded.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum BinOperationError {
     Cancelled,
@@ -245,8 +235,6 @@ pub enum BinOperationError {
     },
 }
 
-/// The meaning of a shell failure, classified once where the diagnostic is produced. The UI
-/// localizes by kind, so no user-facing path parses HRESULT text.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum BinErrorKind {
     AccessDenied,
@@ -261,8 +249,6 @@ pub enum BinErrorKind {
 }
 
 impl BinErrorKind {
-    /// The shell file-operation HRESULTs and raw Win32 diagnostics that name a distinct remedy.
-    /// The raw text stays in the log; this classifier only decides which sentence the toast shows.
     pub fn from_reason(reason: &str) -> Self {
         let reason = reason.to_ascii_lowercase();
         if reason.contains("0x80270021") || reason.contains("0x80270022") {
@@ -325,7 +311,6 @@ impl BinOperationError {
         }
     }
 
-    /// `None` only for cancellation, which carries no failure to classify.
     pub fn kind(&self) -> Option<BinErrorKind> {
         match self {
             Self::Cancelled => None,
@@ -528,9 +513,6 @@ fn enumerate_recycle_bin(_com: &ComApartment) -> Result<Vec<BinEntry<'_>>, Strin
     Ok(entries)
 }
 
-/// Lists every item in the Windows Recycle Bin: name, original location,
-/// deletion time and size, exactly as Explorer's 回收站 folder presents them.
-/// Newest deletion first.
 pub fn list_recycle_bin() -> Result<Vec<RecycleBinItem>, String> {
     #[cfg(windows)]
     {
@@ -603,11 +585,6 @@ fn dedup_names(mut names: Vec<String>) -> Vec<String> {
     names
 }
 
-/// Restores items from the Recycle Bin to their original locations through
-/// `IFileOperation::MoveItem`, the native restore pipeline (conflict and
-/// progress UI included). Items must come from [`list_recycle_bin`]; the shell
-/// item is located again by its payload path so the bin namespace, not a raw
-/// `$R` parse, is the move's source.
 pub fn restore_from_recycle_bin(
     items: &[std::sync::Arc<RecycleBinItem>],
     owner: isize,
@@ -764,9 +741,6 @@ fn cleanup_created_dirs(dirs: &[std::path::PathBuf]) {
     }
 }
 
-/// Permanently deletes selected Recycle Bin items through `IFileOperation`.
-/// The app confirms the irreversible action first, so `FOF_NOCONFIRMATION`
-/// suppresses the shell's second prompt; progress and error UI stay native.
 pub fn delete_permanently_from_recycle_bin(
     items: &[std::sync::Arc<RecycleBinItem>],
     owner: isize,
@@ -876,9 +850,6 @@ pub fn delete_permanently_from_recycle_bin(
     }
 }
 
-/// Empties the Recycle Bin through `SHEmptyRecycleBinW`. The app's unified dialog
-/// has already confirmed the irreversible action, so `SHERB_NOCONFIRMATION` suppresses
-/// the redundant legacy shell prompt while keeping native deletion progress and sound.
 pub fn empty_recycle_bin(owner: isize) -> Result<(), BinOperationError> {
     #[cfg(windows)]
     {
@@ -908,11 +879,6 @@ pub fn empty_recycle_bin(owner: isize) -> Result<(), BinOperationError> {
     }
 }
 
-/// Moves the given paths to the Windows Recycle Bin through `IFileOperation`,
-/// the same native pipeline Explorer's 删除 uses. The app shows its own themed
-/// confirmation first, so `FOF_NOCONFIRMATION` suppresses the shell's second
-/// prompt; progress and error UI still belong to Windows. Directories are
-/// deleted whole.
 pub fn delete_to_recycle_bin(paths: &[String], owner: isize) -> Result<(), BinOperationError> {
     #[cfg(windows)]
     {
@@ -1024,10 +990,6 @@ pub fn delete_to_recycle_bin(paths: &[String], owner: isize) -> Result<(), BinOp
     }
 }
 
-/// Renames one filesystem path through `IFileOperation::RenameItem`, the shell's own pipeline, so
-/// the write runs with Explorer's undo and error semantics without going through the index service.
-/// The name rules are enforced by [`crate::shell::rename`] before this is called; an existing
-/// neighbour is a typed outcome decided before the shell would silently accept the collision.
 pub fn rename_path(path: &std::path::Path, new_name: &str) -> Result<(), RenameError> {
     #[cfg(windows)]
     {
@@ -1101,7 +1063,6 @@ fn rename_conflicts(code: windows::core::HRESULT) -> bool {
 #[cfg(windows)]
 const CF_UNICODETEXT: u32 = 13;
 
-/// Copies text to the Windows system clipboard.
 pub fn set_clipboard_text(text: &str) -> Result<(), Box<dyn std::error::Error>> {
     #[cfg(windows)]
     {
@@ -1162,7 +1123,6 @@ pub fn copy_lines(lines: &[String]) {
     let _ = set_clipboard_text(&lines.join("\r\n"));
 }
 
-/// Retrieves text from the Windows system clipboard.
 pub fn get_clipboard_text() -> Option<String> {
     #[cfg(windows)]
     {

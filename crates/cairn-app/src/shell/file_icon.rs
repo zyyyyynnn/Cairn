@@ -3,12 +3,13 @@
 // SPDX-License-Identifier: Apache-2.0
 
 //! The one file-kind icon map shared by result rows.
+//!
+//! ## Design notes
+//! - `file_kind_icon`: the installed icon catalog carries every mapped `IconName`, so each file kind renders a glyph rather than a blank slot.
 
 use cairn_core::FileKind;
 use gpui_kit::assets::IconName;
 
-/// The glyph for a file kind. The installed icon catalog carries every name, so
-/// a kind always renders a glyph rather than a blank slot.
 pub fn file_kind_icon(kind: FileKind) -> IconName {
     match kind {
         FileKind::Driver => IconName::Cpu,

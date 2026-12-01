@@ -4,13 +4,17 @@
 
 //! Windows Chinese IME-compatible Search Box with cursor tracking,
 //! UTF-16 ↔ UTF-8 lossless offset mapping, and duplicate commit prevention.
+//!
+//! ## Design notes
+//! - `Utf16Utf8Mapper` exists because Win32 IME APIs report selection and composition offsets in UTF-16 code units; mapping to UTF-8 byte boundaries directly prevents non-ASCII char-boundary panics.
+//! - `QueryTextMetrics::bounds` is the painted text area's own canvas bounds after the search glyph and box padding, not the query box's bounds; the style is captured at paint time so a click measures with the font the frame drew, and `font_size` is zero before the first paint.
+//! - `candidate_window_bounds` expects the painted text area as `element_bounds` so the IME candidate window follows the glyphs' origin; a fallback bar height and a flip above a low window keep the popup on screen.
+//! - `SearchInputState::handle_replace_text_in_range` suppresses the redundant Win32 `WM_CHAR` echo that arrives immediately after an IME commit.
 
 use gpui_kit::gpui::*;
 use std::ops::Range;
 use std::time::{Duration, Instant};
 
-/// Bidirectional index converter between UTF-16 code unit offsets and UTF-8 byte offsets.
-/// Win32 IME APIs report selection and composition offsets in UTF-16 code units, so mapping directly prevents non-ASCII char boundary panics.
 pub struct Utf16Utf8Mapper<'a> {
     text: &'a str,
 }
@@ -20,7 +24,6 @@ impl<'a> Utf16Utf8Mapper<'a> {
         Self { text }
     }
 
-    /// Converts a UTF-16 code unit offset to the corresponding UTF-8 byte boundary offset.
     pub fn utf16_to_utf8_offset(&self, u16_offset: usize) -> usize {
         let mut curr_u16 = 0;
         for (byte_offset, ch) in self.text.char_indices() {
@@ -32,7 +35,6 @@ impl<'a> Utf16Utf8Mapper<'a> {
         self.text.len()
     }
 
-    /// Converts a UTF-8 byte offset to the corresponding UTF-16 code unit offset.
     pub fn utf8_to_utf16_offset(&self, u8_offset: usize) -> usize {
         let valid_u8 = u8_offset.min(self.text.len());
         let mut u16_offset = 0;
@@ -45,14 +47,12 @@ impl<'a> Utf16Utf8Mapper<'a> {
         u16_offset
     }
 
-    /// Converts a UTF-16 range to a UTF-8 range.
     pub fn utf16_to_utf8_range(&self, u16_range: Range<usize>) -> Range<usize> {
         let start = self.utf16_to_utf8_offset(u16_range.start);
         let end = self.utf16_to_utf8_offset(u16_range.end);
         start..end
     }
 
-    /// Converts a UTF-8 range to a UTF-16 range.
     pub fn utf8_to_utf16_range(&self, u8_range: Range<usize>) -> Range<usize> {
         let start = self.utf8_to_utf16_offset(u8_range.start);
         let end = self.utf8_to_utf16_offset(u8_range.end);
@@ -60,15 +60,12 @@ impl<'a> Utf16Utf8Mapper<'a> {
     }
 }
 
-/// A point-in-time snapshot of the query text and cursor/selection range for Undo/Redo operations.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct InputSnapshot {
     pub text: String,
     pub selection: Range<usize>,
 }
 
-/// State for IME composition tracking, cursor positioning, duplicate insertion suppression,
-/// and Undo/Redo history tracking.
 pub struct SearchInputState {
     pub text: String,
     pub selection: Range<usize>,
@@ -97,11 +94,6 @@ impl Default for SearchInputState {
     }
 }
 
-/// Geometry of the painted query text, read back by pointer and IME hit testing.
-///
-/// `bounds` is the text area's own paint bounds — the canvas inside the query box, after the search
-/// glyph and the box padding — not the query box's bounds. The style is captured at paint time so a
-/// click measures with the same font the frame drew; `font_size` is zero before the first paint.
 #[derive(Clone)]
 pub struct QueryTextMetrics {
     pub bounds: Bounds<Pixels>,
@@ -125,10 +117,6 @@ const IME_GAP: Pixels = px(4.0);
 const IME_CANDIDATE_WIDTH: Pixels = px(200.0);
 const IME_CANDIDATE_HEIGHT: Pixels = px(22.0);
 
-/// Where the platform IME should put its candidate window for a caret at `caret_x`.
-///
-/// `element_bounds` is the painted text area, so the candidate follows the same origin the glyphs
-/// were drawn from. The fallback height and the flip above a low window keep the popup on screen.
 pub fn candidate_window_bounds(element_bounds: Bounds<Pixels>, caret_x: Pixels) -> Bounds<Pixels> {
     let bar_height = if element_bounds.size.height > px(0.0) {
         element_bounds.size.height
@@ -154,8 +142,6 @@ pub fn candidate_window_bounds(element_bounds: Bounds<Pixels>, caret_x: Pixels) 
 }
 
 impl SearchInputState {
-    /// Records a snapshot into the undo stack, pruning oldest entries if exceeding limit (64 steps).
-    /// Clears the redo stack because a new edit branches history.
     pub fn push_undo_snapshot(&mut self) {
         let current = InputSnapshot {
             text: self.text.clone(),
@@ -172,8 +158,6 @@ impl SearchInputState {
         self.last_snapshot_time = Some(Instant::now());
     }
 
-    /// Pushes a typing snapshot when more than 500 ms have passed since the last one. A paste or
-    /// replacement always pushes.
     pub fn push_typing_undo_snapshot(&mut self, is_replacement_or_paste: bool) {
         if is_replacement_or_paste {
             self.push_undo_snapshot();
@@ -189,8 +173,6 @@ impl SearchInputState {
         }
     }
 
-    /// Reverts the text and selection to the previous state from the undo stack.
-    /// Returns true if an undo operation was performed.
     pub fn undo(&mut self) -> bool {
         if let Some(snapshot) = self.undo_stack.pop() {
             self.redo_stack.push(InputSnapshot {
@@ -207,8 +189,6 @@ impl SearchInputState {
         }
     }
 
-    /// Re-applies the next state from the redo stack.
-    /// Returns true if a redo operation was performed.
     pub fn redo(&mut self) -> bool {
         if let Some(snapshot) = self.redo_stack.pop() {
             self.undo_stack.push(InputSnapshot {
@@ -238,7 +218,6 @@ impl SearchInputState {
         self.selection = 0..self.text.len();
     }
 
-    /// Returns the normalized selection range `(start, end)` where `start <= end <= text.len()`.
     pub fn normalized_selection(&self) -> (usize, usize) {
         let len = self.text.len();
         let start = self.selection.start.min(self.selection.end).min(len);
@@ -246,13 +225,11 @@ impl SearchInputState {
         (start, end)
     }
 
-    /// Returns `true` if there is a non-empty selection.
     pub fn has_selection(&self) -> bool {
         let (start, end) = self.normalized_selection();
         start < end
     }
 
-    /// Selects the word, whitespace run, or punctuation sequence enclosing `byte_idx` (Double-click).
     pub fn select_word_at(&mut self, byte_idx: usize) {
         if self.text.is_empty() {
             self.selection = 0..0;
@@ -317,7 +294,6 @@ impl SearchInputState {
         }
     }
 
-    /// Handles text replacement in range while suppressing redundant Win32 `WM_CHAR` echo immediately after an IME commit.
     pub fn handle_replace_text_in_range(
         &mut self,
         replacement_range: Option<Range<usize>>,
@@ -373,7 +349,6 @@ impl SearchInputState {
         }
     }
 
-    /// Moves cursor one character left (UTF-8 safe).
     pub fn move_cursor_left(&mut self, select: bool) {
         if select {
             let cursor = self
@@ -400,7 +375,6 @@ impl SearchInputState {
         self.marked_range = None;
     }
 
-    /// Moves cursor one character right (UTF-8 safe).
     pub fn move_cursor_right(&mut self, select: bool) {
         if select {
             let cursor = self
@@ -435,7 +409,6 @@ impl SearchInputState {
         self.marked_range = None;
     }
 
-    /// Moves cursor to start of text.
     pub fn move_cursor_home(&mut self, select: bool) {
         if select {
             self.selection = self.selection.start..0;
@@ -445,7 +418,6 @@ impl SearchInputState {
         self.marked_range = None;
     }
 
-    /// Moves cursor to end of text.
     pub fn move_cursor_end(&mut self, select: bool) {
         let len = self.text.len();
         if select {
@@ -456,7 +428,6 @@ impl SearchInputState {
         self.marked_range = None;
     }
 
-    /// Deletes text backward (Backspace).
     pub fn delete_backward(&mut self) {
         let (start, end) = self.normalized_selection();
         if start < end {
@@ -481,7 +452,6 @@ impl SearchInputState {
         self.marked_range = None;
     }
 
-    /// Deletes text forward (Delete).
     pub fn delete_forward(&mut self) {
         let (start, end) = self.normalized_selection();
         if start < end {
@@ -507,7 +477,6 @@ impl SearchInputState {
         self.marked_range = None;
     }
 
-    /// Finds the preceding word boundary for Ctrl+Left or Ctrl+Backspace.
     pub fn find_prev_word_boundary(&self, cursor: usize) -> usize {
         let cursor = self.text.floor_char_boundary(cursor.min(self.text.len()));
         if cursor == 0 {
@@ -543,7 +512,6 @@ impl SearchInputState {
         boundary
     }
 
-    /// Finds the following word boundary for Ctrl+Right or Ctrl+Delete.
     pub fn find_next_word_boundary(&self, cursor: usize) -> usize {
         let len = self.text.len();
         let cursor = self.text.floor_char_boundary(cursor.min(len));
@@ -580,7 +548,6 @@ impl SearchInputState {
         boundary
     }
 
-    /// Deletes the preceding word (Ctrl+Backspace).
     pub fn delete_word_backward(&mut self) {
         if self.has_selection() {
             self.delete_backward();
@@ -604,7 +571,6 @@ impl SearchInputState {
         }
     }
 
-    /// Deletes the following word (Ctrl+Delete).
     pub fn delete_word_forward(&mut self) {
         if self.has_selection() {
             self.delete_forward();
@@ -625,7 +591,6 @@ impl SearchInputState {
         }
     }
 
-    /// Moves cursor one word left (Ctrl+Left).
     pub fn move_cursor_word_left(&mut self, select: bool) {
         if select {
             let cursor = self.selection.end;
@@ -642,7 +607,6 @@ impl SearchInputState {
         self.marked_range = None;
     }
 
-    /// Moves cursor one word right (Ctrl+Right).
     pub fn move_cursor_word_right(&mut self, select: bool) {
         if select {
             let cursor = self.selection.end;
@@ -659,7 +623,6 @@ impl SearchInputState {
         self.marked_range = None;
     }
 
-    /// Handles IME composition text replacement and marking using UTF-16 to UTF-8 offset conversion.
     pub fn handle_replace_and_mark_text_in_range(
         &mut self,
         range_utf16: Option<Range<usize>>,

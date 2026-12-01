@@ -896,6 +896,8 @@ impl MultiVolumeEngine {
         }
     }
 
+    /// Evaluates metadata and optional content search uniformly across active NTFS volumes and
+    /// folder sources.
     pub fn execute_search_multi(
         &self,
         raw_query: &str,
@@ -906,6 +908,10 @@ impl MultiVolumeEngine {
         self.execute_search_multi_scoped(raw_query, defaults, sort_spec, cancel, None)
     }
 
+    /// Evaluates a query inside `source_scope` when one is given, or across every active source
+    /// otherwise. A textless folder-scope query answers from that source's presorted view; a
+    /// volume source scope never uses the volume's whole-all-files view, which is defined to
+    /// answer the whole index rather than a scoped subset.
     pub fn execute_search_multi_scoped(
         &self,
         raw_query: &str,

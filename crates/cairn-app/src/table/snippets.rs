@@ -59,7 +59,6 @@ impl RenderOnce for SnippetBadgeTrigger {
     }
 }
 
-/// Filters blank lines, deduplicates preserving first occurrence, and caps snippets at three.
 pub fn prepare_snippets(raw: &[String]) -> Vec<String> {
     let mut out = Vec::with_capacity(MAX_SNIPPETS_DISPLAY);
     let mut seen = HashSet::new();
@@ -76,7 +75,6 @@ pub fn prepare_snippets(raw: &[String]) -> Vec<String> {
     out
 }
 
-/// Extracts deduplicated positive `content:` query terms from the active query text.
 pub fn query_content_highlight_terms(query: &str, defaults: &QueryDefaults) -> Vec<String> {
     let trimmed = query.trim();
     if trimmed.is_empty() {
@@ -98,7 +96,6 @@ pub fn query_content_highlight_terms(query: &str, defaults: &QueryDefaults) -> V
     terms
 }
 
-/// Finds sorted, merged UTF-8 byte ranges for case-insensitive occurrences of `terms` in `snippet`.
 pub fn snippet_highlight_ranges(snippet: &str, terms: &[String]) -> Vec<(usize, usize)> {
     if snippet.is_empty() || terms.is_empty() {
         return Vec::new();

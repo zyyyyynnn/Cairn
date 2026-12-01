@@ -3,6 +3,9 @@
 // SPDX-License-Identifier: Apache-2.0
 
 //! Fluent i18n bundle manager with embedded zh-CN and en-US locales.
+//!
+//! ## Design notes
+//! - `try_text` exists because `get_text` falls back to the key id: the NFR-11 registry test must see a missing or blank message as no accessible name.
 
 use cairn_ui::i18n::Messages;
 use fluent_bundle::FluentArgs;
@@ -55,18 +58,11 @@ impl I18nManager {
         }
     }
 
-    /// `true` when every active locale resolves `key` to a message. Used by the UI-07 regression
-    /// tests so a state or command that gained a message id in code cannot ship untranslated.
     #[cfg(test)]
     pub fn has_key(&self, key: &str) -> bool {
         self.messages.has_message("zh-CN", key) && self.messages.has_message("en-US", key)
     }
 
-    /// The `key` message as text in the language this manager currently speaks, or `None` when the
-    /// message is absent or formats to nothing. [`Self::get_text`] cannot answer that: it falls back
-    /// to the key id itself, so a missing or blank message still reads as non-empty. The NFR-11
-    /// registry test needs the difference — an accessible name that resolves to a raw id, or to
-    /// whitespace, is no name at all.
     #[cfg(test)]
     pub fn try_text(&self, key: &str) -> Option<String> {
         let text = self.messages.value(self.language(), key)?;

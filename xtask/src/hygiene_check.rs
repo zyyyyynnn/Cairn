@@ -1064,12 +1064,14 @@ fn skip_char_literal(chars: &[char], idx: usize) -> usize {
 }
 
 pub(crate) fn collect_rust_files(workspace: &Path) -> Result<Vec<PathBuf>, String> {
-    let mut files = Vec::new();
     for manifest in xtask::versioning::workspace_members(workspace)? {
-        if let Some(member) = manifest.parent() {
-            collect_rs_recursive(member, &mut files)?;
-        }
+        let Some(member) = manifest.parent() else {
+            continue;
+        };
+        fs::read_dir(member).map_err(|err| format!("{}: {err}", member.display()))?;
     }
+    let mut files = Vec::new();
+    collect_rs_recursive(workspace, &mut files)?;
     files.sort();
     files.dedup();
     Ok(files)
@@ -1086,7 +1088,10 @@ fn collect_rs_recursive(dir: &Path, files: &mut Vec<PathBuf>) -> Result<(), Stri
             continue;
         }
         if metadata.is_dir() {
-            if path.file_name().is_some_and(|name| name == "target") {
+            if path
+                .file_name()
+                .is_some_and(|name| name == "target" || name == ".git")
+            {
                 continue;
             }
             collect_rs_recursive(&path, files)?;

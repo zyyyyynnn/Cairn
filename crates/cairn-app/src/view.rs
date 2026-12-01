@@ -14,6 +14,11 @@
 //! [`crate::search::bar_view`] because the platform IME drives it through
 //! `impl EntityInputHandler for CairnApp` (SPEC SM-3); the result band is drawn in
 //! [`crate::table`].
+//!
+//! ## Design notes
+//! - `MenuEntry` is resolved before the menu is built, so the builder closure never borrows the view it renders for and a menu cannot show a checkmark for a flag that changed after it opened.
+//! - `MenuEntry.hint` names the Action whose key binding draws the row's hint while `command` owns the click: `ClearQuery` advertises Escape, but clicking must clear immediately instead of running the dismissal cascade.
+//! - `build_menu` dispatches Action rows into `action_context`, the query box's focus region inside the window context: the command reaches the same handlers as a keystroke, and dismissing the menu returns focus to the box.
 
 use crate::app::{CairnApp, element_id, layout};
 use crate::shell::accessibility::{self, ControlElement, KeyControl};
@@ -106,39 +111,20 @@ static FIRST_ROWS_FRAME: AtomicBool = AtomicBool::new(false);
 
 pub type MenuSelectHandler = Rc<dyn Fn(&mut CairnApp, &mut Window, &mut Context<'_, CairnApp>)>;
 
-/// One row of a command-group menu, already resolved to what this frame shows.
-///
-/// Labels, checkmarks and availability are read out of the window *before* the menu is built, so the
-/// builder closure never borrows the view it renders for, and a menu cannot show a checkmark for a
-/// flag that changed after it opened.
 pub struct MenuEntry {
     pub label: SharedString,
     pub checked: bool,
-    /// `true` when the active state represents a mutually exclusive 1-of-N choice, so the gutter
-    /// renders a radio dot instead of a checkmark.
     pub radio: bool,
     pub disabled: bool,
-    /// The Action this row dispatches, when the keymap already owns the row's click behaviour.
     pub action: Option<Box<dyn Action>>,
-    /// The command to run when there is no Action of its own, i.e. every choice in a family.
     pub command: Option<GroupCommand>,
-    /// Runtime click handler for dynamically generated submenu rows (for example indexed sources).
     pub on_select: Option<MenuSelectHandler>,
-    /// The Action whose key binding draws this row's hint while `command` owns the click.
-    ///
-    /// A menu row whose key is a broader gesture than the command names it here instead of
-    /// dispatching it: `ClearQuery` advertises Escape, but clicking must clear now rather than run
-    /// the dismissal cascade and stop at an open menu or toast.
     pub hint: Option<Box<dyn Action>>,
-    /// The nested menu a submenu row opens. The entity is built with the bar's menu.
     pub submenu: Option<Entity<PopupMenu>>,
-    /// Trailing status or action icon on the row (`Loading` while busy, `Download` when ready).
     pub trailing: MenuTrailing,
-    /// `true` on the first row of a section after the first, where one separator belongs.
     pub separates: bool,
 }
 
-/// Trailing indicator shown on the right edge of a menu row.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum MenuTrailing {
     #[default]
@@ -147,9 +133,6 @@ pub enum MenuTrailing {
     Download,
 }
 
-/// Builds one group's menu. Rows that carry an Action dispatch it into `action_context`, the query
-/// box's focus region: it sits inside the window key context, so the command reaches the same
-/// handlers as a keystroke, and dismissing the menu returns focus to the box the user types in.
 pub fn build_menu(
     menu: PopupMenu,
     entries: &[MenuEntry],

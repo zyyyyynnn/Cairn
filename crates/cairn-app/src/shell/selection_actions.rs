@@ -16,16 +16,11 @@ use crate::table::model::SELECT_ALL_LIMIT;
 use fluent_bundle::FluentArgs;
 use gpui_kit::gpui::*;
 
-/// Which way the keyboard asks the table to move across the axis the window cannot show.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum TableScroll {
-    /// One [`crate::app::layout::TABLE_SCROLL_STEP_FACTOR`] of the visible width towards the left edge.
     Left,
-    /// The same step towards the right edge.
     Right,
-    /// The table's leftmost column back against the frame's left edge.
     Start,
-    /// The table's rightmost column against the frame's right edge.
     End,
 }
 

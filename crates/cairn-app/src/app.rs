@@ -15,6 +15,25 @@
 //! beyond the fetched window render as loading placeholders and are pulled from the service through
 //! the QRY-07 `(offset, limit)` contract, so rendered element count tracks the window height instead
 //! of the result count.
+//!
+//! ## Design notes
+//! - `layout::STEP` is 4 px expressed in the window's rem, so a 100% window lands on whole 4 px values while zoom keeps scaling spacing.
+//! - `layout::ROW_HEIGHT` must stay fixed per frame because the virtualization math multiplies indices by it; sidebar rows reuse the same step.
+//! - `layout::STATE_ACTION_OPTICAL_OFFSET` is the 1.5 px baseline correction that centers the 24 px inline action icon on the state sentence line box.
+//! - `layout::CONTENT_INSET` is the shared leading edge of the content column (query band, table heading, row icon, status summary); the tighter leads are only its outer part because a Ghost Button or a sidebar row pads the rest with `INNER_SPACING`, and the menu trigger's Button padding completes the same inset so its hover surface shares the outer edge of the query box and result panel.
+//! - `layout::CHROME_BANDS` lists the bands between the window top and the row band; hairlines are deliberately excluded because GPUI lays out border-box, so a band's 1 px edge already sits inside its pinned height and counting it would shrink the viewport by four pixels.
+//! - `layout::chrome_height` keeps two sub-row approximations on purpose (per-box device-pixel rounding versus one rounding of the sum, and `Window::bounds` reporting the platform rect); the view over-fetches one row plus the overscan so neither can strand a visible row.
+//! - `element_id` joins prefix and key into one string because `ElementId` only converts from a string or a string plus integer; the key keeps repeated family members distinct inside a stateful parent.
+//! - `QueryDomain::query_text_metrics` holds the painted text area's geometry, not the query box's outer bounds (which include the search glyph and padding); pointer and IME hit testing read it.
+//! - `QueryDomain::search_focus` receives focus when the window opens so the first frame is already typeable for keyboard-first users (UI-03).
+//! - `QueryDomain::rejection` is cleared when a new query starts and when a result set arrives, so the rejection band never outlives its query.
+//! - `ResultsDomain::results_focus` is the only region that answers Left/Right/Home/End; the bindings live in `RESULTS_CONTEXT` because those keys stay the query caret's while the query box holds focus. Tab hands it focus.
+//! - `ResultsDomain::table_scroll` carries the horizontal axis: its `x` is where the columns stand inside the frame, and it is the single value both the visible scrollbar and the keyboard path write.
+//! - `ServiceDomain::session` is one persistent named-pipe session reused by status, query, page and config RPCs rather than a connection per call.
+//! - `root_focus`: every dropdown menu dispatches its Actions here, so a menu item and its keystroke reach one owner method.
+//! - `system_dark` is read once per run and re-read when `system` is picked in the theme menu; `theme = system` resolves through it.
+//! - `_focus_lost` holds the window-level focus-lost subscriptions for the view's lifetime and is never read; dropping the field would cancel focus restoration.
+//! - `query_byte_index_for_point` measures from the painted text origin with GPUI's real glyph advances, so CJK and emoji are hit where they were drawn; it returns a splittable UTF-8 boundary and callers convert to UTF-16 only at the platform boundary.
 
 use crate::search::filters::FilterCategory;
 use crate::search::input::{QueryTextMetrics, SearchInputState};
@@ -58,7 +77,6 @@ pub mod layout {
 
     use crate::shell::theme;
 
-    /// One 4px step in the window's rem so a 100% window renders whole 4px values while zoom scales.
     pub const STEP: f32 = 4.0 / theme::BASE_FONT_PX;
     pub const SPACE_4: f32 = 1.0 * STEP;
     pub const SPACE_8: f32 = 2.0 * STEP;
@@ -68,7 +86,6 @@ pub mod layout {
     pub const SPACE_48: f32 = 12.0 * STEP;
 
     pub const CONTROL_HEIGHT: f32 = SPACE_32;
-    /// Virtualization math requires a fixed row height per frame; sidebar rows share this step.
     pub const ROW_HEIGHT: f32 = 7.0 * STEP;
     pub const INLINE_INPUT_LINE_HEIGHT: f32 = 1.25;
 
@@ -88,7 +105,6 @@ pub mod layout {
     pub const FRAMERATE_COLUMN: f32 = 21.0 * STEP;
     pub const TABLE_SCROLL_STEP_FACTOR: f32 = 0.25;
     pub const MESSAGE_MAX_WIDTH: f32 = 154.0 * STEP;
-    /// Baseline optical correction centering the 24px inline action icon beside the state sentence line box.
     pub const STATE_ACTION_OPTICAL_OFFSET: f32 = 1.5 / theme::BASE_FONT_PX;
     pub const DIALOG_WIDTH: f32 = 96.0 * STEP;
     pub const DIALOG_FORM_WIDTH: f32 = 128.0 * STEP;
@@ -99,64 +115,34 @@ pub mod layout {
     pub const SIDEBAR_WIDTH: f32 = 52.0 * STEP;
     pub const SIDEBAR_ICON: f32 = theme::UI_ICON_SIZE;
 
-    /// Platform title-bar height shared with `gpui-kit` components rather than scaled by `rem`.
     pub const TITLE_BAR_HEIGHT: Pixels = KIT_TITLE_BAR_HEIGHT;
     pub const TITLE_BAR_ICON: Pixels = cairn_ui::brand::APP_ICON_SIZE;
-    /// The shared leading edge of the content column: query band, table heading, row icon and
-    /// status summary all inset by this. This is the text/icon baseline the title-bar menu, search
-    /// glyph and table heading align to.
     pub const CONTENT_INSET: f32 = SPACE_12;
-    /// The tighter outer lead used when an inner control contributes the rest of the leading
-    /// inset. A small Ghost Button and a sidebar row both pad by [`INNER_SPACING`], so these sum
-    /// back to `CONTENT_INSET` for the visible text or icon.
     pub const TIGHT_LEAD: f32 = SPACE_4;
-    /// Menu trigger container lead. The small Button's own 8px padding completes the content
-    /// inset, so the trigger's label starts on the content spine and its hover surface shares the
-    /// query box's and result panel's outer edge.
     pub const MENU_LEAD: f32 = TIGHT_LEAD;
-    /// Search band outer lead, followed by the query box's own leading padding.
     pub const SEARCH_BAND_LEAD: f32 = TIGHT_LEAD;
     pub const SEARCH_INPUT_LEAD: f32 = CONTENT_INSET - SEARCH_BAND_LEAD;
-    /// Sidebar viewport lead, followed by the row's own [`INNER_SPACING`].
     pub const SIDEBAR_VIEWPORT_LEAD: f32 = TIGHT_LEAD;
 
-    /// The bands stacked between the window's top edge and the scrollable row band, in the order the
-    /// shell renders them. The status line is in the total because it sits below the row band and
-    /// takes the same window height away from it.
-    ///
-    /// Nothing else belongs in the window's column: the title bar is platform geometry and the result
-    /// band is what is left over. The hairlines are deliberately absent — GPUI lays a box out with
-    /// `box-sizing: border-box` (taffy's default), so a band's 1px edge is drawn *inside* the height
-    /// pinned above, and counting it again would shrink the measured viewport by four pixels.
     pub const CHROME_BANDS: [(&str, f32); 3] = [
         ("SEARCH_BAND_HEIGHT", SEARCH_BAND_HEIGHT),
         ("HEADER_HEIGHT", HEADER_HEIGHT),
         ("STATUS_HEIGHT", STATUS_HEIGHT),
     ];
 
-    /// Height the result band cannot use: every band stacked above and below it.
-    ///
-    /// Two approximations are left in this number on purpose, and both are far below one row: GPUI
-    /// rounds each laid-out box to a device pixel while this rounds the sum once, and `Window::bounds`
-    /// reports the window rect the platform hands back rather than a measured content area. The view
-    /// over-fetches by one row plus [`crate::table::model::visible_range`]'s overscan, so neither can strand
-    /// a visible row unrendered.
     pub fn chrome_height(window: &Window) -> Pixels {
         let bands: f32 = CHROME_BANDS.iter().map(|(_, height)| height).sum();
         TITLE_BAR_HEIGHT + theme::rem(window) * bands
     }
 
-    /// How much of this frame the result band actually gets, once the rest of the shell is placed.
     pub fn viewport_height(window: &Window) -> Pixels {
         (window.bounds().size.height - chrome_height(window)).max(Pixels::ZERO)
     }
 
-    /// Row height for this frame's `rem`: the number the virtualization math multiplies indices by.
     pub fn row_height(window: &Window) -> Pixels {
         theme::rem(window) * ROW_HEIGHT
     }
 
-    /// Rows requested per service page (QRY-07).
     pub const RESULT_PAGE_SIZE: usize = 200;
 }
 
@@ -178,7 +164,6 @@ pub struct HighlightSpan<'a> {
 pub use crate::search::query_orchestration::split_name_highlights;
 pub use crate::shell::nav_history::{NavHistory, NavState};
 
-/// Joins a file name to a parent directory that may or may not carry a trailing separator.
 pub fn join_row_path(directory: &str, name: &str) -> String {
     if directory.ends_with('\\') || directory.ends_with('/') {
         format!("{directory}{name}")
@@ -187,44 +172,27 @@ pub fn join_row_path(directory: &str, name: &str) -> String {
     }
 }
 
-/// Element id of one member of a repeated family: the prefix names the family, the key keeps every
-/// member distinct inside the same stateful parent, which is what GPUI needs to build a stable
-/// `GlobalElementId`. `ElementId` only converts from a single string (or from a string plus an
-/// integer), so the two parts are joined here rather than passed as an invented tuple.
 pub fn element_id(prefix: &'static str, key: &str) -> String {
     format!("{prefix}:{key}")
 }
 
-/// Everything behind the query box: the input state, painted text geometry,
-/// match toggles, the active filter, and the session the current answer belongs to.
 pub struct QueryDomain {
     pub search_input: SearchInputState,
-    /// Painted geometry of the query text, written by the text-area canvas each frame. Pointer and
-    /// IME hit testing read it instead of the query box's outer bounds, which include the glyph and
-    /// padding before the first character.
     pub query_text_metrics: Rc<RefCell<QueryTextMetrics>>,
-    /// Focus region owning text entry. It receives focus when the window opens so the first frame
-    /// is already typeable (SPEC UI-03: keyboard-first users).
     pub search_focus: FocusHandle,
     pub case_sensitive: bool,
     pub whole_word: bool,
     pub match_path: bool,
     pub(crate) match_mode: crate::search::QueryMatchMode,
     pub active_filter: FilterCategory,
-    /// The indexed source the current query is restricted to, or `None` when the query spans
-    /// every indexed source. The sidebar's folder-source rows set and clear it.
     pub source_scope: Option<cairn_protocol::message::SourceId>,
     pub active_session_id: Option<u64>,
-    /// The service's refusal of the current query, if it answered with one. Cleared when a new
-    /// query starts and when a result set arrives, so the band never outlives its query.
     pub rejection: Option<crate::search::query_orchestration::QueryRejection>,
-    /// Non-fatal degradation notice reported by the service for the current query.
     pub degraded: Option<cairn_protocol::message::QueryDegradedReason>,
     pub is_fetching_more: bool,
     pub(crate) next_page_request_id: u64,
     pub(crate) in_flight_page_id: Option<u64>,
     pub(crate) coordinator: crate::search::coordinator::SearchCoordinator,
-    /// Byte offset where mouse text drag selection started, if a drag is in progress.
     pub text_selection_anchor: Option<usize>,
 }
 
@@ -326,35 +294,23 @@ impl TooltipSuppression {
     }
 }
 
-/// The result table: focus, scroll owners, viewport state and lane geometry.
 pub struct ResultsDomain {
-    /// Focus region of the result table, and the only region that answers Left, Right, Home and End.
-    /// Tab hands it focus from the query box; while the query box holds focus those four keys stay
-    /// the caret's, which is why the bindings live in
-    /// [`crate::shell::commands::RESULTS_CONTEXT`] instead of the window context.
     pub results_focus: FocusHandle,
-    /// Scroll owner of the result band; its offset drives windowed rendering.
     pub rows_scroll: ScrollHandle,
-    /// Scroll owner of the table as a whole — heading row and rows together — on the axis the window
-    /// cannot show. Its `x` component is where the columns stand inside the frame, and it is the one
-    /// value both the visible scrollbar and the keyboard path write.
     pub table_scroll: ScrollHandle,
     pub table: TableState,
-    /// Lane widths in rem, shared by the heading row and content rows.
     pub column_widths: ColumnWidths,
     pub(crate) column_drag: Option<ColumnDrag>,
     pub(crate) snippet_preview: Option<crate::table::snippets::SnippetPreviewState>,
     pub(crate) has_presented_results: bool,
 }
 
-/// The indexer this window talks to, and everything it reports back.
 pub struct ServiceDomain {
     pub(crate) connection: ServiceConnection,
     pub(crate) probe_generation: u64,
     pub(crate) active_probe: Option<u64>,
     pub(crate) is_refreshing_status: bool,
     pub status: StatusBarModel,
-    /// Persistent named-pipe session reused across status, query, page and config RPCs.
     pub session: cairn_client::ServiceSession,
     pub content: SubsystemState<ContentIndexStatus>,
     pub property: SubsystemState<PropertyIndexStatus>,
@@ -468,20 +424,13 @@ pub struct CairnApp {
     pub query: QueryDomain,
     pub results: ResultsDomain,
     pub service: ServiceDomain,
-    /// Focus region carrying the window key context and the command handlers. Every dropdown menu
-    /// dispatches its Actions here, so a menu item and a keystroke reach one owner method.
     pub root_focus: FocusHandle,
     pub zoom_level: f32,
     pub settings: AppSettings,
-    /// Whether Windows is using its dark app appearance. Read once per run and re-read when
-    /// `system` is selected in the theme menu; `theme = system` resolves through this value.
     pub system_dark: bool,
     pub(crate) open_group_menu: Option<OpenGroupMenu>,
     pub(crate) result_menu_dismiss: Option<Subscription>,
-    /// Window-level focus-lost subscriptions, held so they stay registered for the lifetime of the
-    /// view. Never read: dropping this field would cancel the focus restoration.
     pub _focus_lost: Vec<Subscription>,
-    /// Records whether the keyboard drives focus, including the Tab the focus walk consumes.
     pub _keyboard_modality: Subscription,
     pub sidebar_collapsed: bool,
     pub(crate) sidebar_focus: FocusHandle,
@@ -810,12 +759,6 @@ impl CairnApp {
             .layout_line(text, font_size, &[style.to_run(text.len())], None)
     }
 
-    /// UTF-8 byte offset under `point`, measured from the painted text origin.
-    ///
-    /// GPUI's line layout supplies the real glyph advances, so CJK and emoji are hit where they were
-    /// drawn instead of every character being assumed 8px wide. `closest_index_for_x` already clamps
-    /// before the first glyph and past the last one; the boundary walk keeps the result splittable
-    /// for a cluster edge. Callers convert to UTF-16 only at the platform boundary.
     pub fn query_byte_index_for_point(&self, point: Point<Pixels>, window: &Window) -> usize {
         let text = &self.query.search_input.text;
         if text.is_empty() {
@@ -832,8 +775,6 @@ impl CairnApp {
     }
 }
 
-/// Trims the process working set, discarding unreferenced memory pages back to the operating
-/// system.
 #[cfg(windows)]
 pub fn trim_working_set() {
     use windows::Win32::System::Threading::{GetCurrentProcess, SetProcessWorkingSetSize};
@@ -846,7 +787,6 @@ pub fn trim_working_set() {
 #[cfg(not(windows))]
 pub fn trim_working_set() {}
 
-/// Hides the main Cairn window to the system tray and aggressively trims the process working set.
 #[cfg(windows)]
 pub fn hide_main_window() {
     use windows::Win32::UI::WindowsAndMessaging::{SW_HIDE, ShowWindow};

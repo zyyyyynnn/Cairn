@@ -9,33 +9,28 @@
 //! document, persists it with the SYSTEM/Administrators descriptor and applies it without a UAC
 //! prompt. The only administrative guard is `admin_only_query`, which the service refuses to let a
 //! standard user change.
+//!
+//! ## Design notes
+//! - `IndexScopeChange` covers only the content-index master switch (CNT-01, CNT-06); every other service configuration field is carried through untouched.
+//! - `SetContentIndex` submits the state the switch should show rather than toggling, so a retry after an ambiguous failure cannot flip the setting.
+//! - `apply_change` edits the configuration as a TOML document; the service receives the whole document, so dropping a field the GUI does not model would silently lose configuration.
+//! - `SubmissionOutcome` keeps every ending visible as a named condition (SPEC SVC-04, SVC-05), never one generic failure.
+//! - `submission_from_service_answer` keeps a policy refusal (`Ok((false, _))` or `Unauthorized`) apart from an unreachable service: rejected versus never delivered.
 
 use cairn_client::ServiceSession;
 use cairn_client::client::{CairnClient, ClientError};
 
-/// The index-configuration change this build can submit.
-///
-/// The window currently drives the content-index master switch referenced by content-search UI
-/// state (CNT-01, CNT-06) while keeping all remaining service configuration fields intact.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum IndexScopeChange {
-    /// Write an explicit `content_index_enabled` value. A switch submits the state it is meant to
-    /// show, so a retry after an ambiguous failure cannot flip the setting back by accident.
     SetContentIndex { enabled: bool },
 }
 
-/// A change could not be prepared out of the configuration the service reported.
 #[derive(Clone, Debug, PartialEq, Eq, thiserror::Error)]
 #[error("the service configuration could not be edited: {reason}")]
 pub struct ConfigEditError {
-    /// Technical reason, straight from the parser.
     pub reason: String,
 }
 
-/// Applies one change to a configuration document, keeping every field the GUI does not know about.
-///
-/// The service receives the whole document, so dropping a field the GUI does not model would be a
-/// silent configuration loss: the document is edited as data, not re-derived from a type.
 pub fn apply_change(
     config_toml: &str,
     change: IndexScopeChange,
@@ -61,37 +56,22 @@ pub fn apply_change(
     })
 }
 
-/// The condition a submission ended in (SPEC SVC-04, SVC-05: state must be
-/// visible, never one generic "failed").
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum SubmissionOutcome {
-    /// The service validated, persisted and applied the document.
     Applied,
-    /// The service refused the document (invalid content, or a policy refusal such as a standard
-    /// user changing `admin_only_query`).
     ServiceRefused,
-    /// The service could not be reached, or did not answer in this protocol version.
     ServiceUnreachable,
-    /// The configuration could not be read or edited before submission.
     PrepareFailed,
 }
 
-/// Where a submission stands: `run_content_action` folds the finished state
-/// into its own error reporting.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum SubmissionState {
-    /// The submission reached one of its endings.
     Finished {
         outcome: SubmissionOutcome,
-        /// Technical reason shown beside the message: a service answer.
         detail: Option<String>,
     },
 }
 
-/// Maps what the service answered onto the state the band shows.
-///
-/// A policy refusal (`Ok((false, _))` or `Unauthorized`) is kept apart from an unreachable service:
-/// the first means the document was rejected, the second means it was never delivered.
 pub fn submission_from_service_answer(
     result: Result<(bool, String), ClientError>,
 ) -> SubmissionState {
@@ -109,10 +89,6 @@ pub fn submission_from_service_answer(
     SubmissionState::Finished { outcome, detail }
 }
 
-/// Runs the whole submission against the running service.
-///
-/// Sequence: read the live configuration over the pipe, edit it, send the edited document back via
-/// `SetConfig`. No elevation is involved; the service persists the document as `LocalSystem`.
 pub async fn submit_index_scope(
     session: &ServiceSession,
     change: IndexScopeChange,
@@ -130,7 +106,6 @@ pub async fn submit_index_scope(
     submission_from_service_answer(submit_config(session, &updated).await)
 }
 
-/// The configuration the service runs, in the TOML form `GetConfig` reports.
 pub type ServiceConfigDocument = String;
 
 fn prepare_failed(detail: String) -> SubmissionState {

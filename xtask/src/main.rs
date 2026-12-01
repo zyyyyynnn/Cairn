@@ -15,6 +15,7 @@ mod hygiene_check;
 mod i18n_check;
 mod size_check;
 mod version_check;
+mod visibility;
 
 use clap::{Parser, Subcommand};
 use std::path::PathBuf;
@@ -69,7 +70,7 @@ enum Commands {
         #[arg(default_value = ".")]
         workspace: PathBuf,
     },
-    /// Check that every Rust comment is a license header, crate/module documentation, workspace-public/Clap/unsafe rustdoc, SAFETY directive, validated decision link, or tool directive
+    /// Check that every Rust file carries the license header and every comment is crate/module documentation, library-public/Clap/unsafe rustdoc, a SAFETY directive adjacent to an unsafe operation, or a validated decision link
     CheckComments {
         /// The workspace root to inspect.
         #[arg(default_value = ".")]

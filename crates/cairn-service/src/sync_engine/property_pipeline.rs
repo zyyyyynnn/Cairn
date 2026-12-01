@@ -451,6 +451,8 @@ impl MultiVolumeEngine {
         self.property_pipeline.refresh_handles()
     }
 
+    /// Registers this engine instance so background index updates and config changes can spawn
+    /// queued property extraction passes.
     pub fn ensure_property_runtime(self: &Arc<Self>) {
         self.property_pipeline.register_spawner(self);
     }
@@ -529,6 +531,8 @@ impl MultiVolumeEngine {
             .apply_config_change(enabled, scope_changed);
     }
 
+    /// Refreshes queued property work using `worker_exe` subprocess isolation, bisecting crashing or
+    /// timed-out batches so faulty files are skipped without halting.
     pub fn run_property_extraction_with_worker(
         &self,
         worker_exe: &Path,

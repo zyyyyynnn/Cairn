@@ -7,6 +7,13 @@
 //! The MSI is installed in-process through `msiexec`'s API rather than as a second `msiexec.exe`
 //! process. That keeps the MSI's own external UI silent while giving this window the real action
 //! and percentage records: the bar reflects work Windows Installer actually reports, never a timer.
+//!
+//! ## Design notes
+//! - `FailureKind::message_key` deliberately omits the raw installer code; the code belongs to the MSI log the failure page links to.
+//! - `start_install` runs the transaction on a worker thread; events arrive in order and always end with `Done`.
+//! - `start_uninstall_with` removes every product under the upgrade code and runs `after_success` before the final `Done`, so data cleanup is part of the same visible operation instead of a detached task the window can interrupt.
+//! - `start_cleanup`: warnings still reach the normal success page with the cleanup alert, but a failure to remove the visible ARP key is an uninstall failure so the entry is never silently left behind.
+//! - `package_product_code` names the build, not the version: the `ProductCode` is generated per build, so two packages of one version carry different codes.
 
 use crate::registry::wide;
 use std::ffi::c_void;
@@ -80,8 +87,6 @@ impl FailureKind {
         }
     }
 
-    /// The Fluent message key for this failure. The raw installer code is deliberately not part
-    /// of the message: it belongs to the MSI log, which the failure page links to.
     pub fn message_key(self) -> &'static str {
         match self {
             Self::Cancelled => "error_msi_cancelled",
@@ -131,7 +136,6 @@ pub struct MsiSession {
     pub events: Receiver<MsiEvent>,
 }
 
-/// Starts an elevated MSI install on a worker thread. Events arrive in order, ending with `Done`.
 pub fn start_install(request: InstallRequest) -> MsiSession {
     let (sender, events) = mpsc::channel();
     std::thread::spawn(move || {
@@ -141,11 +145,6 @@ pub fn start_install(request: InstallRequest) -> MsiSession {
     MsiSession { events }
 }
 
-/// Starts a product removal and runs `after_success` before the final `Done` event. Every product
-/// registered under the upgrade code is removed, so a failed side-by-side install cannot leave a
-/// second service or Apps & features entry behind. The cleanup of data outside the MSI therefore
-/// belongs to the same visible operation, not to a detached task that can be interrupted when the
-/// window closes.
 pub fn start_uninstall_with(
     product_codes: Vec<String>,
     log: PathBuf,
@@ -197,9 +196,6 @@ pub(crate) fn append_cleanup_failures(log: &Path, failures: &[String]) {
     }
 }
 
-/// Runs a registration-only or force cleanup when Windows Installer cannot remove the product.
-/// Warnings still produce the normal success page with the cleanup alert; a failure to remove the
-/// visible ARP key is reported as an uninstall failure so the entry is not silently left behind.
 pub fn start_cleanup(
     cleanup: impl FnOnce() -> Result<Vec<String>, String> + Send + 'static,
     log: PathBuf,
@@ -244,7 +240,6 @@ pub fn start_cleanup(
     MsiSession { events }
 }
 
-/// The quiet path: no window and no progress consumer, but the same transaction and result mapping.
 pub fn install_blocking(request: &InstallRequest) -> Result<MsiSuccess, MsiFailure> {
     run_install(request, None)
 }
@@ -482,8 +477,6 @@ unsafe extern "system" fn external_ui_handler(
     0
 }
 
-/// The `ProductCode` a package carries. It is generated per build, so it names the build rather than
-/// the product version: two packages of the same version carry different codes.
 pub fn package_product_code(package: &std::path::Path) -> Option<String> {
     use windows::Win32::System::ApplicationInstallationAndServicing::{
         MSIDBOPEN_READONLY, MsiCloseHandle, MsiDatabaseOpenViewW, MsiOpenDatabaseW, MsiViewExecute,

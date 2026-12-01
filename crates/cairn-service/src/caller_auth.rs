@@ -293,7 +293,12 @@ mod platform {
         Ok(buffer)
     }
 
-    // See docs/engineering/ipc-security.md#3-授权与协议
+    /// Derives the identity of the process connected to `pipe`.
+    ///
+    /// Thread model: the whole sequence is synchronous. Impersonation is thread-bound, there is no
+    /// await point between `ImpersonateNamedPipeClient` and the `RevertToSelf` performed by
+    /// `Impersonation::drop`, so the tokio worker thread cannot be swapped underneath it and the
+    /// impersonation never outlives this call.
     pub fn authenticate_pipe_client(
         pipe: std::os::windows::io::RawHandle,
     ) -> Result<CallerIdentity, CallerAuthError> {
