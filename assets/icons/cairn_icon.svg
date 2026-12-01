@@ -1,64 +1,69 @@
 <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1024 1024" width="1024" height="1024">
   <defs>
-    <!-- 1. iOS 连续曲率超椭圆 (Squircle) 裁剪蒙版 (1024x1024 标准曲率) -->
+    <!-- 1. Apple 连续圆角 (Continuous Corners) 裁剪蒙版 (1024x1024, r=230.4, UIKit 标准连续曲率贝塞尔曲线) -->
     <clipPath id="ios-squircle-clip">
-      <path d="M 512,0
-               C 695,0 786,0 854,29
-               C 920,57 967,104 995,170
-               C 1024,238 1024,329 1024,512
-               C 1024,695 1024,786 995,854
-               C 967,920 920,967 854,995
-               C 786,1024 695,1024 512,1024
-               C 329,1024 238,1024 170,995
-               C 104,967 57,920 29,854
-               C 0,786 0,695 0,512
-               C 0,329 0,238 29,170
-               C 57,104 104,57 170,29
-               C 238,0 329,0 512,0 Z" />
+      <path d="M 352.20,0.00
+               L 671.80,0.00
+               C 773.21,0.00 823.92,0.00 878.50,17.26
+               C 938.10,38.95 985.05,85.90 1006.74,145.50
+               C 1024.00,200.08 1024.00,250.79 1024.00,352.20
+               L 1024.00,671.80
+               C 1024.00,773.21 1024.00,823.92 1006.74,878.50
+               C 985.05,938.10 938.10,985.05 878.50,1006.74
+               C 823.92,1024.00 773.21,1024.00 671.80,1024.00
+               L 352.20,1024.00
+               C 250.79,1024.00 200.08,1024.00 145.50,1006.74
+               C 85.90,985.05 38.95,938.10 17.26,878.50
+               C 0.00,823.92 0.00,773.21 0.00,671.80
+               L 0.00,352.20
+               C 0.00,250.79 0.00,200.08 17.26,145.50
+               C 38.95,85.90 85.90,38.95 145.50,17.26
+               C 200.08,0.00 250.79,0.00 352.20,0.00
+               Z" />
     </clipPath>
 
-    <!-- 2. 背景底色系统：以 #101010 为基准，向左上延伸为亮炭灰 (#292929)，向右下沉入极黑 (#040404) -->
-    <!-- “上亮下暗”的背景场与“左上暗、右下亮”的花瓣形成反向对比度剪刀差，强化“右下在前、左上在后”的纵深感 -->
+    <!-- 2. Cairn 项目配色体系背景底色 (严格对齐 crates/cairn-ui/src/theme.rs 的 16 阶无色中性色阶 NEUTRAL_RAMP) -->
+    <!-- 深色端锚定 GRAY_94 (#141414) -> GRAY_91 (#1A1A1A) -> GRAY_88 (#1F1F1F) -> GRAY_81 (#2E2E2E)，避免出现纯黑 -->
     <linearGradient id="bg-main-gradient" x1="18%" y1="4%" x2="82%" y2="96%">
-      <stop offset="0%" stop-color="#292929" />
-      <stop offset="26%" stop-color="#1E1E1E" />
-      <stop offset="52%" stop-color="#101010" />
-      <stop offset="78%" stop-color="#080808" />
-      <stop offset="100%" stop-color="#030303" />
+      <stop offset="0%" stop-color="#2E2E2E" />
+      <stop offset="28%" stop-color="#1F1F1F" />
+      <stop offset="56%" stop-color="#1A1A1A" />
+      <stop offset="82%" stop-color="#141414" />
+      <stop offset="100%" stop-color="#141414" />
     </linearGradient>
 
-    <!-- 左上远景漫射天光 (降低左上区域局部对比度，使远景花瓣自然退后) -->
+    <!-- 左上远景漫射天光 (GRAY_76 #3A3A3A -> GRAY_81 #2E2E2E -> GRAY_91 #1A1A1A) -->
     <radialGradient id="bg-top-left-haze" cx="24%" cy="14%" r="62%" fx="18%" fy="10%">
-      <stop offset="0%" stop-color="#333333" stop-opacity="0.48" />
-      <stop offset="50%" stop-color="#1C1C1C" stop-opacity="0.18" />
-      <stop offset="100%" stop-color="#101010" stop-opacity="0" />
+      <stop offset="0%" stop-color="#3A3A3A" stop-opacity="0.46" />
+      <stop offset="50%" stop-color="#2E2E2E" stop-opacity="0.18" />
+      <stop offset="100%" stop-color="#1A1A1A" stop-opacity="0" />
     </radialGradient>
 
-    <!-- 右下近景深邃暗场 (拉大右下区域局部对比度，使 #F9F9F9 前景花瓣跃出画面) -->
+    <!-- 右下近景深邃暗场 (锚定 Cairn 深色画布底色 GRAY_94 #141414，拉大前景花瓣对比度) -->
     <radialGradient id="bg-bottom-right-abyss" cx="64%" cy="88%" r="58%">
-      <stop offset="0%" stop-color="#020202" stop-opacity="0.82" />
-      <stop offset="55%" stop-color="#070707" stop-opacity="0.35" />
-      <stop offset="100%" stop-color="#101010" stop-opacity="0" />
+      <stop offset="0%" stop-color="#141414" stop-opacity="0.88" />
+      <stop offset="55%" stop-color="#141414" stop-opacity="0.42" />
+      <stop offset="100%" stop-color="#1A1A1A" stop-opacity="0" />
     </radialGradient>
 
-    <!-- 3. 3D 拟物玻璃倒角高光渐变 (Rim Bevel Lighting) -->
-    <!-- 外沿锐利高光：左上角最强 (#F9F9F9 延伸高光)，两侧平缓过渡，右下角具有微弱环境反光 -->
+    <!-- 3. 3D 拟物玻璃倒角高光渐变 (Rim Bevel Lighting · 对齐 Cairn NEUTRAL_RAMP) -->
+    <!-- 外沿锐利高光：左上角以浅色画布锚点 GRAY_3 (#F7F7F7) 起光，经 GRAY_13/GRAY_53/GRAY_76 过渡，右下以 GRAY_44/GRAY_17 微弱反光 -->
     <linearGradient id="rim-specular-grad" x1="0%" y1="0%" x2="100%" y2="100%">
-      <stop offset="0%" stop-color="#F9F9F9" stop-opacity="0.72" />
-      <stop offset="16%" stop-color="#D8D8D8" stop-opacity="0.42" />
-      <stop offset="42%" stop-color="#787878" stop-opacity="0.16" />
-      <stop offset="70%" stop-color="#383838" stop-opacity="0.10" />
-      <stop offset="88%" stop-color="#7E7E7E" stop-opacity="0.28" />
-      <stop offset="100%" stop-color="#C8C8C8" stop-opacity="0.48" />
+      <stop offset="0%" stop-color="#F7F7F7" stop-opacity="0.68" />
+      <stop offset="16%" stop-color="#D9D9D9" stop-opacity="0.40" />
+      <stop offset="42%" stop-color="#707070" stop-opacity="0.18" />
+      <stop offset="70%" stop-color="#3A3A3A" stop-opacity="0.12" />
+      <stop offset="88%" stop-color="#868686" stop-opacity="0.26" />
+      <stop offset="100%" stop-color="#CECECE" stop-opacity="0.44" />
     </linearGradient>
 
-    <!-- 内侧宽幅弧面折射过渡 (模拟原版约 24px 宽度的圆润边缘体积感) -->
+    <!-- 内侧宽幅弧面折射过渡 (GRAY_9 #E4E4E4 -> GRAY_33 #A3A3A3 -> GRAY_88 #1F1F1F -> GRAY_61 #5C5C5C -> GRAY_33 #A3A3A3) -->
     <linearGradient id="rim-cushion-grad" x1="5%" y1="2%" x2="95%" y2="98%">
-      <stop offset="0%" stop-color="#E5E5E5" stop-opacity="0.42" />
-      <stop offset="28%" stop-color="#9A9A9A" stop-opacity="0.18" />
-      <stop offset="55%" stop-color="#1A1A1A" stop-opacity="0.04" />
-      <stop offset="82%" stop-color="#525252" stop-opacity="0.16" />
-      <stop offset="100%" stop-color="#B0B0B0" stop-opacity="0.34" />
+      <stop offset="0%" stop-color="#E4E4E4" stop-opacity="0.40" />
+      <stop offset="28%" stop-color="#A3A3A3" stop-opacity="0.18" />
+      <stop offset="55%" stop-color="#1F1F1F" stop-opacity="0.06" />
+      <stop offset="82%" stop-color="#5C5C5C" stop-opacity="0.16" />
+      <stop offset="100%" stop-color="#A3A3A3" stop-opacity="0.32" />
     </linearGradient>
 
     <!-- 倒角多层高斯模糊滤镜 -->
@@ -72,59 +77,58 @@
       <feGaussianBlur stdDeviation="1.2" />
     </filter>
 
-    <!-- 花瓣空间悬浮阴影 (赋予前景花瓣脱离背景的景深感) -->
+    <!-- 花瓣空间悬浮阴影 (使用 Cairn 深色锚点 GRAY_94 #141414) -->
     <filter id="petal-ambient-shadow" x="-15%" y="-15%" width="130%" height="130%">
-      <feDropShadow dx="0" dy="8" stdDeviation="11" flood-color="#000000" flood-opacity="0.48" />
+      <feDropShadow dx="0" dy="8" stdDeviation="11" flood-color="#141414" flood-opacity="0.58" />
     </filter>
 
-    <!-- 4. 六枚花瓣的空气透视渐变 (#F9F9F9 及其向 #101010 方向延伸的灰阶序列) -->
-    <!-- [第1层·最远景] 10点方向 (左上): 视觉退晕最强，明度压低至 #CECECE ~ #DCDCDC -->
+    <!-- 4. 六枚花瓣的空气透视渐变 (严格映射至 Cairn 浅色端 6 阶中性色：GRAY_17 #CECECE ~ GRAY_3 #F7F7F7) -->
+    <!-- [第1层·最远景] 10点方向 (左上): GRAY_17 (#CECECE) -> GRAY_13 (#D9D9D9) -->
     <linearGradient id="grad-petal-10" x1="100%" y1="50%" x2="0%" y2="50%">
       <stop offset="0%" stop-color="#CECECE" />
-      <stop offset="55%" stop-color="#D6D6D6" />
-      <stop offset="100%" stop-color="#DCDCDC" />
+      <stop offset="100%" stop-color="#D9D9D9" />
     </linearGradient>
 
-    <!-- [第2层·中远景] 12点方向 (正上偏左): 亮灰过渡 #D5D5D5 ~ #E4E4E4 -->
+    <!-- [第2层·中远景] 12点方向 (正上偏左): GRAY_17 (#CECECE) -> GRAY_13 (#D9D9D9) -> GRAY_9 (#E4E4E4) -->
     <linearGradient id="grad-petal-12" x1="0%" y1="50%" x2="100%" y2="50%">
-      <stop offset="0%" stop-color="#D5D5D5" />
-      <stop offset="55%" stop-color="#DDDDDD" />
+      <stop offset="0%" stop-color="#CECECE" />
+      <stop offset="55%" stop-color="#D9D9D9" />
       <stop offset="100%" stop-color="#E4E4E4" />
     </linearGradient>
 
-    <!-- [第2层·中远景] 8点方向 (左下): 亮灰过渡 #D5D5D5 ~ #E3E3E3 -->
+    <!-- [第2层·中远景] 8点方向 (左下): GRAY_17 (#CECECE) -> GRAY_13 (#D9D9D9) -> GRAY_9 (#E4E4E4) -->
     <linearGradient id="grad-petal-8" x1="100%" y1="50%" x2="0%" y2="50%">
-      <stop offset="0%" stop-color="#D5D5D5" />
-      <stop offset="55%" stop-color="#DDDDDD" />
-      <stop offset="100%" stop-color="#E3E3E3" />
+      <stop offset="0%" stop-color="#CECECE" />
+      <stop offset="55%" stop-color="#D9D9D9" />
+      <stop offset="100%" stop-color="#E4E4E4" />
     </linearGradient>
 
-    <!-- [第3层·中近景] 2点方向 (右上): 受光面舒展，明度提升至 #DBDBDB ~ #EFEFEF -->
+    <!-- [第3层·中近景] 2点方向 (右上): GRAY_13 (#D9D9D9) -> GRAY_9 (#E4E4E4) -> GRAY_7 (#ECECEC) -->
     <linearGradient id="grad-petal-2" x1="0%" y1="50%" x2="100%" y2="50%">
-      <stop offset="0%" stop-color="#DBDBDB" />
-      <stop offset="50%" stop-color="#E5E5E5" />
-      <stop offset="100%" stop-color="#EFEFEF" />
+      <stop offset="0%" stop-color="#D9D9D9" />
+      <stop offset="50%" stop-color="#E4E4E4" />
+      <stop offset="100%" stop-color="#ECECEC" />
     </linearGradient>
 
-    <!-- [第4层·近景次主瓣] 6点方向 (正下偏左): 向前景推进，底部尖端提亮至 #F4F4F4 -->
+    <!-- [第4层·近景次主瓣] 6点方向 (正下偏左): GRAY_13 (#D9D9D9) -> GRAY_7 (#ECECEC) -> GRAY_5 (#F2F2F2) -->
     <linearGradient id="grad-petal-6" x1="100%" y1="50%" x2="0%" y2="50%">
-      <stop offset="0%" stop-color="#DCDCDC" />
-      <stop offset="45%" stop-color="#E9E9E9" />
-      <stop offset="100%" stop-color="#F4F4F4" />
+      <stop offset="0%" stop-color="#D9D9D9" />
+      <stop offset="48%" stop-color="#ECECEC" />
+      <stop offset="100%" stop-color="#F2F2F2" />
     </linearGradient>
 
-    <!-- [第5层·最前景核心主瓣] 4点方向 (右下): 透视最前端，由中心 #DFDFDF 强力拉升至纯亮 #F9F9F9 -->
+    <!-- [第5层·最前景核心主瓣] 4点方向 (右下): 由深色主前景色 GRAY_9 (#E4E4E4) 拉升至浅色画布锚点 GRAY_3 (#F7F7F7) -->
     <linearGradient id="grad-petal-4" x1="0%" y1="50%" x2="100%" y2="50%">
-      <stop offset="0%" stop-color="#DFDFDF" />
-      <stop offset="38%" stop-color="#EDEDED" />
-      <stop offset="78%" stop-color="#F6F6F6" />
-      <stop offset="100%" stop-color="#F9F9F9" />
+      <stop offset="0%" stop-color="#E4E4E4" />
+      <stop offset="38%" stop-color="#ECECEC" />
+      <stop offset="76%" stop-color="#F2F2F2" />
+      <stop offset="100%" stop-color="#F7F7F7" />
     </linearGradient>
   </defs>
 
-  <!-- 图标主体 (1024x1024 超椭圆容器) -->
+  <!-- 图标主体 (1024x1024 Apple 连续圆角容器) -->
   <g clip-path="url(#ios-squircle-clip)">
-    <!-- A. 背景层 (#101010 及其明暗延伸色) -->
+    <!-- A. 背景层 (Cairn 深色中性色阶 GRAY_94 #141414 ~ GRAY_76 #3A3A3A) -->
     <rect width="1024" height="1024" fill="url(#bg-main-gradient)" />
     <rect width="1024" height="1024" fill="url(#bg-top-left-haze)" />
     <rect width="1024" height="1024" fill="url(#bg-bottom-right-abyss)" />
@@ -162,17 +166,17 @@
                fill="url(#grad-petal-4)" />
     </g>
 
-    <!-- C. iOS 图标边缘 3D 弧面倒角高光层 (三层式体积高光复刻) -->
+    <!-- C. Apple 连续圆角边缘 3D 弧面倒角高光层 (三层式体积高光复刻) -->
     <!-- 第一层：宽幅内侧弧面漫反射垫层 -->
-    <path d="M 512,0 C 695,0 786,0 854,29 C 920,57 967,104 995,170 C 1024,238 1024,329 1024,512 C 1024,695 1024,786 995,854 C 967,920 920,967 854,995 C 786,1024 695,1024 512,1024 C 329,1024 238,1024 170,995 C 104,967 57,920 29,854 C 0,786 0,695 0,512 C 0,329 0,238 29,170 C 57,104 104,57 170,29 C 238,0 329,0 512,0 Z"
+    <path d="M 352.20,0.00 L 671.80,0.00 C 773.21,0.00 823.92,0.00 878.50,17.26 C 938.10,38.95 985.05,85.90 1006.74,145.50 C 1024.00,200.08 1024.00,250.79 1024.00,352.20 L 1024.00,671.80 C 1024.00,773.21 1024.00,823.92 1006.74,878.50 C 985.05,938.10 938.10,985.05 878.50,1006.74 C 823.92,1024.00 773.21,1024.00 671.80,1024.00 L 352.20,1024.00 C 250.79,1024.00 200.08,1024.00 145.50,1006.74 C 85.90,985.05 38.95,938.10 17.26,878.50 C 0.00,823.92 0.00,773.21 0.00,671.80 L 0.00,352.20 C 0.00,250.79 0.00,200.08 17.26,145.50 C 38.95,85.90 85.90,38.95 145.50,17.26 C 200.08,0.00 250.79,0.00 352.20,0.00 Z"
           fill="none" stroke="url(#rim-cushion-grad)" stroke-width="34" filter="url(#blur-cushion)" />
 
     <!-- 第二层：中幅边缘高光过渡带 -->
-    <path d="M 512,0 C 695,0 786,0 854,29 C 920,57 967,104 995,170 C 1024,238 1024,329 1024,512 C 1024,695 1024,786 995,854 C 967,920 920,967 854,995 C 786,1024 695,1024 512,1024 C 329,1024 238,1024 170,995 C 104,967 57,920 29,854 C 0,786 0,695 0,512 C 0,329 0,238 29,170 C 57,104 104,57 170,29 C 238,0 329,0 512,0 Z"
+    <path d="M 352.20,0.00 L 671.80,0.00 C 773.21,0.00 823.92,0.00 878.50,17.26 C 938.10,38.95 985.05,85.90 1006.74,145.50 C 1024.00,200.08 1024.00,250.79 1024.00,352.20 L 1024.00,671.80 C 1024.00,773.21 1024.00,823.92 1006.74,878.50 C 985.05,938.10 938.10,985.05 878.50,1006.74 C 823.92,1024.00 773.21,1024.00 671.80,1024.00 L 352.20,1024.00 C 250.79,1024.00 200.08,1024.00 145.50,1006.74 C 85.90,985.05 38.95,938.10 17.26,878.50 C 0.00,823.92 0.00,773.21 0.00,671.80 L 0.00,352.20 C 0.00,250.79 0.00,200.08 17.26,145.50 C 38.95,85.90 85.90,38.95 145.50,17.26 C 200.08,0.00 250.79,0.00 352.20,0.00 Z"
           fill="none" stroke="url(#rim-specular-grad)" stroke-width="12" filter="url(#blur-mid-bevel)" />
 
     <!-- 第三层：锐利外沿镜面反光棱线 -->
-    <path d="M 512,0 C 695,0 786,0 854,29 C 920,57 967,104 995,170 C 1024,238 1024,329 1024,512 C 1024,695 1024,786 995,854 C 967,920 920,967 854,995 C 786,1024 695,1024 512,1024 C 329,1024 238,1024 170,995 C 104,967 57,920 29,854 C 0,786 0,695 0,512 C 0,329 0,238 29,170 C 57,104 104,57 170,29 C 238,0 329,0 512,0 Z"
+    <path d="M 352.20,0.00 L 671.80,0.00 C 773.21,0.00 823.92,0.00 878.50,17.26 C 938.10,38.95 985.05,85.90 1006.74,145.50 C 1024.00,200.08 1024.00,250.79 1024.00,352.20 L 1024.00,671.80 C 1024.00,773.21 1024.00,823.92 1006.74,878.50 C 985.05,938.10 938.10,985.05 878.50,1006.74 C 823.92,1024.00 773.21,1024.00 671.80,1024.00 L 352.20,1024.00 C 250.79,1024.00 200.08,1024.00 145.50,1006.74 C 85.90,985.05 38.95,938.10 17.26,878.50 C 0.00,823.92 0.00,773.21 0.00,671.80 L 0.00,352.20 C 0.00,250.79 0.00,200.08 17.26,145.50 C 38.95,85.90 85.90,38.95 145.50,17.26 C 200.08,0.00 250.79,0.00 352.20,0.00 Z"
           fill="none" stroke="url(#rim-specular-grad)" stroke-width="3.5" filter="url(#blur-fine-rim)" />
   </g>
 </svg>
