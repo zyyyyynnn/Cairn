@@ -1,5 +1,4 @@
 doc-valid-idents = ["WiX", "SemiBold", "ClearType", ".."]
-allow-unwrap-in-tests = true
 
 disallowed-methods = [
     { path = "gpui::color::hsla", reason = "raw gpui color constructor; use cairn_ui::theme semantic tokens" },

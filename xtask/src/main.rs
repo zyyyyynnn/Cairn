@@ -11,6 +11,7 @@ mod bench;
 mod comment_check;
 mod corpus;
 mod docs_check;
+mod gate_common;
 mod hygiene_check;
 mod i18n_check;
 mod size_check;
@@ -44,7 +45,7 @@ fn parse_property_ratio(value: &str) -> Result<f64, String> {
 
 #[derive(Subcommand)]
 enum Commands {
-    /// Run all fast repository gates (check-i18n, check-docs, check-size, check-comments, check-hygiene, version governance)
+    /// Run all fast repository gates (check-i18n, check-size, check-tests, check-comments, check-docs, check-hygiene, version governance)
     Check {
         /// The workspace root to check.
         #[arg(default_value = ".")]
@@ -65,8 +66,14 @@ enum Commands {
         #[arg(default_value = ".")]
         workspace: PathBuf,
     },
-    /// Check that no Rust source file exceeds the 2000-line monolith limit
+    /// Check the 2000-line file limit and the 1000-line production limit with ratchets
     CheckSize {
+        /// The workspace root that holds the crates.
+        #[arg(default_value = ".")]
+        workspace: PathBuf,
+    },
+    /// Check test-quality rules: silent skips, bare is_err assertions, real sleeps, conditional assertions, and raw GPUI color literals
+    CheckTests {
         /// The workspace root that holds the crates.
         #[arg(default_value = ".")]
         workspace: PathBuf,
@@ -157,6 +164,9 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         }
         Commands::CheckSize { workspace } => {
             size_check::check_size(&workspace)?;
+        }
+        Commands::CheckTests { workspace } => {
+            tests_gate::check_tests(&workspace)?;
         }
         Commands::CheckHygiene { workspace } => {
             hygiene_check::check_hygiene(&workspace)?;

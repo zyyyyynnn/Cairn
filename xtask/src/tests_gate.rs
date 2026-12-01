@@ -2,18 +2,25 @@
 // Copyright (c) 2026 Cairn Contributors
 // SPDX-License-Identifier: Apache-2.0
 
-//! Test-quality gate: silent skips, bare `is_err` assertions, real sleeps, conditional
-//! assertions and raw GPUI color literals.
+//! Test-quality gate: AST-driven checks for silent skips, bare `is_err` assertions,
+//! real sleeps, conditional assertions and raw GPUI color literals.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
 use std::path::Path;
 
+use syn::parse::Parser;
+use syn::punctuated::Punctuated;
 use syn::spanned::Spanned;
 use syn::visit::{self, Visit};
-use syn::{Attribute, Expr, ExprCall, ExprStruct, ImplItem, Item, StmtMacro, TraitItem};
+use syn::{
+    Attribute, Expr, ExprCall, ExprIf, ExprStruct, ImplItem, Item, StmtMacro, Token, TraitItem,
+};
 
-use crate::hygiene_check::{ScannedSource, collect_rust_files, scan_rust_source};
+use crate::gate_common::{
+    check_exemptions, is_standalone_test_file, item_attrs, normalize_rel, zero_baseline_ratchet,
+};
+use crate::hygiene_check::collect_rust_files;
 use crate::visibility::has_cfg_test;
 
 const THEME_REL: &str = "crates/cairn-ui/src/theme.rs";
@@ -53,7 +60,7 @@ const TEST_SLEEP_BASELINE: &[(&str, usize)] = &[
 ];
 
 const CONDITIONAL_ASSERT_BASELINE: &[(&str, usize)] = &[
-    ("crates/cairn-app/src/shell/accessibility.rs", 3),
+    ("crates/cairn-app/src/shell/accessibility.rs", 6),
     ("crates/cairn-core/src/property_store.rs", 1),
     ("crates/cairn-service/src/security.rs", 3),
     ("crates/cairn-ui/src/theme.rs", 1),
@@ -65,6 +72,7 @@ struct FileScan {
     sleep: usize,
     cond: usize,
     failures: Vec<String>,
+    exemptions: BTreeSet<(String, String)>,
 }
 
 #[derive(Default)]
@@ -74,43 +82,7 @@ struct ScanReport {
     sleep: BTreeMap<String, usize>,
     cond: BTreeMap<String, usize>,
     failures: Vec<String>,
-}
-
-fn normalize_rel(workspace: &Path, file: &Path) -> String {
-    file.strip_prefix(workspace)
-        .unwrap_or(file)
-        .to_string_lossy()
-        .replace('\\', "/")
-}
-
-fn is_standalone_test_file(rel: &str) -> bool {
-    if rel.split('/').any(|segment| segment == "tests") {
-        return true;
-    }
-    rel.rsplit('/')
-        .next()
-        .is_some_and(|file| file.ends_with("tests.rs"))
-}
-
-fn item_attrs(item: &Item) -> &[Attribute] {
-    match item {
-        Item::Const(i) => &i.attrs,
-        Item::Enum(i) => &i.attrs,
-        Item::ExternCrate(i) => &i.attrs,
-        Item::Fn(i) => &i.attrs,
-        Item::ForeignMod(i) => &i.attrs,
-        Item::Impl(i) => &i.attrs,
-        Item::Macro(i) => &i.attrs,
-        Item::Mod(i) => &i.attrs,
-        Item::Static(i) => &i.attrs,
-        Item::Struct(i) => &i.attrs,
-        Item::Trait(i) => &i.attrs,
-        Item::TraitAlias(i) => &i.attrs,
-        Item::Type(i) => &i.attrs,
-        Item::Union(i) => &i.attrs,
-        Item::Use(i) => &i.attrs,
-        _ => &[],
-    }
+    exemptions: BTreeSet<(String, String)>,
 }
 
 fn is_test_fn(attrs: &[Attribute]) -> bool {
@@ -132,14 +104,27 @@ fn attr_start_paused(attrs: &[Attribute]) -> bool {
         if !is_test_attr {
             return false;
         }
-        match &attr.meta {
-            syn::Meta::List(list) => {
-                let text = list.tokens.to_string();
-                text.contains("start_paused") && text.contains("true")
-            }
-            _ => false,
-        }
+        let syn::Meta::List(list) = &attr.meta else {
+            return false;
+        };
+        let Ok(args) = Punctuated::<syn::MetaNameValue, Token![,]>::parse_terminated
+            .parse2(list.tokens.clone())
+        else {
+            return false;
+        };
+        args.iter().any(|arg| {
+            arg.path.is_ident("start_paused")
+                && matches!(&arg.value, Expr::Lit(lit) if is_bool_literal(lit, true))
+        })
     })
+}
+
+fn is_bool_expr(expr: &Expr) -> bool {
+    matches!(expr, Expr::Lit(lit) if matches!(lit.lit, syn::Lit::Bool(_)))
+}
+
+fn is_bool_literal(lit: &syn::ExprLit, value: bool) -> bool {
+    matches!(&lit.lit, syn::Lit::Bool(b) if b.value == value)
 }
 
 fn macro_name(mac: &syn::Macro) -> Option<String> {
@@ -147,6 +132,12 @@ fn macro_name(mac: &syn::Macro) -> Option<String> {
         .segments
         .last()
         .map(|segment| segment.ident.to_string())
+}
+
+fn macro_args(mac: &syn::Macro) -> Option<Punctuated<Expr, Token![,]>> {
+    Punctuated::<Expr, Token![,]>::parse_terminated
+        .parse2(mac.tokens.clone())
+        .ok()
 }
 
 fn call_path(call: &ExprCall) -> Option<Vec<String>> {
@@ -170,9 +161,50 @@ fn path_ends_with(path: &[String], suffix: &[&str]) -> bool {
             .all(|(actual, expected)| actual == expected)
 }
 
+fn is_is_err_call(expr: &Expr) -> bool {
+    matches!(expr, Expr::MethodCall(call) if call.method == "is_err")
+}
+
+fn is_err_check(expr: &Expr) -> bool {
+    match expr {
+        Expr::MethodCall(call) => call.method == "is_err",
+        Expr::Unary(unary) => {
+            matches!(unary.op, syn::UnOp::Not(_)) && is_is_err_call(unary.expr.as_ref())
+        }
+        _ => false,
+    }
+}
+
+fn first_ci_literal_arg(call: &ExprCall) -> bool {
+    call.args.first().is_some_and(|arg| {
+        matches!(arg, Expr::Lit(lit) if matches!(&lit.lit, syn::Lit::Str(s) if s.value() == "CI"))
+    })
+}
+
+fn is_ci_guard_call(call: &ExprCall) -> bool {
+    let Some(path) = call_path(call) else {
+        return false;
+    };
+    match path.last().map(String::as_str) {
+        Some("is_ci") => true,
+        Some("var" | "var_os") => first_ci_literal_arg(call),
+        _ => false,
+    }
+}
+
+fn if_chain_has_final_else(if_expr: &ExprIf) -> bool {
+    match &if_expr.else_branch {
+        None => false,
+        Some((_, else_expr)) => match else_expr.as_ref() {
+            Expr::If(nested) => if_chain_has_final_else(nested),
+            _ => true,
+        },
+    }
+}
+
 struct FnVisitor<'a> {
     in_test: bool,
-    virtual_time: bool,
+    start_paused: bool,
     rel: &'a str,
     is_err_lines: Vec<usize>,
     sleep_lines: Vec<usize>,
@@ -181,20 +213,39 @@ struct FnVisitor<'a> {
     skip_lines: Vec<usize>,
     has_return: bool,
     cond_depth: usize,
+    tokio_paused: bool,
+    fn_has_ci_guard: bool,
 }
 
 impl FnVisitor<'_> {
+    fn new(in_test: bool, start_paused: bool, rel: &str) -> FnVisitor<'_> {
+        FnVisitor {
+            in_test,
+            start_paused,
+            rel,
+            is_err_lines: Vec::new(),
+            sleep_lines: Vec::new(),
+            cond_lines: Vec::new(),
+            color_lines: Vec::new(),
+            skip_lines: Vec::new(),
+            has_return: false,
+            cond_depth: 0,
+            tokio_paused: false,
+            fn_has_ci_guard: false,
+        }
+    }
+
     fn record_macro(&mut self, mac: &syn::Macro) {
         let Some(name) = macro_name(mac) else {
             return;
         };
-        let text = mac.tokens.to_string();
-        let lower = text.to_lowercase();
         let line = mac.span().start().line;
         match name.as_str() {
             "assert" => {
-                let compact: String = text.chars().filter(|c| !c.is_whitespace()).collect();
-                if self.in_test && compact.contains(".is_err()") {
+                if let Some(args) = macro_args(mac)
+                    && self.in_test
+                    && args.first().is_some_and(is_err_check)
+                {
                     self.is_err_lines.push(line);
                 }
                 if self.in_test && self.cond_depth > 0 {
@@ -202,27 +253,54 @@ impl FnVisitor<'_> {
                 }
             }
             "assert_eq" | "assert_ne" => {
+                if let Some(args) = macro_args(mac)
+                    && let (Some(left), Some(right)) = (args.first(), args.iter().nth(1))
+                {
+                    let compares_err_with_bool = (is_err_check(left) && is_bool_expr(right))
+                        || (is_bool_expr(left) && is_err_check(right));
+                    if self.in_test && compares_err_with_bool {
+                        self.is_err_lines.push(line);
+                    }
+                }
                 if self.in_test && self.cond_depth > 0 {
                     self.cond_lines.push(line);
                 }
             }
-            "eprintln" | "println"
-                if self.in_test && (lower.contains("skip") || lower.contains("not exercised")) =>
-            {
-                self.skip_lines.push(line);
+            "eprintln" | "println" if self.in_test => {
+                let lower = mac.tokens.to_string().to_lowercase();
+                if lower.contains("skip") || lower.contains("not exercised") {
+                    self.skip_lines.push(line);
+                }
             }
             _ => {}
         }
     }
 
     fn record_call(&mut self, call: &ExprCall) {
-        if !self.in_test || self.virtual_time {
+        let Some(path) = call_path(call) else {
+            return;
+        };
+        if is_ci_guard_call(call) {
+            self.fn_has_ci_guard = true;
+        }
+        if path_ends_with(&path, &["tokio", "time", "pause"])
+            || path_ends_with(&path, &["time", "pause"])
+        {
+            self.tokio_paused = true;
+        } else if path_ends_with(&path, &["tokio", "time", "resume"])
+            || path_ends_with(&path, &["time", "resume"])
+        {
+            self.tokio_paused = false;
+        }
+        if !self.in_test {
             return;
         }
-        if let Some(path) = call_path(call)
-            && (path_ends_with(&path, &["thread", "sleep"])
-                || path_ends_with(&path, &["tokio", "time", "sleep"]))
-        {
+        let thread_sleep = path_ends_with(&path, &["thread", "sleep"]);
+        let tokio_sleep = path_ends_with(&path, &["tokio", "time", "sleep"])
+            || path_ends_with(&path, &["tokio", "time", "sleep_until"])
+            || path_ends_with(&path, &["time", "sleep"])
+            || path_ends_with(&path, &["time", "sleep_until"]);
+        if thread_sleep || (tokio_sleep && !self.start_paused && !self.tokio_paused) {
             self.sleep_lines.push(call.span().start().line);
         }
     }
@@ -240,23 +318,30 @@ impl FnVisitor<'_> {
             self.color_lines.push(expr.span().start().line);
         }
     }
+
+    fn isolated<F: FnOnce(&mut Self)>(&mut self, visit: F) {
+        let saved = (self.has_return, self.cond_depth, self.tokio_paused);
+        self.has_return = false;
+        self.cond_depth = 0;
+        self.tokio_paused = false;
+        visit(self);
+        self.has_return = saved.0;
+        self.cond_depth = saved.1;
+        self.tokio_paused = saved.2;
+    }
 }
 
 impl<'ast> Visit<'ast> for FnVisitor<'_> {
     fn visit_expr(&mut self, expr: &'ast Expr) {
         match expr {
             Expr::If(if_expr) => {
-                self.visit_expr(if_expr.cond.as_ref());
-                let scoped = if_expr.else_branch.is_none();
-                if scoped {
+                let guarded = if_chain_has_final_else(if_expr);
+                if !guarded {
                     self.cond_depth += 1;
                 }
-                self.visit_block(&if_expr.then_branch);
-                if scoped {
+                visit::visit_expr_if(self, if_expr);
+                if !guarded {
                     self.cond_depth -= 1;
-                }
-                if let Some((_, else_expr)) = &if_expr.else_branch {
-                    self.visit_expr(else_expr.as_ref());
                 }
                 return;
             }
@@ -275,6 +360,10 @@ impl<'ast> Visit<'ast> for FnVisitor<'_> {
                 visit::visit_expr_struct(self, expr_struct);
                 return;
             }
+            Expr::Closure(closure) => {
+                self.isolated(|visitor| visit::visit_expr_closure(visitor, closure));
+                return;
+            }
             Expr::Return(_) => self.has_return = true,
             _ => {}
         }
@@ -285,192 +374,135 @@ impl<'ast> Visit<'ast> for FnVisitor<'_> {
         self.record_macro(&node.mac);
         visit::visit_stmt_macro(self, node);
     }
-}
 
-struct BlockProbe {
-    found: bool,
-}
-
-impl<'ast> Visit<'ast> for BlockProbe {
-    fn visit_expr_call(&mut self, call: &'ast ExprCall) {
-        if call_path(call)
-            .map(|path| path_ends_with(&path, &["tokio", "time", "pause"]))
-            .unwrap_or(false)
-        {
-            self.found = true;
+    fn visit_item(&mut self, node: &'ast Item) {
+        if let Item::Fn(f) = node {
+            self.isolated(|visitor| visit::visit_item_fn(visitor, f));
+            return;
         }
-        visit::visit_expr_call(self, call);
+        visit::visit_item(self, node);
     }
-}
-
-fn block_has_pause(block: &syn::Block) -> bool {
-    let mut probe = BlockProbe { found: false };
-    probe.visit_block(block);
-    probe.found
-}
-
-struct ScanCtx<'a> {
-    rel: &'a str,
-    scanned: &'a ScannedSource,
 }
 
 fn run_fn(
     name: &str,
-    span: proc_macro2::Span,
     attrs: &[Attribute],
     block: &syn::Block,
     is_test: bool,
-    ctx: &ScanCtx<'_>,
+    rel: &str,
     out: &mut FileScan,
 ) {
-    let mut visitor = FnVisitor {
-        in_test: is_test,
-        virtual_time: attr_start_paused(attrs) || block_has_pause(block),
-        rel: ctx.rel,
-        is_err_lines: Vec::new(),
-        sleep_lines: Vec::new(),
-        cond_lines: Vec::new(),
-        color_lines: Vec::new(),
-        skip_lines: Vec::new(),
-        has_return: false,
-        cond_depth: 0,
-    };
+    let mut visitor = FnVisitor::new(is_test, attr_start_paused(attrs), rel);
     visitor.visit_block(block);
     out.is_err += visitor.is_err_lines.len();
     out.sleep += visitor.sleep_lines.len();
     out.cond += visitor.cond_lines.len();
     out.failures.extend(visitor.color_lines.iter().map(|line| {
-        let rel = ctx.rel;
         format!("{rel}:{line}: raw GPUI color literal; use cairn_ui::theme semantic tokens")
     }));
-    if is_test
-        && !visitor.skip_lines.is_empty()
-        && visitor.has_return
-        && !silent_exempt(ctx.rel, name)
-        && !fn_code_has_ci(ctx.scanned, span)
-    {
-        let rel = ctx.rel;
-        out.failures.push(format!(
-            "{rel}:{}: silent skip in `{name}` without a CI guard; panic in CI instead of returning",
-            visitor.skip_lines[0]
-        ));
+    if is_test && !visitor.skip_lines.is_empty() && visitor.has_return {
+        if SILENT_SKIP_EXEMPTIONS
+            .iter()
+            .any(|&(exempt_rel, exempt_name)| exempt_rel == rel && exempt_name == name)
+        {
+            out.exemptions.insert((rel.to_string(), name.to_string()));
+        } else if !visitor.fn_has_ci_guard {
+            out.failures.push(format!(
+                "{rel}:{}: silent skip in `{name}` without a CI guard; panic in CI instead of returning",
+                visitor.skip_lines[0]
+            ));
+        }
     }
 }
 
-fn silent_exempt(rel: &str, name: &str) -> bool {
-    SILENT_SKIP_EXEMPTIONS
-        .iter()
-        .any(|&(exempt_rel, exempt_name)| exempt_rel == rel && exempt_name == name)
-}
-
-fn fn_code_has_ci(scanned: &ScannedSource, span: proc_macro2::Span) -> bool {
-    let start = span.start().line;
-    let end = span.end().line.max(start);
-    scanned
-        .code_lines
-        .iter()
-        .filter(|(line, _)| *line >= start && *line <= end)
-        .any(|(_, code)| {
-            code.contains("var_os(\"CI\")")
-                || code.contains("var(\"CI\")")
-                || code.contains("is_ci()")
-        })
-}
-
-fn walk_items(items: &[Item], parent_test: bool, ctx: &ScanCtx<'_>, out: &mut FileScan) {
-    for item in items {
-        walk_item(item, parent_test, ctx, out);
-    }
-}
-
-fn walk_item(item: &Item, parent_test: bool, ctx: &ScanCtx<'_>, out: &mut FileScan) {
-    let test_item = parent_test || has_cfg_test(item_attrs(item));
-    match item {
-        Item::Fn(f) => run_fn(
-            &f.sig.ident.to_string(),
-            item.span(),
-            &f.attrs,
-            &f.block,
-            test_item || is_test_fn(&f.attrs),
-            ctx,
-            out,
-        ),
-        Item::Mod(m) => {
-            if let Some((_, items)) = &m.content {
-                walk_items(items, test_item, ctx, out);
-            }
-        }
-        Item::Impl(i) => {
-            for impl_item in &i.items {
-                if let ImplItem::Fn(f) = impl_item {
-                    run_fn(
-                        &f.sig.ident.to_string(),
-                        impl_item.span(),
-                        &f.attrs,
-                        &f.block,
-                        test_item || is_test_fn(&f.attrs),
-                        ctx,
-                        out,
-                    );
-                }
-            }
-        }
-        Item::Trait(t) => {
-            for trait_item in &t.items {
-                if let TraitItem::Fn(f) = trait_item
-                    && let Some(block) = &f.default
-                {
-                    run_fn(
-                        &f.sig.ident.to_string(),
-                        trait_item.span(),
-                        &f.attrs,
-                        block,
-                        test_item || is_test_fn(&f.attrs),
-                        ctx,
-                        out,
-                    );
-                }
-            }
-        }
-        Item::Const(c) => {
-            run_production_expr(&c.expr, test_item, ctx.rel, out);
-        }
-        Item::Static(s) => {
-            run_production_expr(&s.expr, test_item, ctx.rel, out);
-        }
-        _ => {}
-    }
-}
-
-fn run_production_expr(expr: &Expr, in_test: bool, rel: &str, out: &mut FileScan) {
-    let mut visitor = FnVisitor {
-        in_test,
-        virtual_time: true,
-        rel,
-        is_err_lines: Vec::new(),
-        sleep_lines: Vec::new(),
-        cond_lines: Vec::new(),
-        color_lines: Vec::new(),
-        skip_lines: Vec::new(),
-        has_return: false,
-        cond_depth: 0,
-    };
+fn run_production_expr(expr: &Expr, rel: &str, out: &mut FileScan) {
+    let mut visitor = FnVisitor::new(false, true, rel);
     visitor.visit_expr(expr);
     out.failures.extend(visitor.color_lines.iter().map(|line| {
         format!("{rel}:{line}: raw GPUI color literal; use cairn_ui::theme semantic tokens")
     }));
 }
 
+fn walk_items(items: &[Item], parent_test: bool, rel: &str, out: &mut FileScan) {
+    for item in items {
+        walk_item(item, parent_test, rel, out);
+    }
+}
+
+fn walk_item(item: &Item, parent_test: bool, rel: &str, out: &mut FileScan) {
+    let test_item = parent_test || has_cfg_test(item_attrs(item));
+    match item {
+        Item::Fn(f) => run_fn(
+            &f.sig.ident.to_string(),
+            &f.attrs,
+            &f.block,
+            test_item || is_test_fn(&f.attrs),
+            rel,
+            out,
+        ),
+        Item::Mod(m) => {
+            if let Some((_, items)) = &m.content {
+                walk_items(items, test_item, rel, out);
+            }
+        }
+        Item::Impl(i) => {
+            for impl_item in &i.items {
+                match impl_item {
+                    ImplItem::Fn(f) => run_fn(
+                        &f.sig.ident.to_string(),
+                        &f.attrs,
+                        &f.block,
+                        test_item || has_cfg_test(&f.attrs) || is_test_fn(&f.attrs),
+                        rel,
+                        out,
+                    ),
+                    ImplItem::Const(c) if !(test_item || has_cfg_test(&c.attrs)) => {
+                        run_production_expr(&c.expr, rel, out);
+                    }
+                    _ => {}
+                }
+            }
+        }
+        Item::Trait(t) => {
+            for trait_item in &t.items {
+                match trait_item {
+                    TraitItem::Fn(f) => {
+                        if let Some(block) = &f.default {
+                            run_fn(
+                                &f.sig.ident.to_string(),
+                                &f.attrs,
+                                block,
+                                test_item || has_cfg_test(&f.attrs) || is_test_fn(&f.attrs),
+                                rel,
+                                out,
+                            );
+                        }
+                    }
+                    TraitItem::Const(c)
+                        if !(test_item || has_cfg_test(&c.attrs))
+                            && let Some((_, expr)) = &c.default =>
+                    {
+                        run_production_expr(expr, rel, out);
+                    }
+                    _ => {}
+                }
+            }
+        }
+        Item::Const(c) if !test_item => {
+            run_production_expr(&c.expr, rel, out);
+        }
+        Item::Static(s) if !test_item => {
+            run_production_expr(&s.expr, rel, out);
+        }
+        _ => {}
+    }
+}
+
 fn scan_source(rel: &str, source: &str) -> Result<FileScan, String> {
     let parsed =
         syn::parse_file(source).map_err(|err| format!("{rel}: unable to parse Rust: {err}"))?;
-    let scanned = scan_rust_source(source);
-    let ctx = ScanCtx {
-        rel,
-        scanned: &scanned,
-    };
     let mut out = FileScan::default();
-    walk_items(&parsed.items, is_standalone_test_file(rel), &ctx, &mut out);
+    walk_items(&parsed.items, is_standalone_test_file(rel), rel, &mut out);
     Ok(out)
 }
 
@@ -490,25 +522,31 @@ pub fn check_tests(workspace: &Path) -> Result<(), String> {
         merge_count(&mut report.is_err, &rel, scan.is_err);
         merge_count(&mut report.sleep, &rel, scan.sleep);
         merge_count(&mut report.cond, &rel, scan.cond);
+        report.exemptions.extend(scan.exemptions);
         report.failures.extend(scan.failures);
     }
-    report.failures.extend(ratchet_errors(
+    report.failures.extend(zero_baseline_ratchet(
         "bare is_err assertion",
         "rewrite as `let err = ...expect_err(...); assert!(matches!(err, ...));`",
         &report.is_err,
         BARE_IS_ERR_BASELINE,
     ));
-    report.failures.extend(ratchet_errors(
+    report.failures.extend(zero_baseline_ratchet(
         "real test sleep",
         "replace it with tokio::sync::Notify/oneshot or enable the virtual clock",
         &report.sleep,
         TEST_SLEEP_BASELINE,
     ));
-    report.failures.extend(ratchet_errors(
+    report.failures.extend(zero_baseline_ratchet(
         "isolated conditional assertion",
         "replace it with `let ... else { panic!(...) }` or `expect(...)`",
         &report.cond,
         CONDITIONAL_ASSERT_BASELINE,
+    ));
+    report.failures.extend(check_exemptions(
+        "silent-skip exemption",
+        SILENT_SKIP_EXEMPTIONS,
+        &report.exemptions,
     ));
     if report.failures.is_empty() {
         println!(
@@ -533,38 +571,6 @@ fn merge_count(map: &mut BTreeMap<String, usize>, rel: &str, count: usize) {
     }
 }
 
-fn ratchet_errors(
-    kind: &str,
-    guidance: &str,
-    actual: &BTreeMap<String, usize>,
-    baseline: &[(&str, usize)],
-) -> Vec<String> {
-    let declared: BTreeMap<&str, usize> = baseline.iter().copied().collect();
-    let mut errors = Vec::new();
-    for (rel, &count) in actual {
-        match declared.get(rel.as_str()) {
-            None => errors.push(format!(
-                "{rel}: unregistered {kind} ({count} occurrence(s)); {guidance}"
-            )),
-            Some(&base) if count > base => errors.push(format!(
-                "{rel}: {kind} grew from baseline {base} to {count}; {guidance}"
-            )),
-            Some(&base) if count < base => errors.push(format!(
-                "{rel}: {kind} dropped from baseline {base} to {count}; refresh the ratchet baseline"
-            )),
-            Some(_) => {}
-        }
-    }
-    for (rel, &base) in &declared {
-        if !actual.contains_key(*rel) {
-            errors.push(format!(
-                "{rel}: stale ratchet entry of {base} {kind} but the file has none"
-            ));
-        }
-    }
-    errors
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -574,21 +580,139 @@ mod tests {
     }
 
     #[test]
-    fn bare_is_err_counts_single_and_multiline_asserts() {
-        let source = "#[cfg(test)]\nmod tests {\n    #[test]\n    fn t() {\n        let x: Result<u8, u8> = Err(1);\n        assert!(x.is_err());\n        assert!(\n            x.is_err()\n        );\n    }\n}\n";
-        assert_eq!(scan("crates/demo/src/lib.rs", source).is_err, 2);
+    fn ci_guards_are_recognized_in_ast_form() {
+        for guard in [
+            "std::env::var(\"CI\").is_ok()",
+            "std::env::var_os(\"CI\").is_some()",
+        ] {
+            let source = format!(
+                "#[cfg(test)]\nmod tests {{\n    #[test]\n    fn t() {{\n        if {guard} {{ panic!(\"missing fixture\"); }}\n        eprintln!(\"skipping locally\");\n        return;\n    }}\n}}\n"
+            );
+            assert!(
+                scan("crates/demo/src/lib.rs", &source).failures.is_empty(),
+                "{guard}"
+            );
+        }
+        let helper = "#[cfg(test)]\nmod tests {\n    fn is_ci() -> bool { true }\n    #[test]\n    fn t() { if is_ci() { panic!(\"x\"); } eprintln!(\"not exercised\"); return; }\n}\n";
+        assert!(scan("crates/demo/src/lib.rs", helper).failures.is_empty());
+        let unrelated = "#[cfg(test)]\nmod tests {\n    #[test]\n    fn t() { let _ = std::env::var(\"HOME\"); eprintln!(\"skipping\"); return; }\n}\n";
+        assert_eq!(scan("crates/demo/src/lib.rs", unrelated).failures.len(), 1);
     }
 
     #[test]
-    fn production_is_err_asserts_are_ignored() {
-        let source = "fn helper() -> bool { Err::<u8, u8>(1).is_err() }\nfn f() { assert!(Err::<u8, u8>(1).is_err()); }\n";
-        assert_eq!(scan("crates/demo/src/lib.rs", source).is_err, 0);
+    fn thread_sleep_is_never_exempted_by_the_virtual_clock() {
+        let thread = "#[cfg(test)]\nmod tests {\n    #[tokio::test(start_paused = true)]\n    async fn t() { std::thread::sleep(std::time::Duration::from_millis(1)); }\n}\n";
+        assert_eq!(scan("crates/demo/src/lib.rs", thread).sleep, 1);
+
+        let paused = "#[cfg(test)]\nmod tests {\n    #[tokio::test(start_paused = true)]\n    async fn t() { tokio::time::sleep(std::time::Duration::from_millis(1)).await; }\n}\n";
+        assert_eq!(scan("crates/demo/src/lib.rs", paused).sleep, 0);
+
+        let unpaused = "#[cfg(test)]\nmod tests {\n    #[tokio::test(start_paused = false)]\n    async fn t() { tokio::time::sleep(std::time::Duration::from_millis(1)).await; }\n}\n";
+        assert_eq!(scan("crates/demo/src/lib.rs", unpaused).sleep, 1);
     }
 
     #[test]
-    fn real_sleeps_count_unless_the_clock_is_virtual() {
-        let source = "#[cfg(test)]\nmod tests {\n    #[test]\n    fn plain() { std::thread::sleep(std::time::Duration::from_millis(1)); }\n    #[tokio::test(start_paused = true)]\n    async fn paused() { tokio::time::sleep(std::time::Duration::from_millis(1)).await; }\n    #[tokio::test]\n    async fn pausing() { tokio::time::pause(); tokio::time::sleep(std::time::Duration::from_millis(1)).await; }\n}\n";
-        assert_eq!(scan("crates/demo/src/lib.rs", source).sleep, 1);
+    fn pause_only_exempts_later_tokio_sleeps() {
+        let before_pause = "#[cfg(test)]\nmod tests {\n    #[tokio::test]\n    async fn t() { tokio::time::sleep(std::time::Duration::from_millis(1)).await; tokio::time::pause(); }\n}\n";
+        assert_eq!(scan("crates/demo/src/lib.rs", before_pause).sleep, 1);
+
+        let after_pause = "#[cfg(test)]\nmod tests {\n    #[tokio::test]\n    async fn t() { tokio::time::pause(); tokio::time::sleep(std::time::Duration::from_millis(1)).await; }\n}\n";
+        assert_eq!(scan("crates/demo/src/lib.rs", after_pause).sleep, 0);
+
+        let resumed = "#[cfg(test)]\nmod tests {\n    #[tokio::test]\n    async fn t() { tokio::time::pause(); tokio::time::resume(); tokio::time::sleep(std::time::Duration::from_millis(1)).await; }\n}\n";
+        assert_eq!(scan("crates/demo/src/lib.rs", resumed).sleep, 1);
+
+        let short_path = "#[cfg(test)]\nmod tests {\n    #[tokio::test]\n    async fn t() { time::pause(); time::sleep(std::time::Duration::from_millis(1)).await; }\n}\n";
+        assert_eq!(scan("crates/demo/src/lib.rs", short_path).sleep, 0);
+    }
+
+    #[test]
+    fn else_if_chains_without_a_final_else_count_every_branch() {
+        let unguarded = "#[cfg(test)]\nmod tests {\n    #[test]\n    fn t(v: Option<u8>) {\n        if v.is_some() {\n            assert!(true);\n        } else if v.is_none() {\n            assert!(false);\n        }\n    }\n}\n";
+        assert_eq!(scan("crates/demo/src/lib.rs", unguarded).cond, 2);
+
+        let guarded = "#[cfg(test)]\nmod tests {\n    #[test]\n    fn t(v: Option<u8>) {\n        if v.is_some() {\n            assert!(true);\n        } else if v.is_none() {\n            assert!(false);\n        } else {\n            assert!(true);\n        }\n    }\n}\n";
+        assert_eq!(scan("crates/demo/src/lib.rs", guarded).cond, 0);
+    }
+
+    #[test]
+    fn returns_inside_closures_and_local_fns_do_not_poison_the_outer_skip() {
+        let closure = "#[cfg(test)]\nmod tests {\n    #[test]\n    fn t() {\n        let f = || { return 1; };\n        eprintln!(\"skipping the fixture\");\n        assert_eq!(f(), 1);\n    }\n}\n";
+        assert!(scan("crates/demo/src/lib.rs", closure).failures.is_empty());
+
+        let local_fn = "#[cfg(test)]\nmod tests {\n    #[test]\n    fn t() {\n        fn helper() -> u8 { return 1; }\n        eprintln!(\"skipping the fixture\");\n        assert_eq!(helper(), 1);\n    }\n}\n";
+        assert!(scan("crates/demo/src/lib.rs", local_fn).failures.is_empty());
+    }
+
+    #[test]
+    fn assert_messages_and_boolean_comparisons_follow_the_ast() {
+        let message = "#[cfg(test)]\nmod tests {\n    #[test]\n    fn t() {\n        let res: Result<u8, u8> = Ok(1);\n        assert!(res.is_ok(), \"expected .is_err() here\");\n    }\n}\n";
+        assert_eq!(scan("crates/demo/src/lib.rs", message).is_err, 0);
+
+        let compared = "#[cfg(test)]\nmod tests {\n    #[test]\n    fn t(res: Result<u8, u8>, flag: bool) {\n        assert_eq!(res.is_err(), true);\n        assert_eq!(true, res.is_err());\n        assert_ne!(res.is_err(), false);\n        assert_eq!(!res.is_err(), false);\n        assert_eq!(res.is_err(), flag);\n    }\n}\n";
+        assert_eq!(scan("crates/demo/src/lib.rs", compared).is_err, 4);
+    }
+
+    #[test]
+    fn impl_and_trait_members_respect_cfg_test_and_production_constants() {
+        let helper = "struct S;\nimpl S {\n    #[cfg(test)]\n    fn helper(res: Result<u8, u8>) { assert!(res.is_err()); }\n}\n";
+        assert_eq!(scan("crates/demo/src/lib.rs", helper).is_err, 1);
+
+        let inherent = "struct S;\nimpl S {\n    const C: usize = { let _ = Hsla { h: 0.0, s: 0.0, l: 0.0, a: 1.0 }; 0 };\n}\n";
+        assert_eq!(scan("crates/demo/src/lib.rs", inherent).failures.len(), 1);
+
+        let trait_const =
+            "trait T {\n    const C: usize = { let _ = Rgba { r: 0, g: 0, b: 0, a: 0 }; 0 };\n}\n";
+        assert_eq!(
+            scan("crates/demo/src/lib.rs", trait_const).failures.len(),
+            1
+        );
+    }
+
+    #[test]
+    fn silent_skips_need_a_ci_guard_or_an_exemption_and_record_usage() {
+        let bare = "#[cfg(test)]\nmod tests {\n    #[test]\n    fn t() {\n        eprintln!(\"skipping in the sandbox\");\n        return;\n    }\n}\n";
+        let scanned = scan("crates/demo/src/lib.rs", bare);
+        assert_eq!(scanned.failures.len(), 1);
+        assert!(scanned.failures[0].contains("silent skip"));
+
+        let (exempt_rel, exempt_name) = SILENT_SKIP_EXEMPTIONS[0];
+        let exempt = format!(
+            "#[cfg(test)]\nmod tests {{\n    #[test]\n    fn {exempt_name}() {{\n        eprintln!(\"check not exercised\");\n        return;\n    }}\n}}\n"
+        );
+        let scanned = scan(exempt_rel, &exempt);
+        assert!(scanned.failures.is_empty());
+        assert!(
+            scanned
+                .exemptions
+                .contains(&(exempt_rel.to_string(), exempt_name.to_string()))
+        );
+    }
+
+    #[test]
+    fn stale_exemptions_and_empty_baselines_are_rejected() {
+        let errors = check_exemptions(
+            "silent-skip exemption",
+            SILENT_SKIP_EXEMPTIONS,
+            &BTreeSet::new(),
+        );
+        assert_eq!(errors.len(), 1);
+        assert!(errors[0].contains("stale"));
+
+        let duplicate: &[(&str, &str)] = &[("a", "b"), ("a", "b")];
+        let used = BTreeSet::from([("a".to_string(), "b".to_string())]);
+        let errors = check_exemptions("k", duplicate, &used);
+        assert!(errors.iter().any(|error| error.contains("duplicate")));
+    }
+
+    #[test]
+    fn cfg_test_regions_follow_the_visibility_predicate() {
+        let counted = "#[cfg(all(test, windows))]\nmod tests {\n    #[test]\n    fn t() {\n        assert!(Err::<u8, u8>(1).is_err());\n    }\n}\n";
+        assert_eq!(scan("crates/demo/src/lib.rs", counted).is_err, 1);
+        let production = "#[cfg(not(test))]\nmod live {\n    fn t() {\n        assert!(Err::<u8, u8>(1).is_err());\n    }\n}\n";
+        assert_eq!(scan("crates/demo/src/lib.rs", production).is_err, 0);
+        let leading_use = "#[cfg(test)]\nuse std::fmt;\nfn live() {\n    assert!(Err::<u8, u8>(1).is_err());\n}\n";
+        assert_eq!(scan("crates/demo/src/lib.rs", leading_use).is_err, 0);
     }
 
     #[test]
@@ -606,78 +730,5 @@ mod tests {
             "fn g() -> Hsla { crate::tokens::surface() }\n",
         );
         assert!(signature_only.failures.is_empty());
-    }
-
-    #[test]
-    fn isolated_conditional_assertions_are_counted() {
-        let source = "#[cfg(test)]\nmod tests {\n    #[test]\n    fn t(v: Option<u8>) {\n        if v.is_some() {\n            assert_eq!(v, Some(1));\n        }\n        if v.is_none() {\n            assert!(true);\n        } else {\n            assert!(false);\n        }\n        if let Some(x) = v {\n            assert!(x > 0);\n        }\n    }\n}\n";
-        assert_eq!(scan("crates/demo/src/lib.rs", source).cond, 2);
-    }
-
-    #[test]
-    fn silent_skips_need_a_ci_guard_or_an_exemption() {
-        let bare = "#[cfg(test)]\nmod tests {\n    #[test]\n    fn t() {\n        eprintln!(\"skipping in the sandbox\");\n        return;\n    }\n}\n";
-        let scanned = scan("crates/demo/src/lib.rs", bare);
-        assert_eq!(scanned.failures.len(), 1);
-        assert!(scanned.failures[0].contains("silent skip"));
-        let guarded = "#[cfg(test)]\nmod tests {\n    fn is_ci() -> bool { std::env::var(\"CI\").is_ok() }\n    #[test]\n    fn t() {\n        if is_ci() { panic!(\"missing fixture\"); }\n        eprintln!(\"not exercised locally\");\n        return;\n    }\n}\n";
-        assert!(scan("crates/demo/src/lib.rs", guarded).failures.is_empty());
-        let exempt = "#[cfg(test)]\nmod tests {\n    #[test]\n    fn an_existing_but_unlistable_tree_is_enforced_rather_than_failed_to_create() {\n        eprintln!(\"check not exercised\");\n        return;\n    }\n}\n";
-        assert!(
-            scan(SILENT_SKIP_EXEMPTIONS[0].0, exempt)
-                .failures
-                .is_empty()
-        );
-    }
-
-    #[test]
-    fn cfg_test_regions_follow_the_visibility_predicate() {
-        let counted = "#[cfg(all(test, windows))]\nmod tests {\n    #[test]\n    fn t() {\n        assert!(Err::<u8, u8>(1).is_err());\n    }\n}\n";
-        assert_eq!(scan("crates/demo/src/lib.rs", counted).is_err, 1);
-        let production = "#[cfg(not(test))]\nmod live {\n    fn t() {\n        assert!(Err::<u8, u8>(1).is_err());\n    }\n}\n";
-        assert_eq!(scan("crates/demo/src/lib.rs", production).is_err, 0);
-        let leading_use = "#[cfg(test)]\nuse std::fmt;\nfn live() {\n    assert!(Err::<u8, u8>(1).is_err());\n}\n";
-        assert_eq!(scan("crates/demo/src/lib.rs", leading_use).is_err, 0);
-    }
-
-    #[cfg(windows)]
-    #[test]
-    fn windows_paths_normalize_to_posix() {
-        let rel = normalize_rel(
-            Path::new("C:/repo"),
-            Path::new(r"C:\repo\crates\demo\src\lib.rs"),
-        );
-        assert_eq!(rel, "crates/demo/src/lib.rs");
-    }
-
-    #[test]
-    fn ratchet_reports_unregistered_growth_and_stale_entries() {
-        let baseline: &[(&str, usize)] = &[("crates/a/src/lib.rs", 2)];
-        let mut actual = BTreeMap::new();
-        actual.insert("crates/a/src/lib.rs".to_string(), 3);
-        actual.insert("crates/b/src/lib.rs".to_string(), 1);
-        let errors = ratchet_errors("thing", "fix it", &actual, baseline);
-        assert_eq!(errors.len(), 2);
-        assert!(
-            errors
-                .iter()
-                .any(|error| error.contains("grew from baseline"))
-        );
-        assert!(errors.iter().any(|error| error.contains("unregistered")));
-        actual.remove("crates/b/src/lib.rs");
-        actual.insert("crates/a/src/lib.rs".to_string(), 1);
-        let errors = ratchet_errors("thing", "fix it", &actual, baseline);
-        assert!(
-            errors
-                .iter()
-                .any(|error| error.contains("dropped from baseline"))
-        );
-        let empty = BTreeMap::new();
-        let errors = ratchet_errors("thing", "fix it", &empty, baseline);
-        assert!(
-            errors
-                .iter()
-                .any(|error| error.contains("stale ratchet entry"))
-        );
     }
 }

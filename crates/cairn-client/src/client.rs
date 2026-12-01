@@ -512,6 +512,7 @@ mod tests {
     #[cfg(windows)]
     use tokio::net::windows::named_pipe::{NamedPipeServer, ServerOptions};
 
+    #[cfg(windows)]
     async fn with_test_timeout<T>(fut: impl std::future::Future<Output = T>) -> T {
         match tokio::time::timeout(std::time::Duration::from_secs(30), fut).await {
             Ok(value) => value,

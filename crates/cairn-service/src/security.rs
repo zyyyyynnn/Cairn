@@ -908,9 +908,12 @@ mod tests {
     use super::*;
     use std::path::PathBuf;
 
+    #[cfg(windows)]
     fn is_ci() -> bool {
-        std::env::var("CI")
-            .is_ok_and(|v| !v.is_empty() && !v.eq_ignore_ascii_case("false") && v != "0")
+        std::env::var("CI").is_ok_and(|v| {
+            let v = v.trim();
+            !v.is_empty() && !v.eq_ignore_ascii_case("false") && v != "0"
+        })
     }
 
     #[cfg(windows)]
@@ -1335,12 +1338,12 @@ mod tests {
         let link = base.join("link");
         std::fs::create_dir_all(&target).expect("target directory");
 
-        let made = std::process::Command::new("cmd")
+        let junction = std::process::Command::new("cmd")
             .args(["/C", "mklink", "/J"])
             .arg(&link)
             .arg(&target)
-            .output()
-            .is_ok_and(|out| out.status.success());
+            .output();
+        let made = junction.as_ref().is_ok_and(|out| out.status.success());
 
         if made {
             let error = enforce_restricted_acl(&link)
@@ -1354,7 +1357,17 @@ mod tests {
         let _ = std::fs::remove_dir_all(&base);
         if !made {
             if is_ci() {
-                panic!("junction creation failed in CI; reparse check cannot be skipped");
+                let detail = match &junction {
+                    Ok(out) => format!(
+                        "status {}; stderr: {}",
+                        out.status,
+                        String::from_utf8_lossy(&out.stderr).trim()
+                    ),
+                    Err(err) => format!("spawn error: {err}"),
+                };
+                panic!(
+                    "junction creation failed in CI ({detail}); reparse check cannot be skipped"
+                );
             }
             eprintln!("junction could not be created; reparse check not exercised");
         }
