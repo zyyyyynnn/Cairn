@@ -20,9 +20,8 @@ env:
   CARGO_TERM_COLOR: always
   CARGO_INCREMENTAL: "0"
 
-# Rust caches are keyed by shared-key + lockfiles + toolchain with workspace crates excluded, so
-# PRs matching main hit the primary key without saving, and lockfile-changing PRs warm their own
-# branch cache for follow-up pushes.
+# Rust caches include root Cargo.toml in shared-key (v2.9.3 does not hash virtual workspace root
+# manifests) and avoid per-commit target saving; sccache caches workspace crates across runs/jobs.
 
 jobs:
   changes:
@@ -110,14 +109,33 @@ jobs:
         uses: taiki-e/install-action@073e1fd0bc889c9aee68dbaaa927cde1b5653a83 # v2
         with:
           tool: zizmor@1.33.1
-      - name: Lint GitHub Actions
+      - name: Install actionlint
         run: |
-          go install github.com/rhysd/actionlint/cmd/actionlint@v1.7.12
-          "$(go env GOPATH)/bin/actionlint"
+          set -euo pipefail
+          archive="${RUNNER_TEMP}/actionlint.tar.gz"
+          bin_dir="${RUNNER_TEMP}/actionlint"
+          mkdir -p "$bin_dir"
+          curl -fsSL "https://github.com/rhysd/actionlint/releases/download/v1.7.12/actionlint_1.7.12_linux_amd64.tar.gz" -o "$archive"
+          echo "8aca8db96f1b94770f1b0d72b6dddcb1ebb8123cb3712530b08cc387b349a3d8  ${archive}" | sha256sum -c -
+          tar -xzf "$archive" -C "$bin_dir" actionlint
+          echo "$bin_dir" >> "$GITHUB_PATH"
+      - name: Lint GitHub Actions
+        run: actionlint
       - name: Audit GitHub Actions
         run: zizmor .github/workflows
       - name: Install Rust toolchain
         uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca # stable
+      - name: Rust cache
+        id: rust-cache
+        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
+        with:
+          shared-key: ubuntu-xtask-${{ hashFiles('Cargo.toml', 'xtask/Cargo.toml') }}
+          add-job-id-key: false
+          cache-bin: false
+          cache-workspace-crates: true
+      - name: Enable offline Cargo
+        if: steps.rust-cache.outputs.cache-hit == 'true'
+        run: echo "CARGO_NET_OFFLINE=true" >> "$GITHUB_ENV"
       - name: Run repository gates
         env:
           DOCS_ONLY: ${{ needs.changes.outputs.docs_only }}
@@ -135,26 +153,31 @@ jobs:
     runs-on: windows-latest
     timeout-minutes: 20
     steps:
-      - name: Checkout repository
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
-        with:
-          persist-credentials: false
       - name: Exclude build paths from Defender
         shell: pwsh
         run: |
           $paths = @($env:GITHUB_WORKSPACE, $(if ($env:CARGO_HOME) { $env:CARGO_HOME } else { Join-Path $env:USERPROFILE '.cargo' }))
           Add-MpPreference -ExclusionPath $paths
+      - name: Checkout repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
       - name: Install Rust toolchain
         uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca # stable
         with:
           components: clippy
       - name: Rust cache
+        id: rust-cache
         uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
         with:
-          shared-key: windows-lint
+          shared-key: windows-lint-${{ hashFiles('Cargo.toml', 'clippy.toml') }}
           add-job-id-key: false
           cache-bin: false
           cache-workspace-crates: false
+      - name: Enable offline Cargo
+        if: steps.rust-cache.outputs.cache-hit == 'true'
+        shell: pwsh
+        run: '"CARGO_NET_OFFLINE=true" >> $env:GITHUB_ENV'
       - name: Cache NASM
         id: nasm-cache
         uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
@@ -190,12 +213,14 @@ jobs:
       - name: Verify quality gates
         env:
           DOCS_ONLY: ${{ needs.changes.outputs.docs_only }}
+          REPO_GATES_RESULT: ${{ needs.repo-gates.result }}
+          LINT_RESULT: ${{ needs.lint.result }}
         run: |
-          if [[ "${{ needs.repo-gates.result }}" != "success" ]]; then
+          if [[ "$REPO_GATES_RESULT" != "success" ]]; then
             echo "Repository gates did not succeed."
             exit 1
           fi
-          if [[ "$DOCS_ONLY" != "true" && "${{ needs.lint.result }}" != "success" ]]; then
+          if [[ "$DOCS_ONLY" != "true" && "$LINT_RESULT" != "success" ]]; then
             echo "Lint and rustdoc did not succeed."
             exit 1
           fi
@@ -238,33 +263,48 @@ jobs:
     runs-on: windows-latest
     timeout-minutes: 30
     steps:
-      - name: Checkout repository
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
-        with:
-          persist-credentials: false
       - name: Exclude build paths from Defender
         shell: pwsh
         run: |
           $paths = @($env:GITHUB_WORKSPACE, $(if ($env:CARGO_HOME) { $env:CARGO_HOME } else { Join-Path $env:USERPROFILE '.cargo' }))
           Add-MpPreference -ExclusionPath $paths
+      - name: Checkout repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
       - name: Install Rust toolchain
         uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca # stable
+      - name: Configure lld-link
+        shell: pwsh
+        run: |
+          $sysroot = rustc --print sysroot
+          $rustLld = Join-Path $sysroot 'lib\rustlib\x86_64-pc-windows-msvc\bin\rust-lld.exe'
+          $binDir = if ($env:CARGO_HOME) { Join-Path $env:CARGO_HOME 'bin' } else { Join-Path $env:USERPROFILE '.cargo\bin' }
+          New-Item -ItemType Directory -Force -Path $binDir | Out-Null
+          Copy-Item -LiteralPath $rustLld -Destination (Join-Path $binDir 'lld-link.exe') -Force
+          "RUSTFLAGS=-C linker=lld-link.exe -C linker-flavor=msvc" >> $env:GITHUB_ENV
       - name: Rust cache
+        id: rust-cache
         uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
         with:
-          shared-key: windows-test-engine
+          shared-key: windows-test-engine-${{ hashFiles('Cargo.toml') }}
           add-job-id-key: false
           cache-bin: false
           cache-workspace-crates: false
-      - name: Install sccache
-        uses: taiki-e/install-action@073e1fd0bc889c9aee68dbaaa927cde1b5653a83 # v2
+      - name: Enable offline Cargo
+        if: steps.rust-cache.outputs.cache-hit == 'true'
+        shell: pwsh
+        run: '"CARGO_NET_OFFLINE=true" >> $env:GITHUB_ENV'
+      - name: Setup sccache
+        uses: Mozilla-Actions/sccache-action@fc920bf0ec8de6ee65d409111f7ec508035751ba # v0.0.11
         with:
-          tool: sccache
+          version: v0.20.1
       - name: Enable sccache
         shell: pwsh
         run: |
           "RUSTC_WRAPPER=sccache" >> $env:GITHUB_ENV
           "SCCACHE_GHA_ENABLED=true" >> $env:GITHUB_ENV
+          "SCCACHE_GHA_VERSION=2" >> $env:GITHUB_ENV
       - name: Run engine and tooling tests
         shell: pwsh
         run: |
@@ -299,7 +339,19 @@ jobs:
           if (-not $platformSeamTest) { throw "The platform_seam integration test binary was not produced." }
           Invoke-IgnoredTest -Exe $platformSeamTest.executable -Filter 'property_index_extracts_through_real_worker_and_recovers_from_corrupt_files'
 
-          cargo test @packages
+          $testExes = $artifacts.executable | Select-Object -Unique
+          $results = $testExes | ForEach-Object -ThrottleLimit 4 -Parallel {
+            $exe = $_
+            $out = & $exe 2>&1
+            [PSCustomObject]@{ Exe = $exe; Code = $LASTEXITCODE; Out = ($out -join "`n") }
+          }
+          foreach ($r in $results) {
+            Write-Host "=== $($r.Exe) (exit $($r.Code)) ==="
+            if ($r.Out) { Write-Host $r.Out }
+            if ($r.Code -ne 0) { exit $r.Code }
+          }
+
+          cargo test @packages --doc
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
           $packageTest = $artifacts | Where-Object { $_.target.name -eq 'xtask' } | Select-Object -Last 1
@@ -324,33 +376,48 @@ jobs:
     runs-on: windows-latest
     timeout-minutes: 30
     steps:
-      - name: Checkout repository
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
-        with:
-          persist-credentials: false
       - name: Exclude build paths from Defender
         shell: pwsh
         run: |
           $paths = @($env:GITHUB_WORKSPACE, $(if ($env:CARGO_HOME) { $env:CARGO_HOME } else { Join-Path $env:USERPROFILE '.cargo' }))
           Add-MpPreference -ExclusionPath $paths
+      - name: Checkout repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
       - name: Install Rust toolchain
         uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca # stable
+      - name: Configure lld-link
+        shell: pwsh
+        run: |
+          $sysroot = rustc --print sysroot
+          $rustLld = Join-Path $sysroot 'lib\rustlib\x86_64-pc-windows-msvc\bin\rust-lld.exe'
+          $binDir = if ($env:CARGO_HOME) { Join-Path $env:CARGO_HOME 'bin' } else { Join-Path $env:USERPROFILE '.cargo\bin' }
+          New-Item -ItemType Directory -Force -Path $binDir | Out-Null
+          Copy-Item -LiteralPath $rustLld -Destination (Join-Path $binDir 'lld-link.exe') -Force
+          "RUSTFLAGS=-C linker=lld-link.exe -C linker-flavor=msvc" >> $env:GITHUB_ENV
       - name: Rust cache
+        id: rust-cache
         uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
         with:
-          shared-key: windows-test-desktop
+          shared-key: windows-test-desktop-${{ hashFiles('Cargo.toml') }}
           add-job-id-key: false
           cache-bin: false
           cache-workspace-crates: false
-      - name: Install sccache
-        uses: taiki-e/install-action@073e1fd0bc889c9aee68dbaaa927cde1b5653a83 # v2
+      - name: Enable offline Cargo
+        if: steps.rust-cache.outputs.cache-hit == 'true'
+        shell: pwsh
+        run: '"CARGO_NET_OFFLINE=true" >> $env:GITHUB_ENV'
+      - name: Setup sccache
+        uses: Mozilla-Actions/sccache-action@fc920bf0ec8de6ee65d409111f7ec508035751ba # v0.0.11
         with:
-          tool: sccache
+          version: v0.20.1
       - name: Enable sccache
         shell: pwsh
         run: |
           "RUSTC_WRAPPER=sccache" >> $env:GITHUB_ENV
           "SCCACHE_GHA_ENABLED=true" >> $env:GITHUB_ENV
+          "SCCACHE_GHA_VERSION=2" >> $env:GITHUB_ENV
       - name: Cache NASM
         id: nasm-cache
         uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
@@ -370,11 +437,69 @@ jobs:
           $nasm = Get-ChildItem -Path (Join-Path $env:RUNNER_TEMP 'nasm') -Filter nasm.exe -Recurse | Select-Object -First 1
           Split-Path $nasm.FullName | Out-File -FilePath $env:GITHUB_PATH -Encoding utf8 -Append
       - name: Run desktop and setup tests
-        run: cargo test -p cairn-ui -p cairn-app -p cairn-setup -p cairn-setup-bin
+        run: cargo test -p cairn-ui -p cairn-app -p cairn-setup
+
+  bench_query:
+    name: Benchmark / Query
+    needs: changes
+    if: needs.changes.outputs.docs_only != 'true' && needs.changes.outputs.run_engine == 'true'
+    runs-on: windows-latest
+    timeout-minutes: 20
+    steps:
+      - name: Exclude build paths from Defender
+        shell: pwsh
+        run: |
+          $paths = @($env:GITHUB_WORKSPACE, $(if ($env:CARGO_HOME) { $env:CARGO_HOME } else { Join-Path $env:USERPROFILE '.cargo' }))
+          Add-MpPreference -ExclusionPath $paths
+      - name: Checkout repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+      - name: Install Rust toolchain
+        uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca # stable
+      - name: Configure lld-link
+        shell: pwsh
+        run: |
+          $sysroot = rustc --print sysroot
+          $rustLld = Join-Path $sysroot 'lib\rustlib\x86_64-pc-windows-msvc\bin\rust-lld.exe'
+          $binDir = if ($env:CARGO_HOME) { Join-Path $env:CARGO_HOME 'bin' } else { Join-Path $env:USERPROFILE '.cargo\bin' }
+          New-Item -ItemType Directory -Force -Path $binDir | Out-Null
+          Copy-Item -LiteralPath $rustLld -Destination (Join-Path $binDir 'lld-link.exe') -Force
+          "RUSTFLAGS=-C linker=lld-link.exe -C linker-flavor=msvc" >> $env:GITHUB_ENV
+      - name: Rust cache
+        id: rust-cache
+        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
+        with:
+          shared-key: windows-release-engine-${{ hashFiles('Cargo.toml') }}
+          add-job-id-key: false
+          cache-bin: false
+          cache-workspace-crates: false
+          save-if: false
+      - name: Enable offline Cargo
+        if: steps.rust-cache.outputs.cache-hit == 'true'
+        shell: pwsh
+        run: '"CARGO_NET_OFFLINE=true" >> $env:GITHUB_ENV'
+      - name: Setup sccache
+        uses: Mozilla-Actions/sccache-action@fc920bf0ec8de6ee65d409111f7ec508035751ba # v0.0.11
+        with:
+          version: v0.20.1
+      - name: Enable sccache
+        shell: pwsh
+        run: |
+          "RUSTC_WRAPPER=sccache" >> $env:GITHUB_ENV
+          "SCCACHE_GHA_ENABLED=true" >> $env:GITHUB_ENV
+          "SCCACHE_GHA_VERSION=2" >> $env:GITHUB_ENV
+      - name: Build and run query regression benchmark
+        shell: pwsh
+        run: |
+          cargo build --release -p xtask --no-default-features --features bench
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          & ".\target\release\CairnXtask.exe" bench-query --check
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
   test:
     name: Domain & System Test Suite
-    needs: [changes, test-engine, test-desktop]
+    needs: [changes, test-engine, test-desktop, bench_query]
     if: always()
     runs-on: ubuntu-latest
     timeout-minutes: 5
@@ -386,6 +511,7 @@ jobs:
           RUN_DESKTOP: ${{ needs.changes.outputs.run_desktop }}
           ENGINE_RESULT: ${{ needs.test-engine.result }}
           DESKTOP_RESULT: ${{ needs.test-desktop.result }}
+          BENCH_RESULT: ${{ needs.bench_query.result }}
         run: |
           if [[ "$DOCS_ONLY" == "true" ]]; then
             echo "Documentation-only change; no test suite is required."
@@ -393,6 +519,10 @@ jobs:
           fi
           if [[ "$RUN_ENGINE" == "true" && "$ENGINE_RESULT" != "success" ]]; then
             echo "Engine tests did not succeed."
+            exit 1
+          fi
+          if [[ "$RUN_ENGINE" == "true" && "$BENCH_RESULT" != "success" ]]; then
+            echo "Query regression benchmark did not succeed."
             exit 1
           fi
           if [[ "$RUN_DESKTOP" == "true" && "$DESKTOP_RESULT" != "success" ]]; then
@@ -411,40 +541,50 @@ jobs:
     runs-on: windows-latest
     timeout-minutes: 30
     steps:
-      - name: Checkout repository
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
-        with:
-          persist-credentials: false
       - name: Exclude build paths from Defender
         shell: pwsh
         run: |
           $paths = @($env:GITHUB_WORKSPACE, $(if ($env:CARGO_HOME) { $env:CARGO_HOME } else { Join-Path $env:USERPROFILE '.cargo' }))
           Add-MpPreference -ExclusionPath $paths
+      - name: Checkout repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
       - name: Install Rust toolchain
         uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca # stable
+      - name: Configure lld-link
+        shell: pwsh
+        run: |
+          $sysroot = rustc --print sysroot
+          $rustLld = Join-Path $sysroot 'lib\rustlib\x86_64-pc-windows-msvc\bin\rust-lld.exe'
+          $binDir = if ($env:CARGO_HOME) { Join-Path $env:CARGO_HOME 'bin' } else { Join-Path $env:USERPROFILE '.cargo\bin' }
+          New-Item -ItemType Directory -Force -Path $binDir | Out-Null
+          Copy-Item -LiteralPath $rustLld -Destination (Join-Path $binDir 'lld-link.exe') -Force
+          "RUSTFLAGS=-C linker=lld-link.exe -C linker-flavor=msvc" >> $env:GITHUB_ENV
       - name: Rust cache
+        id: rust-cache
         uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
         with:
-          shared-key: windows-release-engine
+          shared-key: windows-release-engine-${{ hashFiles('Cargo.toml') }}
           add-job-id-key: false
           cache-bin: false
           cache-workspace-crates: false
-      - name: Install sccache
-        uses: taiki-e/install-action@073e1fd0bc889c9aee68dbaaa927cde1b5653a83 # v2
+      - name: Enable offline Cargo
+        if: steps.rust-cache.outputs.cache-hit == 'true'
+        shell: pwsh
+        run: '"CARGO_NET_OFFLINE=true" >> $env:GITHUB_ENV'
+      - name: Setup sccache
+        uses: Mozilla-Actions/sccache-action@fc920bf0ec8de6ee65d409111f7ec508035751ba # v0.0.11
         with:
-          tool: sccache
+          version: v0.20.1
       - name: Enable sccache
         shell: pwsh
         run: |
           "RUSTC_WRAPPER=sccache" >> $env:GITHUB_ENV
           "SCCACHE_GHA_ENABLED=true" >> $env:GITHUB_ENV
+          "SCCACHE_GHA_VERSION=2" >> $env:GITHUB_ENV
       - name: Build engine release binaries
-        run: cargo build --release -p cairn-service -p cairn-cli -p cairn-worker -p xtask
-      - name: Query memory and latency regression check
-        shell: pwsh
-        run: |
-          & ".\target\release\CairnXtask.exe" bench-query --check
-          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+        run: cargo build --release -p cairn-service -p cairn-cli -p cairn-worker
       - name: Upload engine binaries
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         with:
@@ -456,40 +596,55 @@ jobs:
           if-no-files-found: error
           retention-days: 1
 
-  release_desktop:
-    name: Release / Desktop
+  release_app:
+    name: Release / App
     needs: changes
     if: needs.changes.outputs.docs_only != 'true' && needs.changes.outputs.run_desktop == 'true'
     runs-on: windows-latest
     timeout-minutes: 30
     steps:
-      - name: Checkout repository
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
-        with:
-          persist-credentials: false
       - name: Exclude build paths from Defender
         shell: pwsh
         run: |
           $paths = @($env:GITHUB_WORKSPACE, $(if ($env:CARGO_HOME) { $env:CARGO_HOME } else { Join-Path $env:USERPROFILE '.cargo' }))
           Add-MpPreference -ExclusionPath $paths
+      - name: Checkout repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
       - name: Install Rust toolchain
         uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca # stable
+      - name: Configure lld-link
+        shell: pwsh
+        run: |
+          $sysroot = rustc --print sysroot
+          $rustLld = Join-Path $sysroot 'lib\rustlib\x86_64-pc-windows-msvc\bin\rust-lld.exe'
+          $binDir = if ($env:CARGO_HOME) { Join-Path $env:CARGO_HOME 'bin' } else { Join-Path $env:USERPROFILE '.cargo\bin' }
+          New-Item -ItemType Directory -Force -Path $binDir | Out-Null
+          Copy-Item -LiteralPath $rustLld -Destination (Join-Path $binDir 'lld-link.exe') -Force
+          "RUSTFLAGS=-C linker=lld-link.exe -C linker-flavor=msvc" >> $env:GITHUB_ENV
       - name: Rust cache
+        id: rust-cache
         uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
         with:
-          shared-key: windows-release-desktop
+          shared-key: windows-release-app-${{ hashFiles('Cargo.toml') }}
           add-job-id-key: false
           cache-bin: false
           cache-workspace-crates: false
-      - name: Install sccache
-        uses: taiki-e/install-action@073e1fd0bc889c9aee68dbaaa927cde1b5653a83 # v2
+      - name: Enable offline Cargo
+        if: steps.rust-cache.outputs.cache-hit == 'true'
+        shell: pwsh
+        run: '"CARGO_NET_OFFLINE=true" >> $env:GITHUB_ENV'
+      - name: Setup sccache
+        uses: Mozilla-Actions/sccache-action@fc920bf0ec8de6ee65d409111f7ec508035751ba # v0.0.11
         with:
-          tool: sccache
+          version: v0.20.1
       - name: Enable sccache
         shell: pwsh
         run: |
           "RUSTC_WRAPPER=sccache" >> $env:GITHUB_ENV
           "SCCACHE_GHA_ENABLED=true" >> $env:GITHUB_ENV
+          "SCCACHE_GHA_VERSION=2" >> $env:GITHUB_ENV
       - name: Cache NASM
         id: nasm-cache
         uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
@@ -508,15 +663,132 @@ jobs:
         run: |
           $nasm = Get-ChildItem -Path (Join-Path $env:RUNNER_TEMP 'nasm') -Filter nasm.exe -Recurse | Select-Object -First 1
           Split-Path $nasm.FullName | Out-File -FilePath $env:GITHUB_PATH -Encoding utf8 -Append
-      - name: Build desktop and installer binaries
-        run: cargo build --release -p cairn-app -p cairn-setup-bin
-      - name: Upload desktop and installer binaries
+      - name: Build desktop application binary
+        run: cargo build --release -p cairn-app
+      - name: Upload desktop application binary
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         with:
-          name: release-desktop-binaries
+          name: release-app-binary
+          path: target/release/Cairn.exe
+          if-no-files-found: error
+          retention-days: 1
+
+  release_setup:
+    name: Release / Setup
+    needs: changes
+    if: needs.changes.outputs.docs_only != 'true' && needs.changes.outputs.run_desktop == 'true'
+    runs-on: windows-latest
+    timeout-minutes: 30
+    steps:
+      - name: Exclude build paths from Defender
+        shell: pwsh
+        run: |
+          $paths = @($env:GITHUB_WORKSPACE, $(if ($env:CARGO_HOME) { $env:CARGO_HOME } else { Join-Path $env:USERPROFILE '.cargo' }))
+          Add-MpPreference -ExclusionPath $paths
+      - name: Checkout repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+      - name: Install Rust toolchain
+        uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca # stable
+      - name: Configure lld-link
+        shell: pwsh
+        run: |
+          $sysroot = rustc --print sysroot
+          $rustLld = Join-Path $sysroot 'lib\rustlib\x86_64-pc-windows-msvc\bin\rust-lld.exe'
+          $binDir = if ($env:CARGO_HOME) { Join-Path $env:CARGO_HOME 'bin' } else { Join-Path $env:USERPROFILE '.cargo\bin' }
+          New-Item -ItemType Directory -Force -Path $binDir | Out-Null
+          Copy-Item -LiteralPath $rustLld -Destination (Join-Path $binDir 'lld-link.exe') -Force
+          "RUSTFLAGS=-C linker=lld-link.exe -C linker-flavor=msvc" >> $env:GITHUB_ENV
+      - name: Rust cache
+        id: rust-cache
+        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
+        with:
+          shared-key: windows-release-setup-${{ hashFiles('Cargo.toml') }}
+          add-job-id-key: false
+          cache-bin: false
+          cache-workspace-crates: false
+      - name: Enable offline Cargo
+        if: steps.rust-cache.outputs.cache-hit == 'true'
+        shell: pwsh
+        run: '"CARGO_NET_OFFLINE=true" >> $env:GITHUB_ENV'
+      - name: Setup sccache
+        uses: Mozilla-Actions/sccache-action@fc920bf0ec8de6ee65d409111f7ec508035751ba # v0.0.11
+        with:
+          version: v0.20.1
+      - name: Enable sccache
+        shell: pwsh
+        run: |
+          "RUSTC_WRAPPER=sccache" >> $env:GITHUB_ENV
+          "SCCACHE_GHA_ENABLED=true" >> $env:GITHUB_ENV
+          "SCCACHE_GHA_VERSION=2" >> $env:GITHUB_ENV
+      - name: Build setup binary
+        run: cargo build --release -p cairn-setup-bin --bin CairnSetup
+      - name: Upload setup binary
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        with:
+          name: release-setup-binary
+          path: target/release/CairnSetup.exe
+          if-no-files-found: error
+          retention-days: 1
+
+  release_uninstall:
+    name: Release / Uninstall & Guard
+    needs: changes
+    if: needs.changes.outputs.docs_only != 'true' && needs.changes.outputs.run_desktop == 'true'
+    runs-on: windows-latest
+    timeout-minutes: 30
+    steps:
+      - name: Exclude build paths from Defender
+        shell: pwsh
+        run: |
+          $paths = @($env:GITHUB_WORKSPACE, $(if ($env:CARGO_HOME) { $env:CARGO_HOME } else { Join-Path $env:USERPROFILE '.cargo' }))
+          Add-MpPreference -ExclusionPath $paths
+      - name: Checkout repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+      - name: Install Rust toolchain
+        uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca # stable
+      - name: Configure lld-link
+        shell: pwsh
+        run: |
+          $sysroot = rustc --print sysroot
+          $rustLld = Join-Path $sysroot 'lib\rustlib\x86_64-pc-windows-msvc\bin\rust-lld.exe'
+          $binDir = if ($env:CARGO_HOME) { Join-Path $env:CARGO_HOME 'bin' } else { Join-Path $env:USERPROFILE '.cargo\bin' }
+          New-Item -ItemType Directory -Force -Path $binDir | Out-Null
+          Copy-Item -LiteralPath $rustLld -Destination (Join-Path $binDir 'lld-link.exe') -Force
+          "RUSTFLAGS=-C linker=lld-link.exe -C linker-flavor=msvc" >> $env:GITHUB_ENV
+      - name: Rust cache
+        id: rust-cache
+        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
+        with:
+          shared-key: windows-release-setup-${{ hashFiles('Cargo.toml') }}
+          add-job-id-key: false
+          cache-bin: false
+          cache-workspace-crates: false
+          save-if: false
+      - name: Enable offline Cargo
+        if: steps.rust-cache.outputs.cache-hit == 'true'
+        shell: pwsh
+        run: '"CARGO_NET_OFFLINE=true" >> $env:GITHUB_ENV'
+      - name: Setup sccache
+        uses: Mozilla-Actions/sccache-action@fc920bf0ec8de6ee65d409111f7ec508035751ba # v0.0.11
+        with:
+          version: v0.20.1
+      - name: Enable sccache
+        shell: pwsh
+        run: |
+          "RUSTC_WRAPPER=sccache" >> $env:GITHUB_ENV
+          "SCCACHE_GHA_ENABLED=true" >> $env:GITHUB_ENV
+          "SCCACHE_GHA_VERSION=2" >> $env:GITHUB_ENV
+      - name: Build uninstaller and install guard binaries
+        run: cargo build --release -p cairn-setup-bin --bin CairnUninstall --bin CairnInstallGuard
+      - name: Upload uninstaller and install guard binaries
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        with:
+          name: release-uninstall-binaries
           path: |
-            target/release/Cairn.exe
-            target/release/CairnSetup.exe
             target/release/CairnUninstall.exe
             target/release/CairnInstallGuard.exe
           if-no-files-found: error
@@ -524,16 +796,16 @@ jobs:
 
   package:
     name: Installer Package
-    needs: [changes, release_engine, release_desktop, test-engine]
+    needs: [changes, release_engine, release_app, release_setup, release_uninstall, test-engine]
     if: always()
-    runs-on: ${{ (needs.changes.outputs.docs_only == 'true' || needs.changes.outputs.run_package != 'true' || needs.release_engine.result != 'success' || needs.release_desktop.result != 'success' || needs.test-engine.result != 'success') && 'ubuntu-latest' || 'windows-latest' }}
+    runs-on: ${{ (needs.changes.outputs.docs_only == 'true' || needs.changes.outputs.run_package != 'true' || needs.release_engine.result != 'success' || needs.release_app.result != 'success' || needs.release_setup.result != 'success' || needs.release_uninstall.result != 'success' || needs.test-engine.result != 'success') && 'ubuntu-latest' || 'windows-latest' }}
     timeout-minutes: 20
     steps:
       - name: Packaging not required
         if: needs.changes.outputs.docs_only == 'true' || needs.changes.outputs.run_package != 'true'
         run: echo "Packaging is not required for this change."
       - name: Verify upstream build artifacts
-        if: needs.changes.outputs.run_package == 'true' && (needs.release_engine.result != 'success' || needs.release_desktop.result != 'success' || needs.test-engine.result != 'success')
+        if: needs.changes.outputs.run_package == 'true' && (needs.release_engine.result != 'success' || needs.release_app.result != 'success' || needs.release_setup.result != 'success' || needs.release_uninstall.result != 'success' || needs.test-engine.result != 'success')
         run: |
           echo "At least one release or engine test job did not succeed."
           exit 1
@@ -542,17 +814,32 @@ jobs:
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
           persist-credentials: false
+          sparse-checkout: |
+            assets/icons
+            crates/cairn-setup-bin
       - name: Download engine binaries
         if: needs.changes.outputs.run_package == 'true'
         uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
         with:
           name: release-engine-binaries
           path: release-bin
-      - name: Download desktop and installer binaries
+      - name: Download desktop application binary
         if: needs.changes.outputs.run_package == 'true'
         uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
         with:
-          name: release-desktop-binaries
+          name: release-app-binary
+          path: release-bin
+      - name: Download setup binary
+        if: needs.changes.outputs.run_package == 'true'
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
+        with:
+          name: release-setup-binary
+          path: release-bin
+      - name: Download uninstaller and install guard binaries
+        if: needs.changes.outputs.run_package == 'true'
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
+        with:
+          name: release-uninstall-binaries
           path: release-bin
       - name: Download installer test binary
         if: needs.changes.outputs.run_package == 'true'
@@ -570,7 +857,7 @@ jobs:
             ~/.wix
           key: wix-5.0.2-win-x64
       - name: Install WiX
-        if: needs.changes.outputs.run_package == 'true'
+        if: needs.changes.outputs.run_package == 'true' && steps.wix-cache.outputs.cache-hit != 'true'
         shell: pwsh
         run: |
           $ErrorActionPreference = 'Stop'
@@ -585,7 +872,11 @@ jobs:
             & $wixExe extension add -g WixToolset.Util.wixext/5.0.2
             if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           }
-          $toolsDir | Out-File -FilePath $env:GITHUB_PATH -Encoding utf8 -Append
+      - name: Add WiX to PATH
+        if: needs.changes.outputs.run_package == 'true'
+        shell: pwsh
+        run: |
+          Join-Path $env:USERPROFILE '.dotnet\tools' | Out-File -FilePath $env:GITHUB_PATH -Encoding utf8 -Append
       - name: Build and validate the installer
         if: needs.changes.outputs.run_package == 'true'
         shell: pwsh
