@@ -16,15 +16,19 @@
 | **输入法专项测试** | 手工与集成核验清单 | 微软拼音、搜狗拼音、微信输入法三款主流 IME 组合无丢字、不重字、候选窗不遮挡 |
 | **端到端性能与全账本基准** | `xtask bench-query --check` | 固定 10 万条多级目录合成语料下统计 `VolumeIndex::memory_footprint()` 完整堆账本（空闲态与单列懒排序态 `<= 125 B/record`）并校验查询 P95 回归上限 250ms；不带 `--check` 时对给定语料运行同一账本并校验空闲态内存上限（语料缺失时回退到同一合成夹具）。SM-1 的 400 万条 P95 目标由发布前 release 实测。本基准不包含 Everything 对照 |
 
+属性测试用例数由 proptest 原生 `PROPTEST_CASES` 分层控制：PR 与日常本地运行使用默认配额（256），发布前深扫在本地显式提高（如 `PROPTEST_CASES=1024`）。
+
 ### 1.2 静态检查与回归门禁
 代码变更合入与构建交付必须无条件通过：
 1. `cargo fmt --all --check`（遵循根目录 `rustfmt.toml`）
-2. `cargo clippy --workspace --all-targets -- -D warnings`（继承根目录 `[workspace.lints]`，含 `unsafe_op_in_unsafe_fn = "deny"`、`elided_lifetimes_in_paths = "warn"`、全部 10 项 clippy `deny` 规则 `allow_attributes`/`allow_attributes_without_reason`/`undocumented_unsafe_blocks`/`missing_safety_doc`/`await_holding_lock`/`too_many_arguments`/`large_enum_variant`/`dbg_macro`/`todo`/`unimplemented`、4 项 clippy `warn` 规则 `uninlined_format_args`/`redundant_closure_for_method_calls`/`unnested_or_patterns`/`manual_let_else` 与 `rustdoc` 断链检查，零警告）
+2. `cargo clippy --workspace --all-targets -- -D warnings`（继承根目录 `[workspace.lints]`，含 `unsafe_op_in_unsafe_fn = "deny"`、`elided_lifetimes_in_paths = "warn"`、全部 10 项 clippy `deny` 规则 `allow_attributes`/`allow_attributes_without_reason`/`undocumented_unsafe_blocks`/`missing_safety_doc`/`await_holding_lock`/`too_many_arguments`/`large_enum_variant`/`dbg_macro`/`todo`/`unimplemented`、4 项 clippy `warn` 规则 `uninlined_format_args`/`redundant_closure_for_method_calls`/`unnested_or_patterns`/`manual_let_else` 与 `rustdoc` 断链检查，零警告；`clippy.toml` 以 `disallowed-methods` 拦截 12 个原始 GPUI 颜色构造器，主题色统一走 `cairn_ui::theme` 语义令牌）
 3. `cargo doc --workspace --no-deps`（`RUSTDOCFLAGS=-D warnings` 零警告）
-4. `cargo run -p xtask -- check`（执行 `check-i18n`、`check-docs`、`check-size`、`check-comments`、`check-hygiene` 与版本治理，覆盖排除 `#[cfg(test)]` 后的本地化键值及 `{ $var }` 插值变量对齐、核心文档集与根相对/工作区相对链接、2000 行上限、全仓 `.rs` 注释例外与许可证头存在性、`[workspace.lints]` 继承、15 处纯安全入口 `#![forbid(unsafe_code)]`、`cairn-service`/`cairn-content` 的 manifest 与 `Cargo.lock` 传递依赖隔离、9 项 `deny` lint 反抑制、按模块限定名登记的 `#[ignore]` 测试台账及全仓非调研文档/文案与文案符号规范）
+4. `cargo run -p xtask -- check`（执行 `check-i18n`、`check-docs`、`check-size`、`check-tests`、`check-comments`、`check-hygiene` 与版本治理，覆盖排除 `#[cfg(test)]` 后的本地化键值及 `{ $var }` 插值变量对齐、核心文档集与根相对/工作区相对链接、2000 行总上限与 1000 行纯生产上限（13 个历史超标文件双向棘轮）、测试区静默跳过/裸 `assert!(...is_err())`/非虚拟时钟 `sleep`/无 `else` 兜底条件断言/原始 GPUI 颜色字面量（存量双向棘轮）、全仓 `.rs` 注释例外与许可证头存在性、`[workspace.lints]` 继承、15 处纯安全入口 `#![forbid(unsafe_code)]`、`cairn-service`/`cairn-content` 的 manifest 与 `Cargo.lock` 传递依赖隔离、9 项 `deny` lint 反抑制、按模块限定名登记的 `#[ignore]` 测试台账及全仓非调研文档/文案与文案符号规范）
 5. `cargo deny check`（许可证、安全漏洞与 yanked 检查；仓库已提供 `deny.toml`）
 6. `cargo run --release -p xtask -- bench-query --check`（release 编译后直接运行同机 `CairnXtask.exe bench-query --check`，执行全账本内存与查询延迟回归门禁）
 7. 版本治理：`cargo run -p xtask -- check` 校验当前产品版本字面量只允许出现在 `Cargo.toml`、`Cargo.lock` 与 `CHANGELOG.md`（若存在）；外部依赖版本仅在依赖名与版本相邻时豁免；成员 manifest 必须使用 `version.workspace = true`；`check` 与 `package` 同时校验数字三段式、前导零与 MSI 字段上限；`check` 同时校验 `release.md` §6.1 登记的来源路径存在。
+
+变异测试不阻塞合入：本地对改动行运行 `cargo mutants -p cairn-core -p cairn-ntfs --in-diff` 抽检断言强度；完整扫描经 GitHub Actions 手动工作流 `mutants.yml`（`workflow_dispatch`）触发，报告以 `mutants-report` 上传并保留 7 天。
 
 Rust 注释只允许许可证头（每个 `.rs` 必须存在）、crate/module 文档、仅从库目标公开模块链或 `pub use` 重导出可达的 `pub` 项 rustdoc、Clap/unsafe 工具消费文档、邻接 `unsafe {` 块的 `SAFETY:` 注释与经验证的决策链接；bin-only crate、`pub(crate)` 模块与 `#[cfg(test)]` 项的 rustdoc 不属于公开契约。注释中的 `TODO`/`FIXME`/`XXX`/`HACK`、编号步骤（`N.`、`N)`）、`Issue #`/`PR #` 编号及 `Seam`/`Phase`/`Round`/`Step` 阶段标记（含 `Seam-6` 等变体）一律拒绝，其余全仓 `.rs` 注释由 `check-comments` 拒绝。
 
