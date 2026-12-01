@@ -26,7 +26,6 @@ cargo run -p xtask -- package
 - `xtask` 生成 `cairn.wxs`，调用 WiX v5 构建 MSI，把 MSI 追加到 GPUI `CairnSetup.exe`，并写出 `SHA256SUMS.txt`；任一步失败都必须保留上一次成功产物。
 - 真实 WiX 构建测试需要 WiX 5、`mt.exe` 与 release 二进制，默认标记为 ignored；其余打包测试覆盖旧产物保留、校验和与失败路径。
 - 安装包必须完整封装 `Cairn.exe`、`CairnService.exe`、`CairnCli.exe`、`CairnWorker.exe`、`CairnSetup.exe`、`CairnUninstall.exe`、`CairnInstallGuard.exe` 与 `cairn.ico` 资产。
-- CI 的 `Release / Desktop` 仅在 PR 事件以 `CARGO_PROFILE_RELEASE_LTO=off` 构建；`push` 到 `main` 与 `merge_group` 保持 ThinLTO，`Release / Engine` 在所有事件保持 ThinLTO。
 
 ## 3. 安装模式与服务
 
