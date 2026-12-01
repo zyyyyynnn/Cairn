@@ -6,6 +6,10 @@ on:
 permissions:
   contents: read
 
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: false
+
 env:
   CARGO_TERM_COLOR: always
   CARGO_INCREMENTAL: "0"
@@ -16,19 +20,38 @@ jobs:
     runs-on: windows-latest
     timeout-minutes: 60
     steps:
+      - name: Exclude build paths from Defender
+        shell: pwsh
+        run: |
+          $paths = @($env:GITHUB_WORKSPACE, $(if ($env:CARGO_HOME) { $env:CARGO_HOME } else { Join-Path $env:USERPROFILE '.cargo' }))
+          Add-MpPreference -ExclusionPath $paths
       - name: Checkout repository
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
           persist-credentials: false
       - name: Install Rust toolchain
         uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca # stable
+      - name: Configure lld-link
+        shell: pwsh
+        run: |
+          $sysroot = rustc --print sysroot
+          $rustLld = Join-Path $sysroot 'lib\rustlib\x86_64-pc-windows-msvc\bin\rust-lld.exe'
+          $binDir = if ($env:CARGO_HOME) { Join-Path $env:CARGO_HOME 'bin' } else { Join-Path $env:USERPROFILE '.cargo\bin' }
+          New-Item -ItemType Directory -Force -Path $binDir | Out-Null
+          Copy-Item -LiteralPath $rustLld -Destination (Join-Path $binDir 'lld-link.exe') -Force
+          "RUSTFLAGS=-C linker=lld-link.exe -C linker-flavor=msvc" >> $env:GITHUB_ENV
       - name: Rust cache
+        id: rust-cache
         uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
         with:
-          shared-key: windows-mutants
+          shared-key: windows-mutants-${{ hashFiles('Cargo.toml') }}
           add-job-id-key: false
           cache-bin: false
           cache-workspace-crates: false
+      - name: Enable offline Cargo
+        if: steps.rust-cache.outputs.cache-hit == 'true'
+        shell: pwsh
+        run: '"CARGO_NET_OFFLINE=true" >> $env:GITHUB_ENV'
       - name: Install cargo-mutants
         uses: taiki-e/install-action@073e1fd0bc889c9aee68dbaaa927cde1b5653a83 # v2
         with:
