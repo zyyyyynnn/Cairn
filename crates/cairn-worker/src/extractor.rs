@@ -368,43 +368,22 @@ impl CompositeExtractor {
 mod tests {
     use super::*;
 
+    fn is_ci() -> bool {
+        std::env::var("CI")
+            .is_ok_and(|v| !v.is_empty() && !v.eq_ignore_ascii_case("false") && v != "0")
+    }
+
     #[cfg(windows)]
     #[test]
-    fn open_no_follow_rejects_a_symlink_and_reads_a_regular_file() {
-        use std::os::windows::fs::symlink_file;
-
+    fn plain_files_and_short_paths_are_read_without_following() {
         let dir = tempfile::tempdir().expect("tempdir");
         let target = dir.path().join("target.txt");
         std::fs::write(&target, "payload").expect("target file");
-        let link = dir.path().join("link.txt");
-        if let Err(err) = symlink_file(&target, &link) {
-            eprintln!("skipping open_no_follow symlink test: {err}");
-            return;
-        }
-
-        let err = open_no_follow(&link).expect_err("a symlink must not be opened");
-        assert_eq!(err.kind(), std::io::ErrorKind::InvalidInput);
 
         let mut file = open_no_follow(&target).expect("regular file opens");
         let mut contents = String::new();
         file.read_to_string(&mut contents).expect("read target");
         assert_eq!(contents, "payload");
-
-        let real_dir = dir.path().join("real-dir");
-        std::fs::create_dir(&real_dir).unwrap();
-        std::fs::write(real_dir.join("inner.txt"), "inside").unwrap();
-        let linked_dir = dir.path().join("linked-dir");
-        let junction_ok = std::process::Command::new("cmd")
-            .args(["/C", "mklink", "/J"])
-            .arg(&linked_dir)
-            .arg(&real_dir)
-            .output()
-            .is_ok_and(|out| out.status.success());
-        if junction_ok {
-            let dir_err = open_no_follow(&linked_dir.join("inner.txt"))
-                .expect_err("reparse ancestor junction must be rejected");
-            assert_eq!(dir_err.kind(), std::io::ErrorKind::InvalidInput);
-        }
 
         let long_dir = dir.path().join("LongWorkerSubdirectoryName");
         std::fs::create_dir(&long_dir).unwrap();
@@ -421,6 +400,67 @@ mod tests {
 
     #[cfg(windows)]
     #[test]
+    fn open_no_follow_rejects_a_symlink() {
+        use std::os::windows::fs::symlink_file;
+
+        let dir = tempfile::tempdir().expect("tempdir");
+        let target = dir.path().join("target.txt");
+        std::fs::write(&target, "payload").expect("target file");
+        let link = dir.path().join("link.txt");
+        if let Err(err) = symlink_file(&target, &link) {
+            if is_ci() {
+                panic!("symlink creation failed in CI: {err}");
+            }
+            eprintln!("skipping open_no_follow symlink test: {err}");
+            return;
+        }
+
+        let err = open_no_follow(&link).expect_err("a symlink must not be opened");
+        assert_eq!(err.kind(), std::io::ErrorKind::InvalidInput);
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn open_no_follow_rejects_a_junction() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let real_dir = dir.path().join("real-dir");
+        std::fs::create_dir(&real_dir).unwrap();
+        std::fs::write(real_dir.join("inner.txt"), "inside").unwrap();
+        let linked_dir = dir.path().join("linked-dir");
+        let junction_ok = std::process::Command::new("cmd")
+            .args(["/C", "mklink", "/J"])
+            .arg(&linked_dir)
+            .arg(&real_dir)
+            .output()
+            .is_ok_and(|out| out.status.success());
+        if !junction_ok {
+            if is_ci() {
+                panic!("junction creation failed in CI; reparse check cannot be skipped");
+            }
+            eprintln!("skipping open_no_follow junction test");
+            return;
+        }
+
+        let dir_err = open_no_follow(&linked_dir.join("inner.txt"))
+            .expect_err("reparse ancestor junction must be rejected");
+        assert_eq!(dir_err.kind(), std::io::ErrorKind::InvalidInput);
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn plain_text_extraction_reads_a_regular_file() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let target = dir.path().join("target.txt");
+        std::fs::write(&target, "payload").expect("target file");
+
+        let text = PlainTextExtractor
+            .extract(&target, 1024)
+            .expect("regular file extracts");
+        assert_eq!(text, "payload");
+    }
+
+    #[cfg(windows)]
+    #[test]
     fn plain_text_extraction_refuses_a_symlink() {
         use std::os::windows::fs::symlink_file;
 
@@ -429,6 +469,9 @@ mod tests {
         std::fs::write(&target, "payload").expect("target file");
         let link = dir.path().join("link.txt");
         if let Err(err) = symlink_file(&target, &link) {
+            if is_ci() {
+                panic!("symlink creation failed in CI: {err}");
+            }
             eprintln!("skipping extraction symlink test: {err}");
             return;
         }
@@ -437,11 +480,6 @@ mod tests {
             .extract(&link, 1024)
             .expect_err("extraction must not follow the link");
         assert!(matches!(err, ExtractError::Io(_)));
-
-        let text = PlainTextExtractor
-            .extract(&target, 1024)
-            .expect("regular file extracts");
-        assert_eq!(text, "payload");
     }
 
     fn write_zip(path: &std::path::Path, entries: &[(&str, &str)]) {
