@@ -256,6 +256,15 @@ jobs:
           add-job-id-key: false
           cache-bin: false
           cache-workspace-crates: false
+      - name: Install sccache
+        uses: taiki-e/install-action@073e1fd0bc889c9aee68dbaaa927cde1b5653a83 # v2
+        with:
+          tool: sccache
+      - name: Enable sccache
+        shell: pwsh
+        run: |
+          "RUSTC_WRAPPER=sccache" >> $env:GITHUB_ENV
+          "SCCACHE_GHA_ENABLED=true" >> $env:GITHUB_ENV
       - name: Run engine and tooling tests
         shell: pwsh
         run: |
@@ -333,6 +342,15 @@ jobs:
           add-job-id-key: false
           cache-bin: false
           cache-workspace-crates: false
+      - name: Install sccache
+        uses: taiki-e/install-action@073e1fd0bc889c9aee68dbaaa927cde1b5653a83 # v2
+        with:
+          tool: sccache
+      - name: Enable sccache
+        shell: pwsh
+        run: |
+          "RUSTC_WRAPPER=sccache" >> $env:GITHUB_ENV
+          "SCCACHE_GHA_ENABLED=true" >> $env:GITHUB_ENV
       - name: Cache NASM
         id: nasm-cache
         uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
@@ -411,6 +429,15 @@ jobs:
           add-job-id-key: false
           cache-bin: false
           cache-workspace-crates: false
+      - name: Install sccache
+        uses: taiki-e/install-action@073e1fd0bc889c9aee68dbaaa927cde1b5653a83 # v2
+        with:
+          tool: sccache
+      - name: Enable sccache
+        shell: pwsh
+        run: |
+          "RUSTC_WRAPPER=sccache" >> $env:GITHUB_ENV
+          "SCCACHE_GHA_ENABLED=true" >> $env:GITHUB_ENV
       - name: Build engine release binaries
         run: cargo build --release -p cairn-service -p cairn-cli -p cairn-worker -p xtask
       - name: Query memory and latency regression check
@@ -454,6 +481,15 @@ jobs:
           add-job-id-key: false
           cache-bin: false
           cache-workspace-crates: false
+      - name: Install sccache
+        uses: taiki-e/install-action@073e1fd0bc889c9aee68dbaaa927cde1b5653a83 # v2
+        with:
+          tool: sccache
+      - name: Enable sccache
+        shell: pwsh
+        run: |
+          "RUSTC_WRAPPER=sccache" >> $env:GITHUB_ENV
+          "SCCACHE_GHA_ENABLED=true" >> $env:GITHUB_ENV
       - name: Cache NASM
         id: nasm-cache
         uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
@@ -473,8 +509,6 @@ jobs:
           $nasm = Get-ChildItem -Path (Join-Path $env:RUNNER_TEMP 'nasm') -Filter nasm.exe -Recurse | Select-Object -First 1
           Split-Path $nasm.FullName | Out-File -FilePath $env:GITHUB_PATH -Encoding utf8 -Append
       - name: Build desktop and installer binaries
-        env:
-          CARGO_PROFILE_RELEASE_LTO: ${{ github.event_name == 'pull_request' && 'off' || 'thin' }}
         run: cargo build --release -p cairn-app -p cairn-setup-bin
       - name: Upload desktop and installer binaries
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
