@@ -940,15 +940,15 @@ mod tests {
     use super::*;
 
     #[test]
-    fn deny_lints_are_unsuppressible_except_allow_attributes() {
-        for &(lint, level) in REQUIRED_CLIPPY_LINTS {
-            if level == "deny" && lint != "allow_attributes" {
-                assert!(
-                    UNSUPPRESSIBLE_CLIPPY_LINTS.contains(&lint),
-                    "{lint} is required at deny level but missing from UNSUPPRESSIBLE_CLIPPY_LINTS"
-                );
-            }
-        }
+    fn deny_lints_and_unsuppressible_lints_form_a_strict_set() {
+        let expected: BTreeSet<&str> = REQUIRED_CLIPPY_LINTS
+            .iter()
+            .filter(|(lint, level)| *level == "deny" && *lint != "allow_attributes")
+            .map(|(lint, _)| *lint)
+            .collect();
+        let actual: BTreeSet<&str> = UNSUPPRESSIBLE_CLIPPY_LINTS.iter().copied().collect();
+        assert_eq!(actual, expected);
+        assert_eq!(actual.len(), UNSUPPRESSIBLE_CLIPPY_LINTS.len());
     }
 
     fn seed_valid_workspace(root: &Path) {
