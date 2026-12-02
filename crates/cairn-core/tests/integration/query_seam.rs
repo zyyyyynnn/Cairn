@@ -131,6 +131,43 @@ fn path_matching_preserves_directory_filename_boundary_case_and_unicode_semantic
 }
 
 #[test]
+fn absolute_path_queries_preserve_prefix_scope_semantics() {
+    let mut fx = FixtureBuilder::new();
+    let cairn = fx.push_dir("Cairn", FileRecord::ROOT_PARENT);
+    fx.push_file("a.txt", cairn, 0, 100, 10, 10);
+    let old = fx.push_dir("Cairn-old", FileRecord::ROOT_PARENT);
+    fx.push_file("b.txt", old, 0, 100, 10, 10);
+
+    let cache = DirectoryPathCache::new();
+    let props = PropertySideTables::disabled();
+    let root = normalize_root("C:\\");
+    let view = SourceView {
+        source_id: SourceId(0),
+        root_prefix: &root,
+        records: &fx.records,
+        arena: &fx.arena,
+        path_cache: &cache,
+        generation: 0,
+    };
+    let cancel = CancellationToken::new();
+    let run = |query: &str| {
+        let expr = parse_query(query);
+        let result = execute_query(&view, &props, &expr, &QueryPolicy::default(), &cancel);
+        fx.names_for(&result.rows)
+    };
+
+    assert_eq!(
+        run("path:C:\\Cairn"),
+        vec!["a.txt", "b.txt", "Cairn", "Cairn-old"]
+    );
+    assert!(run("path:C:\\Cairn\\").is_empty());
+    assert_eq!(run("path:C:\\Cairn\\a"), vec!["a.txt"]);
+    assert_eq!(run("path:C:\\Cairn-old"), vec!["b.txt", "Cairn-old"]);
+    assert_eq!(run("path:c:\\cairn\\a"), vec!["a.txt"]);
+    assert!(run("case:path:C:\\CAIRN\\a").is_empty());
+}
+
+#[test]
 fn presorted_order_serves_large_match_sets_and_falls_back_when_incomplete() {
     let mut fx = FixtureBuilder::new();
     fx.push_file("charlie.txt", FileRecord::ROOT_PARENT, 0, 100, 10, 10);
