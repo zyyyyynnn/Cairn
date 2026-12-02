@@ -16,6 +16,10 @@
   </p>
 </div>
 
+<p align="center">
+  中文 | <a href="README.en.md">English</a>
+</p>
+
 ## 项目概览
 
 Cairn 将本地文件检索与多来源索引收敛于同一桌面工作台。底层直接解析 NTFS `$MFT` 主文件表并订阅 USN 变更日志，在低内存占用下完成冷启动加载、目录大小聚合与实时增量同步。
