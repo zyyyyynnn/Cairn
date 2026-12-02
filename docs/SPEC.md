@@ -94,7 +94,6 @@
 - Tabs / Sessions、预览/缩略图、多文件重命名、文件操作撤销。
 - Everything IPC / `es.exe` 兼容层（独立只读进程、默认关闭）。
 - ARM64 构建。
-- 映射网络盘、远程索引与 HTTP / ETP / FTP 保持非目标。
 
 ### 2.3 Everything 1.5 索引平台对齐
 
@@ -184,7 +183,7 @@
 - **同类基线**：流式读取 `$MFT`，结合 USN 追赶；无日志卷降级为快照。
 - **Cairn 现状**：
   - 卷枚举由 `enumerate_volumes` 解析 Win32 Volume GUID 并持久化 sidecar，未解析时回退临时标识。
-- 流式 MFT 读取已实现；`cairn-ntfs::mft_reader` 依据 `$BITMAP` 预跳过未分配簇。
+  - 流式 MFT 读取已实现；`cairn-ntfs::mft_reader` 依据 `$BITMAP` 预跳过未分配簇。
   - USN 常态 500ms 轮询、追赶期 50ms，删除事件优先判定。
   - 无日志卷自动进入 `SnapshotMode`，支持低频定时重扫。
   - 持久化缓存具备魔数、版本头与校验和，写盘采用原子替换。

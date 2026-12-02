@@ -83,7 +83,6 @@ bin-only crate、`pub(crate)` 模块与 `#[cfg(test)]` 项的 rustdoc 不属于�
 
 | 变更路径 | 执行内容 |
 | --- | --- |
-| PR 标题 | 独立轻量工作流 `pr-title.yml` 校验。 |
 | `push` 到 `main` / `merge_group` | 无条件执行全量门禁、完整 ThinLTO 发布构建与 WiX 打包。 |
 | 纯后端引擎或非打包 `xtask` | 引擎测试、基准校验与 `Release / Engine` 构建。 |
 | `cairn-core`、`cairn-protocol`、`cairn-client` 等共享 crate | 并行追加桌面与安装库测试，不触发桌面发布构建与 WiX 打包。 |
