@@ -11,8 +11,23 @@
 use crate::app::{CairnApp, HighlightSpan, layout};
 use crate::search::coordinator::{MonotonicClock, SearchCommand, SearchPlan, ServiceTransport};
 use crate::service::ipc_tasks::get_tokio_runtime;
-use gpui_kit::gpui::{AsyncApp, Context, Pixels, Point};
+use gpui_kit::gpui::{AsyncApp, Context, Pixels, Point, Window};
 use std::ops::Range;
+
+#[derive(Clone, Copy)]
+pub(crate) struct ViewportMetrics {
+    pub(crate) fallback: Pixels,
+    pub(crate) row_height: Pixels,
+}
+
+impl ViewportMetrics {
+    pub(crate) fn for_window(window: &Window) -> Self {
+        Self {
+            fallback: layout::viewport_height(window),
+            row_height: layout::row_height(window),
+        }
+    }
+}
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum ResultSetChange {
@@ -239,11 +254,46 @@ impl CairnApp {
     }
 
     pub fn scrolled_pixels(&self) -> f32 {
-        f32::from(-self.results.rows_scroll.offset().y).max(0.0)
+        f32::from(-self.results.rows_scroll.handle.offset().y).max(0.0)
     }
 
     pub fn visible_rows(&self, row_height: Pixels) -> Range<usize> {
         self.results.table.visible_range(f32::from(row_height))
+    }
+
+    pub(crate) fn measure_vertical_viewport(&mut self, metrics: ViewportMetrics) -> Range<usize> {
+        let measured_viewport = f32::from(self.results.rows_scroll.handle.bounds().size.height);
+        self.results.table.viewport_height = if measured_viewport > 0.0 {
+            measured_viewport
+        } else {
+            f32::from(metrics.fallback)
+        };
+        let row_height_f = f32::from(metrics.row_height);
+        let max_scroll = self.results.table.max_scroll_top(row_height_f);
+        let current_scroll = self.scrolled_pixels();
+        let clamped = current_scroll.clamp(0.0, max_scroll);
+        if (current_scroll - clamped).abs() > f32::EPSILON {
+            let cur_x = self.results.rows_scroll.handle.offset().x;
+            self.results
+                .rows_scroll
+                .handle
+                .set_offset(Point::new(cur_x, gpui_kit::gpui::px(-clamped)));
+        }
+        if (self.results.table.scroll_top - clamped).abs() > 0.5 {
+            self.results.snippet_preview = None;
+        }
+        self.results.table.scroll_top = clamped;
+        self.visible_rows(metrics.row_height)
+    }
+
+    pub(crate) fn commit_vertical_scroll(
+        &mut self,
+        metrics: ViewportMetrics,
+        cx: &mut Context<'_, Self>,
+    ) {
+        self.measure_vertical_viewport(metrics);
+        self.ensure_visible_rows_loaded(metrics.row_height, cx);
+        cx.notify();
     }
 
     pub fn ensure_visible_rows_loaded(&mut self, row_height: Pixels, cx: &mut Context<'_, Self>) {
@@ -571,7 +621,7 @@ impl CairnApp {
                     self.begin_table_session();
                 }
                 if reset_scroll {
-                    self.results.rows_scroll.set_offset(Point::default());
+                    self.results.rows_scroll.handle.set_offset(Point::default());
                     self.results.table.scroll_top = 0.0;
                     self.results.table.set_rows(first_page, total_matches);
                 } else {
@@ -619,6 +669,32 @@ impl CairnApp {
         }
     }
 
+    pub(crate) fn apply_rows_page(
+        &mut self,
+        offset: usize,
+        rows: Vec<cairn_protocol::message::FileRowData>,
+        row_height: Pixels,
+        cx: &mut Context<'_, Self>,
+    ) {
+        let arrived_end = offset.saturating_add(rows.len());
+        let arrived_empty = rows.is_empty();
+        self.results.table.apply_page(offset, rows);
+        self.results
+            .table
+            .set_scroll_top(self.scrolled_pixels(), f32::from(row_height));
+        let current_visible = self.visible_rows(row_height);
+        let follow_up_started =
+            if !arrived_empty && self.needs_visible_rows_page(current_visible.clone()) {
+                self.ensure_visible_rows_loaded(row_height, cx);
+                self.query.is_fetching_more
+            } else {
+                false
+            };
+        if should_notify_after_page(offset..arrived_end, &current_visible, follow_up_started) {
+            cx.notify();
+        }
+    }
+
     pub fn fetch_rows(
         &mut self,
         offset: usize,
@@ -656,28 +732,8 @@ impl CairnApp {
                 match res {
                     Ok(Ok(envelope)) => match envelope.payload {
                         cairn_protocol::message::ResponsePayload::RowsResult { rows, .. } => {
-                            let arrived_end = offset.saturating_add(rows.len());
-                            let arrived_empty = rows.is_empty();
-                            this.results.table.apply_page(offset, rows);
-                            this.results
-                                .table
-                                .set_scroll_top(this.scrolled_pixels(), f32::from(row_height));
-                            let current_visible = this.visible_rows(row_height);
-                            let follow_up_started = if !arrived_empty
-                                && this.needs_visible_rows_page(current_visible.clone())
-                            {
-                                this.ensure_visible_rows_loaded(row_height, cx);
-                                this.query.is_fetching_more
-                            } else {
-                                false
-                            };
-                            if !should_notify_after_page(
-                                offset..arrived_end,
-                                &current_visible,
-                                follow_up_started,
-                            ) {
-                                return;
-                            }
+                            this.apply_rows_page(offset, rows, row_height, cx);
+                            return;
                         }
                         cairn_protocol::message::ResponsePayload::Error { code, .. }
                             if rows_error_requires_refresh(code) =>
