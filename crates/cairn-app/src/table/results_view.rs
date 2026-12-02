@@ -864,7 +864,8 @@ mod tests {
     fn horizontal_scrollbar_drag_advances_the_tracked_table_offset() {
         use gpui_kit::component::scroll::Scrollbar;
         use gpui_kit::gpui::{
-            Modifiers, MouseButton, MouseDownEvent, MouseMoveEvent, PlatformInput, point, px,
+            Modifiers, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, PlatformInput,
+            point, px,
         };
 
         open_scrollbar_test_window(
@@ -878,9 +879,20 @@ mod tests {
                     .update(cx, |_, _, cx| {
                         let app_ref = app.read(cx);
                         let table_bounds = app_ref.results.table_scroll.bounds();
+                        let rows_bounds = app_ref.results.rows_scroll.handle.bounds();
                         assert!(
                             app_ref.results.table_scroll.max_offset().x > px(0.0),
                             "narrow window must overflow horizontally"
+                        );
+                        let scroll_extent =
+                            f32::from(table_bounds.size.width + app_ref.results.table_scroll.max_offset().x);
+                        assert!(
+                            (scroll_extent - f32::from(rows_bounds.size.width)).abs() < 1.0,
+                            "horizontal extent must match the rows content width so header and rows translate together"
+                        );
+                        assert!(
+                            table_bounds.size.height > rows_bounds.size.height,
+                            "the tracked horizontal viewport must include the header above the rows"
                         );
                         point(
                             table_bounds.left() + px(20.0),
@@ -927,6 +939,20 @@ mod tests {
                     );
                     prev_offset_x = offset_x;
                 }
+
+                handle
+                    .update(cx, |_, window, cx| {
+                        window.dispatch_event(
+                            PlatformInput::MouseUp(MouseUpEvent {
+                                button: MouseButton::Left,
+                                position: start + point(px(60.0), px(0.0)),
+                                modifiers: Modifiers::default(),
+                                click_count: 1,
+                            }),
+                            cx,
+                        );
+                    })
+                    .expect("mouse up after horizontal drag");
             },
         );
     }
