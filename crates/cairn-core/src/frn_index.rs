@@ -4,11 +4,13 @@
 
 //! Compact FRN-to-record-index lookup and full-ledger index memory accounting.
 
-use std::collections::HashMap;
 use std::mem::size_of;
 
 const OVERFLOW_FLAG: u32 = 1 << 31;
 const OVERFLOW_MASK: u32 = !OVERFLOW_FLAG;
+const EMPTY: u8 = 0;
+const FILLED: u8 = 1;
+const TOMBSTONE: u8 = 2;
 
 /// Estimates the heap allocation of a `std::collections::HashMap<K, V>` backing table.
 pub fn hashmap_table_bytes<K, V>(capacity: usize) -> usize {
@@ -21,12 +23,16 @@ pub fn hashmap_table_bytes<K, V>(capacity: usize) -> usize {
 
 /// Compact map from 64-bit NTFS FRNs to one or more `FileRecord` indices.
 ///
-/// Single-link files (the overwhelming majority on NTFS) store their `u32` record index inline
-/// without allocating a heap `Vec`. Only multi-hardlink FRNs (or indices `>= 2^31`) spill into a
-/// compact overflow table.
+/// Single-link files store their `u32` record index inline. Only multi-hardlink FRNs or indices
+/// reaching `2^31` spill into a compact overflow table. The primary table uses separate key,
+/// value, and state arrays to avoid the bucket padding of a general-purpose hash map.
 #[derive(Clone, Debug, Default)]
 pub struct FrnLookup {
-    entries: HashMap<u64, u32>,
+    keys: Vec<u64>,
+    values: Vec<u32>,
+    states: Vec<u8>,
+    len: usize,
+    tombstones: usize,
     overflow: Vec<Vec<u32>>,
     free_slots: Vec<u32>,
 }
@@ -37,71 +43,78 @@ impl FrnLookup {
     }
 
     pub fn with_capacity(capacity: usize) -> Self {
+        if capacity == 0 {
+            return Self::default();
+        }
+        let slots = Self::slots_for(capacity);
         Self {
-            entries: HashMap::with_capacity(capacity),
+            keys: vec![0; slots],
+            values: vec![0; slots],
+            states: vec![EMPTY; slots],
+            len: 0,
+            tombstones: 0,
             overflow: Vec::new(),
             free_slots: Vec::new(),
         }
     }
 
     pub fn reserve(&mut self, additional: usize) {
-        self.entries.reserve(additional);
+        let required = self.len.saturating_add(additional);
+        if Self::needs_grow(required, self.keys.len()) || self.tombstones > self.keys.len() / 8 {
+            self.rehash(Self::slots_for(required));
+        }
     }
 
     pub fn len(&self) -> usize {
-        self.entries.len()
+        self.len
     }
 
     pub fn is_empty(&self) -> bool {
-        self.entries.is_empty()
+        self.len == 0
     }
 
     pub fn contains_key(&self, frn: u64) -> bool {
-        self.entries.contains_key(&frn)
+        self.find_slot(frn).is_some()
     }
 
     /// Appends `record_idx` under `frn`, promoting single-link entries to overflow storage only
     /// when a second link (or an index reaching `2^31`) arrives.
     pub fn push(&mut self, frn: u64, record_idx: u32) {
-        match self.entries.get_mut(&frn) {
-            None => {
-                if record_idx < OVERFLOW_FLAG {
-                    self.entries.insert(frn, record_idx);
-                } else {
-                    let slot = Self::alloc_overflow(
-                        &mut self.overflow,
-                        &mut self.free_slots,
-                        vec![record_idx],
-                    );
-                    self.entries.insert(frn, OVERFLOW_FLAG | slot);
+        self.ensure_capacity(self.len.saturating_add(1));
+        let mut slot = self.bucket(frn);
+        let mut first_tombstone = None;
+        loop {
+            match self.states[slot] {
+                EMPTY => {
+                    let target = first_tombstone.unwrap_or(slot);
+                    self.insert_new(frn, record_idx, target);
+                    return;
                 }
-            }
-            Some(existing) => {
-                if *existing & OVERFLOW_FLAG == 0 {
-                    let first = *existing;
-                    let slot = Self::alloc_overflow(
-                        &mut self.overflow,
-                        &mut self.free_slots,
-                        vec![first, record_idx],
-                    );
-                    *existing = OVERFLOW_FLAG | slot;
-                } else {
-                    let slot = (*existing & OVERFLOW_MASK) as usize;
-                    self.overflow[slot].push(record_idx);
+                TOMBSTONE => {
+                    if first_tombstone.is_none() {
+                        first_tombstone = Some(slot);
+                    }
                 }
+                FILLED if self.keys[slot] == frn => {
+                    self.append_value(slot, record_idx);
+                    return;
+                }
+                _ => {}
             }
+            slot = (slot + 1) % self.keys.len();
         }
     }
 
     /// Returns all record indices currently mapped to `frn` without allocating.
     #[inline]
     pub fn get(&self, frn: u64) -> Option<&[u32]> {
-        let entry = self.entries.get(&frn)?;
-        if *entry & OVERFLOW_FLAG == 0 {
-            Some(std::slice::from_ref(entry))
+        let slot = self.find_slot(frn)?;
+        let value = self.values[slot];
+        if value & OVERFLOW_FLAG == 0 {
+            Some(std::slice::from_ref(&self.values[slot]))
         } else {
-            let slot = (*entry & OVERFLOW_MASK) as usize;
-            Some(self.overflow[slot].as_slice())
+            let overflow_slot = (value & OVERFLOW_MASK) as usize;
+            Some(self.overflow[overflow_slot].as_slice())
         }
     }
 
@@ -113,41 +126,55 @@ impl FrnLookup {
 
     /// Removes `frn` and recycles its overflow slot if it used one.
     pub fn remove(&mut self, frn: u64) -> bool {
-        let Some(removed) = self.entries.remove(&frn) else {
+        let Some(slot) = self.find_slot(frn) else {
             return false;
         };
+        let removed = self.values[slot];
         if removed & OVERFLOW_FLAG != 0 {
-            let slot = (removed & OVERFLOW_MASK) as usize;
-            self.overflow[slot].clear();
-            self.overflow[slot].shrink_to_fit();
-            self.free_slots.push(slot as u32);
+            let overflow_slot = (removed & OVERFLOW_MASK) as usize;
+            self.overflow[overflow_slot].clear();
+            self.overflow[overflow_slot].shrink_to_fit();
+            self.free_slots.push(overflow_slot as u32);
+        }
+        self.keys[slot] = 0;
+        self.values[slot] = 0;
+        self.states[slot] = TOMBSTONE;
+        self.len -= 1;
+        self.tombstones += 1;
+        if self.tombstones > self.keys.len() / 8 {
+            self.rehash(Self::slots_for(self.len));
         }
         true
     }
 
     pub fn clear(&mut self) {
-        self.entries.clear();
+        self.states.fill(EMPTY);
+        self.len = 0;
+        self.tombstones = 0;
         self.overflow.clear();
         self.free_slots.clear();
     }
 
     pub fn clear_and_shrink(&mut self) {
-        self.entries = HashMap::new();
-        self.overflow = Vec::new();
-        self.free_slots = Vec::new();
+        *self = Self::default();
     }
 
     /// Number of FRNs backed by overflow storage (multi-hardlink entries).
     pub fn multi_link_count(&self) -> usize {
-        self.entries
-            .values()
-            .filter(|&&v| v & OVERFLOW_FLAG != 0)
-            .count()
+        let mut count = 0;
+        for index in 0..self.states.len() {
+            if self.states[index] == FILLED && self.values[index] & OVERFLOW_FLAG != 0 {
+                count += 1;
+            }
+        }
+        count
     }
 
-    /// Estimated heap bytes held by the hash table and multi-hardlink overflow buffers.
+    /// Estimated heap bytes held by the compact table and multi-hardlink overflow buffers.
     pub fn allocated_bytes(&self) -> usize {
-        let map_bytes = hashmap_table_bytes::<u64, u32>(self.entries.capacity());
+        let table_bytes = self.keys.capacity() * size_of::<u64>()
+            + self.values.capacity() * size_of::<u32>()
+            + self.states.capacity();
         let overflow_table = self.overflow.capacity() * size_of::<Vec<u32>>();
         let overflow_items: usize = self
             .overflow
@@ -155,7 +182,104 @@ impl FrnLookup {
             .map(|v| v.capacity() * size_of::<u32>())
             .sum();
         let free_bytes = self.free_slots.capacity() * size_of::<u32>();
-        map_bytes + overflow_table + overflow_items + free_bytes
+        table_bytes + overflow_table + overflow_items + free_bytes
+    }
+
+    fn slots_for(entries: usize) -> usize {
+        let required = entries
+            .saturating_add(entries / 3)
+            .saturating_add(1)
+            .max(16);
+        required | 1
+    }
+
+    fn needs_grow(entries: usize, slots: usize) -> bool {
+        slots == 0 || entries.saturating_mul(4) > slots.saturating_mul(3)
+    }
+
+    fn ensure_capacity(&mut self, required: usize) {
+        if Self::needs_grow(required, self.keys.len()) || self.tombstones > self.keys.len() / 8 {
+            self.rehash(Self::slots_for(required));
+        }
+    }
+
+    fn bucket(&self, frn: u64) -> usize {
+        let mut hash = frn;
+        hash ^= hash >> 33;
+        hash = hash.wrapping_mul(0xff51_afd7_ed55_8ccd);
+        hash ^= hash >> 33;
+        hash = hash.wrapping_mul(0xc4ce_b9fe_1a85_ec53);
+        hash ^= hash >> 33;
+        (hash as usize) % self.keys.len()
+    }
+
+    fn find_slot(&self, frn: u64) -> Option<usize> {
+        if self.keys.is_empty() {
+            return None;
+        }
+        let mut slot = self.bucket(frn);
+        loop {
+            match self.states[slot] {
+                EMPTY => return None,
+                FILLED if self.keys[slot] == frn => return Some(slot),
+                _ => slot = (slot + 1) % self.keys.len(),
+            }
+        }
+    }
+
+    fn insert_new(&mut self, frn: u64, record_idx: u32, slot: usize) {
+        if self.states[slot] == TOMBSTONE {
+            self.tombstones -= 1;
+        }
+        let value = if record_idx < OVERFLOW_FLAG {
+            record_idx
+        } else {
+            let overflow_slot =
+                Self::alloc_overflow(&mut self.overflow, &mut self.free_slots, vec![record_idx]);
+            OVERFLOW_FLAG | overflow_slot
+        };
+        self.keys[slot] = frn;
+        self.values[slot] = value;
+        self.states[slot] = FILLED;
+        self.len += 1;
+    }
+
+    fn append_value(&mut self, slot: usize, record_idx: u32) {
+        let existing = self.values[slot];
+        if existing & OVERFLOW_FLAG == 0 {
+            let overflow_slot = Self::alloc_overflow(
+                &mut self.overflow,
+                &mut self.free_slots,
+                vec![existing, record_idx],
+            );
+            self.values[slot] = OVERFLOW_FLAG | overflow_slot;
+        } else {
+            let overflow_slot = (existing & OVERFLOW_MASK) as usize;
+            self.overflow[overflow_slot].push(record_idx);
+        }
+    }
+
+    fn rehash(&mut self, slots: usize) {
+        let old_keys = std::mem::replace(&mut self.keys, vec![0; slots]);
+        let old_values = std::mem::replace(&mut self.values, vec![0; slots]);
+        let old_states = std::mem::replace(&mut self.states, vec![EMPTY; slots]);
+        self.len = 0;
+        self.tombstones = 0;
+        for index in 0..old_states.len() {
+            if old_states[index] != FILLED {
+                continue;
+            }
+            let frn = old_keys[index];
+            let value = old_values[index];
+            let mut slot = self.bucket(frn);
+            while self.states[slot] != EMPTY {
+                slot = (slot + 1) % slots;
+            }
+            self.keys[slot] = frn;
+            self.values[slot] = value;
+            self.states[slot] = FILLED;
+            self.len += 1;
+        }
     }
 
     fn alloc_overflow(
