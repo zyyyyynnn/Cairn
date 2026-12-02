@@ -14,15 +14,22 @@ mod docs_check;
 mod gate_common;
 mod hygiene_check;
 mod i18n_check;
+mod output;
 mod size_check;
 mod tests_gate;
 mod version_check;
 mod visibility;
 
 use clap::{Parser, Subcommand};
-use std::path::PathBuf;
+use std::env;
+use std::ffi::OsString;
+use std::io::{self, Write};
+use std::path::{Path, PathBuf};
+use std::process::{Command, Stdio};
 #[cfg(feature = "package")]
 use xtask::package;
+
+use crate::output::{OutputMode, StepRunner};
 
 #[derive(Parser)]
 #[command(name = "CairnXtask", about = "Cairn engineering automation tasks")]
@@ -53,6 +60,24 @@ enum Commands {
         /// Only run documentation links, repository hygiene, and version gates (for docs-only changes).
         #[arg(long, default_value_t = false)]
         docs_only: bool,
+        /// Stop after the first failed gate.
+        #[arg(long, default_value_t = false)]
+        fail_fast: bool,
+    },
+    /// Run the local pre-commit verification sequence.
+    Verify {
+        /// The workspace root to verify.
+        #[arg(default_value = ".")]
+        workspace: PathBuf,
+        /// Limit clippy and tests to a package; may be repeated.
+        #[arg(short = 'p', long = "package", value_name = "PKG")]
+        packages: Vec<String>,
+        /// Continue after a failed top-level command.
+        #[arg(long, default_value_t = false)]
+        keep_going: bool,
+        /// Skip cargo test.
+        #[arg(long, default_value_t = false)]
+        skip_tests: bool,
     },
     /// Check that every locale pair is aligned, and that the code reading them agrees
     CheckI18n {
@@ -138,6 +163,169 @@ enum Commands {
     },
 }
 
+#[derive(Clone, Copy)]
+struct Gate {
+    name: &'static str,
+    docs_only: bool,
+    run: fn(&Path) -> Result<(), String>,
+}
+
+fn gates() -> [Gate; 7] {
+    [
+        Gate {
+            name: "i18n",
+            docs_only: false,
+            run: i18n_check::check_i18n,
+        },
+        Gate {
+            name: "size",
+            docs_only: false,
+            run: size_check::check_size,
+        },
+        Gate {
+            name: "tests",
+            docs_only: false,
+            run: tests_gate::check_tests,
+        },
+        Gate {
+            name: "comments",
+            docs_only: false,
+            run: comment_check::check_comments,
+        },
+        Gate {
+            name: "docs",
+            docs_only: true,
+            run: docs_check::check_docs,
+        },
+        Gate {
+            name: "hygiene",
+            docs_only: true,
+            run: hygiene_check::check_hygiene,
+        },
+        Gate {
+            name: "version",
+            docs_only: true,
+            run: version_gate,
+        },
+    ]
+}
+
+fn version_gate(workspace: &Path) -> Result<(), String> {
+    version_check::check_versions(workspace).map(|_| ())
+}
+
+fn run_check(workspace: &Path, docs_only: bool, fail_fast: bool) -> Result<(), String> {
+    let selected: Vec<Gate> = gates()
+        .into_iter()
+        .filter(|gate| !docs_only || gate.docs_only)
+        .collect();
+    let mut runner = StepRunner::new(OutputMode::from_env(), selected.len());
+    for gate in selected {
+        let result = runner.run_step(gate.name, || (gate.run)(workspace));
+        if result.is_err() && fail_fast {
+            break;
+        }
+    }
+    runner.finish()
+}
+
+fn collect_gate_failures(workspace: &Path) -> Result<(), String> {
+    let mut failures = Vec::new();
+    for gate in gates() {
+        if let Err(error) = (gate.run)(workspace) {
+            failures.push(format!("{}:\n{}", gate.name, error));
+        }
+    }
+    if failures.is_empty() {
+        Ok(())
+    } else {
+        Err(failures.join("\n\n"))
+    }
+}
+
+fn package_target_args(packages: &[String]) -> Vec<String> {
+    if packages.is_empty() {
+        return vec!["--workspace".to_string()];
+    }
+    let mut args = Vec::with_capacity(packages.len() * 2);
+    for package in packages {
+        args.push("-p".to_string());
+        args.push(package.clone());
+    }
+    args
+}
+
+fn run_cargo(workspace: &Path, mode: OutputMode, args: &[String]) -> Result<(), String> {
+    io::stdout()
+        .flush()
+        .map_err(|error| format!("could not flush stdout before cargo: {error}"))?;
+    let cargo = env::var_os("CARGO").unwrap_or_else(|| OsString::from("cargo"));
+    let status = Command::new(cargo)
+        .args(args)
+        .current_dir(workspace)
+        .env("CARGO_TERM_COLOR", mode.cargo_color_arg())
+        .stdin(Stdio::inherit())
+        .stdout(Stdio::inherit())
+        .stderr(Stdio::inherit())
+        .status()
+        .map_err(|error| format!("could not run cargo {}: {error}", args.join(" ")))?;
+    if status.success() {
+        Ok(())
+    } else {
+        Err(format!("cargo {} exited with {status}", args.join(" ")))
+    }
+}
+
+fn run_verify(
+    workspace: PathBuf,
+    packages: Vec<String>,
+    keep_going: bool,
+    skip_tests: bool,
+) -> Result<(), String> {
+    let mode = OutputMode::from_env();
+    let total = if skip_tests { 3 } else { 4 };
+    let mut runner = StepRunner::new(mode, total);
+
+    let fmt_args = vec![
+        "fmt".to_string(),
+        "--all".to_string(),
+        "--check".to_string(),
+    ];
+    let fmt = runner.run_step("fmt", || run_cargo(&workspace, mode, &fmt_args));
+    if fmt.is_err() && !keep_going {
+        return runner.finish();
+    }
+
+    let gates_result = runner.run_step("repository-gates", || collect_gate_failures(&workspace));
+    if gates_result.is_err() && !keep_going {
+        return runner.finish();
+    }
+
+    let mut clippy_args = vec!["clippy".to_string()];
+    clippy_args.extend(package_target_args(&packages));
+    clippy_args.extend([
+        "--all-targets".to_string(),
+        "--".to_string(),
+        "-D".to_string(),
+        "warnings".to_string(),
+    ]);
+    let clippy = runner.run_step("clippy", || run_cargo(&workspace, mode, &clippy_args));
+    if clippy.is_err() && !keep_going {
+        return runner.finish();
+    }
+
+    if !skip_tests {
+        let mut test_args = vec!["test".to_string()];
+        test_args.extend(package_target_args(&packages));
+        let tests = runner.run_step("test", || run_cargo(&workspace, mode, &test_args));
+        if tests.is_err() && !keep_going {
+            return runner.finish();
+        }
+    }
+
+    runner.finish()
+}
+
 fn main() -> Result<(), Box<dyn std::error::Error>> {
     let cli = Cli::parse();
 
@@ -145,16 +333,17 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         Commands::Check {
             workspace,
             docs_only,
+            fail_fast,
         } => {
-            if !docs_only {
-                i18n_check::check_i18n(&workspace)?;
-                size_check::check_size(&workspace)?;
-                tests_gate::check_tests(&workspace)?;
-                comment_check::check_comments(&workspace)?;
-            }
-            docs_check::check_docs(&workspace)?;
-            hygiene_check::check_hygiene(&workspace)?;
-            version_check::check_versions(&workspace)?;
+            run_check(&workspace, docs_only, fail_fast)?;
+        }
+        Commands::Verify {
+            workspace,
+            packages,
+            keep_going,
+            skip_tests,
+        } => {
+            run_verify(workspace, packages, keep_going, skip_tests)?;
         }
         Commands::CheckI18n { workspace } => {
             i18n_check::check_i18n(&workspace)?;
