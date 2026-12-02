@@ -88,6 +88,28 @@ impl FixtureBuilder {
     }
 }
 
+fn run_query(fx: &FixtureBuilder, query: &str) -> Vec<String> {
+    run_query_with(fx, query, QueryPolicy::default())
+}
+
+fn run_query_with(fx: &FixtureBuilder, query: &str, policy: QueryPolicy<'_>) -> Vec<String> {
+    let cache = DirectoryPathCache::new();
+    let props = PropertySideTables::disabled();
+    let root = normalize_root("C:\\");
+    let view = SourceView {
+        source_id: SourceId(0),
+        root_prefix: &root,
+        records: &fx.records,
+        arena: &fx.arena,
+        path_cache: &cache,
+        generation: 0,
+    };
+    let cancel = CancellationToken::new();
+    let expr = parse_query(query);
+    let result = execute_query(&view, &props, &expr, &policy, &cancel);
+    fx.names_for(&result.rows)
+}
+
 #[test]
 fn path_matching_preserves_directory_filename_boundary_case_and_unicode_semantics() {
     let mut fx = FixtureBuilder::new();
@@ -101,33 +123,20 @@ fn path_matching_preserves_directory_filename_boundary_case_and_unicode_semantic
     let long_dir = fx.push_dir(&long_dir_name, FileRecord::ROOT_PARENT);
     fx.push_file("boundary.txt", long_dir, 0, 100, 10, 10);
 
-    let cache = DirectoryPathCache::new();
-    let props = PropertySideTables::disabled();
-    let root = normalize_root("C:\\");
-    let view = SourceView {
-        source_id: SourceId(0),
-        root_prefix: &root,
-        records: &fx.records,
-        arena: &fx.arena,
-        path_cache: &cache,
-        generation: 0,
-    };
-    let cancel = CancellationToken::new();
-    let policy = QueryPolicy::default();
-    let run = |query: &str| {
-        let expr = parse_query(query);
-        let result = execute_query(&view, &props, &expr, &policy, &cancel);
-        fx.names_for(&result.rows)
-    };
-
-    assert_eq!(run("path:cairn"), vec!["Cairn", "cairn.txt", "main.rs"]);
-    assert_eq!(run("case:path:Cairn"), vec!["Cairn", "main.rs"]);
-    assert_eq!(run("path:Cairn\\main"), vec!["main.rs"]);
-    assert_eq!(run("path:Cairn\\main.rs ext:rs"), vec!["main.rs"]);
-    assert_eq!(run("path:École"), vec!["notes.txt", "École"]);
-    assert_eq!(run("path:école"), vec!["notes.txt", "École"]);
+    assert_eq!(
+        run_query(&fx, "path:cairn"),
+        vec!["Cairn", "cairn.txt", "main.rs"]
+    );
+    assert_eq!(run_query(&fx, "case:path:Cairn"), vec!["Cairn", "main.rs"]);
+    assert_eq!(run_query(&fx, "path:Cairn\\main"), vec!["main.rs"]);
+    assert_eq!(
+        run_query(&fx, "path:Cairn\\main.rs ext:rs"),
+        vec!["main.rs"]
+    );
+    assert_eq!(run_query(&fx, "path:École"), vec!["notes.txt", "École"]);
+    assert_eq!(run_query(&fx, "path:école"), vec!["notes.txt", "École"]);
     let long_query = format!("path:{long_dir_name}\\boundary");
-    assert_eq!(run(&long_query), vec!["boundary.txt"]);
+    assert_eq!(run_query(&fx, &long_query), vec!["boundary.txt"]);
 }
 
 #[test]
@@ -138,33 +147,18 @@ fn absolute_path_queries_preserve_prefix_scope_semantics() {
     let old = fx.push_dir("Cairn-old", FileRecord::ROOT_PARENT);
     fx.push_file("b.txt", old, 0, 100, 10, 10);
 
-    let cache = DirectoryPathCache::new();
-    let props = PropertySideTables::disabled();
-    let root = normalize_root("C:\\");
-    let view = SourceView {
-        source_id: SourceId(0),
-        root_prefix: &root,
-        records: &fx.records,
-        arena: &fx.arena,
-        path_cache: &cache,
-        generation: 0,
-    };
-    let cancel = CancellationToken::new();
-    let run = |query: &str| {
-        let expr = parse_query(query);
-        let result = execute_query(&view, &props, &expr, &QueryPolicy::default(), &cancel);
-        fx.names_for(&result.rows)
-    };
-
     assert_eq!(
-        run("path:C:\\Cairn"),
+        run_query(&fx, "path:C:\\Cairn"),
         vec!["a.txt", "b.txt", "Cairn", "Cairn-old"]
     );
-    assert!(run("path:C:\\Cairn\\").is_empty());
-    assert_eq!(run("path:C:\\Cairn\\a"), vec!["a.txt"]);
-    assert_eq!(run("path:C:\\Cairn-old"), vec!["b.txt", "Cairn-old"]);
-    assert_eq!(run("path:c:\\cairn\\a"), vec!["a.txt"]);
-    assert!(run("case:path:C:\\CAIRN\\a").is_empty());
+    assert!(run_query(&fx, "path:C:\\Cairn\\").is_empty());
+    assert_eq!(run_query(&fx, "path:C:\\Cairn\\a"), vec!["a.txt"]);
+    assert_eq!(
+        run_query(&fx, "path:C:\\Cairn-old"),
+        vec!["b.txt", "Cairn-old"]
+    );
+    assert_eq!(run_query(&fx, "path:c:\\cairn\\a"), vec!["a.txt"]);
+    assert!(run_query(&fx, "case:path:C:\\CAIRN\\a").is_empty());
 }
 
 #[test]
@@ -174,32 +168,17 @@ fn presorted_order_serves_large_match_sets_and_falls_back_when_incomplete() {
     fx.push_file("alpha.txt", FileRecord::ROOT_PARENT, 0, 100, 10, 10);
     fx.push_file("bravo.txt", FileRecord::ROOT_PARENT, 0, 100, 10, 10);
 
-    let cache = DirectoryPathCache::new();
-    let props = PropertySideTables::disabled();
-    let root = normalize_root("C:\\");
-    let view = SourceView {
-        source_id: SourceId(0),
-        root_prefix: &root,
-        records: &fx.records,
-        arena: &fx.arena,
-        path_cache: &cache,
-        generation: 0,
-    };
-    let cancel = CancellationToken::new();
     let run = |order: Option<&[u32]>, direction: SortDirection| {
-        let result = execute_query(
-            &view,
-            &props,
-            &parse_query("ext:txt"),
-            &QueryPolicy {
+        run_query_with(
+            &fx,
+            "ext:txt",
+            QueryPolicy {
                 sort: SortSpec::single(SortColumn::Name, direction),
                 content_hit: None,
                 skip_sort: false,
                 presorted_order: order,
             },
-            &cancel,
-        );
-        fx.names_for(&result.rows)
+        )
     };
 
     let ascending = [1u32, 2, 0];
