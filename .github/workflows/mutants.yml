@@ -6,9 +6,14 @@ on:
 permissions:
   contents: read
 
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: false
+
 env:
   CARGO_TERM_COLOR: always
   CARGO_INCREMENTAL: "0"
+  CARGO_HTTP_MULTIPLEXING: "false"
 
 jobs:
   mutants:
@@ -20,15 +25,28 @@ jobs:
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
           persist-credentials: false
-      - name: Install Rust toolchain
-        uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca # stable
+      - name: Setup Windows Rust environment
+        uses: ./.github/actions/setup-windows-rust # zizmor: ignore[self-repository]
+        with:
+          exclude-temp: "true"
       - name: Rust cache
+        id: rust-cache
         uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
         with:
-          shared-key: windows-mutants
+          shared-key: windows-mutants-${{ hashFiles('Cargo.toml') }}
           add-job-id-key: false
           cache-bin: false
           cache-workspace-crates: false
+      - name: Cache Cargo registry index
+        id: cargo-index-cache
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ${{ env.CARGO_HOME }}/registry/index
+          key: cargo-index-${{ runner.os }}-windows-mutants-${{ hashFiles('Cargo.lock') }}
+      - name: Enable offline Cargo
+        if: steps.rust-cache.outputs.cache-hit == 'true' && steps.cargo-index-cache.outputs.cache-hit == 'true'
+        shell: pwsh
+        run: '"CARGO_NET_OFFLINE=true" >> $env:GITHUB_ENV'
       - name: Install cargo-mutants
         uses: taiki-e/install-action@073e1fd0bc889c9aee68dbaaa927cde1b5653a83 # v2
         with:
