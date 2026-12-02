@@ -89,6 +89,98 @@ impl FixtureBuilder {
 }
 
 #[test]
+fn path_matching_preserves_directory_filename_boundary_case_and_unicode_semantics() {
+    let mut fx = FixtureBuilder::new();
+    let cairn_dir = fx.push_dir("Cairn", FileRecord::ROOT_PARENT);
+    fx.push_file("main.rs", cairn_dir, 0, 100, 10, 10);
+    let other_dir = fx.push_dir("Other", FileRecord::ROOT_PARENT);
+    fx.push_file("cairn.txt", other_dir, 0, 100, 10, 10);
+    let ecole_dir = fx.push_dir("École", FileRecord::ROOT_PARENT);
+    fx.push_file("notes.txt", ecole_dir, 0, 100, 10, 10);
+    let long_dir_name = "L".repeat(130);
+    let long_dir = fx.push_dir(&long_dir_name, FileRecord::ROOT_PARENT);
+    fx.push_file("boundary.txt", long_dir, 0, 100, 10, 10);
+
+    let cache = DirectoryPathCache::new();
+    let props = PropertySideTables::disabled();
+    let root = normalize_root("C:\\");
+    let view = SourceView {
+        source_id: SourceId(0),
+        root_prefix: &root,
+        records: &fx.records,
+        arena: &fx.arena,
+        path_cache: &cache,
+        generation: 0,
+    };
+    let cancel = CancellationToken::new();
+    let policy = QueryPolicy::default();
+    let run = |query: &str| {
+        let expr = parse_query(query);
+        let result = execute_query(&view, &props, &expr, &policy, &cancel);
+        fx.names_for(&result.rows)
+    };
+
+    assert_eq!(run("path:cairn"), vec!["Cairn", "cairn.txt", "main.rs"]);
+    assert_eq!(run("case:path:Cairn"), vec!["Cairn", "main.rs"]);
+    assert_eq!(run("path:Cairn\\main"), vec!["main.rs"]);
+    assert_eq!(run("path:Cairn\\main.rs ext:rs"), vec!["main.rs"]);
+    assert_eq!(run("path:École"), vec!["notes.txt", "École"]);
+    assert_eq!(run("path:école"), vec!["notes.txt", "École"]);
+    let long_query = format!("path:{long_dir_name}\\boundary");
+    assert_eq!(run(&long_query), vec!["boundary.txt"]);
+}
+
+#[test]
+fn presorted_order_serves_large_match_sets_and_falls_back_when_incomplete() {
+    let mut fx = FixtureBuilder::new();
+    fx.push_file("charlie.txt", FileRecord::ROOT_PARENT, 0, 100, 10, 10);
+    fx.push_file("alpha.txt", FileRecord::ROOT_PARENT, 0, 100, 10, 10);
+    fx.push_file("bravo.txt", FileRecord::ROOT_PARENT, 0, 100, 10, 10);
+
+    let cache = DirectoryPathCache::new();
+    let props = PropertySideTables::disabled();
+    let root = normalize_root("C:\\");
+    let view = SourceView {
+        source_id: SourceId(0),
+        root_prefix: &root,
+        records: &fx.records,
+        arena: &fx.arena,
+        path_cache: &cache,
+        generation: 0,
+    };
+    let cancel = CancellationToken::new();
+    let run = |order: Option<&[u32]>, direction: SortDirection| {
+        let result = execute_query(
+            &view,
+            &props,
+            &parse_query("ext:txt"),
+            &QueryPolicy {
+                sort: SortSpec::single(SortColumn::Name, direction),
+                content_hit: None,
+                skip_sort: false,
+                presorted_order: order,
+            },
+            &cancel,
+        );
+        fx.names_for(&result.rows)
+    };
+
+    let ascending = [1u32, 2, 0];
+    assert_eq!(
+        run(Some(&ascending), SortDirection::Ascending),
+        vec!["alpha.txt", "bravo.txt", "charlie.txt"]
+    );
+    assert_eq!(
+        run(Some(&[1u32, 2]), SortDirection::Ascending),
+        vec!["alpha.txt", "bravo.txt", "charlie.txt"]
+    );
+    assert_eq!(
+        run(Some(&ascending), SortDirection::Descending),
+        vec!["charlie.txt", "bravo.txt", "alpha.txt"]
+    );
+}
+
+#[test]
 fn property_side_tables_zero_bytes_when_disabled_and_tracks_sparse_updates() {
     let mut store = PropertySideTables::disabled();
     assert!(!store.is_enabled());
@@ -369,6 +461,7 @@ fn property_queries_work_when_enabled_and_report_explicit_degradation_when_disab
                 sort,
                 content_hit: None,
                 skip_sort: false,
+                presorted_order: None,
             },
             &cancel,
         );
@@ -479,6 +572,7 @@ fn multi_key_sort_and_hidden_system_opt_in_contract() {
             sort: SortSpec::single(SortColumn::DateCreated, SortDirection::Ascending),
             content_hit: None,
             skip_sort: false,
+            presorted_order: None,
         },
         &cancel,
     );
@@ -495,6 +589,7 @@ fn multi_key_sort_and_hidden_system_opt_in_contract() {
             sort: SortSpec::single(SortColumn::Name, SortDirection::Ascending),
             content_hit: None,
             skip_sort: true,
+            presorted_order: None,
         },
         &cancel,
     );
