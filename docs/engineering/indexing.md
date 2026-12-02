@@ -45,6 +45,8 @@ persist_lock
 - `usn_read_buf` 不是叶锁：USN 轮询持有它跨越 `volumes`、`config`、`property_pipeline.tables` 与 `index_journal`；新增路径必须沿用该顺序。
 - **文件夹状态同步**：`folder_status_sync` 保护等待器。锁内读取 generation，锁外取源摘要与属性刷新代次并执行 predicate，再锁内重查 generation；通知路径只单独获取同步锁。不得在 `folder_sources`、`property_pipeline.refresh` 或 `index_journal` 锁内发送通知。
 - **摘要缓存**：响应封套从 `summary_cache` 读取卷摘要，避免握手与状态探测排在秒级查询的卷读锁之后。
+- **查询线程池**：服务二进制在启动时将 Rayon 全局查询池限制为 4–8 个线程，避免默认线程数在高核心数机器上提交过多线程栈；查询、取消与重请求信号量语义不变。
+- **索引日志**：内存日志使用定长元数据与环形路径字节队列，FIFO 淘汰直接前进读指针，不在上限边缘反复压缩或收缩；外部 `IndexJournalEntry` API、20 万条上限与 32 MiB 上限保持不变。
 - **配置切换**：`config_apply_lock` 覆盖从配置比较到内容管线切换的全过程，反向切换不能超越先提交的变更。
 - **路径排除**：每次查询或内容批次读取一次。段规则由卷级子树状态表回答，其他规则按已解析规则集检查完整路径，逐记录不重新解析。
 - **分页**：全量视图分页偏移按可见行计数，而不是原始顺序槽位；深分页用累计计数块定位。
