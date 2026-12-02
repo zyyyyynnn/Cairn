@@ -194,7 +194,8 @@ fn prepare_term(
 
     if plan.has_separator {
         let mut self_path = vec![0u64; words];
-        let mut buffer = String::new();
+        let mut children: HashMap<u32, Vec<u32>> = HashMap::new();
+        let mut roots = Vec::new();
         for (idx, rec) in ctx.records.iter().enumerate() {
             if idx & 0x3FFF == 0 && cancel.is_cancelled() {
                 return None;
@@ -202,32 +203,39 @@ fn prepare_term(
             if rec.is_tombstone() || !rec.is_dir() {
                 continue;
             }
-            ctx.path_cache.write_full_path_with_root(
-                ctx.records,
-                ctx.arena,
-                ctx.root,
-                idx as u32,
-                &mut buffer,
-            );
-            if !buffer.is_ascii() {
-                bit_set(&mut non_ascii, idx as u32);
-                continue;
-            }
-            let self_match = ascii_contains(&buffer, &plan.query, plan.case_sensitive);
-            let container_match = self_match
-                || (plan.query.ends_with('\\')
-                    && ends_with_ascii(
-                        &buffer,
-                        &plan.query[..plan.query.len() - 1],
-                        plan.case_sensitive,
-                    ));
-            if self_match {
-                bit_set(&mut self_path, idx as u32);
-            }
-            if container_match {
-                bit_set(&mut container, idx as u32);
+            let idx = idx as u32;
+            bit_set(&mut non_ascii, idx);
+            let parent = rec.parent_idx;
+            if parent == FileRecord::ROOT_PARENT || parent == idx || parent as usize >= record_count
+            {
+                roots.push(idx);
+            } else {
+                children.entry(parent).or_default().push(idx);
             }
         }
+
+        let mut path = String::new();
+        {
+            let mut scan = SeparatorPathScan {
+                plan,
+                children: &children,
+                ctx,
+                container: &mut container,
+                self_path: &mut self_path,
+                non_ascii: &mut non_ascii,
+            };
+            for root_idx in roots {
+                path.clear();
+                path.push_str(ctx.root);
+                if !path.ends_with('\\') {
+                    path.push('\\');
+                }
+                let rec = &ctx.records[root_idx as usize];
+                path.push_str(ctx.arena.get_name(rec.name_offset, rec.name_len));
+                scan.visit(root_idx, &mut path, 0);
+            }
+        }
+
         return Some(PathMatches {
             container,
             self_path: Some(self_path),
@@ -267,6 +275,52 @@ fn prepare_term(
         non_ascii,
         root_match,
     })
+}
+
+struct SeparatorPathScan<'a, 'eval> {
+    plan: &'a PathTermPlan,
+    children: &'a HashMap<u32, Vec<u32>>,
+    ctx: &'a EvalContext<'eval>,
+    container: &'a mut [u64],
+    self_path: &'a mut [u64],
+    non_ascii: &'a mut [u64],
+}
+
+impl SeparatorPathScan<'_, '_> {
+    fn visit(&mut self, idx: u32, path: &mut String, depth: usize) {
+        if depth >= MAX_PATH_DEPTH || !path.is_ascii() {
+            return;
+        }
+        bit_clear(self.non_ascii, idx);
+        let self_match = ascii_contains(path, &self.plan.query, self.plan.case_sensitive);
+        let container_match = self_match
+            || (self.plan.query.ends_with('\\')
+                && ends_with_ascii(
+                    path,
+                    &self.plan.query[..self.plan.query.len() - 1],
+                    self.plan.case_sensitive,
+                ));
+        if self_match {
+            bit_set(self.self_path, idx);
+        }
+        if container_match {
+            bit_set(self.container, idx);
+        }
+
+        let Some(kids) = self.children.get(&idx) else {
+            return;
+        };
+        for &child in kids {
+            let saved = path.len();
+            if !path.ends_with('\\') {
+                path.push('\\');
+            }
+            let rec = &self.ctx.records[child as usize];
+            path.push_str(self.ctx.arena.get_name(rec.name_offset, rec.name_len));
+            self.visit(child, path, depth + 1);
+            path.truncate(saved);
+        }
+    }
 }
 
 fn directory_path_state(
@@ -330,6 +384,14 @@ fn bit_set(bits: &mut [u64], idx: u32) {
     let idx = idx as usize;
     if let Some(word) = bits.get_mut(idx / 64) {
         *word |= 1u64 << (idx % 64);
+    }
+}
+
+#[inline]
+fn bit_clear(bits: &mut [u64], idx: u32) {
+    let idx = idx as usize;
+    if let Some(word) = bits.get_mut(idx / 64) {
+        *word &= !(1u64 << (idx % 64));
     }
 }
 
