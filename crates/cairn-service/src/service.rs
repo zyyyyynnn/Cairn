@@ -30,6 +30,18 @@ pub fn run_service() -> Result<(), windows_service::Error> {
     service_dispatcher::start(SERVICE_NAME, ffi_service_main)
 }
 
+/// Initializes the process-wide query pool with a bounded number of worker threads.
+pub fn initialize_query_runtime() -> Result<(), rayon::ThreadPoolBuildError> {
+    let parallelism = std::thread::available_parallelism().map_or(4, std::num::NonZero::get);
+    rayon::ThreadPoolBuilder::new()
+        .num_threads(query_thread_count(parallelism))
+        .build_global()
+}
+
+fn query_thread_count(parallelism: usize) -> usize {
+    parallelism.clamp(4, 8)
+}
+
 pub fn cairn_service_main(_arguments: Vec<std::ffi::OsString>) {
     let (shutdown_tx, mut shutdown_rx) = tokio::sync::mpsc::channel::<()>(1);
 
@@ -196,6 +208,14 @@ fn report_start_failure(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn query_thread_count_stays_within_the_memory_budget() {
+        assert_eq!(query_thread_count(1), 4);
+        assert_eq!(query_thread_count(4), 4);
+        assert_eq!(query_thread_count(8), 8);
+        assert_eq!(query_thread_count(32), 8);
+    }
 
     #[test]
     fn pending_status_keeps_the_scm_waiting() {
