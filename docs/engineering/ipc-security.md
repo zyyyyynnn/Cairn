@@ -52,7 +52,7 @@
 ## 4. 权限使用
 
 - **`SeRestorePrivilege`**：服务数据目录 owner 修复所必需；只有该特权允许把任意有效 SID 设为 owner。`SeTakeOwnershipPrivilege` 只能把 owner 设为自己可合法声明的 SID，仅有它时 elevated `--console` 会以 `ERROR_INVALID_OWNER` 失败。
-- **特权恢复**：仅本次启用的场景在修复完成后恢复原状态；账户原本持有的启用状态不被改变。
+- **特权恢复**：仅本次启用的场景在修复完成后恢复原状态；账户原本持有的启用状态不被改变，长期索引进程不会新增保留该特权。
 - **`AdjustTokenPrivileges`**：可能在未分配全部权限时仍返回成功；必须以 `ERROR_NOT_ALL_ASSIGNED` 判定失败，不能只检查返回值。
 - **服务数据 ACL**：只允许 SYSTEM 与内置 Administrators；桌面客户端不写入服务数据目录。
 - **根目录保护**：服务数据根整体受保护，配置与日志随根目录覆盖，不逐个子目录枚举；启动时未被认证的 `service.toml` 不会因后续 reload 重新读取而变为可信。
