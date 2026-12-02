@@ -20,6 +20,7 @@ const REQUIRED: &[&str] = &[
     "docs/engineering/ipc-security.md",
     "docs/engineering/frontend.md",
     "docs/engineering/performance.md",
+    "docs/engineering/performance-benchmarks.md",
     "docs/engineering/quality.md",
     "docs/engineering/release.md",
     "docs/engineering/testing.md",
