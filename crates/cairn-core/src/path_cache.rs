@@ -179,18 +179,31 @@ impl DirectoryPathCache {
         root: &Arc<str>,
         record_idx: u32,
     ) -> String {
+        let mut path = String::new();
+        self.write_full_path_with_root(records, arena, root, record_idx, &mut path);
+        path
+    }
+
+    /// Writes the complete path into a caller-owned buffer.
+    pub fn write_full_path_with_root(
+        &self,
+        records: &[FileRecord],
+        arena: &NamePool,
+        root: &Arc<str>,
+        record_idx: u32,
+        path: &mut String,
+    ) {
+        path.clear();
         let Some(rec) = records.get(record_idx as usize) else {
-            return String::new();
+            return;
         };
 
         let parent_path = self.get_parent_path_with_root(records, arena, root, record_idx);
-        let name = arena.get_name(rec.name_offset, rec.name_len);
-
-        if parent_path.ends_with('\\') {
-            format!("{parent_path}{name}")
-        } else {
-            format!("{parent_path}\\{name}")
+        path.push_str(&parent_path);
+        if !parent_path.ends_with('\\') {
+            path.push('\\');
         }
+        path.push_str(arena.get_name(rec.name_offset, rec.name_len));
     }
 }
 
@@ -330,6 +343,7 @@ mod tests {
         let root = root_path_for_drive('C');
         let parent = cache.get_parent_path_with_root(&records, &arena, &root, 3);
         assert_eq!(&*parent, "C:\\Windows\\System32\\");
+        assert!(cache.allocated_bytes() > 0);
     }
 
     #[test]

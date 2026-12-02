@@ -3,7 +3,8 @@
 // SPDX-License-Identifier: Apache-2.0
 
 //! Deterministic cost-model benchmark. `--check` is a fixed 100k-fixture regression gate;
-//! SM-1/SM-2 acceptance at 4M records is measured per release.
+//! SM-1/SM-2 acceptance at 4M records is measured per release. Sampling starts after an untimed
+//! all-files query that builds the shared name order, matching GUI startup.
 
 use cairn_core::engine::CancellationToken;
 use cairn_core::frn_index::IndexMemoryFootprint;
@@ -558,6 +559,8 @@ pub fn run_benchmark(
         "cairn|system",
         "ext:rs size:<500kb",
         "Documents\\",
+        "path:cairn",
+        r"C:\Workspace\Projects\Cairn\crates ext:rs",
         "",
     ];
 
@@ -571,6 +574,7 @@ pub fn run_benchmark(
     let defaults = QueryDefaults::default();
     let sort_spec = SortSpec::default();
     let cancel = CancellationToken::new();
+    let _ = engine.execute_search_multi("", &defaults, &sort_spec, &cancel);
     let mut measurements = Vec::with_capacity(benchmark_queries.len());
 
     for &q in &benchmark_queries {

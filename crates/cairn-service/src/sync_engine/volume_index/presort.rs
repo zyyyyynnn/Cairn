@@ -3,6 +3,48 @@
 // SPDX-License-Identifier: Apache-2.0
 
 use super::*;
+use crate::sync_engine::folder_source::FolderSource;
+use cairn_core::property_store::SourceId;
+use cairn_core::sort::{SortColumn, SortDirection, SortSpec};
+use std::collections::HashMap;
+
+pub(in crate::sync_engine) fn supports_presorted_column(col: SortColumn) -> bool {
+    matches!(
+        col,
+        SortColumn::Name | SortColumn::Size | SortColumn::DateModified | SortColumn::Path
+    )
+}
+
+pub(in crate::sync_engine) fn orders_for<'a>(
+    sort: &SortSpec,
+    single_source: bool,
+    volumes: &[&'a VolumeIndex],
+    folders: &[&'a FolderSource],
+) -> HashMap<SourceId, &'a [u32]> {
+    if !single_source
+        || sort.keys.len() != 1
+        || sort.primary().direction != SortDirection::Ascending
+        || !supports_presorted_column(sort.primary().column)
+    {
+        return HashMap::new();
+    }
+    let column = sort.primary().column;
+    let mut orders = HashMap::new();
+    for &volume in volumes {
+        if let (Some(sid), Some(order)) = (
+            SourceId::for_drive(volume.drive_letter),
+            volume.presorted_order(column),
+        ) {
+            orders.insert(sid, order);
+        }
+    }
+    for &folder in folders {
+        if let Some(order) = folder.presorted_order(column) {
+            orders.insert(folder.source_id, order);
+        }
+    }
+    orders
+}
 
 pub(in crate::sync_engine) struct PresortedCache {
     pub(in crate::sync_engine) indices: PresortedIndices,

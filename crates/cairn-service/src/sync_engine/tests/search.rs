@@ -305,7 +305,7 @@ fn a_folder_match_reports_its_recursive_space_once() {
 }
 
 #[test]
-fn a_filtered_query_does_not_rebuild_the_whole_volume_sort() {
+fn a_filtered_query_does_not_build_the_whole_volume_sort() {
     let (_temp_dir, engine) = engine_with_sorting_fixture();
     engine.update_volume('C', VolumeIndex::mark_presorted_dirty);
 
@@ -322,7 +322,7 @@ fn a_filtered_query_does_not_rebuild_the_whole_volume_sort() {
     assert_eq!(results.len(), 1);
     assert!(
         engine.with_volumes(|volumes| volumes[&'C'].needs_presorted_column(SortColumn::Name)),
-        "a filtered query has no use for the volume-wide presorted order"
+        "a filtered query must not build the volume-wide presorted order"
     );
 
     let outcome = engine.execute_search_multi(
@@ -337,6 +337,31 @@ fn a_filtered_query_does_not_rebuild_the_whole_volume_sort() {
         !engine.with_volumes(|volumes| volumes[&'C'].needs_presorted_column(SortColumn::Name)),
         "the all-files query does need the order and must rebuild it"
     );
+}
+
+#[test]
+fn a_filtered_query_keeps_the_presorted_name_order_when_available() {
+    let (_temp_dir, engine) = engine_with_sorting_fixture();
+    let cancel = CancellationToken::new();
+    let defaults = QueryDefaults::default();
+    let sort_spec = sort(SortColumn::Name, true);
+
+    let _ = engine.execute_search_multi("", &defaults, &sort_spec, &cancel);
+    let outcome = engine.execute_search_multi("ext:txt;md", &defaults, &sort_spec, &cancel);
+    assert_eq!(outcome.total, 2);
+    let items = engine.test_items(outcome.rows);
+    let names: Vec<String> = engine.with_volumes(|volumes| {
+        let volume = &volumes[&'C'];
+        items
+            .iter()
+            .map(|item| {
+                volume
+                    .record_name(&volume.records()[item.record_idx as usize])
+                    .to_string()
+            })
+            .collect()
+    });
+    assert_eq!(names, ["alpha.md", "charlie.txt"]);
 }
 
 #[test]
