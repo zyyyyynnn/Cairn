@@ -33,7 +33,9 @@
 | 6 | `cargo run --release -p xtask -- bench-query --check` | release 编译后运行 `CairnXtask.exe bench-query --check`，执行内存与查询延迟回归门禁。 |
 | 7 | 版本治理 | 见 §1.2.1 的 `version`。 |
 
-`cargo xtask verify` 是本地提交前的一站式入口，依次执行 `fmt`、`repository-gates`、`clippy` 与 `test`。它默认 fail-fast；`--keep-going` 继续执行后续顶层命令，`--skip-tests` 跳过测试，`-p <crate>` 可重复并限定 clippy 与 test 目标。`repository-gates` 在单个分组内收集全部七项门禁失败，不产生嵌套分组。
+`cargo xtask verify` 是本地提交前的一站式入口，依次执行 `fmt`、`repository-gates`、`clippy` 与 `test`。
+它默认 fail-fast；`--keep-going` 继续执行后续顶层命令，`--skip-tests` 跳过测试，`-p <crate>` 可重复并限定 clippy 与 test 目标。
+`repository-gates` 在单个分组内收集全部七项门禁失败，不产生嵌套分组。
 
 `cargo xtask` 别名仅用于无需 `bench` / `package` 特性的轻量命令；`bench-query` 与 `package` 继续使用 `cargo run -p xtask -- ...`。输出层在 Terminal、GitHub Actions 与 Plain 管道模式间自动适配，子进程原生 stdout/stderr 实时透传，不做缓冲隐藏或正则改写。
 
