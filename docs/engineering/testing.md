@@ -22,7 +22,10 @@
 优先使用系统或包管理器维护的独立 `lld-link.exe`。复用工具链 `rust-lld.exe` 时，可只在当前开发会话注入链接器：
 
 ```powershell
-$env:CARGO_TARGET_X86_64_PC_WINDOWS_MSVC_LINKER = Join-Path (rustc --print sysroot) 'lib\rustlib\x86_64-pc-windows-msvc\bin\rust-lld.exe'
+$lldDir = Join-Path $env:TEMP 'cairn-lld'
+New-Item -ItemType Directory -Force -Path $lldDir | Out-Null
+Copy-Item -LiteralPath (Join-Path (rustc --print sysroot) 'lib\rustlib\x86_64-pc-windows-msvc\bin\rust-lld.exe') -Destination (Join-Path $lldDir 'lld-link.exe') -Force
+$env:CARGO_TARGET_X86_64_PC_WINDOWS_MSVC_LINKER = Join-Path $lldDir 'lld-link.exe'
 ```
 
 写入用户级 `%USERPROFILE%\.cargo\config.toml` 会作用于本机全部 Rust 项目，且 `rustup` 升级后需刷新静态副本；不希望影响其他项目时使用上面的会话级变量。

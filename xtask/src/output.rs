@@ -213,12 +213,12 @@ fn render_summary(records: &[StepRecord], total_elapsed: Duration, color: bool) 
         .max()
         .unwrap_or(7)
         .max(7);
-    let rule = "-".repeat(name_width + duration_width + 12);
+    let rule = "-".repeat(name_width + duration_width + 10);
     let mut out = String::new();
     let _ = writeln!(out, "{rule}");
     let _ = writeln!(
         out,
-        "{:<4} {:<name_width$} {:>duration_width$}",
+        "{:<6}  {:<name_width$}  {:>duration_width$}",
         "STATUS", "NAME", "ELAPSED"
     );
     for record in records {
@@ -226,9 +226,10 @@ fn render_summary(records: &[StepRecord], total_elapsed: Duration, color: bool) 
             StepStatus::Pass => colorize("PASS", GREEN, color),
             StepStatus::Fail => colorize("FAIL", RED, color),
         };
+        let status = format!("{status}    ");
         let _ = writeln!(
             out,
-            "{status:<4} {:<name_width$} {:>duration_width$}",
+            "{status}{:<name_width$}  {:>duration_width$}",
             record.name,
             format_duration(record.elapsed)
         );
@@ -326,6 +327,25 @@ mod tests {
         assert_eq!(format_duration(Duration::from_millis(1_840)), "1.84s");
     }
 
+    fn strip_ansi(value: &str) -> String {
+        let mut out = String::with_capacity(value.len());
+        let mut chars = value.chars();
+        while let Some(character) = chars.next() {
+            if character != '\x1b' {
+                out.push(character);
+                continue;
+            }
+            if chars.next() == Some('[') {
+                for code in chars.by_ref() {
+                    if code.is_ascii_alphabetic() {
+                        break;
+                    }
+                }
+            }
+        }
+        out
+    }
+
     #[test]
     fn summary_rows_align_names_and_elapsed_values() {
         let records = vec![
@@ -337,15 +357,32 @@ mod tests {
             ),
         ];
         let summary = render_summary(&records, Duration::from_millis(1_900), false);
+        let colored = render_summary(&records, Duration::from_millis(1_900), true);
         assert!(!summary.contains('\x1b'));
-        let rows: Vec<&str> = summary
-            .lines()
-            .filter(|line| line.starts_with("PASS") || line.starts_with("FAIL"))
-            .collect();
-        assert_eq!(rows.len(), 2);
-        assert_eq!(rows[0].len(), rows[1].len());
-        assert!(rows[0].ends_with("42ms"));
-        assert!(rows[1].ends_with("1.84s"));
+        assert!(colored.contains('\x1b'));
+        assert_eq!(strip_ansi(&colored), summary);
+
+        let lines: Vec<&str> = summary.lines().collect();
+        let rule = lines[0];
+        let header = lines[1];
+        let rows = &lines[2..4];
+        let duration_width = records
+            .iter()
+            .map(|record| format_duration(record.elapsed).len())
+            .max()
+            .unwrap_or(7)
+            .max(7);
+        let name_start = header.find("NAME").expect("name header");
+        let elapsed_start = header.find("ELAPSED").expect("elapsed header");
+
+        assert_eq!(rule.len(), header.len());
+        assert_eq!(lines[4], rule);
+        for (row, record) in rows.iter().zip(&records) {
+            assert_eq!(row.len(), header.len());
+            assert_eq!(row.find(&record.name), Some(name_start));
+            assert_eq!(row.len() - duration_width, elapsed_start);
+            assert!(row.ends_with(&format_duration(record.elapsed)));
+        }
         assert!(summary.contains("TOTAL 1 passed, 1 failed, 1.90s"));
     }
 
