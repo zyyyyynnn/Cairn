@@ -714,7 +714,8 @@ mod tests {
         use crate::app::layout;
         use gpui_kit::component::scroll::Scrollbar;
         use gpui_kit::gpui::{
-            Modifiers, MouseButton, MouseDownEvent, MouseMoveEvent, PlatformInput, point, px,
+            Modifiers, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, PlatformInput,
+            point, px,
         };
 
         open_scrollbar_test_window(
@@ -723,8 +724,8 @@ mod tests {
             1_000_000,
             200,
             Some(1),
-            |handle, app, _notify_count, cx| {
-                let (start, row_h_px) = handle
+            |handle, app, notify_count, cx| {
+                let (start, row_h_px, vp_h) = handle
                     .update(cx, |_, window, cx| {
                         let app_ref = app.read(cx);
                         let rows_bounds = app_ref.results.rows_scroll.handle.bounds();
@@ -736,6 +737,7 @@ mod tests {
                                 rows_bounds.top() + px(20.0),
                             ),
                             f32::from(layout::row_height(window)),
+                            f32::from(rows_bounds.size.height),
                         )
                     })
                     .expect("read bounds for unloaded drag");
@@ -784,6 +786,147 @@ mod tests {
                     app_ref.query.is_fetching_more,
                     "page fetch must start immediately after scrollbar input before next render"
                 );
+
+                handle
+                    .update(cx, |_, window, cx| {
+                        window.dispatch_event(
+                            PlatformInput::MouseUp(MouseUpEvent {
+                                button: MouseButton::Left,
+                                position: start + point(px(0.0), px(25.0)),
+                                modifiers: Modifiers::default(),
+                                click_count: 1,
+                            }),
+                            cx,
+                        );
+                    })
+                    .expect("mouse up after drag into unloaded rows");
+
+                let (offset, limit, request_id) = {
+                    let app_ref = app.read(cx);
+                    let (offset, limit) = app_ref
+                        .results
+                        .table
+                        .page_request(app_ref.visible_rows(px(row_h_px)), layout::RESULT_PAGE_SIZE)
+                        .expect("drag must request the page covering the viewport");
+                    let request_id = app_ref
+                        .query
+                        .in_flight_page_id
+                        .expect("page request must be in flight");
+                    (offset, limit, request_id)
+                };
+                let rows: Vec<_> = (offset..offset + limit)
+                    .map(|ix| test_row(&format!("page_{ix:06}.txt")))
+                    .collect();
+                let before_page_n = notify_count.get();
+                app.update(cx, |this, cx| {
+                    assert!(this.query.finish_page_request(request_id));
+                    this.apply_rows_page(offset, rows, px(row_h_px), cx);
+                });
+                assert!(
+                    notify_count.get() > before_page_n,
+                    "page arrival must notify so the pinned placeholder rows are replaced"
+                );
+
+                let app_ref = app.read(cx);
+                assert!(!app_ref.query.is_fetching_more);
+                let loaded = app_ref.results.table.loaded_range();
+                assert_eq!(loaded, offset..offset + limit);
+                let vis = app_ref.results.table.visible_range(row_h_px);
+                assert!(vis.start >= offset && vis.end <= offset + limit);
+                for ix in vis.clone() {
+                    let row = app_ref
+                        .results
+                        .table
+                        .row(ix)
+                        .expect("every visible row must be loaded after the page arrives");
+                    assert_eq!(row.name, format!("page_{ix:06}.txt"));
+                }
+                let painted = rows_to_paint(
+                    vis.clone(),
+                    loaded,
+                    app_ref.results.table.scroll_top,
+                    vp_h,
+                    row_h_px,
+                );
+                assert!(!painted.pinned);
+                let first_visible = (offset_y / row_h_px).floor() as usize;
+                let expected_start = first_visible.saturating_sub(OVERSCAN_ROWS);
+                assert_eq!(vis.start, expected_start);
+                assert!(
+                    (painted.top - (expected_start as f32 * row_h_px - offset_y)).abs() < 0.5,
+                    "arrived page must paint at the drag offset, not the previous window"
+                );
+            },
+        );
+    }
+
+    #[test]
+    fn horizontal_scrollbar_drag_advances_the_tracked_table_offset() {
+        use gpui_kit::component::scroll::Scrollbar;
+        use gpui_kit::gpui::{
+            Modifiers, MouseButton, MouseDownEvent, MouseMoveEvent, PlatformInput, point, px,
+        };
+
+        open_scrollbar_test_window(
+            500.0,
+            600.0,
+            20,
+            20,
+            None,
+            |handle, app, _notify_count, cx| {
+                let start = handle
+                    .update(cx, |_, _, cx| {
+                        let app_ref = app.read(cx);
+                        let table_bounds = app_ref.results.table_scroll.bounds();
+                        assert!(
+                            app_ref.results.table_scroll.max_offset().x > px(0.0),
+                            "narrow window must overflow horizontally"
+                        );
+                        point(
+                            table_bounds.left() + px(20.0),
+                            table_bounds.bottom() + Scrollbar::width() * 0.5,
+                        )
+                    })
+                    .expect("read horizontal scrollbar bounds");
+
+                handle
+                    .update(cx, |_, window, cx| {
+                        window.dispatch_event(
+                            PlatformInput::MouseDown(MouseDownEvent {
+                                button: MouseButton::Left,
+                                position: start,
+                                modifiers: Modifiers::default(),
+                                click_count: 1,
+                                first_mouse: false,
+                            }),
+                            cx,
+                        );
+                        window.draw(cx).clear(cx);
+                    })
+                    .expect("mouse down on horizontal thumb");
+
+                let mut prev_offset_x = 0.0f32;
+                for dx in [15.0f32, 30.0, 45.0, 60.0] {
+                    handle
+                        .update(cx, |_, window, cx| {
+                            window.dispatch_event(
+                                PlatformInput::MouseMove(MouseMoveEvent {
+                                    position: start + point(px(dx), px(0.0)),
+                                    pressed_button: Some(MouseButton::Left),
+                                    modifiers: Modifiers::default(),
+                                }),
+                                cx,
+                            );
+                        })
+                        .expect("drag move on horizontal scrollbar");
+
+                    let offset_x = f32::from(-app.read(cx).results.table_scroll.offset().x);
+                    assert!(
+                        offset_x > prev_offset_x,
+                        "step dx={dx}: horizontal offset must advance ({offset_x} vs {prev_offset_x})"
+                    );
+                    prev_offset_x = offset_x;
+                }
             },
         );
     }
