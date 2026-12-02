@@ -222,7 +222,7 @@
 | 5 | 全局热键 | 已实现 | `Ctrl+Alt+Space` 呼出/隐藏窗口；组合被占用时启动提示一次，托盘入口保持可用。 |
 | 6 | 手动重扫与配置重载 | 已实现 | 协议、服务端 handler、鉴权、GUI“索引 > 重扫描”（含各源）与 CLI `rescan` / `rescan-source` / `reload-config` 均已实现。 |
 | 7 | 离线 MFT 镜像 | 已实现 | `cairn-ntfs::mft_reader` 支持独立镜像或内存流解析，并有集成测试（`mft_reader_seam`）；CLI `import-mft` 构建紧凑记录与目录大小聚合，输出统计并支持 CSV 导出，无需服务与管理员权限。 |
-| 8 | 索引平台扩展 | 部分达标（P1） | 文件夹源与 `IndexSource`（IDX-11）、属性侧表与 Worker 抽取（IDX-12）、只读索引日志与查看器（IDX-13）、QRY-10 的语法与执行已贯通服务、CLI 与界面。属性索引内存按发布前 400 万条实测复核（NFR-05）。 |
+| 8 | 索引平台扩展 | 部分达标（P1） | 文件夹源与 `IndexSource`（IDX-11）、属性侧表与 Worker 抽取（IDX-12）、只读索引日志与查看器（IDX-13）、QRY-10 的语法与执行已贯通服务、CLI 与界面。属性索引内存按发布前 400 万条实测复核（NFR-05；测量方法见 [performance-benchmarks.md](engineering/performance-benchmarks.md)）。 |
 | 9 | 管道主动广播推送 | 设计决策 | 卷状态与进度经 `Envelope.volumes` 与 `GetStatus` 轮询同步（SVC-06）；不提供主动推送通道。推送所需的协议语义、订阅管理与断线补偿不纳入范围。 |
 
 **索引平台补充**
