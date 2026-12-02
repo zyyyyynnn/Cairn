@@ -44,7 +44,7 @@ use crate::shell::settings::AppSettings;
 use crate::shell::status_bar::StatusBarModel;
 use crate::shell::window_resize::Observed;
 use crate::table::columns::{ColumnBoundary, ColumnWidths};
-use crate::table::model::TableState;
+use crate::table::model::{ScrollSync, TableState};
 use cairn_protocol::status::{
     ContentIndexStatus, IndexJournalEntry, IndexJournalStatus, PropertyIndexStatus,
     SourceStatusSummary,
@@ -296,10 +296,8 @@ impl TooltipSuppression {
 
 pub struct ResultsDomain {
     pub results_focus: FocusHandle,
-    pub rows_scroll: ScrollHandle,
+    pub rows_scroll: ScrollSync,
     pub table_scroll: ScrollHandle,
-    pub(crate) rows_scrollbar: crate::table::results_view::TrackedScrollbarHandle,
-    pub(crate) table_scrollbar: crate::table::results_view::TrackedScrollbarHandle,
     pub table: TableState,
     pub column_widths: ColumnWidths,
     pub(crate) column_drag: Option<ColumnDrag>,
@@ -558,13 +556,7 @@ impl CairnApp {
             },
             results: ResultsDomain {
                 results_focus,
-                rows_scrollbar: crate::table::results_view::TrackedScrollbarHandle::new(
-                    rows_scroll.clone(),
-                ),
-                table_scrollbar: crate::table::results_view::TrackedScrollbarHandle::new(
-                    table_scroll.clone(),
-                ),
-                rows_scroll,
+                rows_scroll: ScrollSync::new(rows_scroll),
                 table_scroll,
                 table,
                 column_widths,
@@ -668,7 +660,7 @@ impl CairnApp {
         self.begin_table_session();
         self.results.snippet_preview = None;
         self.query.cancel_in_flight_page();
-        self.results.rows_scroll.set_offset(Point::default());
+        self.results.rows_scroll.handle.set_offset(Point::default());
         self.results.table.scroll_top = 0.0;
         self.results.table.set_rows(Vec::new(), 0);
         self.query.active_session_id = None;

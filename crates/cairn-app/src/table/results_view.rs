@@ -5,134 +5,45 @@
 //! Results table region: viewport scrolling containers, virtual row band, and state overlays.
 
 use crate::app::{CairnApp, layout};
+use crate::search::query_orchestration::ViewportMetrics;
 use crate::shell::accessibility::{self, ControlElement};
 use crate::shell::command_groups::GroupCommand;
 use crate::shell::commands::RESULTS_CONTEXT;
 use crate::shell::theme::{ShellTokens, overlay_scrollbar};
+use crate::table::model::ScrollbarSyncHandle;
 use crate::table::rows::{RowBand, rows_to_paint};
 use crate::table::surface::{ResultSurface, ResultSurfaceInputs, result_surface};
 use crate::view::announce_shortcut;
 use gpui_kit::component::menu::ContextMenuExt;
-use gpui_kit::component::scroll::{Scrollbar, ScrollbarHandle};
+use gpui_kit::component::scroll::Scrollbar;
 use gpui_kit::component::{InteractiveElementExt as _, h_flex, v_flex};
 use gpui_kit::gpui::prelude::FluentBuilder as _;
 use gpui_kit::gpui::*;
-use std::cell::Cell;
 use std::ops::Range;
 use std::rc::Rc;
 
 const CONTEXT_MENU_MIN_WIDTH: f32 = 12.0;
 
-#[derive(Clone, Copy, Default)]
-struct ScrollbarInteraction {
-    dragging: bool,
-    offset_changed: bool,
-}
-
-#[derive(Clone)]
-pub(crate) struct TrackedScrollbarHandle {
-    handle: ScrollHandle,
-    interaction: Rc<Cell<ScrollbarInteraction>>,
-}
-
-impl TrackedScrollbarHandle {
-    pub(crate) fn new(handle: ScrollHandle) -> Self {
-        Self {
-            handle,
-            interaction: Rc::new(Cell::new(ScrollbarInteraction::default())),
-        }
-    }
-
-    fn is_dragging(&self) -> bool {
-        self.interaction.get().dragging
-    }
-
-    fn take_offset_changed(&self) -> bool {
-        let mut interaction = self.interaction.get();
-        let changed = interaction.offset_changed;
-        interaction.offset_changed = false;
-        self.interaction.set(interaction);
-        changed
-    }
-
-    fn reset_drag(&self) {
-        let mut interaction = self.interaction.get();
-        interaction.dragging = false;
-        self.interaction.set(interaction);
-    }
-}
-
-impl ScrollbarHandle for TrackedScrollbarHandle {
-    fn viewport_bounds(&self) -> Bounds<Pixels> {
-        self.handle.bounds()
-    }
-
-    fn offset(&self) -> Point<Pixels> {
-        self.handle.offset()
-    }
-
-    fn set_offset(&self, offset: Point<Pixels>) {
-        if self.handle.offset() != offset {
-            self.handle.set_offset(offset);
-            let mut interaction = self.interaction.get();
-            interaction.offset_changed = true;
-            self.interaction.set(interaction);
-        }
-    }
-
-    fn content_size(&self) -> Size<Pixels> {
-        (self.handle.max_offset() + self.handle.bounds().size.into()).into()
-    }
-
-    fn start_drag(&self) {
-        let mut interaction = self.interaction.get();
-        interaction.dragging = true;
-        self.interaction.set(interaction);
-    }
-
-    fn end_drag(&self) {
-        let mut interaction = self.interaction.get();
-        interaction.dragging = false;
-        self.interaction.set(interaction);
-    }
-}
-
-#[derive(Clone, Copy)]
-enum ScrollbarAxisSync {
-    Vertical,
-    Horizontal,
-}
-
-fn schedule_scrollbar_sync(
-    handle: &TrackedScrollbarHandle,
+fn schedule_scroll_commit(
+    handle: &ScrollbarSyncHandle,
     view: &Entity<CairnApp>,
-    axis: ScrollbarAxisSync,
     window: &Window,
     cx: &mut App,
 ) {
     let handle = handle.clone();
     let view = view.clone();
-    let row_height = layout::row_height(window);
-    let viewport_fallback = layout::viewport_height(window);
+    let metrics = ViewportMetrics::for_window(window);
     cx.defer(move |cx| {
         if !handle.take_offset_changed() {
             return;
         }
-        view.update(cx, |this, cx| match axis {
-            ScrollbarAxisSync::Vertical => {
-                this.sync_vertical_scrollbar_change(viewport_fallback, row_height, cx);
-            }
-            ScrollbarAxisSync::Horizontal => {
-                cx.notify();
-            }
-        });
+        view.update(cx, |this, cx| this.commit_vertical_scroll(metrics, cx));
     });
 }
 
-fn render_scrollbar_observer(
-    handle: TrackedScrollbarHandle,
+fn scrollbar_sync_listeners(
+    handle: ScrollbarSyncHandle,
     view: Entity<CairnApp>,
-    axis: ScrollbarAxisSync,
 ) -> impl IntoElement {
     canvas(
         |_, _, _| {},
@@ -141,7 +52,7 @@ fn render_scrollbar_observer(
             let down_view = view.clone();
             window.on_mouse_event(move |event: &MouseDownEvent, phase, window, cx| {
                 if phase == DispatchPhase::Capture && event.button == MouseButton::Left {
-                    schedule_scrollbar_sync(&down_handle, &down_view, axis, window, cx);
+                    schedule_scroll_commit(&down_handle, &down_view, window, cx);
                 }
             });
 
@@ -150,7 +61,7 @@ fn render_scrollbar_observer(
             window.on_mouse_event(move |event: &MouseMoveEvent, phase, window, cx| {
                 if phase == DispatchPhase::Capture && move_handle.is_dragging() {
                     if event.dragging() {
-                        schedule_scrollbar_sync(&move_handle, &move_view, axis, window, cx);
+                        schedule_scroll_commit(&move_handle, &move_view, window, cx);
                     } else {
                         move_handle.reset_drag();
                     }
@@ -164,15 +75,15 @@ fn render_scrollbar_observer(
                     && event.button == MouseButton::Left
                     && up_handle.is_dragging()
                 {
-                    schedule_scrollbar_sync(&up_handle, &up_view, axis, window, cx);
+                    schedule_scroll_commit(&up_handle, &up_view, window, cx);
                 }
             });
 
             let touch_handle = handle.clone();
             let touch_view = view.clone();
             window.on_mouse_event(move |_: &TouchDragEvent, phase, window, cx| {
-                if phase == DispatchPhase::Capture {
-                    schedule_scrollbar_sync(&touch_handle, &touch_view, axis, window, cx);
+                if phase == DispatchPhase::Capture && touch_handle.is_dragging() {
+                    schedule_scroll_commit(&touch_handle, &touch_view, window, cx);
                 }
             });
         },
@@ -281,13 +192,12 @@ impl CairnApp {
                             .child(div().flex_1().min_h_0().relative().when(
                                 has_content && self.results.table.total_rows() > 0,
                                 |this| {
-                                    this.child(render_scrollbar_observer(
-                                        self.results.rows_scrollbar.clone(),
+                                    this.child(scrollbar_sync_listeners(
+                                        self.results.rows_scroll.sync.clone(),
                                         app_view.clone(),
-                                        ScrollbarAxisSync::Vertical,
                                     ))
                                     .child(overlay_scrollbar(
-                                        Scrollbar::vertical(&self.results.rows_scrollbar)
+                                        Scrollbar::vertical(&self.results.rows_scroll.sync)
                                             .id("result-table-vscroll")
                                             .viewport_from_layout(),
                                     ))
@@ -301,14 +211,8 @@ impl CairnApp {
                         .flex_shrink_0()
                         .w_full()
                         .h(Scrollbar::width())
-                        .relative()
-                        .child(render_scrollbar_observer(
-                            self.results.table_scrollbar.clone(),
-                            app_view.clone(),
-                            ScrollbarAxisSync::Horizontal,
-                        ))
                         .child(overlay_scrollbar(
-                            Scrollbar::horizontal(&self.results.table_scrollbar)
+                            Scrollbar::horizontal(&self.results.table_scroll)
                                 .id("result-table-hscroll")
                                 .viewport_from_layout(),
                         )),
@@ -395,7 +299,7 @@ impl CairnApp {
                     .absolute()
                     .inset_0()
                     .overflow_y_scroll()
-                    .track_scroll(&self.results.rows_scroll)
+                    .track_scroll(&self.results.rows_scroll.handle)
                     .lock_scroll_axis()
                     .child(div().absolute().left_0().right_0().top_0().h(extent)),
             )
@@ -405,6 +309,7 @@ impl CairnApp {
                     .inset_0()
                     .overflow_hidden()
                     .on_scroll(cx.listener(|this, event: &ScrollEvent, window, cx| {
+                        let metrics = ViewportMetrics::for_window(window);
                         let delta = event.delta.pixel_delta(window.line_height());
                         if delta.y.is_zero() {
                             return;
@@ -413,16 +318,14 @@ impl CairnApp {
                         let max = this
                             .results
                             .table
-                            .max_scroll_top(f32::from(layout::row_height(window)));
+                            .max_scroll_top(f32::from(metrics.row_height));
                         let next = (current - f32::from(delta.y)).clamp(0.0, max);
                         if next != current {
-                            this.results.snippet_preview = None;
-                            this.results.table.scroll_top = next;
                             this.results
                                 .rows_scroll
+                                .handle
                                 .set_offset(point(px(0.0), -px(next)));
-                            this.ensure_visible_rows_loaded(layout::row_height(window), cx);
-                            cx.notify();
+                            this.commit_vertical_scroll(metrics, cx);
                         }
                         cx.stop_propagation();
                     }))
@@ -531,7 +434,12 @@ impl CairnApp {
 
 #[cfg(test)]
 mod tests {
+    use crate::app::{CairnApp, test_row};
+    use crate::table::model::OVERSCAN_ROWS;
     use crate::table::rows::{rows_band_local_top, rows_to_paint};
+    use gpui_kit::gpui::{AnyWindowHandle, App, Entity};
+    use std::cell::Cell;
+    use std::rc::Rc;
 
     #[test]
     fn rows_are_positioned_from_a_local_residual_at_any_depth() {
@@ -593,21 +501,13 @@ mod tests {
         total_rows: usize,
         loaded_rows: usize,
         session_id: Option<u64>,
-        run_case: impl FnOnce(
-            gpui_kit::gpui::AnyWindowHandle,
-            gpui_kit::gpui::Entity<crate::app::CairnApp>,
-            std::rc::Rc<std::cell::Cell<usize>>,
-            &mut gpui_kit::gpui::App,
-        ) + 'static,
+        run_case: impl FnOnce(AnyWindowHandle, Entity<CairnApp>, Rc<Cell<usize>>, &mut App) + 'static,
     ) {
-        use crate::app::{CairnApp, test_row};
         use gpui_kit::gpui::{
             AppContext as _, Bounds, Size, WindowBounds, WindowOptions, point, px,
         };
-        use std::cell::Cell;
-        use std::rc::Rc;
 
-        gpui_kit::application().run(move |cx: &mut gpui_kit::gpui::App| {
+        gpui_kit::application().run(move |cx: &mut App| {
             gpui_kit::init(cx);
             cairn_ui::locale::init_layout_direction(cx);
             cairn_ui::brand::init_fonts(cx);
@@ -681,10 +581,10 @@ mod tests {
                 let (start, track_click, vp_h, row_h_px) = handle
                     .update(cx, |_, window, cx| {
                         let app_ref = app.read(cx);
-                        let rows_bounds = app_ref.results.rows_scroll.bounds();
+                        let rows_bounds = app_ref.results.rows_scroll.handle.bounds();
                         let table_bounds = app_ref.results.table_scroll.bounds();
                         assert!(rows_bounds.size.height > px(0.0));
-                        assert!(app_ref.results.rows_scroll.max_offset().y > px(0.0));
+                        assert!(app_ref.results.rows_scroll.handle.max_offset().y > px(0.0));
                         assert!(rows_bounds.size.height > px(350.0));
                         let x = table_bounds.right() + Scrollbar::width() * 0.5;
                         (
@@ -730,7 +630,7 @@ mod tests {
 
                     let delta_n = notify_count.get() - prev_n;
                     let app_ref = app.read(cx);
-                    let offset_y = f32::from(-app_ref.results.rows_scroll.offset().y);
+                    let offset_y = f32::from(-app_ref.results.rows_scroll.handle.offset().y);
                     let scroll_top = app_ref.results.table.scroll_top;
                     let vis = app_ref.results.table.visible_range(row_h_px);
                     let painted = rows_to_paint(
@@ -753,9 +653,17 @@ mod tests {
                         "step dy={dy}: table.scroll_top ({scroll_top}) must track offset_y ({offset_y})"
                     );
                     assert!(!painted.pinned);
+                    let first_visible = (offset_y / row_h_px).floor() as usize;
+                    let expected_start = first_visible.saturating_sub(OVERSCAN_ROWS);
+                    assert_eq!(
+                        vis.start, expected_start,
+                        "step dy={dy}: painted rows must start at the offset-derived overscan boundary"
+                    );
+                    let expected_top = expected_start as f32 * row_h_px - offset_y;
                     assert!(
-                        (painted.top - rows_band_local_top(vis.start, scroll_top, row_h_px)).abs()
-                            < 0.5
+                        (painted.top - expected_top).abs() < 0.5,
+                        "step dy={dy}: band top {} must match the offset-derived {expected_top}",
+                        painted.top
                     );
                     prev_offset_y = offset_y;
                 }
@@ -776,7 +684,7 @@ mod tests {
                     .expect("mouse up after vertical drag");
 
                 let before_track_n = notify_count.get();
-                let before_track_y = f32::from(-app.read(cx).results.rows_scroll.offset().y);
+                let before_track_y = f32::from(-app.read(cx).results.rows_scroll.handle.offset().y);
                 handle
                     .update(cx, |_, window, cx| {
                         window.dispatch_event(
@@ -793,7 +701,7 @@ mod tests {
                     .expect("track click on vertical scrollbar");
 
                 let app_ref = app.read(cx);
-                let track_y = f32::from(-app_ref.results.rows_scroll.offset().y);
+                let track_y = f32::from(-app_ref.results.rows_scroll.handle.offset().y);
                 assert!(track_y > before_track_y);
                 assert!(notify_count.get() > before_track_n);
                 assert!((app_ref.results.table.scroll_top - track_y).abs() < 0.5);
@@ -819,7 +727,7 @@ mod tests {
                 let (start, row_h_px) = handle
                     .update(cx, |_, window, cx| {
                         let app_ref = app.read(cx);
-                        let rows_bounds = app_ref.results.rows_scroll.bounds();
+                        let rows_bounds = app_ref.results.rows_scroll.handle.bounds();
                         let table_bounds = app_ref.results.table_scroll.bounds();
                         assert!(rows_bounds.size.height > px(0.0));
                         (
@@ -864,7 +772,7 @@ mod tests {
                     .expect("mouse move into unloaded rows");
 
                 let app_ref = app.read(cx);
-                let offset_y = f32::from(-app_ref.results.rows_scroll.offset().y);
+                let offset_y = f32::from(-app_ref.results.rows_scroll.handle.offset().y);
                 assert!(offset_y > 0.0);
                 assert!(
                     (app_ref.results.table.scroll_top - offset_y).abs() < 0.5,
@@ -876,84 +784,6 @@ mod tests {
                     app_ref.query.is_fetching_more,
                     "page fetch must start immediately after scrollbar input before next render"
                 );
-            },
-        );
-    }
-
-    #[test]
-    fn rapid_horizontal_scrollbar_drag_notifies_every_step() {
-        use gpui_kit::component::scroll::Scrollbar;
-        use gpui_kit::gpui::{
-            Modifiers, MouseButton, MouseDownEvent, MouseMoveEvent, PlatformInput, point, px,
-        };
-
-        open_scrollbar_test_window(
-            500.0,
-            600.0,
-            20,
-            20,
-            None,
-            |handle, app, notify_count, cx| {
-                let start = handle
-                    .update(cx, |_, _, cx| {
-                        let app_ref = app.read(cx);
-                        let table_bounds = app_ref.results.table_scroll.bounds();
-                        assert!(
-                            app_ref.results.table_scroll.max_offset().x > px(0.0),
-                            "narrow window must overflow horizontally"
-                        );
-                        point(
-                            table_bounds.left() + px(20.0),
-                            table_bounds.bottom() + Scrollbar::width() * 0.5,
-                        )
-                    })
-                    .expect("read horizontal scrollbar bounds");
-
-                handle
-                    .update(cx, |_, window, cx| {
-                        window.dispatch_event(
-                            PlatformInput::MouseDown(MouseDownEvent {
-                                button: MouseButton::Left,
-                                position: start,
-                                modifiers: Modifiers::default(),
-                                click_count: 1,
-                                first_mouse: false,
-                            }),
-                            cx,
-                        );
-                        window.draw(cx).clear(cx);
-                    })
-                    .expect("mouse down on horizontal thumb");
-
-                let mut prev_offset_x = 0.0f32;
-                for dx in [15.0f32, 30.0, 45.0, 60.0] {
-                    let prev_n = notify_count.get();
-                    handle
-                        .update(cx, |_, window, cx| {
-                            window.dispatch_event(
-                                PlatformInput::MouseMove(MouseMoveEvent {
-                                    position: start + point(px(dx), px(0.0)),
-                                    pressed_button: Some(MouseButton::Left),
-                                    modifiers: Modifiers::default(),
-                                }),
-                                cx,
-                            );
-                        })
-                        .expect("drag move on horizontal scrollbar");
-
-                    let delta_n = notify_count.get() - prev_n;
-                    let app_ref = app.read(cx);
-                    let offset_x = f32::from(-app_ref.results.table_scroll.offset().x);
-                    assert!(
-                        offset_x > prev_offset_x,
-                        "step dx={dx}: horizontal offset must advance ({offset_x} vs {prev_offset_x})"
-                    );
-                    assert!(
-                        delta_n > 0,
-                        "step dx={dx}: horizontal scrollbar drag must notify CairnApp immediately"
-                    );
-                    prev_offset_x = offset_x;
-                }
             },
         );
     }
