@@ -79,7 +79,7 @@ jobs:
             file="${file%$'\r'}"
             [[ -z "$file" ]] && continue
             case "$file" in
-              Cargo.toml|Cargo.lock|rust-toolchain.toml|clippy.toml|deny.toml|.github/workflows/ci.yml|.github/actions/*) shared=true ;;
+              Cargo.toml|Cargo.lock|rust-toolchain.toml|clippy.toml|deny.toml|.cargo/config.toml|.github/workflows/ci.yml|.github/actions/*) shared=true ;;
               xtask/src/package.rs|xtask/src/versioning.rs|xtask/src/lib.rs|xtask/Cargo.toml|xtask/build.rs|crates/cairn-setup/*|crates/cairn-setup-bin/*) packaging=true ;;
               crates/cairn-ui/*|crates/cairn-app/*|assets/*) desktop=true ;;
               crates/cairn-core/*|crates/cairn-protocol/*|crates/cairn-client/*) shared_engine=true ;;
@@ -263,29 +263,49 @@ jobs:
         run: |
           $ErrorActionPreference = 'Stop'
           $packages = @('-p', 'cairn-protocol', '-p', 'cairn-core', '-p', 'cairn-ntfs', '-p', 'cairn-content', '-p', 'cairn-client', '-p', 'cairn-worker')
-          $json = cargo test @packages --no-run --message-format=json
-          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
-          $artifacts = $json | ForEach-Object { $_ | ConvertFrom-Json } | Where-Object {
-            $_.reason -eq 'compiler-artifact' -and $_.executable -and $_.profile.test -eq $true
+          Write-Host "::group::Compile engine test binaries"
+          try {
+            $json = cargo test @packages --no-run --message-format=json
+            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+            $artifacts = $json | ForEach-Object { $_ | ConvertFrom-Json } | Where-Object {
+              $_.reason -eq 'compiler-artifact' -and $_.executable -and $_.profile.test -eq $true
+            }
+            $testExes = $artifacts.executable | Select-Object -Unique | Sort-Object { (Get-Item $_).Length } -Descending
+            if (-not $testExes) {
+              throw "No engine test executables were produced."
+            }
           }
-          $testExes = $artifacts.executable | Select-Object -Unique | Sort-Object { (Get-Item $_).Length } -Descending
-          if (-not $testExes) {
-            throw "No engine test executables were produced."
-          }
-          $results = $testExes | ForEach-Object -ThrottleLimit 4 -Parallel {
-            $exe = $_
-            $out = & $exe 2>&1
-            [PSCustomObject]@{ Exe = $exe; Code = $LASTEXITCODE; Out = ($out -join "`n") }
-          }
-          foreach ($r in $results) {
-            Write-Host "=== $($r.Exe) (exit $($r.Code)) ==="
-            if ($r.Out) { Write-Host $r.Out }
-            if ($r.Code -ne 0) { exit $r.Code }
+          finally {
+            Write-Host "::endgroup::"
           }
 
-          cargo test @packages --doc
-          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          Write-Host "::group::Run engine tests"
+          try {
+            $results = $testExes | ForEach-Object -ThrottleLimit 4 -Parallel {
+              $exe = $_
+              $out = & $exe 2>&1
+              [PSCustomObject]@{ Exe = $exe; Code = $LASTEXITCODE; Out = ($out -join "`n") }
+            }
+            foreach ($r in $results) {
+              Write-Host "=== $($r.Exe) (exit $($r.Code)) ==="
+              if ($r.Out) { Write-Host $r.Out }
+              if ($r.Code -ne 0) { exit $r.Code }
+            }
+          }
+          finally {
+            Write-Host "::endgroup::"
+          }
+
+          Write-Host "::group::Run engine documentation tests"
+          try {
+            cargo test @packages --doc
+            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          }
+          finally {
+            Write-Host "::endgroup::"
+          }
 
   test-service:
     name: Test / Service & Tooling
@@ -310,18 +330,6 @@ jobs:
         run: |
           $ErrorActionPreference = 'Stop'
           $packages = @('-p', 'cairn-service', '-p', 'cairn-cli', '-p', 'xtask')
-          $json = cargo test @packages -p cairn-worker --no-run --message-format=json
-          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          if (-not (Test-Path -LiteralPath 'target\debug\CairnWorker.exe')) {
-            throw "CairnWorker.exe was not produced at target\debug\CairnWorker.exe."
-          }
-
-          $artifacts = $json | ForEach-Object { $_ | ConvertFrom-Json } | Where-Object {
-            $_.reason -eq 'compiler-artifact' -and
-            $_.executable -and
-            $_.profile.test -eq $true -and
-            $_.manifest_path -notmatch '[\\/]cairn-worker[\\/]Cargo\.toml$'
-          }
 
           function Invoke-IgnoredTest {
             param([string]$Exe, [string]$Filter)
@@ -334,31 +342,68 @@ jobs:
             }
           }
 
-          $serviceLibTest = $artifacts | Where-Object { $_.target.name -eq 'cairn_service' } | Select-Object -Last 1
-          if (-not $serviceLibTest) { throw "The cairn_service lib test binary was not produced." }
-          Invoke-IgnoredTest -Exe $serviceLibTest.executable -Filter 'sync_engine::content_pipeline::tests::backfill::a_full_backfill_reaches_ready_and_indexes_existing_files'
+          Write-Host "::group::Compile service and tooling test binaries"
+          try {
+            $json = cargo test @packages -p cairn-worker --no-run --message-format=json
+            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+            if (-not (Test-Path -LiteralPath 'target\debug\CairnWorker.exe')) {
+              throw "CairnWorker.exe was not produced at target\debug\CairnWorker.exe."
+            }
 
-          $platformSeamTest = $artifacts | Where-Object { $_.target.name -eq 'platform_seam' } | Select-Object -Last 1
-          if (-not $platformSeamTest) { throw "The platform_seam integration test binary was not produced." }
-          Invoke-IgnoredTest -Exe $platformSeamTest.executable -Filter 'property_index_extracts_through_real_worker_and_recovers_from_corrupt_files'
-
-          $testExes = $artifacts.executable | Select-Object -Unique | Sort-Object { (Get-Item $_).Length } -Descending
-          if (-not $testExes) {
-            throw "No service or tooling test executables were produced."
+            $artifacts = $json | ForEach-Object { $_ | ConvertFrom-Json } | Where-Object {
+              $_.reason -eq 'compiler-artifact' -and
+              $_.executable -and
+              $_.profile.test -eq $true -and
+              $_.manifest_path -notmatch '[\\/]cairn-worker[\\/]Cargo\.toml$'
+            }
           }
-          $results = $testExes | ForEach-Object -ThrottleLimit 4 -Parallel {
-            $exe = $_
-            $out = & $exe 2>&1
-            [PSCustomObject]@{ Exe = $exe; Code = $LASTEXITCODE; Out = ($out -join "`n") }
-          }
-          foreach ($r in $results) {
-            Write-Host "=== $($r.Exe) (exit $($r.Code)) ==="
-            if ($r.Out) { Write-Host $r.Out }
-            if ($r.Code -ne 0) { exit $r.Code }
+          finally {
+            Write-Host "::endgroup::"
           }
 
-          cargo test @packages --doc
-          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          Write-Host "::group::Run controlled ignored service tests"
+          try {
+            $serviceLibTest = $artifacts | Where-Object { $_.target.name -eq 'cairn_service' } | Select-Object -Last 1
+            if (-not $serviceLibTest) { throw "The cairn_service lib test binary was not produced." }
+            Invoke-IgnoredTest -Exe $serviceLibTest.executable -Filter 'sync_engine::content_pipeline::tests::backfill::a_full_backfill_reaches_ready_and_indexes_existing_files'
+
+            $platformSeamTest = $artifacts | Where-Object { $_.target.name -eq 'platform_seam' } | Select-Object -Last 1
+            if (-not $platformSeamTest) { throw "The platform_seam integration test binary was not produced." }
+            Invoke-IgnoredTest -Exe $platformSeamTest.executable -Filter 'property_index_extracts_through_real_worker_and_recovers_from_corrupt_files'
+          }
+          finally {
+            Write-Host "::endgroup::"
+          }
+
+          Write-Host "::group::Run service and tooling tests"
+          try {
+            $testExes = $artifacts.executable | Select-Object -Unique | Sort-Object { (Get-Item $_).Length } -Descending
+            if (-not $testExes) {
+              throw "No service or tooling test executables were produced."
+            }
+            $results = $testExes | ForEach-Object -ThrottleLimit 4 -Parallel {
+              $exe = $_
+              $out = & $exe 2>&1
+              [PSCustomObject]@{ Exe = $exe; Code = $LASTEXITCODE; Out = ($out -join "`n") }
+            }
+            foreach ($r in $results) {
+              Write-Host "=== $($r.Exe) (exit $($r.Code)) ==="
+              if ($r.Out) { Write-Host $r.Out }
+              if ($r.Code -ne 0) { exit $r.Code }
+            }
+          }
+          finally {
+            Write-Host "::endgroup::"
+          }
+
+          Write-Host "::group::Run service documentation tests"
+          try {
+            cargo test @packages --doc
+            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          }
+          finally {
+            Write-Host "::endgroup::"
+          }
 
   test-desktop:
     name: Test / Desktop & Setup
