@@ -1,6 +1,6 @@
 name: Setup Windows Rust Environment
 
-description: Configure Cargo home, Windows Defender exclusions, Rust toolchain fallback, and bundled lld-link.
+description: Configure Cargo home, Windows Defender exclusions, bundled lld-link, and optional NASM.
 
 inputs:
   enable-lld:
@@ -9,6 +9,10 @@ inputs:
     default: "true"
   exclude-temp:
     description: Exclude TEMP directory from Windows Defender scans
+    required: false
+    default: "false"
+  install-nasm:
+    description: Install and cache NASM on PATH
     required: false
     default: "false"
 
@@ -32,31 +36,43 @@ runs:
         }
         Add-MpPreference -ExclusionPath $excludePaths
 
-        if (-not (Get-Command rustc -ErrorAction SilentlyContinue)) {
-          rustup toolchain install stable --profile minimal --no-self-update --force-non-host
-          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-        }
-
-        $sysroot = rustc --print sysroot 2>$null
+        $sysroot = rustc --print sysroot
         if ($LASTEXITCODE -ne 0 -or [string]::IsNullOrWhiteSpace($sysroot)) {
-          rustup toolchain install stable --profile minimal --no-self-update --force-non-host
-          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          $sysroot = rustc --print sysroot
-          if ($LASTEXITCODE -ne 0 -or [string]::IsNullOrWhiteSpace($sysroot)) {
-            throw "Failed to resolve rustc sysroot."
-          }
+          throw "Failed to resolve rustc sysroot."
         }
 
         if ($env:ENABLE_LLD -eq 'true') {
           $rustLld = Join-Path $sysroot 'lib\rustlib\x86_64-pc-windows-msvc\bin\rust-lld.exe'
-          if (Test-Path -LiteralPath $rustLld) {
-            $lldDir = Join-Path $env:RUNNER_TEMP 'lld-bin'
-            New-Item -ItemType Directory -Force -Path $lldDir | Out-Null
-            $lldExe = Join-Path $lldDir 'lld-link.exe'
-            Copy-Item -LiteralPath $rustLld -Destination $lldExe -Force
-            $lldDir | Out-File -FilePath $env:GITHUB_PATH -Encoding utf8 -Append
-            "CARGO_TARGET_X86_64_PC_WINDOWS_MSVC_LINKER=lld-link.exe" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
-          } else {
-            Write-Warning "rust-lld.exe not found at '$rustLld'; falling back to default MSVC linker."
+          if (-not (Test-Path -LiteralPath $rustLld)) {
+            throw "rust-lld.exe not found at '$rustLld'."
           }
+          $lldDir = Join-Path $env:RUNNER_TEMP 'lld-bin'
+          New-Item -ItemType Directory -Force -Path $lldDir | Out-Null
+          Copy-Item -LiteralPath $rustLld -Destination (Join-Path $lldDir 'lld-link.exe') -Force
+          $lldDir | Out-File -FilePath $env:GITHUB_PATH -Encoding utf8 -Append
+          "CARGO_TARGET_X86_64_PC_WINDOWS_MSVC_LINKER=lld-link.exe" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
         }
+    - name: Cache NASM
+      id: nasm-cache
+      if: inputs.install-nasm == 'true'
+      uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+      with:
+        path: ${{ runner.temp }}/nasm
+        key: nasm-3.02-win64
+    - name: Install NASM
+      if: inputs.install-nasm == 'true' && steps.nasm-cache.outputs.cache-hit != 'true'
+      shell: pwsh
+      run: |
+        $ErrorActionPreference = 'Stop'
+        $zip = Join-Path $env:RUNNER_TEMP 'nasm.zip'
+        Invoke-WebRequest -Uri 'https://www.nasm.us/pub/nasm/releasebuilds/3.02/win64/nasm-3.02-win64.zip' -OutFile $zip
+        Expand-Archive -Path $zip -DestinationPath (Join-Path $env:RUNNER_TEMP 'nasm') -Force
+    - name: Add NASM to PATH
+      if: inputs.install-nasm == 'true'
+      shell: pwsh
+      # Writes only the resolved NASM directory inside RUNNER_TEMP.
+      run: | # zizmor: ignore[github-env]
+        $ErrorActionPreference = 'Stop'
+        $nasm = Get-ChildItem -Path (Join-Path $env:RUNNER_TEMP 'nasm') -Filter nasm.exe -Recurse -ErrorAction SilentlyContinue | Select-Object -First 1
+        if (-not $nasm) { throw "nasm.exe not found" }
+        Split-Path $nasm.FullName | Out-File -FilePath $env:GITHUB_PATH -Encoding utf8 -Append
