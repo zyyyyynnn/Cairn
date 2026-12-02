@@ -298,6 +298,8 @@ pub struct ResultsDomain {
     pub results_focus: FocusHandle,
     pub rows_scroll: ScrollHandle,
     pub table_scroll: ScrollHandle,
+    pub(crate) rows_scrollbar: crate::table::results_view::TrackedScrollbarHandle,
+    pub(crate) table_scrollbar: crate::table::results_view::TrackedScrollbarHandle,
     pub table: TableState,
     pub column_widths: ColumnWidths,
     pub(crate) column_drag: Option<ColumnDrag>,
@@ -530,6 +532,8 @@ impl CairnApp {
         crate::shell::theme::ensure_shell_tokens(cx);
         cairn_ui::locale::init_layout_direction(cx);
 
+        let rows_scroll = ScrollHandle::new();
+        let table_scroll = ScrollHandle::new();
         let mut app = Self {
             i18n,
             label_cache: Default::default(),
@@ -554,8 +558,14 @@ impl CairnApp {
             },
             results: ResultsDomain {
                 results_focus,
-                rows_scroll: ScrollHandle::new(),
-                table_scroll: ScrollHandle::new(),
+                rows_scrollbar: crate::table::results_view::TrackedScrollbarHandle::new(
+                    rows_scroll.clone(),
+                ),
+                table_scrollbar: crate::table::results_view::TrackedScrollbarHandle::new(
+                    table_scroll.clone(),
+                ),
+                rows_scroll,
+                table_scroll,
                 table,
                 column_widths,
                 column_drag: None,

@@ -246,6 +246,45 @@ impl CairnApp {
         self.results.table.visible_range(f32::from(row_height))
     }
 
+    pub(crate) fn sync_vertical_scroll(
+        &mut self,
+        viewport_fallback: Pixels,
+        row_height: Pixels,
+    ) -> Range<usize> {
+        let measured_viewport = f32::from(self.results.rows_scroll.bounds().size.height);
+        self.results.table.viewport_height = if measured_viewport > 0.0 {
+            measured_viewport
+        } else {
+            f32::from(viewport_fallback)
+        };
+        let row_height_f = f32::from(row_height);
+        let max_scroll = self.results.table.max_scroll_top(row_height_f);
+        let current_scroll = self.scrolled_pixels();
+        let clamped = current_scroll.clamp(0.0, max_scroll);
+        if (current_scroll - clamped).abs() > f32::EPSILON {
+            let cur_x = self.results.rows_scroll.offset().x;
+            self.results
+                .rows_scroll
+                .set_offset(Point::new(cur_x, gpui_kit::gpui::px(-clamped)));
+        }
+        if (self.results.table.scroll_top - clamped).abs() > 0.5 {
+            self.results.snippet_preview = None;
+        }
+        self.results.table.scroll_top = clamped;
+        self.visible_rows(row_height)
+    }
+
+    pub(crate) fn sync_vertical_scrollbar_change(
+        &mut self,
+        viewport_fallback: Pixels,
+        row_height: Pixels,
+        cx: &mut Context<'_, Self>,
+    ) {
+        let _ = self.sync_vertical_scroll(viewport_fallback, row_height);
+        self.ensure_visible_rows_loaded(row_height, cx);
+        cx.notify();
+    }
+
     pub fn ensure_visible_rows_loaded(&mut self, row_height: Pixels, cx: &mut Context<'_, Self>) {
         if self.location_profile().is_local_listing {
             self.fill_recycle_bin_page(row_height, cx);
