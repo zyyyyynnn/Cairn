@@ -128,7 +128,7 @@ jobs:
       - name: Lint GitHub Actions
         run: actionlint
       - name: Audit GitHub Actions
-        run: zizmor .github/workflows
+        run: zizmor .github/workflows .github/actions
       - name: Install Rust toolchain
         uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca # stable
       - name: Resolve Cargo home
@@ -795,7 +795,7 @@ jobs:
           save-if: false
       - name: Cache Cargo registry index
         id: cargo-index-cache
-        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: ${{ env.CARGO_HOME }}/registry/index
           key: cargo-index-${{ runner.os }}-windows-release-setup-${{ github.event_name == 'pull_request' && 'pr' || 'main' }}-${{ hashFiles('Cargo.lock') }}
@@ -819,7 +819,7 @@ jobs:
     name: Installer Package
     needs: [changes, release_engine, release_app, release_setup, release_uninstall]
     if: always()
-    runs-on: ${{ (needs.changes.result != 'success' || needs.changes.outputs.docs_only == 'true' || needs.changes.outputs.run_package != 'true' || (needs.changes.outputs.run_engine == 'true' && needs.release_engine.result != 'success') || needs.release_engine.result != 'success' || needs.release_app.result != 'success' || needs.release_setup.result != 'success' || needs.release_uninstall.result != 'success') && 'ubuntu-latest' || 'windows-latest' }}
+    runs-on: ${{ (needs.changes.result != 'success' || needs.changes.outputs.docs_only == 'true' || needs.changes.outputs.run_package != 'true' || needs.release_engine.result != 'success' || needs.release_app.result != 'success' || needs.release_setup.result != 'success' || needs.release_uninstall.result != 'success') && 'ubuntu-latest' || 'windows-latest' }}
     timeout-minutes: 20
     steps:
       - name: Verify upstream prerequisites
