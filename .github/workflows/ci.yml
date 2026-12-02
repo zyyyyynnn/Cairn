@@ -176,7 +176,7 @@ jobs:
         with:
           persist-credentials: false
       - name: Setup Windows Rust environment
-        uses: ./.github/actions/setup-windows-rust
+        uses: ./.github/actions/setup-windows-rust # zizmor: ignore[self-repository]
         with:
           enable-lld: "false"
       - name: Verify Clippy component
@@ -315,7 +315,7 @@ jobs:
         with:
           persist-credentials: false
       - name: Setup Windows Rust environment
-        uses: ./.github/actions/setup-windows-rust
+        uses: ./.github/actions/setup-windows-rust # zizmor: ignore[self-repository]
       - name: Rust cache
         id: rust-cache
         uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
@@ -375,7 +375,7 @@ jobs:
         with:
           persist-credentials: false
       - name: Setup Windows Rust environment
-        uses: ./.github/actions/setup-windows-rust
+        uses: ./.github/actions/setup-windows-rust # zizmor: ignore[self-repository]
       - name: Rust cache
         id: rust-cache
         uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
@@ -461,7 +461,7 @@ jobs:
         with:
           persist-credentials: false
       - name: Setup Windows Rust environment
-        uses: ./.github/actions/setup-windows-rust
+        uses: ./.github/actions/setup-windows-rust # zizmor: ignore[self-repository]
       - name: Rust cache
         id: rust-cache
         uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
@@ -515,7 +515,7 @@ jobs:
         with:
           persist-credentials: false
       - name: Setup Windows Rust environment
-        uses: ./.github/actions/setup-windows-rust
+        uses: ./.github/actions/setup-windows-rust # zizmor: ignore[self-repository]
       - name: Rust cache
         id: rust-cache
         uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
@@ -606,7 +606,7 @@ jobs:
         with:
           persist-credentials: false
       - name: Setup Windows Rust environment
-        uses: ./.github/actions/setup-windows-rust
+        uses: ./.github/actions/setup-windows-rust # zizmor: ignore[self-repository]
       - name: Rust cache
         id: rust-cache
         uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
@@ -653,7 +653,7 @@ jobs:
         with:
           persist-credentials: false
       - name: Setup Windows Rust environment
-        uses: ./.github/actions/setup-windows-rust
+        uses: ./.github/actions/setup-windows-rust # zizmor: ignore[self-repository]
       - name: Rust cache
         id: rust-cache
         uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
@@ -716,7 +716,7 @@ jobs:
         with:
           persist-credentials: false
       - name: Setup Windows Rust environment
-        uses: ./.github/actions/setup-windows-rust
+        uses: ./.github/actions/setup-windows-rust # zizmor: ignore[self-repository]
       - name: Rust cache
         id: rust-cache
         uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
@@ -783,7 +783,7 @@ jobs:
         with:
           persist-credentials: false
       - name: Setup Windows Rust environment
-        uses: ./.github/actions/setup-windows-rust
+        uses: ./.github/actions/setup-windows-rust # zizmor: ignore[self-repository]
       - name: Rust cache
         id: rust-cache
         uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
@@ -823,6 +823,7 @@ jobs:
     timeout-minutes: 20
     steps:
       - name: Verify upstream prerequisites
+        shell: bash
         env:
           CHANGES_RESULT: ${{ needs.changes.result }}
           DOCS_ONLY: ${{ needs.changes.outputs.docs_only }}
