@@ -3,7 +3,7 @@
 构建使用的补丁依赖由当前 tag 与同名只追加分支承载，Cargo 按 commit 固定；`patches/` 下只保留当前基线的审计 diff，不参与构建。
 
 | 项目 | 值 |
-|:---|:---|
+| --- | --- |
 | crate | `gpui-pre-windows` |
 | 基线 | crates.io `0.3.14` |
 | 基线校验和 | `8badbaa4129a88e4d2fdaa1615fc61b2a59d4ebb2ac36e5de51f75598f0dd992` |
@@ -27,17 +27,17 @@
 
 ## 动机与范围
 
-目标是避免启动路径等待冷挂起的独显完成设备创建。本机测量（Ryzen 9 7940H、Radeon 780M、RTX 4070 Laptop、Windows 11）：核显 80.9–89.5 ms，独显 826.0–3106.1 ms，见 [performance.md](performance.md) §4。
+目标是避免启动路径等待冷挂起的独显完成设备创建。本机测量（Ryzen 9 7940H、Radeon 780M、RTX 4070 Laptop、Windows 11）显示：核显 80.9–89.5 ms，独显 826.0–3106.1 ms。数据见 [performance-benchmarks.md](performance-benchmarks.md) §2。
 
 结论覆盖单机混合显卡场景：独显处于低功耗或断电状态、核显常驻。桌面或独显直连机器上强制核显可能引入跨适配器拷贝。
 
 ## 上游状态与取舍
 
-Zed 在 #39263 / PR #39264（2025-10-10 合并）中主动移除了 `MINIMUM_POWER` 请求，改为默认使用扫描输出适配器。本补丁是对该决定的有意反向，取舍是优先启动速度；稳态帧延迟尚未测量，作为已知限制保留。
+上游 Zed 已移除 `MINIMUM_POWER` 请求，改为默认使用扫描输出适配器。本补丁是对该决定的有意反向，取舍是优先启动速度；稳态帧延迟尚未测量，作为已知限制保留。
 
 ## 升级流程
 
-1. 在 `refs/heads/deps/gpui-pre-minpower` 上追加一个新提交，导入新版本 crates.io 源码并校验 checksum；不重写历史。
+1. 在 `refs/heads/deps/gpui-pre-minpower` 上追加新提交，导入新版本 crates.io 源码并校验 checksum；不重写历史。
 2. 重放并刷新 `patches/gpui-pre-minpower.patch`，运行启动验收与查询验收。
 3. 将 `refs/tags/deps/gpui-pre-minpower` 重建到新 tip 并推送；tag 只表示当前基线，不保留旧版本名。
 4. 更新 `[patch.crates-io]` 的 `rev`、`Cargo.lock` 与本页。旧 commit 仍保留在分支历史中。
