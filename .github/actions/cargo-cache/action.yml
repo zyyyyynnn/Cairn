@@ -1,0 +1,51 @@
+name: Setup Cargo Cache
+
+description: Restore Cargo cache and sparse registry index, and enable offline builds on full hit.
+
+inputs:
+  shared-key:
+    description: Shared key passed to Swatinem/rust-cache
+    required: true
+  index-key:
+    description: Cache key for Cargo sparse registry index
+    required: true
+  cache-workspace-crates:
+    description: Pass through cache-workspace-crates to Swatinem/rust-cache
+    required: false
+    default: "false"
+  save-cache:
+    description: Whether to save Cargo and sparse index caches after the job
+    required: false
+    default: "true"
+
+runs:
+  using: "composite"
+  steps:
+    - name: Rust cache
+      id: rust-cache
+      uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
+      with:
+        shared-key: ${{ inputs.shared-key }}
+        add-job-id-key: false
+        cache-bin: false
+        cache-workspace-crates: ${{ inputs.cache-workspace-crates }}
+        save-if: ${{ inputs.save-cache }}
+    - name: Cache Cargo registry index
+      id: cargo-index-save
+      if: inputs.save-cache == 'true'
+      uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+      with:
+        path: ${{ env.CARGO_HOME }}/registry/index
+        key: ${{ inputs.index-key }}
+    - name: Restore Cargo registry index
+      id: cargo-index-restore
+      if: inputs.save-cache != 'true'
+      uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+      with:
+        path: ${{ env.CARGO_HOME }}/registry/index
+        key: ${{ inputs.index-key }}
+    - name: Enable offline Cargo
+      if: steps.rust-cache.outputs.cache-hit == 'true' && (steps.cargo-index-save.outputs.cache-hit == 'true' || steps.cargo-index-restore.outputs.cache-hit == 'true')
+      shell: bash
+      # Writes only a constant offline flag when both caches hit.
+      run: echo "CARGO_NET_OFFLINE=true" >> "$GITHUB_ENV" # zizmor: ignore[github-env]
