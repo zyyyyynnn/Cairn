@@ -2,6 +2,36 @@
 
 本文件规定 Cairn 的测试分层、价值判定与验证记录方式。新增或修改行为时，先确定所属层级，再决定测试落点。
 
+## 本地验证入口
+
+| 命令 | 用途 |
+| --- | --- |
+| `cargo xtask check` | 运行七项轻量仓库门禁；默认全部执行并输出汇总，`--fail-fast` 遇首个失败停止。 |
+| `cargo xtask check --docs-only` | 仅运行文档、卫生与版本三项门禁。 |
+| `cargo xtask verify` | 依次运行 fmt、仓库门禁、clippy 与 workspace test；默认 fail-fast。 |
+| `cargo xtask verify -p cairn-app` | 局部快检；clippy 与 test 只针对指定 crate，可重复 `-p`。 |
+| `cargo xtask verify --skip-tests` | 跳过 test，保留 fmt、仓库门禁与 clippy。 |
+| `cargo xtask verify --keep-going` | 顶层命令失败后继续执行后续阶段。 |
+
+`cargo xtask` 是仓库 `.cargo/config.toml` 中的轻量别名，不启用 `bench` / `package` 特性。`bench-query` 与 `package` 仍使用 `cargo run -p xtask -- ...`。`verify <path>` 会显式把 Cargo 子进程工作目录设置为给定路径。
+
+## 构建产物与本机环境
+
+根 `[profile.dev]` 使用 `debug = "line-tables-only"`，保留 panic 文件与行号堆栈并减少调试信息体积。需要局部变量时临时设置 `CARGO_PROFILE_DEV_DEBUG=true`。`dev-ui` 继承同一 profile。
+
+优先使用系统或包管理器维护的独立 `lld-link.exe`。复用工具链 `rust-lld.exe` 时，可只在当前开发会话注入链接器：
+
+```powershell
+$lldDir = Join-Path $env:TEMP 'cairn-lld'
+New-Item -ItemType Directory -Force -Path $lldDir | Out-Null
+Copy-Item -LiteralPath (Join-Path (rustc --print sysroot) 'lib\rustlib\x86_64-pc-windows-msvc\bin\rust-lld.exe') -Destination (Join-Path $lldDir 'lld-link.exe') -Force
+$env:CARGO_TARGET_X86_64_PC_WINDOWS_MSVC_LINKER = Join-Path $lldDir 'lld-link.exe'
+```
+
+写入用户级 `%USERPROFILE%\.cargo\config.toml` 会作用于本机全部 Rust 项目，且 `rustup` 升级后需刷新静态副本；不希望影响其他项目时使用上面的会话级变量。
+
+Windows Defender 策略只在管理员会话中可靠读取。先通过 `WindowsPrincipal` 判定管理员身份，再读取 `(Get-MpPreference).ExclusionPath`；非管理员会话不得把读取失败解释为“未排除”。检查路径时优先使用 `$env:CARGO_HOME`，回退 `%USERPROFILE%\.cargo`。需要新增排除项时，先确认仓库与 Cargo 目录路径，再由用户按需执行提权后的 `Add-MpPreference`。
+
 ## 分层与落点
 
 | 层 | 适用对象 | 位置 | 例子 |
