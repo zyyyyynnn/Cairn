@@ -5,7 +5,8 @@
 use super::*;
 use crate::sync_engine::folder_source::FolderSource;
 use cairn_core::property_store::SourceId;
-use cairn_core::sort::{SortColumn, SortDirection, SortSpec};
+use cairn_core::query::single_ascending_column;
+use cairn_core::sort::{SortColumn, SortSpec};
 use std::collections::HashMap;
 
 pub(in crate::sync_engine) fn supports_presorted_column(col: SortColumn) -> bool {
@@ -21,14 +22,12 @@ pub(in crate::sync_engine) fn orders_for<'a>(
     volumes: &[&'a VolumeIndex],
     folders: &[&'a FolderSource],
 ) -> HashMap<SourceId, &'a [u32]> {
-    if !single_source
-        || sort.keys.len() != 1
-        || sort.primary().direction != SortDirection::Ascending
-        || !supports_presorted_column(sort.primary().column)
-    {
+    let Some(column) = single_ascending_column(sort) else {
+        return HashMap::new();
+    };
+    if !single_source || !supports_presorted_column(column) {
         return HashMap::new();
     }
-    let column = sort.primary().column;
     let mut orders = HashMap::new();
     for &volume in volumes {
         if let (Some(sid), Some(order)) = (
