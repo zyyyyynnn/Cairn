@@ -89,8 +89,12 @@ winresource = "0.1.34"
 [patch.crates-io]
 gpui-pre-windows = { git = "https://github.com/zyyyyynnn/Cairn.git", rev = "922d7931bceb2341115a6f4624753436193f5224" }
 
-# Test and check builds skip MSVC debug info for dependencies; workspace crates keep theirs.
-# The named package overrides below are inherited by the `dev-ui` profile.
+# Workspace builds keep panic file/line stacks without full variable debug info.
+# Set CARGO_PROFILE_DEV_DEBUG=true when local debugging needs variable inspection.
+# Dependencies keep debug info disabled; the `dev-ui` profile inherits this profile.
+[profile.dev]
+debug = "line-tables-only"
+
 [profile.dev.package."*"]
 debug = 0
 
