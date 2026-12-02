@@ -51,6 +51,7 @@ impl CairnApp {
             if self.results.table.scroll_top != current {
                 self.results
                     .rows_scroll
+                    .handle
                     .set_offset(point(px(0.0), -px(self.results.table.scroll_top)));
             }
             self.ensure_visible_rows_loaded(row_height, cx);

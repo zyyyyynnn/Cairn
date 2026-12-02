@@ -21,6 +21,7 @@
 //! - `build_menu` dispatches Action rows into `action_context`, the query box's focus region inside the window context: the command reaches the same handlers as a keystroke, and dismissing the menu returns focus to the box.
 
 use crate::app::{CairnApp, element_id, layout};
+use crate::search::query_orchestration::ViewportMetrics;
 use crate::shell::accessibility::{self, ControlElement, KeyControl};
 use crate::shell::assets::RADIO_DOT_ICON_PATH;
 use crate::shell::command_groups::{GroupCommand, MenuGroup, menu_groups};
@@ -342,27 +343,7 @@ impl Render for CairnApp {
 
         let drag_paint_view = view.clone();
 
-        let measured_viewport = f32::from(self.results.rows_scroll.bounds().size.height);
-        self.results.table.viewport_height = if measured_viewport > 0.0 {
-            measured_viewport
-        } else {
-            f32::from(layout::viewport_height(window))
-        };
-        let row_height_f = f32::from(row_height);
-        let max_scroll = self.results.table.max_scroll_top(row_height_f);
-        let current_scroll = self.scrolled_pixels();
-        let clamped = current_scroll.clamp(0.0, max_scroll);
-        if (current_scroll - clamped).abs() > f32::EPSILON {
-            let cur_x = self.results.rows_scroll.offset().x;
-            self.results
-                .rows_scroll
-                .set_offset(Point::new(cur_x, px(-clamped)));
-        }
-        if (self.results.table.scroll_top - clamped).abs() > 0.5 {
-            self.results.snippet_preview = None;
-        }
-        self.results.table.scroll_top = clamped;
-        let visible = self.visible_rows(row_height);
+        let visible = self.measure_vertical_viewport(ViewportMetrics::for_window(window));
         if crate::shell::perf::enabled()
             && self.results.table.total_rows() > 0
             && !FIRST_ROWS_FRAME.swap(true, Ordering::Relaxed)
