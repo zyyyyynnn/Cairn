@@ -12,6 +12,13 @@ const EMPTY: u8 = 0;
 const FILLED: u8 = 1;
 const TOMBSTONE: u8 = 2;
 
+const MIN_SLOTS: usize = 16;
+const LOAD_NUMERATOR: usize = 3;
+const LOAD_DENOMINATOR: usize = 4;
+const GROWTH_HEADROOM_NUMERATOR: usize = 5;
+const GROWTH_HEADROOM_DENOMINATOR: usize = 4;
+const TOMBSTONE_REHASH_DIVISOR: usize = 8;
+
 /// Estimates the heap allocation of a `std::collections::HashMap<K, V>` backing table.
 pub fn hashmap_table_bytes<K, V>(capacity: usize) -> usize {
     if capacity == 0 {
@@ -46,7 +53,7 @@ impl FrnLookup {
         if capacity == 0 {
             return Self::default();
         }
-        let slots = Self::slots_for(capacity);
+        let slots = Self::slots_for_load(capacity);
         Self {
             keys: vec![0; slots],
             values: vec![0; slots],
@@ -60,8 +67,15 @@ impl FrnLookup {
 
     pub fn reserve(&mut self, additional: usize) {
         let required = self.len.saturating_add(additional);
-        if Self::needs_grow(required, self.keys.len()) || self.tombstones > self.keys.len() / 8 {
-            self.rehash(Self::slots_for(required));
+        if Self::needs_grow(required, self.keys.len())
+            || self.tombstones > self.keys.len() / TOMBSTONE_REHASH_DIVISOR
+        {
+            let slots = if self.len == 0 {
+                Self::slots_for_load(required)
+            } else {
+                Self::growth_slots(required)
+            };
+            self.rehash(slots);
         }
     }
 
@@ -141,8 +155,8 @@ impl FrnLookup {
         self.states[slot] = TOMBSTONE;
         self.len -= 1;
         self.tombstones += 1;
-        if self.tombstones > self.keys.len() / 8 {
-            self.rehash(Self::slots_for(self.len));
+        if self.tombstones > self.keys.len() / TOMBSTONE_REHASH_DIVISOR {
+            self.rehash(Self::slots_for_load(self.len));
         }
         true
     }
@@ -185,21 +199,31 @@ impl FrnLookup {
         table_bytes + overflow_table + overflow_items + free_bytes
     }
 
-    fn slots_for(entries: usize) -> usize {
-        let required = entries
-            .saturating_add(entries / 3)
-            .saturating_add(1)
-            .max(16);
-        required | 1
+    fn slots_for_load(entries: usize) -> usize {
+        entries
+            .saturating_mul(LOAD_DENOMINATOR)
+            .div_ceil(LOAD_NUMERATOR)
+            .max(MIN_SLOTS)
+            | 1
+    }
+
+    fn growth_slots(entries: usize) -> usize {
+        let headroom = entries
+            .saturating_mul(GROWTH_HEADROOM_NUMERATOR)
+            .div_ceil(GROWTH_HEADROOM_DENOMINATOR);
+        Self::slots_for_load(headroom)
     }
 
     fn needs_grow(entries: usize, slots: usize) -> bool {
-        slots == 0 || entries.saturating_mul(4) > slots.saturating_mul(3)
+        slots == 0
+            || entries.saturating_mul(LOAD_DENOMINATOR) > slots.saturating_mul(LOAD_NUMERATOR)
     }
 
     fn ensure_capacity(&mut self, required: usize) {
-        if Self::needs_grow(required, self.keys.len()) || self.tombstones > self.keys.len() / 8 {
-            self.rehash(Self::slots_for(required));
+        if Self::needs_grow(required, self.keys.len())
+            || self.tombstones > self.keys.len() / TOMBSTONE_REHASH_DIVISOR
+        {
+            self.rehash(Self::growth_slots(required));
         }
     }
 
@@ -360,5 +384,38 @@ impl IndexMemoryFootprint {
         self.directory_sizes_bytes += other.directory_sizes_bytes;
         self.path_cache_bytes += other.path_cache_bytes;
         self.scratch_bytes += other.scratch_bytes;
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn bulk_reserve_on_an_empty_table_targets_the_load_factor() {
+        let mut lookup = FrnLookup::new();
+        lookup.reserve(10_000);
+        assert_eq!(lookup.keys.len(), FrnLookup::slots_for_load(10_000));
+    }
+
+    #[test]
+    fn sequential_pushes_grow_logarithmically_with_headroom() {
+        let mut lookup = FrnLookup::new();
+        let mut slots = lookup.keys.len();
+        let mut growths = 0;
+        for frn in 0..20_000u64 {
+            lookup.push(frn, frn as u32);
+            if lookup.keys.len() != slots {
+                slots = lookup.keys.len();
+                growths += 1;
+            }
+        }
+        assert_eq!(lookup.len(), 20_000);
+        assert!(growths <= 40, "growths = {growths}");
+        assert!(
+            slots.saturating_mul(LOAD_NUMERATOR) >= lookup.len().saturating_mul(LOAD_DENOMINATOR),
+            "load exceeded target: {slots} slots for {} entries",
+            lookup.len()
+        );
     }
 }
