@@ -26,7 +26,7 @@ jobs:
         with:
           persist-credentials: false
       - name: Setup Windows Rust environment
-        uses: ./.github/actions/setup-windows-rust
+        uses: ./.github/actions/setup-windows-rust # zizmor: ignore[self-repository]
         with:
           exclude-temp: "true"
       - name: Rust cache
