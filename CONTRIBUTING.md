@@ -17,10 +17,18 @@ Cairn 使用 Rust 与 GPUI 构建 Windows 高性能本地文件搜索与索引�
 | --- | --- |
 | `cargo fmt --all --check` | 格式规则 |
 | `cargo clippy --workspace --all-targets -- -D warnings` | 静态检查，零警告 |
-| `cargo run -p xtask -- check` | 国际化、大小、测试、注释、文档、卫生与版本门禁 |
-| `cargo test --workspace` | 单元、集成与属性测试 |
+| `cargo xtask check` | 七项轻量仓库门禁；默认全部执行并汇总，`--fail-fast` 遇首个失败停止 |
+| `cargo xtask verify` | 本地提交前验证：fmt、仓库门禁、clippy、test；默认 fail-fast |
+
+`cargo xtask` 是仓库 `.cargo/config.toml` 中的轻量别名，仅用于无需 `bench` / `package` 特性的快速命令。`bench-query` 与 `package` 仍使用 `cargo run -p xtask -- ...`。
 
 所有 crate 通过 `[lints] workspace = true` 继承根目录 `[workspace.lints]` 与 `rustfmt.toml`。未编写 `// SAFETY:` 的 `unsafe` 块与未显式隔离的 `unsafe` 调用会被拒绝。
+
+### 本地构建与调试
+
+根 `Cargo.toml` 的 `[profile.dev]` 使用 `debug = "line-tables-only"`，保留 panic 的文件与行号堆栈，同时减少调试信息体积。需要查看局部变量时，临时设置 `CARGO_PROFILE_DEV_DEBUG=true`。
+
+优先使用系统或包管理器维护的独立 `lld-link.exe`。若复用工具链自带的 `rust-lld.exe`，建议只在 Cairn 开发会话中设置 `CARGO_TARGET_X86_64_PC_WINDOWS_MSVC_LINKER`；写入用户级 `%USERPROFILE%\.cargo\config.toml` 会作用于本机全部 Rust 项目，且 `rustup` 升级后需要刷新静态副本。Windows Defender 排除项只在管理员会话中可靠读取和修改，详见 [testing.md](docs/engineering/testing.md)。
 
 ## 架构原则与编码规范
 
@@ -45,10 +53,10 @@ Cairn 使用 Rust 与 GPUI 构建 Windows 高性能本地文件搜索与索引�
 2. **有效验证**：确保通过本地编译检查与全量测试：
 
 ```powershell
-cargo test --workspace
+cargo xtask verify
 ```
 
-测试分层、价值判定与需要提权的人工验证见 [testing.md](docs/engineering/testing.md)。
+局部快检可使用 `cargo xtask verify -p cairn-app`；`--keep-going` 继续执行后续顶层命令，`--skip-tests` 跳过测试。测试分层、价值判定与需要提权的人工验证见 [testing.md](docs/engineering/testing.md)。
 
 3. **提交 PR**：仓库内置 PR 模板，按以下字段填写：
 
