@@ -342,27 +342,7 @@ impl Render for CairnApp {
 
         let drag_paint_view = view.clone();
 
-        let measured_viewport = f32::from(self.results.rows_scroll.bounds().size.height);
-        self.results.table.viewport_height = if measured_viewport > 0.0 {
-            measured_viewport
-        } else {
-            f32::from(layout::viewport_height(window))
-        };
-        let row_height_f = f32::from(row_height);
-        let max_scroll = self.results.table.max_scroll_top(row_height_f);
-        let current_scroll = self.scrolled_pixels();
-        let clamped = current_scroll.clamp(0.0, max_scroll);
-        if (current_scroll - clamped).abs() > f32::EPSILON {
-            let cur_x = self.results.rows_scroll.offset().x;
-            self.results
-                .rows_scroll
-                .set_offset(Point::new(cur_x, px(-clamped)));
-        }
-        if (self.results.table.scroll_top - clamped).abs() > 0.5 {
-            self.results.snippet_preview = None;
-        }
-        self.results.table.scroll_top = clamped;
-        let visible = self.visible_rows(row_height);
+        let visible = self.sync_vertical_scroll(layout::viewport_height(window), row_height);
         if crate::shell::perf::enabled()
             && self.results.table.total_rows() > 0
             && !FIRST_ROWS_FRAME.swap(true, Ordering::Relaxed)
