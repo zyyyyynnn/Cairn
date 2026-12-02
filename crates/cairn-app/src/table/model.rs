@@ -31,10 +31,14 @@
 
 use super::columns::{SortColumn, SortDirection, SortSpec};
 use cairn_protocol::message::{FileRowData, MAX_SORT_KEYS};
+use gpui_kit::component::scroll::ScrollbarHandle;
+use gpui_kit::gpui::{Bounds, Pixels, Point, ScrollHandle, Size};
+use std::cell::Cell;
 use std::collections::{HashSet, VecDeque};
 use std::ops::Range;
+use std::rc::Rc;
 
-const OVERSCAN_ROWS: usize = 3;
+pub(crate) const OVERSCAN_ROWS: usize = 3;
 
 pub const SELECT_ALL_LIMIT: usize = 1000;
 
@@ -64,6 +68,93 @@ pub fn visible_range(
 }
 
 pub const MAX_LOADED_ROWS: usize = 2000;
+
+#[derive(Clone, Copy, Default)]
+struct ScrollbarSyncState {
+    dragging: bool,
+    offset_changed: bool,
+}
+
+#[derive(Clone)]
+pub(crate) struct ScrollbarSyncHandle {
+    handle: ScrollHandle,
+    state: Rc<Cell<ScrollbarSyncState>>,
+}
+
+#[derive(Clone)]
+pub(crate) struct ScrollSync {
+    pub(crate) handle: ScrollHandle,
+    pub(crate) sync: ScrollbarSyncHandle,
+}
+
+impl ScrollSync {
+    pub(crate) fn new(handle: ScrollHandle) -> Self {
+        let sync = ScrollbarSyncHandle::new(handle.clone());
+        Self { handle, sync }
+    }
+}
+
+impl ScrollbarSyncHandle {
+    fn new(handle: ScrollHandle) -> Self {
+        Self {
+            handle,
+            state: Rc::new(Cell::new(ScrollbarSyncState::default())),
+        }
+    }
+
+    pub(crate) fn is_dragging(&self) -> bool {
+        self.state.get().dragging
+    }
+
+    pub(crate) fn take_offset_changed(&self) -> bool {
+        let mut state = self.state.get();
+        let changed = state.offset_changed;
+        state.offset_changed = false;
+        self.state.set(state);
+        changed
+    }
+
+    pub(crate) fn reset_drag(&self) {
+        let mut state = self.state.get();
+        state.dragging = false;
+        self.state.set(state);
+    }
+}
+
+impl ScrollbarHandle for ScrollbarSyncHandle {
+    fn viewport_bounds(&self) -> Bounds<Pixels> {
+        self.handle.bounds()
+    }
+
+    fn offset(&self) -> Point<Pixels> {
+        self.handle.offset()
+    }
+
+    fn set_offset(&self, offset: Point<Pixels>) {
+        if self.handle.offset() != offset {
+            self.handle.set_offset(offset);
+            let mut state = self.state.get();
+            state.offset_changed = true;
+            self.state.set(state);
+        }
+    }
+
+    fn content_size(&self) -> Size<Pixels> {
+        (self.handle.max_offset() + self.handle.bounds().size.into()).into()
+    }
+
+    fn start_drag(&self) {
+        let mut state = self.state.get();
+        state.dragging = true;
+        self.state.set(state);
+    }
+
+    fn end_drag(&self) {
+        let mut state = self.state.get();
+        state.dragging = false;
+        self.state.set(state);
+    }
+}
 
 #[derive(Debug, Default)]
 pub struct TableState {

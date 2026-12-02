@@ -105,7 +105,7 @@ impl CairnApp {
         }
         self.query.active_filter = FilterCategory::All;
         self.query.source_scope = None;
-        self.results.rows_scroll.set_offset(Point::default());
+        self.results.rows_scroll.handle.set_offset(Point::default());
         self.results.table.scroll_top = 0.0;
         self.begin_recycle_bin_load(cx);
         cx.notify();

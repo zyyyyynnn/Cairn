@@ -11,8 +11,23 @@
 use crate::app::{CairnApp, HighlightSpan, layout};
 use crate::search::coordinator::{MonotonicClock, SearchCommand, SearchPlan, ServiceTransport};
 use crate::service::ipc_tasks::get_tokio_runtime;
-use gpui_kit::gpui::{AsyncApp, Context, Pixels, Point};
+use gpui_kit::gpui::{AsyncApp, Context, Pixels, Point, Window};
 use std::ops::Range;
+
+#[derive(Clone, Copy)]
+pub(crate) struct ViewportMetrics {
+    pub(crate) fallback: Pixels,
+    pub(crate) row_height: Pixels,
+}
+
+impl ViewportMetrics {
+    pub(crate) fn for_window(window: &Window) -> Self {
+        Self {
+            fallback: layout::viewport_height(window),
+            row_height: layout::row_height(window),
+        }
+    }
+}
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum ResultSetChange {
@@ -239,49 +254,45 @@ impl CairnApp {
     }
 
     pub fn scrolled_pixels(&self) -> f32 {
-        f32::from(-self.results.rows_scroll.offset().y).max(0.0)
+        f32::from(-self.results.rows_scroll.handle.offset().y).max(0.0)
     }
 
     pub fn visible_rows(&self, row_height: Pixels) -> Range<usize> {
         self.results.table.visible_range(f32::from(row_height))
     }
 
-    pub(crate) fn sync_vertical_scroll(
-        &mut self,
-        viewport_fallback: Pixels,
-        row_height: Pixels,
-    ) -> Range<usize> {
-        let measured_viewport = f32::from(self.results.rows_scroll.bounds().size.height);
+    pub(crate) fn measure_vertical_viewport(&mut self, metrics: ViewportMetrics) -> Range<usize> {
+        let measured_viewport = f32::from(self.results.rows_scroll.handle.bounds().size.height);
         self.results.table.viewport_height = if measured_viewport > 0.0 {
             measured_viewport
         } else {
-            f32::from(viewport_fallback)
+            f32::from(metrics.fallback)
         };
-        let row_height_f = f32::from(row_height);
+        let row_height_f = f32::from(metrics.row_height);
         let max_scroll = self.results.table.max_scroll_top(row_height_f);
         let current_scroll = self.scrolled_pixels();
         let clamped = current_scroll.clamp(0.0, max_scroll);
         if (current_scroll - clamped).abs() > f32::EPSILON {
-            let cur_x = self.results.rows_scroll.offset().x;
+            let cur_x = self.results.rows_scroll.handle.offset().x;
             self.results
                 .rows_scroll
+                .handle
                 .set_offset(Point::new(cur_x, gpui_kit::gpui::px(-clamped)));
         }
         if (self.results.table.scroll_top - clamped).abs() > 0.5 {
             self.results.snippet_preview = None;
         }
         self.results.table.scroll_top = clamped;
-        self.visible_rows(row_height)
+        self.visible_rows(metrics.row_height)
     }
 
-    pub(crate) fn sync_vertical_scrollbar_change(
+    pub(crate) fn commit_vertical_scroll(
         &mut self,
-        viewport_fallback: Pixels,
-        row_height: Pixels,
+        metrics: ViewportMetrics,
         cx: &mut Context<'_, Self>,
     ) {
-        let _ = self.sync_vertical_scroll(viewport_fallback, row_height);
-        self.ensure_visible_rows_loaded(row_height, cx);
+        self.measure_vertical_viewport(metrics);
+        self.ensure_visible_rows_loaded(metrics.row_height, cx);
         cx.notify();
     }
 
@@ -610,7 +621,7 @@ impl CairnApp {
                     self.begin_table_session();
                 }
                 if reset_scroll {
-                    self.results.rows_scroll.set_offset(Point::default());
+                    self.results.rows_scroll.handle.set_offset(Point::default());
                     self.results.table.scroll_top = 0.0;
                     self.results.table.set_rows(first_page, total_matches);
                 } else {

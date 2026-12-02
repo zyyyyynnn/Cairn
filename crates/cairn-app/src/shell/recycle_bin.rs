@@ -527,12 +527,13 @@ impl CairnApp {
             self.note_table_empty(cx);
         }
         if reset_scroll {
-            self.results.rows_scroll.set_offset(Point::default());
+            self.results.rows_scroll.handle.set_offset(Point::default());
             self.results.table.scroll_top = 0.0;
         } else {
             self.results.table.scroll_top = saved_scroll;
             self.results
                 .rows_scroll
+                .handle
                 .set_offset(Point::new(px(0.0), -px(saved_scroll)));
         }
     }
