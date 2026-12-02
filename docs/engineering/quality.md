@@ -53,7 +53,7 @@ Rust 侧另有 `unsafe_op_in_unsafe_fn = "deny"`、`elided_lifetimes_in_paths = 
 | 顺序 | 子检查 | 校验内容 |
 | --- | --- | --- |
 | 1 | `check-i18n` | 排除 `#[cfg(test)]` 后的本地化键值对齐、`{ $var }` 插值变量一致性。 |
-| 2 | `check-size` | 单文件 2000 行总上限、1000 行纯生产上限；12 个历史超标文件双向棘轮。 |
+| 2 | `check-size` | 单文件 2000 行总上限、1000 行纯生产上限；11 个历史超标文件双向棘轮。 |
 | 3 | `check-tests` | 测试区静默跳过、裸 `assert!(...is_err())`、非虚拟时钟 `sleep`、无 `else` 兜底条件断言与原始 GPUI 颜色字面量；存量双向棘轮。 |
 | 4 | `check-comments` | 全仓注释例外、许可证头存在性与有效可见性。 |
 | 5 | `check-docs` | 必需页面存在；根相对与工作区相对链接可解析。 |
