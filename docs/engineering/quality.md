@@ -89,7 +89,7 @@ bin-only crate、`pub(crate)` 模块与 `#[cfg(test)]` 项的 rustdoc 不属于�
 | `cairn-core`、`cairn-protocol`、`cairn-client` 等共享 crate | 并行追加桌面与安装库测试，不触发桌面发布构建与 WiX 打包。 |
 | 桌面、安装器、打包脚本、根配置、工作流或未分类路径 | 全量执行。 |
 
-`Benchmark / Query` 始终使用真实 ThinLTO；PR 的 release 二进制构建使用 `lto=off`，保持 `opt-level=3` 与完整测试、基准、打包验证。四大受保护汇总检查在任意路径下均独立 fail-closed。
+`Benchmark / Query` 始终使用真实 ThinLTO；PR 的 release 二进制构建使用 `lto=off`，保持 `opt-level=3` 与完整测试、基准、打包验证。四个受保护汇总检查与 PR 标题检查均独立 fail-closed。
 
 ### 1.5 中文输入法（IME）验收清单
 

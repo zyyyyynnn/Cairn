@@ -197,7 +197,7 @@
   - 管道显式校验协议版本，防止反序列化漏洞。
   - 配置、重扫、来源、属性索引与日志管理请求均已贯通协议、服务与客户端。
   - 配置与维护：`GetConfig` / `SetConfig` / `ReloadConfig` / `Rescan` / `RescanSource`。
-  - 内容与状态：`GetContentIndexStatus` / `ClearContentIndex`。
+  - 内容与状态：`GetContentIndexStatus` / `CancelContentIndex` / `ClearContentIndex`。
   - 来源、属性与日志：`GetSources` / `AddFolderSource` / `RemoveFolderSource` / `GetPropertyIndexStatus` / `SetPropertyIndexEnabled` / `GetIndexJournal` / `SetIndexJournalEnabled`。
   - GUI“索引”菜单提供只读日志、文件夹源管理、重扫描、内容索引与扩展属性管理。
   - CLI 提供 `sources` / `add-folder` / `remove-folder` / `rescan` / `rescan-source` / `reload-config` / `property-index` / `journal`，并以本地 `import-mft` 解析 `$MFT` 镜像，不经服务管道。
