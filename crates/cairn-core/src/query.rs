@@ -12,7 +12,7 @@ use crate::filter::DupeMode;
 use crate::model::FileRecord;
 use crate::path_cache::DirectoryPathCache;
 use crate::property_store::{PropertyKind, PropertySideTables, SourceId};
-use crate::sort::{SortContext, SortDirection, SortSpec, sort_indices_with_spec};
+use crate::sort::{SortColumn, SortContext, SortDirection, SortSpec, sort_indices_with_spec};
 use crate::syntax::{QueryExpr, SearchTerm};
 use serde::{Deserialize, Serialize};
 use std::collections::{HashMap, HashSet};
@@ -144,12 +144,16 @@ pub fn execute_query(
     let mut matched = execute_query_with_context(&eval_ctx, &eval_expr, cancel);
 
     if !policy.skip_sort && !cancel.is_cancelled() && matched.len() > 1 {
-        let presorted_used =
-            wants_presorted_order(&applied_sort, matched.len(), source.records.len())
-                && policy.presorted_order.is_some_and(|order| {
-                    order_matched_by_presorted(order, &mut matched, source.records.len())
-                });
-        if !presorted_used {
+        let ordered = if wants_presorted_order(&applied_sort, matched.len(), source.records.len()) {
+            policy
+                .presorted_order
+                .and_then(|order| order_matched_by_presorted(order, &matched, source.records.len()))
+        } else {
+            None
+        };
+        if let Some(ordered) = ordered {
+            matched = ordered;
+        } else {
             let sort_ctx = source.sort_context(Some(properties));
             sort_indices_with_spec(&mut matched, &sort_ctx, &applied_sort, cancel);
         }
@@ -165,22 +169,27 @@ pub fn execute_query(
 
 const PRESORTED_FILTER_MIN_RATIO: usize = 16;
 
+/// Returns the sole column when `spec` has exactly one ascending key.
+pub fn single_ascending_column(spec: &SortSpec) -> Option<SortColumn> {
+    (spec.keys.len() == 1 && spec.primary().direction == SortDirection::Ascending)
+        .then(|| spec.primary().column)
+}
+
 fn wants_presorted_order(spec: &SortSpec, matched: usize, total: usize) -> bool {
-    spec.keys.len() == 1
-        && spec.primary().direction == SortDirection::Ascending
+    single_ascending_column(spec).is_some()
         && total > 0
         && matched.saturating_mul(PRESORTED_FILTER_MIN_RATIO) >= total
 }
 
-fn order_matched_by_presorted(order: &[u32], matched: &mut Vec<u32>, total: usize) -> bool {
+fn order_matched_by_presorted(order: &[u32], matched: &[u32], total: usize) -> Option<Vec<u32>> {
     if order.is_empty() || total == 0 || matched.is_empty() {
-        return false;
+        return None;
     }
     let mut bits = vec![0u64; total.div_ceil(64)];
-    for &idx in matched.iter() {
+    for &idx in matched {
         let slot = idx as usize;
         if slot >= total {
-            return false;
+            return None;
         }
         bits[slot / 64] |= 1u64 << (slot % 64);
     }
@@ -191,11 +200,7 @@ fn order_matched_by_presorted(order: &[u32], matched: &mut Vec<u32>, total: usiz
             ordered.push(idx);
         }
     }
-    if ordered.len() != matched.len() {
-        return false;
-    }
-    *matched = ordered;
-    true
+    (ordered.len() == matched.len()).then_some(ordered)
 }
 
 fn drive_letter_from_root(root: &str) -> Option<char> {

@@ -14,13 +14,28 @@ thread_local! {
 }
 
 const MAX_PATH_DEPTH: usize = 256;
+const MAX_BOUNDARY_QUERY_BYTES: usize = 128;
+const BOUNDARY_BUFFER_BYTES: usize = MAX_BOUNDARY_QUERY_BYTES * 2;
+const DIR_UNKNOWN: u8 = 0;
+const DIR_VISITING: u8 = 1;
+const DIR_FALSE: u8 = 2;
+const DIR_TRUE: u8 = 3;
+const ASCII_UNKNOWN: u8 = 0;
+const ASCII_FALSE: u8 = 1;
+const ASCII_TRUE: u8 = 2;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum PathShape {
+    NoSeparator,
+    Relative,
+    AbsolutePrefix,
+}
 
 #[derive(Clone)]
 pub(super) struct PathTermPlan {
     query: String,
     case_sensitive: bool,
-    has_separator: bool,
-    prefix_scope: bool,
+    shape: PathShape,
 }
 
 impl PathTermPlan {
@@ -41,17 +56,19 @@ impl PathTermPlan {
         {
             return None;
         }
-        let has_separator = term.text.contains('\\');
-        let prefix_scope = has_separator
-            && (drive_letter_prefix(&term.text).is_some() || term.text.starts_with("\\\\"));
-        if has_separator && !prefix_scope && term.text.len() > 128 {
+        let shape = if !term.text.contains('\\') {
+            PathShape::NoSeparator
+        } else if drive_letter_prefix(&term.text).is_some() || term.text.starts_with("\\\\") {
+            PathShape::AbsolutePrefix
+        } else if term.text.len() > MAX_BOUNDARY_QUERY_BYTES {
             return None;
-        }
+        } else {
+            PathShape::Relative
+        };
         Some(Self {
             query: term.text.clone(),
             case_sensitive: term.case_sensitive,
-            has_separator,
-            prefix_scope,
+            shape,
         })
     }
 }
@@ -83,7 +100,7 @@ struct PathMatches {
     self_path: Option<Vec<u64>>,
     non_ascii: Vec<u64>,
     root_match: bool,
-    prefix_scope: bool,
+    shape: PathShape,
     boundary_tails: HashMap<u32, Box<str>>,
     root_tail: Option<Box<str>>,
 }
@@ -129,7 +146,7 @@ impl PathMatches {
             return None;
         }
         let query = plan.term.text.as_str();
-        if self.prefix_scope {
+        if self.shape == PathShape::AbsolutePrefix {
             let tail = if parent == FileRecord::ROOT_PARENT || parent as usize >= ctx.records.len()
             {
                 self.root_tail.as_deref()
@@ -145,24 +162,16 @@ impl PathMatches {
         if ascii_contains(name, query, plan.term.case_sensitive) {
             return Some(true);
         }
-        if self.self_path.is_none() {
+        if self.shape == PathShape::NoSeparator {
             return Some(false);
         }
 
-        let parent_path = if parent == FileRecord::ROOT_PARENT
-            || parent as usize >= ctx.records.len()
-        {
-            ctx.root.clone()
-        } else {
-            cache
-                .parents
-                .entry(parent)
-                .or_insert_with(|| {
-                    ctx.path_cache
-                        .get_parent_path_with_root(ctx.records, ctx.arena, ctx.root, idx)
-                })
-                .clone()
-        };
+        let parent_path =
+            if parent == FileRecord::ROOT_PARENT || parent as usize >= ctx.records.len() {
+                ctx.root.clone()
+            } else {
+                cache.parent_path(idx, ctx)
+            };
         Some(boundary_contains_ascii(
             &parent_path,
             name,
@@ -174,7 +183,20 @@ impl PathMatches {
 
 #[derive(Default)]
 pub(super) struct PathMatchCache {
-    parents: HashMap<u32, Arc<str>>,
+    parent_paths: HashMap<u32, Arc<str>>,
+}
+
+impl PathMatchCache {
+    fn parent_path(&mut self, idx: u32, ctx: &EvalContext<'_>) -> Arc<str> {
+        let parent = ctx.records[idx as usize].parent_idx;
+        self.parent_paths
+            .entry(parent)
+            .or_insert_with(|| {
+                ctx.path_cache
+                    .get_parent_path_with_root(ctx.records, ctx.arena, ctx.root, idx)
+            })
+            .clone()
+    }
 }
 
 pub(super) fn match_path(
@@ -211,18 +233,19 @@ fn prepare_term(
     let words = record_count.div_ceil(64);
     let mut container = vec![0u64; words];
     let mut non_ascii = vec![0u64; words];
-    let root_match = if plan.prefix_scope {
+    let absolute_prefix = plan.shape == PathShape::AbsolutePrefix;
+    let root_match = if absolute_prefix {
         starts_with_ascii(ctx.root.as_ref(), &plan.query, plan.case_sensitive)
     } else {
         ascii_contains(ctx.root.as_ref(), &plan.query, plan.case_sensitive)
     };
-    let root_tail = if plan.prefix_scope {
+    let root_tail = if absolute_prefix {
         prefix_tail(ctx.root.as_ref(), &plan.query, plan.case_sensitive)
     } else {
         None
     };
 
-    if plan.has_separator {
+    if plan.shape != PathShape::NoSeparator {
         let mut self_path = vec![0u64; words];
         let mut boundary_tails = HashMap::new();
         let mut children: HashMap<u32, Vec<u32>> = HashMap::new();
@@ -247,6 +270,7 @@ fn prepare_term(
 
         let mut path = String::new();
         {
+            let mut visited = 0usize;
             let mut scan = SeparatorPathScan {
                 plan,
                 children: &children,
@@ -255,6 +279,8 @@ fn prepare_term(
                 self_path: &mut self_path,
                 non_ascii: &mut non_ascii,
                 tails: &mut boundary_tails,
+                cancel,
+                visited: &mut visited,
             };
             for root_idx in roots {
                 path.clear();
@@ -273,14 +299,14 @@ fn prepare_term(
             self_path: Some(self_path),
             non_ascii,
             root_match,
-            prefix_scope: plan.prefix_scope,
+            shape: plan.shape,
             boundary_tails,
             root_tail,
         });
     }
 
-    let mut match_state = vec![0u8; record_count];
-    let mut ascii_state = vec![0u8; record_count];
+    let mut match_state = vec![DIR_UNKNOWN; record_count];
+    let mut ascii_state = vec![ASCII_UNKNOWN; record_count];
     for (idx, rec) in ctx.records.iter().enumerate() {
         if idx & 0x3FFF == 0 && cancel.is_cancelled() {
             return None;
@@ -309,7 +335,7 @@ fn prepare_term(
         self_path: None,
         non_ascii,
         root_match,
-        prefix_scope: false,
+        shape: PathShape::NoSeparator,
         boundary_tails: HashMap::new(),
         root_tail: None,
     })
@@ -323,15 +349,21 @@ struct SeparatorPathScan<'a, 'eval> {
     self_path: &'a mut [u64],
     non_ascii: &'a mut [u64],
     tails: &'a mut HashMap<u32, Box<str>>,
+    cancel: &'a CancellationToken,
+    visited: &'a mut usize,
 }
 
 impl SeparatorPathScan<'_, '_> {
     fn visit(&mut self, idx: u32, path: &mut String, depth: usize) {
+        *self.visited = self.visited.wrapping_add(1);
+        if *self.visited & 0xFFF == 0 && self.cancel.is_cancelled() {
+            return;
+        }
         if depth >= MAX_PATH_DEPTH || !path.is_ascii() {
             return;
         }
         bit_clear(self.non_ascii, idx);
-        let (self_match, container_match) = if self.plan.prefix_scope {
+        let (self_match, container_match) = if self.plan.shape == PathShape::AbsolutePrefix {
             let self_match = starts_with_ascii(path, &self.plan.query, self.plan.case_sensitive);
             let saved = path.len();
             if !path.ends_with('\\') {
@@ -388,17 +420,17 @@ fn directory_path_state(
     depth: usize,
 ) -> (bool, bool) {
     match match_state[idx as usize] {
-        2 => return (false, ascii_state[idx as usize] == 2),
-        3 => return (true, ascii_state[idx as usize] == 2),
-        1 => return (false, false),
+        DIR_FALSE => return (false, ascii_state[idx as usize] == ASCII_TRUE),
+        DIR_TRUE => return (true, ascii_state[idx as usize] == ASCII_TRUE),
+        DIR_VISITING => return (false, false),
         _ => {}
     }
     if depth >= MAX_PATH_DEPTH {
-        match_state[idx as usize] = 2;
-        ascii_state[idx as usize] = 1;
+        match_state[idx as usize] = DIR_FALSE;
+        ascii_state[idx as usize] = ASCII_FALSE;
         return (false, false);
     }
-    match_state[idx as usize] = 1;
+    match_state[idx as usize] = DIR_VISITING;
     let rec = &ctx.records[idx as usize];
     let parent = rec.parent_idx;
     let (ancestor_match, ancestor_ascii) = if parent == FileRecord::ROOT_PARENT
@@ -422,8 +454,8 @@ fn directory_path_state(
     let own_ascii = ancestor_ascii && name_ascii;
     let own_match =
         ancestor_match || (name_ascii && ascii_contains(name, &plan.query, plan.case_sensitive));
-    match_state[idx as usize] = if own_match { 3 } else { 2 };
-    ascii_state[idx as usize] = if own_ascii { 2 } else { 1 };
+    match_state[idx as usize] = if own_match { DIR_TRUE } else { DIR_FALSE };
+    ascii_state[idx as usize] = if own_ascii { ASCII_TRUE } else { ASCII_FALSE };
     (own_match, own_ascii)
 }
 
@@ -507,9 +539,10 @@ fn boundary_contains_ascii(parent: &str, name: &str, needle: &str, case_sensitiv
     if width == 0 {
         return false;
     }
+    debug_assert!(width <= MAX_BOUNDARY_QUERY_BYTES);
     let parent_start = parent.len().saturating_sub(width);
     let name_end = name.len().min(width);
-    let mut bytes = [0u8; 256];
+    let mut bytes = [0u8; BOUNDARY_BUFFER_BYTES];
     let mut len = 0;
     let parent_slice = &parent.as_bytes()[parent_start..];
     bytes[..parent_slice.len()].copy_from_slice(parent_slice);
