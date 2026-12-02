@@ -15,10 +15,38 @@ use std::mem::size_of;
 
 pub const INDEX_JOURNAL_MAX_ENTRIES: usize = 200_000;
 pub const INDEX_JOURNAL_MAX_BYTES: usize = 32 * 1024 * 1024;
-const INDEX_JOURNAL_TARGET_BYTES: usize = INDEX_JOURNAL_MAX_BYTES - 256 * 1024;
 const MAX_JOURNAL_QUERY_LIMIT: usize = 10_000;
+const ENTRY_GROWTH: usize = 4_096;
+const STRING_GROWTH: usize = 256 * 1024;
+const MAX_STRING_BYTES: usize = 16 * 1024 * 1024;
 
-const NO_OLD_PATH: u32 = u32::MAX;
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct JournalSpan {
+    start: u32,
+    len: u32,
+}
+
+impl JournalSpan {
+    const NONE: Self = Self {
+        start: u32::MAX,
+        len: 0,
+    };
+
+    fn new(start: u32, len: usize) -> Self {
+        Self {
+            start,
+            len: len as u32,
+        }
+    }
+
+    fn is_none(self) -> bool {
+        self.start == u32::MAX
+    }
+
+    fn len(self) -> usize {
+        self.len as usize
+    }
+}
 
 #[derive(Debug)]
 struct JournalEntry {
@@ -27,10 +55,8 @@ struct JournalEntry {
     source_id: SourceId,
     frn: u64,
     kind: JournalChangeKind,
-    path_start: u32,
-    path_len: u32,
-    old_path_start: u32,
-    old_path_len: u32,
+    path: JournalSpan,
+    old_path: JournalSpan,
 }
 
 #[derive(Debug)]
@@ -86,7 +112,7 @@ impl IndexJournal {
         }
     }
 
-    fn total_resident_bytes(&self) -> usize {
+    fn resident_bytes(&self) -> usize {
         self.entries.capacity() * size_of::<JournalEntry>() + self.strings.capacity()
     }
 
@@ -99,52 +125,22 @@ impl IndexJournal {
         let seq = self.next_seq;
         self.next_seq = self.next_seq.saturating_add(1);
         let added_strings = change.path.len() + change.old_path.as_ref().map_or(0, String::len);
-        let min_entry_cost = size_of::<JournalEntry>() + added_strings;
-        if min_entry_cost > INDEX_JOURNAL_TARGET_BYTES {
+        if !self.ensure_room(added_strings) {
             return;
         }
 
-        loop {
-            let projected_entries = self
-                .entries
-                .capacity()
-                .max(self.entries.len().saturating_add(1));
-            let projected_strings = self
-                .strings
-                .capacity()
-                .max(self.strings.len().saturating_add(added_strings));
-            let projected_bytes =
-                projected_entries.saturating_mul(size_of::<JournalEntry>()) + projected_strings;
-            if self.entries.len() < INDEX_JOURNAL_MAX_ENTRIES
-                && projected_bytes <= INDEX_JOURNAL_TARGET_BYTES
-            {
-                break;
-            }
-            if !self.evict_front() {
-                break;
-            }
-        }
-
-        if self.entries.len() == self.entries.capacity() {
-            self.entries.reserve_exact(1);
-        }
-        if self.strings.len().saturating_add(added_strings) > self.strings.capacity() {
-            self.strings.reserve_exact(added_strings);
-        }
-
-        let path_start = self.next_string_offset;
+        let path = JournalSpan::new(self.next_string_offset, change.path.len());
         self.strings.extend(change.path.bytes());
         self.next_string_offset = self
             .next_string_offset
             .wrapping_add(change.path.len() as u32);
-        let path_len = change.path.len() as u32;
-        let (old_path_start, old_path_len) = if let Some(old_path) = change.old_path {
-            let start = self.next_string_offset;
+        let old_path = if let Some(old_path) = change.old_path {
+            let span = JournalSpan::new(self.next_string_offset, old_path.len());
             self.strings.extend(old_path.bytes());
             self.next_string_offset = self.next_string_offset.wrapping_add(old_path.len() as u32);
-            (start, old_path.len() as u32)
+            span
         } else {
-            (NO_OLD_PATH, NO_OLD_PATH)
+            JournalSpan::NONE
         };
         self.entries.push_back(JournalEntry {
             seq,
@@ -152,18 +148,50 @@ impl IndexJournal {
             source_id: change.source_id,
             frn: change.frn,
             kind: change.kind,
-            path_start,
-            path_len,
-            old_path_start,
-            old_path_len,
+            path,
+            old_path,
         });
+    }
 
-        while self.total_resident_bytes() > INDEX_JOURNAL_MAX_BYTES {
-            if !self.evict_front() {
-                break;
+    fn ensure_room(&mut self, added_strings: usize) -> bool {
+        if added_strings > MAX_STRING_BYTES {
+            return false;
+        }
+        loop {
+            if self.entries.len() >= INDEX_JOURNAL_MAX_ENTRIES {
+                if !self.evict_front() {
+                    return false;
+                }
+                continue;
             }
-            self.entries.shrink_to_fit();
-            self.strings.shrink_to_fit();
+            if self.entries.len() == self.entries.capacity()
+                && self.entries.capacity() < INDEX_JOURNAL_MAX_ENTRIES
+            {
+                let remaining = INDEX_JOURNAL_MAX_ENTRIES - self.entries.capacity();
+                self.entries
+                    .reserve_exact(ENTRY_GROWTH.min(remaining).max(1));
+                continue;
+            }
+            if self.strings.len().saturating_add(added_strings) <= self.strings.capacity() {
+                return true;
+            }
+            let can_grow = self.strings.capacity() < MAX_STRING_BYTES
+                && (self.strings.capacity() == 0
+                    || self.strings.capacity().saturating_mul(2) <= MAX_STRING_BYTES);
+            if can_grow {
+                let needed = self
+                    .strings
+                    .len()
+                    .saturating_add(added_strings)
+                    .saturating_sub(self.strings.capacity());
+                let remaining = MAX_STRING_BYTES - self.strings.capacity();
+                self.strings
+                    .reserve_exact(needed.max(STRING_GROWTH).min(remaining).max(1));
+                continue;
+            }
+            if !self.evict_front() {
+                return false;
+            }
         }
     }
 
@@ -186,7 +214,7 @@ impl IndexJournal {
         IndexJournalStatus {
             enabled: self.enabled,
             entry_count: self.entries.len(),
-            resident_bytes: self.total_resident_bytes(),
+            resident_bytes: self.resident_bytes(),
             max_entries: INDEX_JOURNAL_MAX_ENTRIES,
             max_bytes: INDEX_JOURNAL_MAX_BYTES,
             oldest_seq: self.entries.front().map_or(0, |entry| entry.seq),
@@ -195,11 +223,11 @@ impl IndexJournal {
     }
 
     fn materialize(&self, entry: &JournalEntry) -> IndexJournalEntry {
-        let path = self.copy_string(entry.path_start, entry.path_len);
-        let old_path = if entry.old_path_len == NO_OLD_PATH {
+        let path = self.copy_span(entry.path);
+        let old_path = if entry.old_path.is_none() {
             None
         } else {
-            Some(self.copy_string(entry.old_path_start, entry.old_path_len))
+            Some(self.copy_span(entry.old_path))
         };
         IndexJournalEntry {
             seq: entry.seq,
@@ -212,12 +240,13 @@ impl IndexJournal {
         }
     }
 
-    fn copy_string(&self, start: u32, len: u32) -> String {
-        let relative = start.wrapping_sub(self.strings_base) as usize;
-        let mut bytes = Vec::with_capacity(len as usize);
-        for offset in 0..len as usize {
-            bytes.push(self.strings[relative + offset]);
-        }
+    fn copy_span(&self, span: JournalSpan) -> String {
+        let relative = span.start.wrapping_sub(self.strings_base) as usize;
+        let bytes = self
+            .strings
+            .range(relative..relative + span.len())
+            .copied()
+            .collect();
         String::from_utf8(bytes).expect("journal strings must remain valid UTF-8")
     }
 
@@ -225,12 +254,7 @@ impl IndexJournal {
         let Some(entry) = self.entries.pop_front() else {
             return false;
         };
-        let removed = entry.path_len as usize
-            + if entry.old_path_len == NO_OLD_PATH {
-                0
-            } else {
-                entry.old_path_len as usize
-            };
+        let removed = entry.path.len() + entry.old_path.len();
         self.strings_base = self.strings_base.wrapping_add(removed as u32);
         drop(self.strings.drain(..removed));
         true
@@ -277,6 +301,33 @@ mod tests {
             status.resident_bytes < 10 * 1024 * 1024,
             "compact journal used {} bytes",
             status.resident_bytes
+        );
+    }
+
+    #[test]
+    fn long_path_storage_stays_within_budget() {
+        let mut journal = IndexJournal::new(true);
+        let long_path = format!("C:\\{}\\payload.bin", "segment\\".repeat(120));
+        let count = INDEX_JOURNAL_MAX_BYTES / long_path.len() + 500;
+        for index in 0..count {
+            journal.push(IndexJournalChange {
+                source_id: SourceId(9000),
+                frn: index as u64,
+                kind: JournalChangeKind::Renamed,
+                path: format!("{long_path}_{index}"),
+                old_path: Some(format!("{long_path}_old_{index}")),
+                timestamp_ts: 10,
+            });
+        }
+        let status = journal.status();
+        assert!(
+            status.resident_bytes <= INDEX_JOURNAL_MAX_BYTES,
+            "resident={} entries_cap={} strings_cap={} entry_size={} max_strings={}",
+            status.resident_bytes,
+            journal.entries.capacity(),
+            journal.strings.capacity(),
+            size_of::<JournalEntry>(),
+            MAX_STRING_BYTES
         );
     }
 
