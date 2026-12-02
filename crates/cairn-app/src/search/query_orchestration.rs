@@ -669,6 +669,32 @@ impl CairnApp {
         }
     }
 
+    pub(crate) fn apply_rows_page(
+        &mut self,
+        offset: usize,
+        rows: Vec<cairn_protocol::message::FileRowData>,
+        row_height: Pixels,
+        cx: &mut Context<'_, Self>,
+    ) {
+        let arrived_end = offset.saturating_add(rows.len());
+        let arrived_empty = rows.is_empty();
+        self.results.table.apply_page(offset, rows);
+        self.results
+            .table
+            .set_scroll_top(self.scrolled_pixels(), f32::from(row_height));
+        let current_visible = self.visible_rows(row_height);
+        let follow_up_started =
+            if !arrived_empty && self.needs_visible_rows_page(current_visible.clone()) {
+                self.ensure_visible_rows_loaded(row_height, cx);
+                self.query.is_fetching_more
+            } else {
+                false
+            };
+        if should_notify_after_page(offset..arrived_end, &current_visible, follow_up_started) {
+            cx.notify();
+        }
+    }
+
     pub fn fetch_rows(
         &mut self,
         offset: usize,
@@ -706,28 +732,8 @@ impl CairnApp {
                 match res {
                     Ok(Ok(envelope)) => match envelope.payload {
                         cairn_protocol::message::ResponsePayload::RowsResult { rows, .. } => {
-                            let arrived_end = offset.saturating_add(rows.len());
-                            let arrived_empty = rows.is_empty();
-                            this.results.table.apply_page(offset, rows);
-                            this.results
-                                .table
-                                .set_scroll_top(this.scrolled_pixels(), f32::from(row_height));
-                            let current_visible = this.visible_rows(row_height);
-                            let follow_up_started = if !arrived_empty
-                                && this.needs_visible_rows_page(current_visible.clone())
-                            {
-                                this.ensure_visible_rows_loaded(row_height, cx);
-                                this.query.is_fetching_more
-                            } else {
-                                false
-                            };
-                            if !should_notify_after_page(
-                                offset..arrived_end,
-                                &current_visible,
-                                follow_up_started,
-                            ) {
-                                return;
-                            }
+                            this.apply_rows_page(offset, rows, row_height, cx);
+                            return;
                         }
                         cairn_protocol::message::ResponsePayload::Error { code, .. }
                             if rows_error_requires_refresh(code) =>
