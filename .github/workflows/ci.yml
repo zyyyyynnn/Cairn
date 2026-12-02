@@ -5,12 +5,11 @@ on:
     branches: ["main"]
   pull_request:
     branches: ["main"]
-    types: [opened, synchronize, reopened, edited]
+    types: [opened, synchronize, reopened]
   merge_group:
 
 permissions:
   contents: read
-  pull-requests: read
 
 concurrency:
   group: ${{ github.workflow }}-${{ github.event_name == 'pull_request' && format('pr-{0}', github.event.pull_request.number) || format('ref-{0}', github.sha) }}
@@ -19,18 +18,26 @@ concurrency:
 env:
   CARGO_TERM_COLOR: always
   CARGO_INCREMENTAL: "0"
+  CARGO_HTTP_MULTIPLEXING: "false"
 
-# Rust caches are keyed by shared-key + lockfiles + toolchain with workspace crates excluded, so
-# PRs matching main hit the primary key without saving, and lockfile-changing PRs warm their own
-# branch cache for follow-up pushes.
+# Rust caches hash root Cargo.toml explicitly because virtual workspace root manifests are omitted.
+# Each build job pairs rust-cache with a dedicated sparse index cache before enabling CARGO_NET_OFFLINE.
+# Windows jobs reuse the runner-preinstalled stable toolchain and bundled lld-link via local composite
+# action; PR release builds use lto=off while main/merge_group and Benchmark / Query use ThinLTO.
 
 jobs:
   changes:
     name: Detect documentation-only change
     runs-on: ubuntu-latest
     timeout-minutes: 5
+    permissions:
+      contents: read
+      pull-requests: read
     outputs:
       docs_only: ${{ steps.classify.outputs.docs_only }}
+      run_engine: ${{ steps.classify.outputs.run_engine }}
+      run_desktop_tests: ${{ steps.classify.outputs.run_desktop_tests }}
+      run_package: ${{ steps.classify.outputs.run_package }}
     steps:
       - id: filter
         if: github.event_name == 'pull_request'
@@ -38,6 +45,7 @@ jobs:
         with:
           # `some` ignores negated patterns; `every` keeps a docs-only PR out of `code`.
           predicate-quantifier: every
+          list-files: json
           filters: |
             code:
               - '**'
@@ -46,13 +54,53 @@ jobs:
               - '!**/*.md'
       - id: classify
         env:
+          EVENT: ${{ github.event_name }}
           CODE_CHANGED: ${{ steps.filter.outputs.code }}
+          CODE_FILES: ${{ steps.filter.outputs.code_files }}
         run: |
-          if [[ "${{ github.event_name }}" == "pull_request" && "$CODE_CHANGED" == "false" ]]; then
-            echo "docs_only=true" >> "$GITHUB_OUTPUT"
-          else
-            echo "docs_only=false" >> "$GITHUB_OUTPUT"
+          set -euo pipefail
+          if [[ "$EVENT" != "pull_request" ]]; then
+            printf 'docs_only=false\nrun_engine=true\nrun_desktop_tests=true\nrun_package=true\n' >> "$GITHUB_OUTPUT"
+            exit 0
           fi
+          if [[ "$CODE_CHANGED" != "true" ]]; then
+            printf 'docs_only=true\nrun_engine=false\nrun_desktop_tests=false\nrun_package=false\n' >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          engine=false
+          shared_engine=false
+          desktop_tests=false
+          desktop=false
+          packaging=false
+          shared=false
+          other=false
+          package=false
+          while IFS= read -r file; do
+            file="${file%$'\r'}"
+            [[ -z "$file" ]] && continue
+            case "$file" in
+              Cargo.toml|Cargo.lock|rust-toolchain.toml|clippy.toml|deny.toml|.github/workflows/ci.yml|.github/actions/*) shared=true ;;
+              xtask/src/package.rs|xtask/src/versioning.rs|xtask/src/lib.rs|xtask/Cargo.toml|xtask/build.rs|crates/cairn-setup/*|crates/cairn-setup-bin/*) packaging=true ;;
+              crates/cairn-ui/*|crates/cairn-app/*|assets/*) desktop=true ;;
+              crates/cairn-core/*|crates/cairn-protocol/*|crates/cairn-client/*) shared_engine=true ;;
+              crates/cairn-ntfs/*|crates/cairn-content/*|crates/cairn-service/*|crates/cairn-worker/*|crates/cairn-cli/*|xtask/*) engine=true ;;
+              *) other=true ;;
+            esac
+          done < <(jq -r '.[]' <<< "${CODE_FILES:-[]}")
+          if $shared || $packaging || $other || $desktop; then
+            engine=true
+            desktop_tests=true
+            package=true
+          elif $shared_engine; then
+            engine=true
+            desktop_tests=true
+          fi
+          if [[ "$engine" != "true" && "$desktop_tests" != "true" && "$package" != "true" ]]; then
+            engine=true
+            desktop_tests=true
+            package=true
+          fi
+          printf 'docs_only=false\nrun_engine=%s\nrun_desktop_tests=%s\nrun_package=%s\n' "$engine" "$desktop_tests" "$package" >> "$GITHUB_OUTPUT"
 
   repo-gates:
     name: Repository Gates
@@ -64,32 +112,52 @@ jobs:
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
           persist-credentials: false
-      - name: Validate pull request title
-        if: github.event_name == 'pull_request'
-        env:
-          PR_TITLE: ${{ github.event.pull_request.title }}
-        run: |
-          pattern='^(feat|fix|docs|style|refactor|perf|test|build|ci|chore|revert)(\([A-Za-z0-9._/-]+\))?!?: [^[:space:]].*$'
-          if [[ ! "$PR_TITLE" =~ $pattern ]]; then
-            echo "Pull request title must follow Conventional Commits."
-            exit 1
-          fi
       - name: Install zizmor
         uses: taiki-e/install-action@073e1fd0bc889c9aee68dbaaa927cde1b5653a83 # v2
         with:
           tool: zizmor@1.33.1
-      - name: Lint GitHub Actions
+      - name: Install actionlint
         run: |
-          go install github.com/rhysd/actionlint/cmd/actionlint@v1.7.12
-          "$(go env GOPATH)/bin/actionlint"
+          set -euo pipefail
+          archive="${RUNNER_TEMP}/actionlint.tar.gz"
+          bin_dir="${RUNNER_TEMP}/actionlint"
+          mkdir -p "$bin_dir"
+          curl -fsSL "https://github.com/rhysd/actionlint/releases/download/v1.7.12/actionlint_1.7.12_linux_amd64.tar.gz" -o "$archive"
+          tar -xzf "$archive" -C "$bin_dir" actionlint
+          echo "$bin_dir" >> "$GITHUB_PATH"
+      - name: Lint GitHub Actions
+        run: actionlint
       - name: Audit GitHub Actions
-        run: zizmor .github/workflows
+        run: zizmor .github/workflows .github/actions
       - name: Install Rust toolchain
         uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca # stable
+      - name: Resolve Cargo home
+        run: |
+          set -euo pipefail
+          cargo_home="${CARGO_HOME:-$HOME/.cargo}"
+          echo "CARGO_HOME=${cargo_home}" >> "$GITHUB_ENV"
+      - name: Rust cache
+        id: rust-cache
+        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
+        with:
+          shared-key: ubuntu-xtask-${{ hashFiles('Cargo.toml', 'xtask/Cargo.toml') }}
+          add-job-id-key: false
+          cache-bin: false
+          cache-workspace-crates: true
+      - name: Cache Cargo registry index
+        id: cargo-index-cache
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ${{ env.CARGO_HOME }}/registry/index
+          key: cargo-index-${{ runner.os }}-ubuntu-xtask-${{ hashFiles('Cargo.lock') }}
+      - name: Enable offline Cargo
+        if: steps.rust-cache.outputs.cache-hit == 'true' && steps.cargo-index-cache.outputs.cache-hit == 'true'
+        run: echo "CARGO_NET_OFFLINE=true" >> "$GITHUB_ENV"
       - name: Run repository gates
         env:
           DOCS_ONLY: ${{ needs.changes.outputs.docs_only }}
         run: |
+          set -euo pipefail
           if [[ "$DOCS_ONLY" == "true" ]]; then
             cargo run -p xtask --no-default-features -- check --docs-only
           else
@@ -107,24 +175,56 @@ jobs:
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
           persist-credentials: false
-      - name: Install Rust toolchain
-        uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca # stable
+      - name: Setup Windows Rust environment
+        uses: ./.github/actions/setup-windows-rust # zizmor: ignore[self-repository]
         with:
-          components: clippy
+          enable-lld: "false"
+      - name: Verify Clippy component
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          cargo clippy --version | Out-Null
+          if ($LASTEXITCODE -ne 0) {
+            rustup component add clippy
+            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          }
       - name: Rust cache
+        id: rust-cache
         uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
         with:
-          shared-key: windows-lint
+          shared-key: windows-lint-${{ hashFiles('Cargo.toml', 'clippy.toml') }}
           add-job-id-key: false
           cache-bin: false
           cache-workspace-crates: false
+      - name: Cache Cargo registry index
+        id: cargo-index-cache
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ${{ env.CARGO_HOME }}/registry/index
+          key: cargo-index-${{ runner.os }}-windows-lint-${{ hashFiles('Cargo.lock') }}
+      - name: Enable offline Cargo
+        if: steps.rust-cache.outputs.cache-hit == 'true' && steps.cargo-index-cache.outputs.cache-hit == 'true'
+        shell: pwsh
+        run: '"CARGO_NET_OFFLINE=true" >> $env:GITHUB_ENV'
+      - name: Cache NASM
+        id: nasm-cache
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ${{ runner.temp }}/nasm
+          key: nasm-3.02-win64
       - name: Install NASM
+        if: steps.nasm-cache.outputs.cache-hit != 'true'
         shell: pwsh
         run: |
           $zip = Join-Path $env:RUNNER_TEMP 'nasm.zip'
           Invoke-WebRequest -Uri 'https://www.nasm.us/pub/nasm/releasebuilds/3.02/win64/nasm-3.02-win64.zip' -OutFile $zip
           Expand-Archive -Path $zip -DestinationPath (Join-Path $env:RUNNER_TEMP 'nasm') -Force
-          $nasm = Get-ChildItem -Path (Join-Path $env:RUNNER_TEMP 'nasm') -Filter nasm.exe -Recurse | Select-Object -First 1
+      - name: Add NASM to PATH
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $nasm = Get-ChildItem -Path (Join-Path $env:RUNNER_TEMP 'nasm') -Filter nasm.exe -Recurse -ErrorAction SilentlyContinue | Select-Object -First 1
+          if (-not $nasm) { throw "nasm.exe not found" }
           Split-Path $nasm.FullName | Out-File -FilePath $env:GITHUB_PATH -Encoding utf8 -Append
       - name: Clippy lint
         run: cargo clippy --workspace --all-targets -- -D warnings
@@ -139,16 +239,25 @@ jobs:
     if: always()
     runs-on: ubuntu-latest
     timeout-minutes: 5
+    permissions: {}
     steps:
       - name: Verify quality gates
         env:
+          CHANGES_RESULT: ${{ needs.changes.result }}
           DOCS_ONLY: ${{ needs.changes.outputs.docs_only }}
+          REPO_GATES_RESULT: ${{ needs.repo-gates.result }}
+          LINT_RESULT: ${{ needs.lint.result }}
         run: |
-          if [[ "${{ needs.repo-gates.result }}" != "success" ]]; then
+          set -euo pipefail
+          if [[ "$CHANGES_RESULT" != "success" ]]; then
+            echo "Change detection did not succeed."
+            exit 1
+          fi
+          if [[ "$REPO_GATES_RESULT" != "success" ]]; then
             echo "Repository gates did not succeed."
             exit 1
           fi
-          if [[ "$DOCS_ONLY" != "true" && "${{ needs.lint.result }}" != "success" ]]; then
+          if [[ "$DOCS_ONLY" != "true" && "$LINT_RESULT" != "success" ]]; then
             echo "Lint and rustdoc did not succeed."
             exit 1
           fi
@@ -156,9 +265,19 @@ jobs:
   deny:
     name: Dependency Policy
     needs: changes
+    if: always()
     runs-on: ubuntu-latest
     timeout-minutes: 10
     steps:
+      - name: Verify change detection
+        env:
+          CHANGES_RESULT: ${{ needs.changes.result }}
+        run: |
+          set -euo pipefail
+          if [[ "$CHANGES_RESULT" != "success" ]]; then
+            echo "Change detection did not succeed."
+            exit 1
+          fi
       - name: Documentation-only change
         if: needs.changes.outputs.docs_only == 'true'
         run: echo "Documentation-only change; dependency checks are not required."
@@ -185,9 +304,9 @@ jobs:
         run: cargo deny check
 
   test-engine:
-    name: Test / Engine & Tooling
+    name: Test / Engine
     needs: changes
-    if: needs.changes.outputs.docs_only != 'true'
+    if: needs.changes.outputs.docs_only != 'true' && needs.changes.outputs.run_engine == 'true'
     runs-on: windows-latest
     timeout-minutes: 30
     steps:
@@ -195,29 +314,102 @@ jobs:
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
           persist-credentials: false
-      - name: Install Rust toolchain
-        uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca # stable
+      - name: Setup Windows Rust environment
+        uses: ./.github/actions/setup-windows-rust # zizmor: ignore[self-repository]
       - name: Rust cache
+        id: rust-cache
         uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
         with:
-          shared-key: windows-test-engine
+          shared-key: windows-test-engine-${{ hashFiles('Cargo.toml') }}
           add-job-id-key: false
           cache-bin: false
           cache-workspace-crates: false
-      - name: Run engine and tooling tests
-        run: cargo test -p cairn-protocol -p cairn-core -p cairn-ntfs -p cairn-content -p cairn-client -p cairn-worker -p cairn-service -p cairn-cli -p xtask
-      - name: Run worker end-to-end tests and export installer test binary
+      - name: Cache Cargo registry index
+        id: cargo-index-cache
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ${{ env.CARGO_HOME }}/registry/index
+          key: cargo-index-${{ runner.os }}-windows-test-engine-${{ hashFiles('Cargo.lock') }}
+      - name: Enable offline Cargo
+        if: steps.rust-cache.outputs.cache-hit == 'true' && steps.cargo-index-cache.outputs.cache-hit == 'true'
+        shell: pwsh
+        run: '"CARGO_NET_OFFLINE=true" >> $env:GITHUB_ENV'
+      - name: Run engine tests
         shell: pwsh
         run: |
           $ErrorActionPreference = 'Stop'
+          $packages = @('-p', 'cairn-protocol', '-p', 'cairn-core', '-p', 'cairn-ntfs', '-p', 'cairn-content', '-p', 'cairn-client', '-p', 'cairn-worker')
+          $json = cargo test @packages --no-run --message-format=json
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+          $artifacts = $json | ForEach-Object { $_ | ConvertFrom-Json } | Where-Object {
+            $_.reason -eq 'compiler-artifact' -and $_.executable -and $_.profile.test -eq $true
+          }
+          $testExes = $artifacts.executable | Select-Object -Unique | Sort-Object { (Get-Item $_).Length } -Descending
+          if (-not $testExes) {
+            throw "No engine test executables were produced."
+          }
+          $results = $testExes | ForEach-Object -ThrottleLimit 4 -Parallel {
+            $exe = $_
+            $out = & $exe 2>&1
+            [PSCustomObject]@{ Exe = $exe; Code = $LASTEXITCODE; Out = ($out -join "`n") }
+          }
+          foreach ($r in $results) {
+            Write-Host "=== $($r.Exe) (exit $($r.Code)) ==="
+            if ($r.Out) { Write-Host $r.Out }
+            if ($r.Code -ne 0) { exit $r.Code }
+          }
+
+          cargo test @packages --doc
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+  test-service:
+    name: Test / Service & Tooling
+    needs: changes
+    if: needs.changes.outputs.docs_only != 'true' && needs.changes.outputs.run_engine == 'true'
+    runs-on: windows-latest
+    timeout-minutes: 30
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+      - name: Setup Windows Rust environment
+        uses: ./.github/actions/setup-windows-rust # zizmor: ignore[self-repository]
+      - name: Rust cache
+        id: rust-cache
+        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
+        with:
+          shared-key: windows-test-service-worker-${{ hashFiles('Cargo.toml') }}
+          add-job-id-key: false
+          cache-bin: false
+          cache-workspace-crates: false
+      - name: Cache Cargo registry index
+        id: cargo-index-cache
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ${{ env.CARGO_HOME }}/registry/index
+          key: cargo-index-${{ runner.os }}-windows-test-service-worker-${{ hashFiles('Cargo.lock') }}
+      - name: Enable offline Cargo
+        if: steps.rust-cache.outputs.cache-hit == 'true' && steps.cargo-index-cache.outputs.cache-hit == 'true'
+        shell: pwsh
+        run: '"CARGO_NET_OFFLINE=true" >> $env:GITHUB_ENV'
+      - name: Run service and tooling tests
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $packages = @('-p', 'cairn-service', '-p', 'cairn-cli', '-p', 'xtask')
+          $json = cargo test @packages -p cairn-worker --no-run --message-format=json
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           if (-not (Test-Path -LiteralPath 'target\debug\CairnWorker.exe')) {
             throw "CairnWorker.exe was not produced at target\debug\CairnWorker.exe."
           }
 
-          $json = cargo test -p cairn-protocol -p cairn-core -p cairn-ntfs -p cairn-content -p cairn-client -p cairn-worker -p cairn-service -p cairn-cli -p xtask --no-run --message-format=json
-          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           $artifacts = $json | ForEach-Object { $_ | ConvertFrom-Json } | Where-Object {
-            $_.reason -eq 'compiler-artifact' -and $_.executable -and $_.profile.test -eq $true
+            $_.reason -eq 'compiler-artifact' -and
+            $_.executable -and
+            $_.profile.test -eq $true -and
+            $_.manifest_path -notmatch '[\\/]cairn-worker[\\/]Cargo\.toml$'
           }
 
           function Invoke-IgnoredTest {
@@ -239,25 +431,28 @@ jobs:
           if (-not $platformSeamTest) { throw "The platform_seam integration test binary was not produced." }
           Invoke-IgnoredTest -Exe $platformSeamTest.executable -Filter 'property_index_extracts_through_real_worker_and_recovers_from_corrupt_files'
 
-          $packageTest = $artifacts | Where-Object { $_.target.name -eq 'xtask' } | Select-Object -Last 1
-          if (-not $packageTest) { throw "The installer test binary was not produced." }
-          $tests = & $packageTest.executable --list
-          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          if (-not ($tests -match 'real_package_builds_msi_and_setup')) {
-            throw "The installer test binary does not carry the package test."
+          $testExes = $artifacts.executable | Select-Object -Unique | Sort-Object { (Get-Item $_).Length } -Descending
+          if (-not $testExes) {
+            throw "No service or tooling test executables were produced."
           }
-          Copy-Item -LiteralPath $packageTest.executable -Destination package-test.exe
-      - name: Upload installer test binary
-        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
-        with:
-          name: package-test-binary
-          path: package-test.exe
-          retention-days: 1
+          $results = $testExes | ForEach-Object -ThrottleLimit 4 -Parallel {
+            $exe = $_
+            $out = & $exe 2>&1
+            [PSCustomObject]@{ Exe = $exe; Code = $LASTEXITCODE; Out = ($out -join "`n") }
+          }
+          foreach ($r in $results) {
+            Write-Host "=== $($r.Exe) (exit $($r.Code)) ==="
+            if ($r.Out) { Write-Host $r.Out }
+            if ($r.Code -ne 0) { exit $r.Code }
+          }
+
+          cargo test @packages --doc
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
   test-desktop:
     name: Test / Desktop & Setup
     needs: changes
-    if: needs.changes.outputs.docs_only != 'true'
+    if: needs.changes.outputs.docs_only != 'true' && needs.changes.outputs.run_desktop_tests == 'true'
     runs-on: windows-latest
     timeout-minutes: 30
     steps:
@@ -265,74 +460,175 @@ jobs:
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
           persist-credentials: false
-      - name: Install Rust toolchain
-        uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca # stable
+      - name: Setup Windows Rust environment
+        uses: ./.github/actions/setup-windows-rust # zizmor: ignore[self-repository]
       - name: Rust cache
+        id: rust-cache
         uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
         with:
-          shared-key: windows-test-desktop
+          shared-key: windows-test-desktop-${{ hashFiles('Cargo.toml') }}
           add-job-id-key: false
           cache-bin: false
           cache-workspace-crates: false
+      - name: Cache Cargo registry index
+        id: cargo-index-cache
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ${{ env.CARGO_HOME }}/registry/index
+          key: cargo-index-${{ runner.os }}-windows-test-desktop-${{ hashFiles('Cargo.lock') }}
+      - name: Enable offline Cargo
+        if: steps.rust-cache.outputs.cache-hit == 'true' && steps.cargo-index-cache.outputs.cache-hit == 'true'
+        shell: pwsh
+        run: '"CARGO_NET_OFFLINE=true" >> $env:GITHUB_ENV'
+      - name: Cache NASM
+        id: nasm-cache
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ${{ runner.temp }}/nasm
+          key: nasm-3.02-win64
       - name: Install NASM
+        if: steps.nasm-cache.outputs.cache-hit != 'true'
         shell: pwsh
         run: |
           $zip = Join-Path $env:RUNNER_TEMP 'nasm.zip'
           Invoke-WebRequest -Uri 'https://www.nasm.us/pub/nasm/releasebuilds/3.02/win64/nasm-3.02-win64.zip' -OutFile $zip
           Expand-Archive -Path $zip -DestinationPath (Join-Path $env:RUNNER_TEMP 'nasm') -Force
-          $nasm = Get-ChildItem -Path (Join-Path $env:RUNNER_TEMP 'nasm') -Filter nasm.exe -Recurse | Select-Object -First 1
+      - name: Add NASM to PATH
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $nasm = Get-ChildItem -Path (Join-Path $env:RUNNER_TEMP 'nasm') -Filter nasm.exe -Recurse -ErrorAction SilentlyContinue | Select-Object -First 1
+          if (-not $nasm) { throw "nasm.exe not found" }
           Split-Path $nasm.FullName | Out-File -FilePath $env:GITHUB_PATH -Encoding utf8 -Append
       - name: Run desktop and setup tests
         run: cargo test -p cairn-ui -p cairn-app -p cairn-setup -p cairn-setup-bin
 
+  bench_query:
+    name: Benchmark / Query
+    needs: changes
+    if: needs.changes.outputs.docs_only != 'true' && needs.changes.outputs.run_engine == 'true'
+    runs-on: windows-latest
+    timeout-minutes: 20
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+      - name: Setup Windows Rust environment
+        uses: ./.github/actions/setup-windows-rust # zizmor: ignore[self-repository]
+      - name: Rust cache
+        id: rust-cache
+        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
+        with:
+          shared-key: windows-bench-query-${{ hashFiles('Cargo.toml') }}
+          add-job-id-key: false
+          cache-bin: false
+          cache-workspace-crates: false
+      - name: Cache Cargo registry index
+        id: cargo-index-cache
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ${{ env.CARGO_HOME }}/registry/index
+          key: cargo-index-${{ runner.os }}-windows-bench-query-${{ hashFiles('Cargo.lock') }}
+      - name: Enable offline Cargo
+        if: steps.rust-cache.outputs.cache-hit == 'true' && steps.cargo-index-cache.outputs.cache-hit == 'true'
+        shell: pwsh
+        run: '"CARGO_NET_OFFLINE=true" >> $env:GITHUB_ENV'
+      - name: Build and run query regression benchmark
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          cargo build --release -p xtask --no-default-features --features bench
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          & ".\target\release\CairnXtask.exe" bench-query --check
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
   test:
     name: Domain & System Test Suite
-    needs: [changes, test-engine, test-desktop]
+    needs: [changes, test-engine, test-service, test-desktop, bench_query]
     if: always()
     runs-on: ubuntu-latest
     timeout-minutes: 5
+    permissions: {}
     steps:
       - name: Verify every test suite
         env:
+          CHANGES_RESULT: ${{ needs.changes.result }}
           DOCS_ONLY: ${{ needs.changes.outputs.docs_only }}
+          RUN_ENGINE: ${{ needs.changes.outputs.run_engine }}
+          RUN_DESKTOP_TESTS: ${{ needs.changes.outputs.run_desktop_tests }}
+          ENGINE_RESULT: ${{ needs.test-engine.result }}
+          SERVICE_RESULT: ${{ needs.test-service.result }}
+          DESKTOP_RESULT: ${{ needs.test-desktop.result }}
+          BENCH_RESULT: ${{ needs.bench_query.result }}
         run: |
+          set -euo pipefail
+          if [[ "$CHANGES_RESULT" != "success" ]]; then
+            echo "Change detection did not succeed."
+            exit 1
+          fi
           if [[ "$DOCS_ONLY" == "true" ]]; then
             echo "Documentation-only change; no test suite is required."
             exit 0
           fi
-          if [[ "${{ needs.test-engine.result }}" != "success" || "${{ needs.test-desktop.result }}" != "success" ]]; then
-            echo "At least one test suite did not succeed."
+          if [[ "$RUN_ENGINE" == "true" && "$ENGINE_RESULT" != "success" ]]; then
+            echo "Engine tests did not succeed."
+            exit 1
+          fi
+          if [[ "$RUN_ENGINE" == "true" && "$SERVICE_RESULT" != "success" ]]; then
+            echo "Service and tooling tests did not succeed."
+            exit 1
+          fi
+          if [[ "$RUN_ENGINE" == "true" && "$BENCH_RESULT" != "success" ]]; then
+            echo "Query regression benchmark did not succeed."
+            exit 1
+          fi
+          if [[ "$RUN_DESKTOP_TESTS" == "true" && "$DESKTOP_RESULT" != "success" ]]; then
+            echo "Desktop tests did not succeed."
+            exit 1
+          fi
+          if [[ "$RUN_ENGINE" != "true" && "$RUN_DESKTOP_TESTS" != "true" ]]; then
+            echo "No test suite was selected for this change."
             exit 1
           fi
 
   release_engine:
     name: Release / Engine
     needs: changes
-    if: needs.changes.outputs.docs_only != 'true'
+    if: needs.changes.outputs.docs_only != 'true' && needs.changes.outputs.run_engine == 'true'
     runs-on: windows-latest
     timeout-minutes: 30
+    env:
+      CARGO_PROFILE_RELEASE_LTO: ${{ github.event_name == 'pull_request' && 'off' || 'thin' }}
     steps:
       - name: Checkout repository
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
           persist-credentials: false
-      - name: Install Rust toolchain
-        uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca # stable
+      - name: Setup Windows Rust environment
+        uses: ./.github/actions/setup-windows-rust # zizmor: ignore[self-repository]
       - name: Rust cache
+        id: rust-cache
         uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
         with:
-          shared-key: windows-release-engine
+          shared-key: windows-release-engine-${{ github.event_name == 'pull_request' && 'pr' || 'main' }}-${{ hashFiles('Cargo.toml') }}
           add-job-id-key: false
           cache-bin: false
           cache-workspace-crates: false
-      - name: Build engine release binaries
-        run: cargo build --release -p cairn-service -p cairn-cli -p cairn-worker -p xtask
-      - name: Query memory and latency regression check
+      - name: Cache Cargo registry index
+        id: cargo-index-cache
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ${{ env.CARGO_HOME }}/registry/index
+          key: cargo-index-${{ runner.os }}-windows-release-engine-${{ github.event_name == 'pull_request' && 'pr' || 'main' }}-${{ hashFiles('Cargo.lock') }}
+      - name: Enable offline Cargo
+        if: steps.rust-cache.outputs.cache-hit == 'true' && steps.cargo-index-cache.outputs.cache-hit == 'true'
         shell: pwsh
-        run: |
-          & ".\target\release\CairnXtask.exe" bench-query --check
-          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+        run: '"CARGO_NET_OFFLINE=true" >> $env:GITHUB_ENV'
+      - name: Build engine release binaries
+        run: cargo build --release -p cairn-service -p cairn-cli -p cairn-worker
       - name: Upload engine binaries
+        if: needs.changes.outputs.run_package == 'true'
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         with:
           name: release-engine-binaries
@@ -343,43 +639,177 @@ jobs:
           if-no-files-found: error
           retention-days: 1
 
-  release_desktop:
-    name: Release / Desktop
+  release_app:
+    name: Release / App
     needs: changes
-    if: needs.changes.outputs.docs_only != 'true'
+    if: needs.changes.outputs.docs_only != 'true' && needs.changes.outputs.run_package == 'true'
     runs-on: windows-latest
     timeout-minutes: 30
+    env:
+      CARGO_PROFILE_RELEASE_LTO: ${{ github.event_name == 'pull_request' && 'off' || 'thin' }}
     steps:
       - name: Checkout repository
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
           persist-credentials: false
-      - name: Install Rust toolchain
-        uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca # stable
+      - name: Setup Windows Rust environment
+        uses: ./.github/actions/setup-windows-rust # zizmor: ignore[self-repository]
       - name: Rust cache
+        id: rust-cache
         uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
         with:
-          shared-key: windows-release-desktop
+          shared-key: windows-release-app-${{ github.event_name == 'pull_request' && 'pr' || 'main' }}-${{ hashFiles('Cargo.toml') }}
           add-job-id-key: false
           cache-bin: false
           cache-workspace-crates: false
+      - name: Cache Cargo registry index
+        id: cargo-index-cache
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ${{ env.CARGO_HOME }}/registry/index
+          key: cargo-index-${{ runner.os }}-windows-release-app-${{ github.event_name == 'pull_request' && 'pr' || 'main' }}-${{ hashFiles('Cargo.lock') }}
+      - name: Enable offline Cargo
+        if: steps.rust-cache.outputs.cache-hit == 'true' && steps.cargo-index-cache.outputs.cache-hit == 'true'
+        shell: pwsh
+        run: '"CARGO_NET_OFFLINE=true" >> $env:GITHUB_ENV'
+      - name: Cache NASM
+        id: nasm-cache
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ${{ runner.temp }}/nasm
+          key: nasm-3.02-win64
       - name: Install NASM
+        if: steps.nasm-cache.outputs.cache-hit != 'true'
         shell: pwsh
         run: |
           $zip = Join-Path $env:RUNNER_TEMP 'nasm.zip'
           Invoke-WebRequest -Uri 'https://www.nasm.us/pub/nasm/releasebuilds/3.02/win64/nasm-3.02-win64.zip' -OutFile $zip
           Expand-Archive -Path $zip -DestinationPath (Join-Path $env:RUNNER_TEMP 'nasm') -Force
-          $nasm = Get-ChildItem -Path (Join-Path $env:RUNNER_TEMP 'nasm') -Filter nasm.exe -Recurse | Select-Object -First 1
+      - name: Add NASM to PATH
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $nasm = Get-ChildItem -Path (Join-Path $env:RUNNER_TEMP 'nasm') -Filter nasm.exe -Recurse -ErrorAction SilentlyContinue | Select-Object -First 1
+          if (-not $nasm) { throw "nasm.exe not found" }
           Split-Path $nasm.FullName | Out-File -FilePath $env:GITHUB_PATH -Encoding utf8 -Append
-      - name: Build desktop and installer binaries
-        run: cargo build --release -p cairn-app -p cairn-setup-bin
-      - name: Upload desktop and installer binaries
+      - name: Build desktop application binary
+        run: cargo build --release -p cairn-app
+      - name: Upload desktop application binary
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         with:
-          name: release-desktop-binaries
+          name: release-app-binary
+          path: target/release/Cairn.exe
+          if-no-files-found: error
+          retention-days: 1
+
+  release_setup:
+    name: Release / Setup
+    needs: changes
+    if: needs.changes.outputs.docs_only != 'true' && needs.changes.outputs.run_package == 'true'
+    runs-on: windows-latest
+    timeout-minutes: 30
+    env:
+      CARGO_PROFILE_RELEASE_LTO: ${{ github.event_name == 'pull_request' && 'off' || 'thin' }}
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+      - name: Setup Windows Rust environment
+        uses: ./.github/actions/setup-windows-rust # zizmor: ignore[self-repository]
+      - name: Rust cache
+        id: rust-cache
+        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
+        with:
+          shared-key: windows-release-setup-${{ github.event_name == 'pull_request' && 'pr' || 'main' }}-${{ hashFiles('Cargo.toml') }}
+          add-job-id-key: false
+          cache-bin: false
+          cache-workspace-crates: false
+      - name: Cache Cargo registry index
+        id: cargo-index-cache
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ${{ env.CARGO_HOME }}/registry/index
+          key: cargo-index-${{ runner.os }}-windows-release-setup-${{ github.event_name == 'pull_request' && 'pr' || 'main' }}-${{ hashFiles('Cargo.lock') }}
+      - name: Enable offline Cargo
+        if: steps.rust-cache.outputs.cache-hit == 'true' && steps.cargo-index-cache.outputs.cache-hit == 'true'
+        shell: pwsh
+        run: '"CARGO_NET_OFFLINE=true" >> $env:GITHUB_ENV'
+      - name: Build setup and installer test binaries
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          cargo build --release -p cairn-setup-bin --bin CairnSetup
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+          $json = cargo test --release -p xtask --no-default-features --features package --lib --no-run --message-format=json
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          $packageTest = $json | ForEach-Object { $_ | ConvertFrom-Json } | Where-Object {
+            $_.reason -eq 'compiler-artifact' -and $_.executable -and $_.profile.test -eq $true -and $_.target.name -eq 'xtask'
+          } | Select-Object -Last 1
+          if (-not $packageTest) { throw "The installer test binary was not produced." }
+          $tests = & $packageTest.executable --list
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          if (-not ($tests -match 'real_package_builds_msi_and_setup')) {
+            throw "The installer test binary does not carry the package test."
+          }
+          Copy-Item -LiteralPath $packageTest.executable -Destination package-test.exe
+      - name: Upload setup binary
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        with:
+          name: release-setup-binary
+          path: target/release/CairnSetup.exe
+          if-no-files-found: error
+          retention-days: 1
+      - name: Upload installer test binary
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        with:
+          name: package-test-binary
+          path: package-test.exe
+          if-no-files-found: error
+          retention-days: 1
+
+  release_uninstall:
+    name: Release / Uninstall & Guard
+    needs: changes
+    if: needs.changes.outputs.docs_only != 'true' && needs.changes.outputs.run_package == 'true'
+    runs-on: windows-latest
+    timeout-minutes: 30
+    env:
+      CARGO_PROFILE_RELEASE_LTO: ${{ github.event_name == 'pull_request' && 'off' || 'thin' }}
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+      - name: Setup Windows Rust environment
+        uses: ./.github/actions/setup-windows-rust # zizmor: ignore[self-repository]
+      - name: Rust cache
+        id: rust-cache
+        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
+        with:
+          shared-key: windows-release-setup-${{ github.event_name == 'pull_request' && 'pr' || 'main' }}-${{ hashFiles('Cargo.toml') }}
+          add-job-id-key: false
+          cache-bin: false
+          cache-workspace-crates: false
+          save-if: false
+      - name: Cache Cargo registry index
+        id: cargo-index-cache
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ${{ env.CARGO_HOME }}/registry/index
+          key: cargo-index-${{ runner.os }}-windows-release-setup-${{ github.event_name == 'pull_request' && 'pr' || 'main' }}-${{ hashFiles('Cargo.lock') }}
+      - name: Enable offline Cargo
+        if: steps.rust-cache.outputs.cache-hit == 'true' && steps.cargo-index-cache.outputs.cache-hit == 'true'
+        shell: pwsh
+        run: '"CARGO_NET_OFFLINE=true" >> $env:GITHUB_ENV'
+      - name: Build uninstaller and install guard binaries
+        run: cargo build --release -p cairn-setup-bin --bin CairnUninstall --bin CairnInstallGuard
+      - name: Upload uninstaller and install guard binaries
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        with:
+          name: release-uninstall-binaries
           path: |
-            target/release/Cairn.exe
-            target/release/CairnSetup.exe
             target/release/CairnUninstall.exe
             target/release/CairnInstallGuard.exe
           if-no-files-found: error
@@ -387,45 +817,85 @@ jobs:
 
   package:
     name: Installer Package
-    needs: [changes, release_engine, release_desktop, test-engine]
+    needs: [changes, release_engine, release_app, release_setup, release_uninstall]
     if: always()
-    runs-on: ${{ (needs.changes.outputs.docs_only == 'true' || needs.release_engine.result != 'success' || needs.release_desktop.result != 'success' || needs.test-engine.result != 'success') && 'ubuntu-latest' || 'windows-latest' }}
+    runs-on: ${{ (needs.changes.result != 'success' || needs.changes.outputs.docs_only == 'true' || needs.changes.outputs.run_package != 'true' || needs.release_engine.result != 'success' || needs.release_app.result != 'success' || needs.release_setup.result != 'success' || needs.release_uninstall.result != 'success') && 'ubuntu-latest' || 'windows-latest' }}
     timeout-minutes: 20
     steps:
-      - name: Documentation-only change
-        if: needs.changes.outputs.docs_only == 'true'
-        run: echo "Documentation-only change; installer packaging is not required."
-      - name: Verify upstream build artifacts
-        if: needs.changes.outputs.docs_only != 'true' && (needs.release_engine.result != 'success' || needs.release_desktop.result != 'success' || needs.test-engine.result != 'success')
+      - name: Verify upstream prerequisites
+        shell: bash
+        env:
+          CHANGES_RESULT: ${{ needs.changes.result }}
+          DOCS_ONLY: ${{ needs.changes.outputs.docs_only }}
+          RUN_ENGINE: ${{ needs.changes.outputs.run_engine }}
+          RUN_PACKAGE: ${{ needs.changes.outputs.run_package }}
+          ENGINE_RESULT: ${{ needs.release_engine.result }}
+          APP_RESULT: ${{ needs.release_app.result }}
+          SETUP_RESULT: ${{ needs.release_setup.result }}
+          UNINSTALL_RESULT: ${{ needs.release_uninstall.result }}
         run: |
-          echo "At least one release or engine test job did not succeed."
-          exit 1
+          set -euo pipefail
+          if [[ "$CHANGES_RESULT" != "success" ]]; then
+            echo "Change detection did not succeed."
+            exit 1
+          fi
+          if [[ "$DOCS_ONLY" == "true" ]]; then
+            echo "Packaging is not required for documentation-only changes."
+            exit 0
+          fi
+          if [[ "$RUN_ENGINE" == "true" && "$ENGINE_RESULT" != "success" ]]; then
+            echo "Engine release build did not succeed."
+            exit 1
+          fi
+          if [[ "$RUN_PACKAGE" != "true" ]]; then
+            echo "Packaging is not required for this change."
+            exit 0
+          fi
+          if [[ "$ENGINE_RESULT" != "success" || "$APP_RESULT" != "success" || "$SETUP_RESULT" != "success" || "$UNINSTALL_RESULT" != "success" ]]; then
+            echo "At least one release build job did not succeed."
+            exit 1
+          fi
       - name: Checkout repository
-        if: needs.changes.outputs.docs_only != 'true'
+        if: needs.changes.result == 'success' && needs.changes.outputs.docs_only != 'true' && needs.changes.outputs.run_package == 'true'
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
           persist-credentials: false
+          sparse-checkout: |
+            assets/icons
+            crates/cairn-setup-bin
       - name: Download engine binaries
-        if: needs.changes.outputs.docs_only != 'true'
+        if: needs.changes.result == 'success' && needs.changes.outputs.docs_only != 'true' && needs.changes.outputs.run_package == 'true'
         uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
         with:
           name: release-engine-binaries
           path: release-bin
-      - name: Download desktop and installer binaries
-        if: needs.changes.outputs.docs_only != 'true'
+      - name: Download desktop application binary
+        if: needs.changes.result == 'success' && needs.changes.outputs.docs_only != 'true' && needs.changes.outputs.run_package == 'true'
         uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
         with:
-          name: release-desktop-binaries
+          name: release-app-binary
+          path: release-bin
+      - name: Download setup binary
+        if: needs.changes.result == 'success' && needs.changes.outputs.docs_only != 'true' && needs.changes.outputs.run_package == 'true'
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
+        with:
+          name: release-setup-binary
+          path: release-bin
+      - name: Download uninstaller and install guard binaries
+        if: needs.changes.result == 'success' && needs.changes.outputs.docs_only != 'true' && needs.changes.outputs.run_package == 'true'
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
+        with:
+          name: release-uninstall-binaries
           path: release-bin
       - name: Download installer test binary
-        if: needs.changes.outputs.docs_only != 'true'
+        if: needs.changes.result == 'success' && needs.changes.outputs.docs_only != 'true' && needs.changes.outputs.run_package == 'true'
         uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
         with:
           name: package-test-binary
           path: package-test-bin
       - name: Cache WiX Toolset
         id: wix-cache
-        if: needs.changes.outputs.docs_only != 'true'
+        if: needs.changes.result == 'success' && needs.changes.outputs.docs_only != 'true' && needs.changes.outputs.run_package == 'true'
         uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: |
@@ -433,7 +903,7 @@ jobs:
             ~/.wix
           key: wix-5.0.2-win-x64
       - name: Install WiX
-        if: needs.changes.outputs.docs_only != 'true'
+        if: needs.changes.result == 'success' && needs.changes.outputs.docs_only != 'true' && needs.changes.outputs.run_package == 'true' && steps.wix-cache.outputs.cache-hit != 'true'
         shell: pwsh
         run: |
           $ErrorActionPreference = 'Stop'
@@ -448,9 +918,13 @@ jobs:
             & $wixExe extension add -g WixToolset.Util.wixext/5.0.2
             if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           }
-          $toolsDir | Out-File -FilePath $env:GITHUB_PATH -Encoding utf8 -Append
+      - name: Add WiX to PATH
+        if: needs.changes.result == 'success' && needs.changes.outputs.docs_only != 'true' && needs.changes.outputs.run_package == 'true'
+        shell: pwsh
+        run: |
+          Join-Path $env:USERPROFILE '.dotnet\tools' | Out-File -FilePath $env:GITHUB_PATH -Encoding utf8 -Append
       - name: Build and validate the installer
-        if: needs.changes.outputs.docs_only != 'true'
+        if: needs.changes.result == 'success' && needs.changes.outputs.docs_only != 'true' && needs.changes.outputs.run_package == 'true'
         shell: pwsh
         env:
           CAIRN_BIN_DIR: ${{ github.workspace }}/release-bin

@@ -30,6 +30,8 @@
 
 变异测试不阻塞合入：本地先 `New-Item -ItemType Directory -Force scratch | Out-Null`，再 `git diff origin/main --output=scratch/changes.diff`，随后运行 `cargo mutants -p cairn-core -p cairn-ntfs --in-diff scratch/changes.diff` 抽检改动行的断言强度；完整扫描经 GitHub Actions 手动工作流 `mutants.yml`（`workflow_dispatch`）触发，报告以 `mutants-report` 上传并保留 7 天。
 
+CI 路径分流（`.github/workflows/ci.yml`）：`changes` 输出 `run_engine`、`run_desktop_tests` 与 `run_package`，PR 标题校验由独立轻量工作流 `.github/workflows/pr-title.yml` 负责。`push` 到 `main` 与 `merge_group` 无条件执行全量门禁、完整 ThinLTO 发布构建与 WiX 打包；`Benchmark / Query` 始终使用真实 ThinLTO；PR 的 release 二进制构建使用 `lto=off`（保持 `opt-level=3` 与完整测试/基准/打包验证）。仅触及纯后端引擎或非打包 `xtask` 时仅运行引擎测试、基准校验与 `Release / Engine` 构建；触及 `cairn-core`、`cairn-protocol`、`cairn-client` 等共享 crate 时并行追加桌面与安装库测试而不触发桌面发布构建与 WiX 打包；触及桌面、安装器、打包脚本、根配置、工作流或未分类路径时执行全量。四大受保护汇总检查在任意路径下均独立 fail-closed。
+
 Rust 注释只允许许可证头（每个 `.rs` 必须存在）、crate/module 文档、仅从库目标公开模块链或 `pub use` 重导出可达的 `pub` 项 rustdoc、Clap/unsafe 工具消费文档、邻接 `unsafe {` 块的 `SAFETY:` 注释与经验证的决策链接；bin-only crate、`pub(crate)` 模块与 `#[cfg(test)]` 项的 rustdoc 不属于公开契约。注释中的 `TODO`/`FIXME`/`XXX`/`HACK`、编号步骤（`N.`、`N)`）、`Issue #`/`PR #` 编号及 `Seam`/`Phase`/`Round`/`Step` 阶段标记（含 `Seam-6` 等变体）一律拒绝，其余全仓 `.rs` 注释由 `check-comments` 拒绝。
 
 `deny.toml` 只针对 `x86_64-pc-windows-msvc`；许可证白名单与 GPUI 栈的 unmaintained 例外均有理由记录。漏洞与 yanked 不设全局忽略，新增 ignore 必须附上游依据。
