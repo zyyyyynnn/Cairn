@@ -20,14 +20,14 @@
 
 Cairn 将本地文件检索与多来源索引收敛于同一桌面工作台。底层直接解析 NTFS `$MFT` 主文件表并订阅 USN 变更日志，在低内存占用下完成冷启动加载、目录大小聚合与实时增量同步。
 
-桌面端基于 GPUI Kit 构建硬件加速界面，通过异步 Windows 命名管道与后台索引服务 `CairnService` 通信解耦；可选全文检索由独立子进程 `CairnWorker.exe` 承担文档提取与 Tantivy 索引写入。
+桌面端基于 GPUI Kit 构建硬件加速界面，通过异步 Windows 命名管道与后台索引服务 `CairnService` 解耦。可选全文检索由独立子进程 `CairnWorker.exe` 承担文档提取与 Tantivy 索引写入。
 
 ## 核心能力
 
-- **NTFS 实时索引**：直接读取 `$MFT` 记录与非常驻 Runlist，结合 USN Journal 增量回放、缓存校验与离线卷重连恢复。
+- **NTFS 实时索引**：读取 `$MFT` 记录与非常驻 Runlist，结合 USN Journal 增量回放、缓存校验与离线卷重连恢复。
 - **结构化查询引擎**：支持布尔逻辑、通配符、正则表达式、大小/时间范围、类型过滤与多卷并行施瓦茨变换排序。
 - **进程隔离全文检索**：内置 CJK 双字与拉丁混合分词器，支持纯文本、代码、PDF、DOCX、XLSX 与 PPTX 内容提取。
-- **索引平台**：任意文件夹索引源、可选扩展属性索引与有界只读索引日志，均由后台服务统一管理；`CairnCli` 提供来源管理、重扫、属性索引、日志查询与离线 `$MFT` 镜像导入。
+- **索引平台**：任意文件夹索引源、可选扩展属性索引与有界只读索引日志均由后台服务统一管理；`CairnCli` 提供来源管理、重扫、属性索引、日志查询与离线 `$MFT` 镜像导入。
 - **原生 Shell 与回收站集成**：提供虚拟滚动结果表、中英双语切换、Windows 回收站枚举还原与系统原生属性对话框联动。
 - **安全与权限边界**：命名管道拒绝远程客户端，按调用方访问令牌实施鉴权，配置文件与索引存储强制绑定系统级安全描述符。
 
@@ -35,12 +35,12 @@ Cairn 将本地文件检索与多来源索引收敛于同一桌面工作台。�
 
 | 层级 | 技术 | 职责 |
 | --- | --- | --- |
-| 桌面界面 | Rust、GPUI Kit、Fluent | GPU 渲染界面、固定行高虚拟滚动与中英双语本地化 |
-| 进程通信 | Tokio Named Pipe、Postcard、CRC32 | 定长帧编解码、超时与背压控制、会话分页缓存与增量状态同步 |
-| 文件系统 | Win32 Storage / IO API、`cairn-ntfs` | `$MFT` 扇区流式解析、USN 变更日志轮询与目录大小聚合 |
-| 全文索引 | Tantivy 0.27、lopdf、quick-xml、zip | CJK 双字分词、多格式文本提取、倒排索引构建与匹配摘要生成 |
-| 系统服务 | `windows-service`、Win32 Security / Shell COM | SCM 服务托管、客户端令牌鉴权、SDDL 权限加固与回收站操作 |
-| 分发打包 | `xtask`、WiX Toolset v5 | MSI 安装包、GPUI 安装程序（`CairnSetup.exe`）、校验清单与构建门禁 |
+| 桌面界面 | Rust、GPUI Kit、Fluent | GPU 渲染、固定行高虚拟滚动与中英双语本地化 |
+| 进程通信 | Tokio Named Pipe、Postcard、CRC32 | 定长帧编解码、超时与背压、会话分页与增量状态同步 |
+| 文件系统 | Win32 Storage / IO API、`cairn-ntfs` | `$MFT` 扇区流式解析、USN 轮询与目录大小聚合 |
+| 全文索引 | Tantivy 0.27、lopdf、quick-xml、zip | CJK 双字分词、多格式文本提取与匹配摘要生成 |
+| 系统服务 | `windows-service`、Win32 Security / Shell COM | SCM 托管、客户端令牌鉴权、SDDL 权限加固与回收站操作 |
+| 分发打包 | `xtask`、WiX Toolset v5 | MSI、GPUI 安装程序（`CairnSetup.exe`）、校验清单与构建门禁 |
 
 ## 快速开始
 
@@ -72,41 +72,43 @@ cargo build --workspace --release
 cargo run -p xtask -- package
 ```
 
-打包产物输出至 `dist/`（含 `CairnSetup.exe`、`cairn.msi` 与 `SHA256SUMS.txt`）。完整发布规程见[打包与发布](docs/engineering/release.md)。
+打包产物输出至 `dist/`，包含 `CairnSetup.exe`、`cairn.msi` 与 `SHA256SUMS.txt`。完整发布规程见[打包与发布](docs/engineering/release.md)。
 
 ## 验证
 
-```powershell
-cargo fmt --all --check
-cargo clippy --workspace --all-targets -- -D warnings
-$env:RUSTDOCFLAGS="-D warnings"; cargo doc --workspace --no-deps
-cargo test --workspace
-cargo deny check
-cargo run -p xtask -- check
-```
+| 命令 | 覆盖范围 |
+| --- | --- |
+| `cargo fmt --all --check` | 格式规则 |
+| `cargo clippy --workspace --all-targets -- -D warnings` | 静态检查，零警告 |
+| `$env:RUSTDOCFLAGS="-D warnings"; cargo doc --workspace --no-deps` | 文档链接与警告 |
+| `cargo test --workspace` | 单元、集成与属性测试 |
+| `cargo deny check` | 许可证、漏洞与 yanked 依赖 |
+| `cargo run -p xtask -- check` | 国际化、文件大小、测试、注释、文档、卫生与版本门禁 |
 
-需要外部二进制、独立网络或提权前置条件的 `#[ignore]` 用例由 [`docs/engineering/testing.md`](docs/engineering/testing.md) 统一登记并由 `xtask check-hygiene` 校验同步；内容回填与扩展属性 Worker 端到端用例按该文档的本地入口执行。
+需要外部二进制、独立网络或提权前置条件的 `#[ignore]` 用例，由 [testing.md](docs/engineering/testing.md) 统一登记，并由 `xtask check-hygiene` 校验同步。内容回填与扩展属性 Worker 端到端用例按该文档的本地入口执行。
 
 ## 仓库结构
 
-```text
-crates/
-  cairn-core/      查询语法 AST、过滤评估、自然排序与目录大小聚合
-  cairn-protocol/  Named Pipe 帧协议、Postcard 载荷与状态数据结构
-  cairn-ntfs/      NTFS 引导扇区、$MFT 记录、Runlist 与 USN 日志解析
-  cairn-content/   Tantivy 全文索引与 CJK 分词器
-  cairn-client/    异步 Named Pipe 客户端、版本握手与错误分类
-  cairn-service/   CairnService 系统服务、多卷同步引擎、会话缓存与调用方鉴权
-  cairn-worker/    文档文本提取、扩展属性解析与索引写入隔离子进程
-  cairn-app/       GPUI Kit 桌面客户端、虚拟表格与 Shell 集成
-  cairn-cli/       命令行检索与 CSV / JSON 导出工具
-  cairn-ui/        共享品牌、主题令牌与组件主题适配
-  cairn-setup/     GPUI 安装/卸载前端与 MSI 载荷
-  cairn-setup-bin/ CairnSetup.exe、CairnUninstall.exe 与 CairnInstallGuard.exe 入口
-xtask/             国际化对齐校验、基准测试与 WiX 安装包构建自动化
-assets/icons/      应用 SVG 母版与固定阶梯光栅图标资产
-docs/              产品规格、工程架构与外部调研文档
-```
+| Crate | 职责 |
+| --- | --- |
+| `cairn-core` | 查询语法 AST、过滤评估、自然排序与目录大小聚合 |
+| `cairn-protocol` | Named Pipe 帧协议、Postcard 载荷与状态数据结构 |
+| `cairn-ntfs` | NTFS 引导扇区、`$MFT` 记录、Runlist 与 USN 日志解析 |
+| `cairn-content` | Tantivy 全文索引与 CJK 分词器 |
+| `cairn-client` | 异步 Named Pipe 客户端、版本握手与错误分类 |
+| `cairn-service` | `CairnService` 系统服务、多卷同步引擎、会话缓存与调用方鉴权 |
+| `cairn-worker` | 文档文本提取、扩展属性解析与索引写入隔离子进程 |
+| `cairn-app` | GPUI Kit 桌面客户端、虚拟表格与 Shell 集成 |
+| `cairn-cli` | 命令行检索与 CSV / JSON 导出工具 |
+| `cairn-ui` | 共享品牌、主题令牌与组件主题适配 |
+| `cairn-setup` | GPUI 安装/卸载前端与 MSI 载荷 |
+| `cairn-setup-bin` | `CairnSetup.exe`、`CairnUninstall.exe` 与 `CairnInstallGuard.exe` 入口 |
+
+| 目录 | 职责 |
+| --- | --- |
+| `xtask/` | 国际化对齐校验、基准测试与 WiX 安装包构建自动化 |
+| `assets/icons/` | 应用 SVG 母版与固定阶梯光栅图标资产 |
+| `docs/` | 产品规格、工程架构与外部调研文档 |
 
 ## 文档
 
@@ -122,6 +124,7 @@ docs/              产品规格、工程架构与外部调研文档
 | [前端与 GPUI](docs/engineering/frontend.md) | 布局、焦点、IME 与窗口行为 |
 | [IPC 与安全](docs/engineering/ipc-security.md) | 协议帧限制、管道 ACL、调用方令牌鉴权与配置保护 |
 | [性能](docs/engineering/performance.md) | 性能目标、内存预算与查询延迟 |
+| [性能基准记录](docs/engineering/performance-benchmarks.md) | 属性索引 400 万条与 GUI 启动的测量数据、验收记录与回退条件 |
 | [质量](docs/engineering/quality.md) | 测试分层与本地质量命令 |
 | [测试与验证](docs/engineering/testing.md) | 分层测试规则、`#[ignore]` 台账与人工验证方法 |
 | [打包与发布](docs/engineering/release.md) | GPUI Setup、WiX MSI、校验清单与发布门禁 |
