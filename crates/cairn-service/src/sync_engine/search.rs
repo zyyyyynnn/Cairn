@@ -4,7 +4,7 @@
 
 use super::folder_source::FolderSource;
 use super::path_exclusions::PathExclusions;
-use super::volume_index::presort::PresortedCache;
+use super::volume_index::presort::{orders_for, supports_presorted_column};
 use super::volume_index::{BitSet, SUBTREE_EXCLUDED, calculate_matched_bytes_for_records};
 use super::{MultiVolumeEngine, VolumeIndex};
 use crate::exclusion::{ExclusionPath, ExclusionRules};
@@ -20,8 +20,7 @@ use cairn_core::sort::{
     SortColumn, SortContext, SortDirection, SortSpec, compare_cross_source_records,
 };
 use cairn_core::syntax::{QueryDefaults, QueryExpr, parse_query_with_extensions};
-use rayon::prelude::*;
-use rayon::slice::ParallelSliceMut;
+use rayon::{prelude::*, slice::ParallelSliceMut};
 use std::collections::HashMap;
 use std::sync::{Arc, OnceLock};
 
@@ -627,10 +626,6 @@ fn folder_is_on_drive(folder: &FolderSource, drive: char) -> bool {
     bytes.len() >= 2 && bytes[1] == b':' && (bytes[0] as char).eq_ignore_ascii_case(&drive)
 }
 
-fn supports_presorted_column(col: SortColumn) -> bool {
-    PresortedCache::supports_column(col)
-}
-
 fn group_frn_pairs_by_source(pairs: Vec<(u64, u64)>) -> HashMap<SourceId, Vec<u64>> {
     let mut grouped: HashMap<SourceId, Vec<u64>> = HashMap::new();
     for (source_raw, frn) in pairs {
@@ -1059,6 +1054,10 @@ impl MultiVolumeEngine {
                 );
             }
 
+            let single_source = active_vols.len() + active_folders.len() == 1;
+            let presorted_orders =
+                orders_for(&applied_sort, single_source, &active_vols, &active_folders);
+
             let mut sources: Vec<QuerySource<'_>> =
                 Vec::with_capacity(active_vols.len() + active_folders.len());
             for vol in active_vols {
@@ -1067,8 +1066,6 @@ impl MultiVolumeEngine {
             for folder in active_folders {
                 sources.push(QuerySource::from_folder(folder));
             }
-
-            let single_source = sources.len() == 1;
             let content_only_plan = content_plan.as_ref().map(|(_, hits, _)| hits);
 
             for src in &sources {
@@ -1094,6 +1091,7 @@ impl MultiVolumeEngine {
                             sort: applied_sort.clone(),
                             content_hit: Some(&resolver),
                             skip_sort: !single_source,
+                            presorted_order: presorted_orders.get(&sid).copied(),
                         };
                         execute_query(&src.view, &properties, &query_expr, &policy, cancel).rows
                     }
@@ -1123,6 +1121,7 @@ impl MultiVolumeEngine {
                             sort: applied_sort.clone(),
                             content_hit: Some(&resolver),
                             skip_sort: !single_source,
+                            presorted_order: presorted_orders.get(&sid).copied(),
                         };
                         execute_query(&src.view, &properties, &query_expr, &policy, cancel).rows
                     }
@@ -1131,6 +1130,7 @@ impl MultiVolumeEngine {
                             sort: applied_sort.clone(),
                             content_hit: None,
                             skip_sort: !single_source,
+                            presorted_order: presorted_orders.get(&sid).copied(),
                         };
                         execute_query(&src.view, &properties, &query_expr, &policy, cancel).rows
                     }

@@ -12,7 +12,7 @@ use crate::filter::DupeMode;
 use crate::model::FileRecord;
 use crate::path_cache::DirectoryPathCache;
 use crate::property_store::{PropertyKind, PropertySideTables, SourceId};
-use crate::sort::{SortContext, SortSpec, sort_indices_with_spec};
+use crate::sort::{SortContext, SortDirection, SortSpec, sort_indices_with_spec};
 use crate::syntax::{QueryExpr, SearchTerm};
 use serde::{Deserialize, Serialize};
 use std::collections::{HashMap, HashSet};
@@ -54,6 +54,9 @@ pub struct QueryPolicy<'a> {
     pub content_hit: Option<ContentHitResolver<'a>>,
     /// Skip per-source sorting when the caller merges and sorts results across multiple sources.
     pub skip_sort: bool,
+    /// A precomputed ascending order for the single sort key. Queries whose match set is large
+    /// relative to the source can take their order from this slice instead of sorting matches.
+    pub presorted_order: Option<&'a [u32]>,
 }
 
 /// Explicit degradation reason emitted when an extended capability was requested while disabled.
@@ -141,8 +144,15 @@ pub fn execute_query(
     let mut matched = execute_query_with_context(&eval_ctx, &eval_expr, cancel);
 
     if !policy.skip_sort && !cancel.is_cancelled() && matched.len() > 1 {
-        let sort_ctx = source.sort_context(Some(properties));
-        sort_indices_with_spec(&mut matched, &sort_ctx, &applied_sort, cancel);
+        let presorted_used =
+            wants_presorted_order(&applied_sort, matched.len(), source.records.len())
+                && policy.presorted_order.is_some_and(|order| {
+                    order_matched_by_presorted(order, &mut matched, source.records.len())
+                });
+        if !presorted_used {
+            let sort_ctx = source.sort_context(Some(properties));
+            sort_indices_with_spec(&mut matched, &sort_ctx, &applied_sort, cancel);
+        }
     }
 
     QueryResult {
@@ -151,6 +161,41 @@ pub fn execute_query(
         highlight_terms,
         degraded,
     }
+}
+
+const PRESORTED_FILTER_MIN_RATIO: usize = 16;
+
+fn wants_presorted_order(spec: &SortSpec, matched: usize, total: usize) -> bool {
+    spec.keys.len() == 1
+        && spec.primary().direction == SortDirection::Ascending
+        && total > 0
+        && matched.saturating_mul(PRESORTED_FILTER_MIN_RATIO) >= total
+}
+
+fn order_matched_by_presorted(order: &[u32], matched: &mut Vec<u32>, total: usize) -> bool {
+    if order.is_empty() || total == 0 || matched.is_empty() {
+        return false;
+    }
+    let mut bits = vec![0u64; total.div_ceil(64)];
+    for &idx in matched.iter() {
+        let slot = idx as usize;
+        if slot >= total {
+            return false;
+        }
+        bits[slot / 64] |= 1u64 << (slot % 64);
+    }
+    let mut ordered = Vec::with_capacity(matched.len());
+    for &idx in order {
+        let slot = idx as usize;
+        if slot < total && (bits[slot / 64] >> (slot % 64)) & 1 == 1 {
+            ordered.push(idx);
+        }
+    }
+    if ordered.len() != matched.len() {
+        return false;
+    }
+    *matched = ordered;
+    true
 }
 
 fn drive_letter_from_root(root: &str) -> Option<char> {
