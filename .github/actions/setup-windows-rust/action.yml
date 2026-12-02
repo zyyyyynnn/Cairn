@@ -20,7 +20,8 @@ runs:
       env:
         ENABLE_LLD: ${{ inputs.enable-lld }}
         EXCLUDE_TEMP: ${{ inputs.exclude-temp }}
-      run: |
+      # Writes only runner-owned paths and constants (never untrusted event input).
+      run: | # zizmor: ignore[github-env]
         $ErrorActionPreference = 'Stop'
         $cargoHome = if ($env:CARGO_HOME) { $env:CARGO_HOME } else { Join-Path $env:USERPROFILE '.cargo' }
         "CARGO_HOME=$cargoHome" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
@@ -54,7 +55,7 @@ runs:
             $lldExe = Join-Path $lldDir 'lld-link.exe'
             Copy-Item -LiteralPath $rustLld -Destination $lldExe -Force
             $lldDir | Out-File -FilePath $env:GITHUB_PATH -Encoding utf8 -Append
-            "CARGO_TARGET_X86_64_PC_WINDOWS_MSVC_LINKER=$lldExe" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
+            "CARGO_TARGET_X86_64_PC_WINDOWS_MSVC_LINKER=lld-link.exe" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
           } else {
             Write-Warning "rust-lld.exe not found at '$rustLld'; falling back to default MSVC linker."
           }
