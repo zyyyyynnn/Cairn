@@ -37,7 +37,8 @@ use crate::shell::commands::{
     ToggleRegex, ToggleWholeWord, UndoQueryText,
 };
 use crate::shell::settings::{
-    LANGUAGE_EN_US, LANGUAGE_SYSTEM, LANGUAGE_ZH_CN, THEME_DARK, THEME_LIGHT, THEME_SYSTEM,
+    CloseAction, LANGUAGE_EN_US, LANGUAGE_SYSTEM, LANGUAGE_ZH_CN, THEME_DARK, THEME_LIGHT,
+    THEME_SYSTEM,
 };
 use crate::table::columns::{SortColumn, SortColumnLabel, TableColumn};
 use gpui_kit::gpui::Action;
@@ -199,6 +200,7 @@ pub enum GroupCommand {
     Submenu(&'static str, &'static [&'static [GroupCommand]]),
     SetLanguage(&'static str),
     ToggleAutostart,
+    SetCloseAction(CloseAction),
     OpenIndexJournal,
     ManageFolderSources,
     RescanMenu,
@@ -278,6 +280,8 @@ impl GroupCommand {
             GroupCommand::Submenu(label, _) => label,
             GroupCommand::SetLanguage(code) => language_label_key(code),
             GroupCommand::ToggleAutostart => "settings_autostart",
+            GroupCommand::SetCloseAction(CloseAction::MinimizeToTray) => "settings_close_to_tray",
+            GroupCommand::SetCloseAction(CloseAction::Exit) => "settings_close_exit",
             GroupCommand::OpenIndexJournal => "menu_index_journal_open",
             GroupCommand::ManageFolderSources => "menu_folder_sources",
             GroupCommand::RescanMenu => "menu_rescan",
@@ -372,6 +376,7 @@ impl GroupCommand {
                 | GroupCommand::SetTheme(_)
                 | GroupCommand::SetZoom(_)
                 | GroupCommand::SetLanguage(_)
+                | GroupCommand::SetCloseAction(_)
         )
     }
 
@@ -554,7 +559,16 @@ pub static DEFAULT_GROUPS: &[MenuGroupSpec] = &[
                     GroupCommand::SetLanguage(LANGUAGE_EN_US),
                 ]],
             )],
-            &[GroupCommand::ToggleAutostart],
+            &[
+                GroupCommand::ToggleAutostart,
+                GroupCommand::Submenu(
+                    "settings_close_action",
+                    &[&[
+                        GroupCommand::SetCloseAction(CloseAction::MinimizeToTray),
+                        GroupCommand::SetCloseAction(CloseAction::Exit),
+                    ]],
+                ),
+            ],
         ],
     },
     MenuGroupSpec {
@@ -600,6 +614,7 @@ pub fn all_commands() -> Vec<GroupCommand> {
 mod tests {
     use super::{GroupCommand, MenuGroup, ZoomPreset, all_commands, group_spec, menu_groups};
     use crate::shell::i18n::I18nManager;
+    use crate::shell::settings::CloseAction;
     use crate::table::columns::SortColumn;
     use cairn_ui::theme::{MAX_ZOOM, MIN_ZOOM};
 
@@ -665,6 +680,8 @@ mod tests {
             GroupCommand::SetLanguage(crate::shell::settings::LANGUAGE_ZH_CN),
             GroupCommand::SetLanguage(crate::shell::settings::LANGUAGE_EN_US),
             GroupCommand::ToggleAutostart,
+            GroupCommand::SetCloseAction(CloseAction::MinimizeToTray),
+            GroupCommand::SetCloseAction(CloseAction::Exit),
         ] {
             assert!(settings.contains(&command), "{command:?} left Settings");
         }
@@ -678,6 +695,7 @@ mod tests {
                         | GroupCommand::SetZoom(_)
                         | GroupCommand::SetLanguage(_)
                         | GroupCommand::ToggleAutostart
+                        | GroupCommand::SetCloseAction(_)
                 )
             }),
             "View still owns settings commands"
@@ -780,6 +798,7 @@ mod tests {
         assert!(
             GroupCommand::SetLanguage(crate::shell::settings::LANGUAGE_SYSTEM).is_radio_choice()
         );
+        assert!(GroupCommand::SetCloseAction(CloseAction::MinimizeToTray).is_radio_choice());
         for non_radio in [
             GroupCommand::ReverseOrder,
             GroupCommand::ToggleColumn(crate::table::columns::TableColumn::Path),
