@@ -440,7 +440,7 @@ fn print_footprint(label: &str, fp: &IndexMemoryFootprint) {
         "Records: {} (live {}), FileRecord={} B, Total={:.2} MB ({:.2} B/record)",
         fp.record_count,
         fp.live_count,
-        std::mem::size_of::<FileRecord>(),
+        size_of::<FileRecord>(),
         mb(fp.total_bytes()),
         fp.bytes_per_record()
     );
@@ -629,7 +629,6 @@ pub fn run_benchmark(
 mod property_bench_tests {
     use super::*;
     use crate::parse_property_ratio;
-    use cairn_core::property_store::SourceId;
 
     #[test]
     fn the_ratio_boundary_refuses_zero_and_out_of_range_values() {

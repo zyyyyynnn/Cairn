@@ -186,7 +186,7 @@ fn content_panel(tokens: &ShellTokens, child: impl IntoElement, cover: Option<An
         .rounded(tokens.radius)
         .overflow_hidden()
         .child(child)
-        .when_some(cover, gpui_kit::ParentElement::child)
+        .when_some(cover, ParentElement::child)
         .child(rounded_panel_corners(tokens.radius, tokens.chrome))
 }
 
@@ -406,7 +406,7 @@ impl Render for CairnApp {
                     .child(content),
             )
             .child(status_line)
-            .when_some(toast, gpui_kit::ParentElement::child)
+            .when_some(toast, ParentElement::child)
             .when(self.results.column_drag.is_some(), |this| {
                 let view = drag_paint_view.clone();
                 this.child(

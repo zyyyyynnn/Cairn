@@ -123,8 +123,8 @@ impl CairnApp {
         };
 
         let has_content = rows.is_some();
-        let rows = rows.map(gpui_kit::IntoElement::into_any_element);
-        let state = state.map(gpui_kit::IntoElement::into_any_element);
+        let rows = rows.map(IntoElement::into_any_element);
+        let state = state.map(IntoElement::into_any_element);
         let overflows_sideways = self.results.table_scroll.max_offset().x > px(0.0);
         let revealing = self.table_reveal.is_revealing();
         let reveal_epoch = self.table_reveal.epoch();
@@ -147,7 +147,7 @@ impl CairnApp {
                     .flex_1()
                     .min_h_0()
                     .child(header)
-                    .when_some(rows, gpui_kit::ParentElement::child),
+                    .when_some(rows, ParentElement::child),
             );
 
         let control = accessibility::control("result-table");
@@ -168,7 +168,7 @@ impl CairnApp {
             .flex_col()
             .child(
                 h_flex()
-                    .when(has_content, gpui_kit::Styled::flex_1)
+                    .when(has_content, Styled::flex_1)
                     .min_w_0()
                     .min_h_0()
                     .items_stretch()
@@ -218,7 +218,7 @@ impl CairnApp {
                         )),
                 )
             })
-            .when_some(state, gpui_kit::ParentElement::child)
+            .when_some(state, ParentElement::child)
             .when(surface == ResultSurface::Loading, |this| {
                 this.child(
                     div()

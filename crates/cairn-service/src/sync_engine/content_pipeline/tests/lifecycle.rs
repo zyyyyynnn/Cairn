@@ -7,7 +7,7 @@ use super::wait_for_content_status;
 use crate::config::ServiceConfig;
 use crate::sync_engine::MultiVolumeEngine;
 use cairn_content::ContentWriter;
-use std::sync::{Arc, Barrier};
+use std::sync::Barrier;
 use std::time::Duration;
 
 #[test]

@@ -363,7 +363,7 @@ mod tests {
 
     #[test]
     fn test_read_usn_journal_data_v0_layout() {
-        assert_eq!(std::mem::size_of::<ReadUsnJournalDataV0>(), 40);
+        assert_eq!(size_of::<ReadUsnJournalDataV0>(), 40);
     }
 
     #[test]

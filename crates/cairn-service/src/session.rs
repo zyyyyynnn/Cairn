@@ -439,7 +439,6 @@ mod tests {
     use cairn_core::property_store::RecordPropertyData;
     use cairn_ntfs::mft::ExtractedItem;
     use cairn_ntfs::usn::UsnChange;
-    use std::collections::HashMap;
 
     fn volume_with(name: &str) -> VolumeIndex {
         let mut vol = VolumeIndex::new('C');
@@ -1288,7 +1287,7 @@ mod tests {
         }
         let base_frn = 10_000u64;
         for i in 0..count {
-            let parent_frn = if i % 19 == 0 { 2 } else { 0 };
+            let parent_frn = if i.is_multiple_of(19) { 2 } else { 0 };
             items.push(ExtractedItem {
                 frn: base_frn + i as u64,
                 parent_frn,
@@ -1423,7 +1422,7 @@ mod tests {
                 properties: &props,
             };
 
-            let started = std::time::Instant::now();
+            let started = Instant::now();
             for step in 0..50usize {
                 let offset = 50_000 + step * 1_200;
                 let page = sessions

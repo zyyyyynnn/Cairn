@@ -4,10 +4,8 @@
 
 use super::*;
 use crate::sync_engine::folder_source::FolderSource;
-use cairn_core::property_store::SourceId;
 use cairn_core::query::single_ascending_column;
-use cairn_core::sort::{SortColumn, SortSpec};
-use std::collections::HashMap;
+use cairn_core::sort::SortSpec;
 
 pub(in crate::sync_engine) fn supports_presorted_column(col: SortColumn) -> bool {
     matches!(
@@ -226,9 +224,8 @@ impl PresortedCache {
 
     pub(in crate::sync_engine) fn allocated_bytes(&self) -> usize {
         self.indices.allocated_bytes()
-            + self.delta.capacity() * std::mem::size_of::<u32>()
-            + (self.pending.words.capacity() + self.removed.words.capacity())
-                * std::mem::size_of::<u64>()
+            + self.delta.capacity() * size_of::<u32>()
+            + (self.pending.words.capacity() + self.removed.words.capacity()) * size_of::<u64>()
     }
 }
 

@@ -327,11 +327,7 @@ pub(crate) fn row_for_filtered(
     row
 }
 
-pub(crate) fn sort_items(
-    items: &mut [std::sync::Arc<RecycleBinItem>],
-    column: SortColumn,
-    ascending: bool,
-) {
+pub(crate) fn sort_items(items: &mut [Arc<RecycleBinItem>], column: SortColumn, ascending: bool) {
     match column {
         SortColumn::Name => {
             items.sort_by(|a, b| {
@@ -392,10 +388,10 @@ pub(crate) fn sort_items(
 }
 
 pub(crate) fn filter_items(
-    items: &[std::sync::Arc<RecycleBinItem>],
+    items: &[Arc<RecycleBinItem>],
     needle: &str,
     case_sensitive: bool,
-) -> Vec<std::sync::Arc<RecycleBinItem>> {
+) -> Vec<Arc<RecycleBinItem>> {
     let needle = needle.trim();
     if needle.is_empty() {
         return items.to_vec();
@@ -418,10 +414,10 @@ pub(crate) fn filter_items(
 }
 
 fn merge_bin_selection_keys(
-    items: &[std::sync::Arc<RecycleBinItem>],
-    selected_indices: &std::collections::HashSet<usize>,
+    items: &[Arc<RecycleBinItem>],
+    selected_indices: &HashSet<usize>,
     selection_cleared: bool,
-    keys: &mut std::collections::HashSet<String>,
+    keys: &mut HashSet<String>,
 ) {
     if selection_cleared {
         return;
@@ -623,8 +619,7 @@ impl CairnApp {
         }
         match result {
             Ok(items) => {
-                let mut items: Vec<std::sync::Arc<RecycleBinItem>> =
-                    items.into_iter().map(std::sync::Arc::new).collect();
+                let mut items: Vec<Arc<RecycleBinItem>> = items.into_iter().map(Arc::new).collect();
                 let (sort_col, sort_asc) = self.results.table.primary_sort();
                 sort_items(&mut items, sort_col, sort_asc);
                 self.recycle_bin.install_listing(items);
@@ -656,7 +651,7 @@ impl CairnApp {
         cx.notify();
     }
 
-    pub(crate) fn selected_bin_items(&self) -> Option<Vec<std::sync::Arc<RecycleBinItem>>> {
+    pub(crate) fn selected_bin_items(&self) -> Option<Vec<Arc<RecycleBinItem>>> {
         let items = self.recycle_bin.rows()?;
         Some(
             self.explicit_bin_selection_indices()
@@ -678,7 +673,7 @@ impl CairnApp {
         indices
     }
 
-    pub(crate) fn target_bin_item(&self) -> Option<std::sync::Arc<RecycleBinItem>> {
+    pub(crate) fn target_bin_item(&self) -> Option<Arc<RecycleBinItem>> {
         let items = self.recycle_bin.rows()?;
         items.get(self.target_row_ix()?).cloned()
     }

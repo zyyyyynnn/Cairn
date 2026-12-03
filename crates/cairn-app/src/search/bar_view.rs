@@ -222,7 +222,7 @@ impl CairnApp {
             );
         }
 
-        if let Some(ref range) = self.query.search_input.marked_range {
+        if let Some(range) = &self.query.search_input.marked_range {
             let mark_start = range.start.min(range.end).min(text.len());
             let mark_end = range.start.max(range.end).min(text.len());
             if mark_start < mark_end {

@@ -14,7 +14,7 @@ fn service_data_files_are_never_content_tasks() {
         (&["Users", "Public", "notes.json"], 0),
     ]);
     let index = tempfile::tempdir().expect("index");
-    let root = std::path::Path::new(r"C:\ProgramData\Cairn");
+    let root = Path::new(r"C:\ProgramData\Cairn");
     let engine = MultiVolumeEngine::with_paths(
         index.path(),
         &root.join("content"),
@@ -60,7 +60,7 @@ fn service_data_files_are_never_content_tasks() {
 fn a_sibling_of_the_service_data_root_is_not_excluded() {
     let (volume, frns) = volume_with_files(&[(&["ProgramData", "Cairn2", "notes.json"], 0)]);
     let index = tempfile::tempdir().expect("index");
-    let root = std::path::Path::new(r"C:\ProgramData\Cairn");
+    let root = Path::new(r"C:\ProgramData\Cairn");
     let engine = MultiVolumeEngine::with_paths(
         index.path(),
         &root.join("content"),
@@ -742,10 +742,7 @@ fn backfill_marker_for(config: &ServiceConfig) -> BackfillMarker {
     }
 }
 
-fn engine_with_completed_backfill(
-    index_dir: &std::path::Path,
-    config: &ServiceConfig,
-) -> MultiVolumeEngine {
+fn engine_with_completed_backfill(index_dir: &Path, config: &ServiceConfig) -> MultiVolumeEngine {
     let engine =
         MultiVolumeEngine::with_index_dir_drives_and_config(index_dir, vec![], config.clone());
     let writer = ContentIndex::open_or_create(engine.content_dir()).expect("content index");
@@ -1092,16 +1089,16 @@ fn a_content_command_without_a_receiver_reports_an_error() {
     }
 }
 
-fn content_worker_path() -> std::path::PathBuf {
+fn content_worker_path() -> PathBuf {
     let target = std::env::var_os("CARGO_TARGET_DIR").map_or_else(
         || {
-            std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            Path::new(env!("CARGO_MANIFEST_DIR"))
                 .parent()
-                .and_then(std::path::Path::parent)
+                .and_then(Path::parent)
                 .expect("workspace root")
                 .join("target")
         },
-        std::path::PathBuf::from,
+        PathBuf::from,
     );
     let profile = if cfg!(debug_assertions) {
         "debug"

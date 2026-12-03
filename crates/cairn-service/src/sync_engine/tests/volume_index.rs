@@ -4,13 +4,11 @@
 
 use super::*;
 use crate::persistence;
+use crate::sync_engine::MultiVolumeEngine;
 use crate::sync_engine::volume_index::BitSet;
-use crate::sync_engine::{MultiVolumeEngine, VolumeIndex};
 use cairn_core::engine::CancellationToken;
 use cairn_core::model::FileRecord;
-use cairn_core::sort::SortColumn;
 use cairn_core::syntax::parse_query;
-use cairn_ntfs::mft::ExtractedItem;
 use cairn_ntfs::usn::UsnChange;
 use cairn_protocol::status::VolumeState;
 use std::collections::HashMap;
@@ -229,7 +227,7 @@ fn a_cache_without_the_directory_size_flag_is_recomputed_and_migrated() {
     }
     persistence::save_volume_index_atomic(
         temp_dir.path(),
-        &crate::persistence::VolumeSnapshot {
+        &persistence::VolumeSnapshot {
             drive_letter: 'Z',
             volume_serial: vol.volume_serial,
             journal_id: vol.journal_id,
@@ -277,7 +275,7 @@ fn a_cache_with_a_valid_flag_keeps_its_stored_folder_sizes() {
     assert!(vol.directory_sizes_valid());
     persistence::save_volume_index_atomic(
         temp_dir.path(),
-        &crate::persistence::VolumeSnapshot {
+        &persistence::VolumeSnapshot {
             drive_letter: 'Y',
             volume_serial: vol.volume_serial,
             journal_id: vol.journal_id,
@@ -766,7 +764,7 @@ fn loaded_volume_absorbs_small_usn_burst_without_doubling_capacity() {
     }
     source.ingest_items(items);
     let saved = source.save_to_dir(temp.path()).expect("save index");
-    let loaded = crate::persistence::load_volume_index(&saved).expect("load index");
+    let loaded = persistence::load_volume_index(&saved).expect("load index");
 
     let mut vol = VolumeIndex::new('C');
     vol.restore_from_loaded(loaded);

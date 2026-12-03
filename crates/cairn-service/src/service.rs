@@ -32,7 +32,7 @@ pub fn run_service() -> Result<(), windows_service::Error> {
 
 /// Initializes the process-wide query pool with a bounded number of worker threads.
 pub fn initialize_query_runtime() -> Result<(), rayon::ThreadPoolBuildError> {
-    let parallelism = std::thread::available_parallelism().map_or(1, std::num::NonZero::get);
+    let parallelism = thread::available_parallelism().map_or(1, std::num::NonZero::get);
     rayon::ThreadPoolBuilder::new()
         .num_threads(query_thread_count(parallelism))
         .build_global()

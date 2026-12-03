@@ -20,15 +20,15 @@ gpui_kit::assets::icon_assets!(
 struct SetupAssets;
 
 impl AssetSource for SetupAssets {
-    fn load(&self, path: &str) -> gpui_kit::gpui::Result<Option<std::borrow::Cow<'static, [u8]>>> {
+    fn load(&self, path: &str) -> Result<Option<std::borrow::Cow<'static, [u8]>>> {
         if let Some(bytes) = SetupIcons.load(path)? {
             return Ok(Some(bytes));
         }
-        gpui_kit::assets::Assets.load(path)
+        assets::Assets.load(path)
     }
 
-    fn list(&self, path: &str) -> gpui_kit::gpui::Result<Vec<SharedString>> {
-        let mut paths = gpui_kit::assets::Assets.list(path)?;
+    fn list(&self, path: &str) -> Result<Vec<SharedString>> {
+        let mut paths = assets::Assets.list(path)?;
         paths.extend(SetupIcons.list(path)?);
         paths.sort();
         paths.dedup();
@@ -73,10 +73,10 @@ fn run(launch: Launch) {
         lock => lock,
     };
 
-    gpui_kit::application()
+    application()
         .with_assets(SetupAssets)
         .run(move |cx: &mut App| {
-            gpui_kit::init(cx);
+            init(cx);
             cairn_ui::locale::init_layout_direction(cx);
             cairn_ui::brand::init_fonts(cx);
             cairn_ui::brand::init_text_rendering(cx);
@@ -86,7 +86,7 @@ fn run(launch: Launch) {
                 .unwrap_or_else(cairn_ui::locale::system_prefers_dark);
             cairn_ui::theme::apply_appearance(dark, 1.0, cx);
 
-            let base = gpui_kit::component::TitleBar::window_options();
+            let base = component::TitleBar::window_options();
             let window_options = WindowOptions {
                 titlebar: Some(TitlebarOptions {
                     title: Some(title.into()),
@@ -109,7 +109,7 @@ fn run(launch: Launch) {
                 ..base
             };
 
-            gpui_kit::open_window(window_options, cx, move |window, cx| {
+            open_window(window_options, cx, move |window, cx| {
                 window.activate_window();
                 cx.new(|cx| SetupApp::new(window, cx, launch, i18n, preview, dark))
             })

@@ -348,7 +348,7 @@ mod tests {
         let engine = MultiVolumeEngine::with_index_dir_and_drives(temp_dir.path(), vec![]);
         let mut vol = VolumeIndex::new('C');
         vol.ingest_items(vec![
-            cairn_ntfs::mft::ExtractedItem {
+            ExtractedItem {
                 frn: 10,
                 parent_frn: 5,
                 name: "alpha.txt".to_string(),
@@ -359,7 +359,7 @@ mod tests {
                 flags: 0,
                 is_reparse_point: false,
             },
-            cairn_ntfs::mft::ExtractedItem {
+            ExtractedItem {
                 frn: 11,
                 parent_frn: 5,
                 name: "beta.txt".to_string(),
@@ -370,7 +370,7 @@ mod tests {
                 flags: 0,
                 is_reparse_point: false,
             },
-            cairn_ntfs::mft::ExtractedItem {
+            ExtractedItem {
                 frn: 5,
                 parent_frn: 5,
                 name: ".".to_string(),

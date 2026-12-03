@@ -537,7 +537,7 @@ mod wire_layout {
             "an unknown key must not decode into a default"
         );
         assert!(
-            cairn_core::sort::SortColumn::from_str("bogus")
+            SortColumn::from_str("bogus")
                 .expect_err("the key vocabulary is closed")
                 .to_string()
                 .contains("unknown sort column")

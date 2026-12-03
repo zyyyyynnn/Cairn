@@ -504,7 +504,7 @@ mod tests {
         test: impl FnOnce(
             &gpui_kit::gpui::Entity<CairnApp>,
             &gpui_kit::gpui::Entity<FolderSourcesDialogView>,
-            &mut gpui_kit::gpui::Window,
+            &mut Window,
             &mut gpui_kit::gpui::App,
         ) + 'static,
     ) {
