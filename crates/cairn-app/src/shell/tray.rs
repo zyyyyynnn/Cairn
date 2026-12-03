@@ -26,6 +26,7 @@ const MENU_KEYS: [&str; 5] = [
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum TrayCommand {
+    Toggle,
     Show,
     Search,
     Settings,
@@ -195,17 +196,26 @@ pub(crate) fn activate_current_window() -> bool {
     true
 }
 
-pub(crate) fn toggle_main_window() {
+pub(crate) fn main_window_visible_and_foreground() -> bool {
     use windows::Win32::UI::WindowsAndMessaging::{GetForegroundWindow, IsWindowVisible};
 
     let Some(hwnd) = find_main_window() else {
-        return;
+        return false;
     };
     // SAFETY: `hwnd` is a top-level HWND matched by `find_main_window`.
     let visible = unsafe { IsWindowVisible(hwnd).as_bool() };
     // SAFETY: `GetForegroundWindow` reads the current foreground window handle from User32.
-    let foreground = unsafe { GetForegroundWindow() } == hwnd;
-    if visible && foreground {
+    visible && unsafe { GetForegroundWindow() } == hwnd
+}
+
+pub(crate) fn request_toggle() {
+    if !send_command(TrayCommand::Toggle) {
+        toggle_main_window();
+    }
+}
+
+pub(crate) fn toggle_main_window() {
+    if main_window_visible_and_foreground() {
         crate::app::hide_main_window();
     } else {
         let _ = activate_current_window();

@@ -303,7 +303,7 @@ mod visibility_tests {
     }
 
     #[test]
-    fn escape_stops_only_a_narrowed_query() {
+    fn escape_cancels_queries_and_hides_to_tray() {
         gpui_kit::application().run(|cx: &mut gpui_kit::gpui::App| {
             gpui_kit::init(cx);
             let _ = gpui_kit::open_window(
@@ -328,10 +328,53 @@ mod visibility_tests {
                         this.request_result_set(ResultSetChange::Replace, cx);
                         assert!(!this.query.is_cancelled());
                         this.escape_query(&EscapeQuery, window, cx);
-                        assert!(this.query.is_searching());
-                        assert!(!this.query.is_cancelled());
+                        assert!(!this.query.is_searching());
+                        assert!(this.query.is_cancelled());
+                        assert_eq!(this.lifecycle, crate::app::WindowLifecycle::Hidden);
+                        assert_eq!(this.results.table.total_rows(), 0);
                     });
 
+                    cx.quit();
+                    app
+                },
+            );
+        });
+    }
+
+    #[test]
+    fn closing_to_tray_releases_rows_and_keeps_the_query_text() {
+        gpui_kit::application().run(|cx: &mut gpui_kit::gpui::App| {
+            gpui_kit::init(cx);
+            let _ = gpui_kit::open_window(
+                gpui_kit::gpui::WindowOptions {
+                    show: false,
+                    focus: false,
+                    ..gpui_kit::gpui::WindowOptions::default()
+                },
+                cx,
+                |window, cx| {
+                    let app = cx.new(|cx| CairnApp::new(window, cx));
+                    app.update(cx, |this, cx| {
+                        this.query.search_input.set_text("report");
+                        this.results
+                            .table
+                            .set_rows(vec![cairn_protocol::message::FileRowData::default()], 1);
+                        this.query.active_session_id = Some(7);
+                        this.lifecycle = crate::app::WindowLifecycle::Visible;
+
+                        let allow = this.request_window_close(window, cx);
+
+                        assert!(!allow, "the native close must wait for the chosen action");
+                        assert_eq!(this.lifecycle, crate::app::WindowLifecycle::Hidden);
+                        assert!(this.background_released);
+                        assert_eq!(this.results.table.total_rows(), 0);
+                        assert_eq!(this.query.search_input.text, "report");
+                        assert!(this.query.active_session_id.is_none());
+
+                        this.show_from_tray(window, cx);
+                        assert_eq!(this.lifecycle, crate::app::WindowLifecycle::Visible);
+                        assert!(!this.background_released);
+                    });
                     cx.quit();
                     app
                 },

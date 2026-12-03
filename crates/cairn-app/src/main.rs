@@ -56,6 +56,9 @@ fn acquire_single_instance_mutex() -> Option<windows::Win32::Foundation::HANDLE>
 
 fn main() {
     let raw_args: Vec<String> = std::env::args().skip(1).collect();
+    if let Some(code) = service::service_control::elevated_stop_reply(&raw_args) {
+        std::process::exit(code as i32);
+    }
     if let Some(code) = service::service_control::elevated_start_reply(&raw_args) {
         std::process::exit(code as i32);
     }
@@ -69,6 +72,7 @@ fn main() {
     };
 
     let startup = startup::StartupCoordinator::prepare(&raw_args, &startup::SystemBootstrapPorts);
+    let start_hidden = startup.plan.start_hidden;
     crate::shell::perf::mark("startup prepared");
 
     #[cfg(windows)]
@@ -116,6 +120,8 @@ fn main() {
                     width: px(1280.0),
                     height: px(800.0),
                 }),
+                show: !start_hidden,
+                focus: !start_hidden,
                 ..base
             };
 
@@ -130,7 +136,9 @@ fn main() {
             crate::shell::perf::mark("window open");
             let (_window_handle, _app) = gpui_kit::open_window(window_options, cx, |window, cx| {
                 crate::shell::perf::mark("window factory");
-                window.activate_window();
+                if !start_hidden {
+                    window.activate_window();
+                }
                 let startup = app_bundle
                     .take()
                     .expect("window factory runs once per launch");
@@ -158,6 +166,14 @@ fn main() {
                         );
                     });
                 }
+                let close_entity = entity.clone();
+                window.on_window_should_close(cx, move |window, cx| {
+                    let mut allow = true;
+                    close_entity.update(cx, |this, cx| {
+                        allow = this.request_window_close(window, cx);
+                    });
+                    allow
+                });
                 entity
             })
             .expect("Failed to open main Cairn window");
