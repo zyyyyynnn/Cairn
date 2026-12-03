@@ -405,11 +405,18 @@ fn allowed_doc_lines(
         public_types,
         &mut lines,
     );
-    UnsafeFnDocs(&mut lines).visit_file(file);
+    let mut visitor = UnsafeFnDocs {
+        lines: &mut lines,
+        foreign_block_unsafe: false,
+    };
+    visitor.visit_file(file);
     lines
 }
 
-struct UnsafeFnDocs<'a>(&'a mut BTreeSet<usize>);
+struct UnsafeFnDocs<'a> {
+    lines: &'a mut BTreeSet<usize>,
+    foreign_block_unsafe: bool,
+}
 
 fn signature_is_unsafe(sig: &syn::Signature) -> bool {
     matches!(&sig.safety, syn::Safety::Unsafe(_))
@@ -418,28 +425,37 @@ fn signature_is_unsafe(sig: &syn::Signature) -> bool {
 impl<'ast> Visit<'ast> for UnsafeFnDocs<'_> {
     fn visit_item_fn(&mut self, node: &'ast syn::ItemFn) {
         if signature_is_unsafe(&node.sig) {
-            collect_attrs(&node.attrs, self.0);
+            collect_attrs(&node.attrs, self.lines);
         }
         visit::visit_item_fn(self, node);
     }
 
     fn visit_impl_item_fn(&mut self, node: &'ast syn::ImplItemFn) {
         if signature_is_unsafe(&node.sig) {
-            collect_attrs(&node.attrs, self.0);
+            collect_attrs(&node.attrs, self.lines);
         }
         visit::visit_impl_item_fn(self, node);
     }
 
     fn visit_trait_item_fn(&mut self, node: &'ast syn::TraitItemFn) {
         if signature_is_unsafe(&node.sig) {
-            collect_attrs(&node.attrs, self.0);
+            collect_attrs(&node.attrs, self.lines);
         }
         visit::visit_trait_item_fn(self, node);
     }
 
+    fn visit_item_foreign_mod(&mut self, node: &'ast syn::ItemForeignMod) {
+        let previous = self.foreign_block_unsafe;
+        self.foreign_block_unsafe = node.unsafety.is_some();
+        visit::visit_item_foreign_mod(self, node);
+        self.foreign_block_unsafe = previous;
+    }
+
     fn visit_foreign_item_fn(&mut self, node: &'ast syn::ForeignItemFn) {
-        if signature_is_unsafe(&node.sig) {
-            collect_attrs(&node.attrs, self.0);
+        let inherited_unsafe =
+            self.foreign_block_unsafe && matches!(node.sig.safety, syn::Safety::Default);
+        if inherited_unsafe || signature_is_unsafe(&node.sig) {
+            collect_attrs(&node.attrs, self.lines);
         }
         visit::visit_foreign_item_fn(self, node);
     }
@@ -928,6 +944,40 @@ mod tests {
         let lines = allowed_doc_lines(&file, false, &empty, &empty);
         for allowed in [2, 3, 7] {
             assert!(lines.contains(&allowed), "line {allowed} should be allowed");
+        }
+    }
+
+    #[test]
+    fn foreign_function_docs_follow_inherited_and_explicit_safety() {
+        let file = syn::parse_file(
+            r#"
+unsafe extern "C" {
+    /// # Safety
+    /// inherited contract
+    fn inherited();
+    /// # Safety
+    /// explicit contract
+    unsafe fn explicit();
+    /// safe contract
+    safe fn safe();
+}
+extern "C" {
+    /// safe contract
+    fn safe();
+}
+"#,
+        )
+        .expect("fixture parses");
+        let empty = BTreeSet::new();
+        let lines = allowed_doc_lines(&file, false, &empty, &empty);
+        for allowed in [3, 4, 6, 7] {
+            assert!(lines.contains(&allowed), "line {allowed} should be allowed");
+        }
+        for rejected in [9, 13] {
+            assert!(
+                !lines.contains(&rejected),
+                "line {rejected} should be rejected"
+            );
         }
     }
 

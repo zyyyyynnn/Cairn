@@ -110,17 +110,6 @@ pub fn extract_payload_locked(
 }
 
 #[cfg(all(windows, feature = "gui"))]
-fn hex_lower(bytes: &[u8]) -> String {
-    const HEX: &[u8; 16] = b"0123456789abcdef";
-    let mut output = String::with_capacity(bytes.len() * 2);
-    for byte in bytes {
-        output.push(HEX[(byte >> 4) as usize] as char);
-        output.push(HEX[(byte & 0x0f) as usize] as char);
-    }
-    output
-}
-
-#[cfg(all(windows, feature = "gui"))]
 fn sha256_file(file: &mut File) -> Result<String, PayloadError> {
     file.seek(SeekFrom::Start(0))?;
     let mut hasher = Sha256::new();
@@ -132,7 +121,7 @@ fn sha256_file(file: &mut File) -> Result<String, PayloadError> {
         }
         hasher.update(&buffer[..read]);
     }
-    Ok(hex_lower(&hasher.finalize()))
+    Ok(cairn_protocol::encode_lower_hex(&hasher.finalize()))
 }
 
 fn extract_payload_from(file: &mut File, destination: &Path) -> Result<(), PayloadError> {
