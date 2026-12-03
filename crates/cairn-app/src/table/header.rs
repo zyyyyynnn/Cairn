@@ -343,7 +343,7 @@ fn sort_indicator(
     let mut row = div()
         .flex()
         .items_center()
-        .gap(rems(crate::app::layout::STEP * 0.5))
+        .gap(rems(layout::STEP * 0.5))
         .flex_shrink_0();
     if multi_sort {
         row = row.child(

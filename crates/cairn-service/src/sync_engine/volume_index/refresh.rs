@@ -77,7 +77,7 @@ impl VolumeIndex {
                 continue;
             }
             if self.excluded_frns.contains(&item.parent_frn) {
-                if item.is_dir || item.flags & cairn_core::FLAG_DIRECTORY != 0 {
+                if item.is_dir || item.flags & FLAG_DIRECTORY != 0 {
                     self.excluded_frns.insert(item.frn);
                 }
                 continue;
@@ -344,14 +344,14 @@ impl VolumeIndex {
             } => {
                 let mut flags = file_record_flags(attributes);
                 if is_dir {
-                    flags |= cairn_core::FLAG_DIRECTORY;
+                    flags |= FLAG_DIRECTORY;
                 }
 
                 if self.excluded_frns.contains(&frn) {
                     return;
                 }
                 if self.excluded_frns.contains(&parent_frn) {
-                    if flags & cairn_core::FLAG_DIRECTORY != 0 {
+                    if flags & FLAG_DIRECTORY != 0 {
                         self.excluded_frns.insert(frn);
                     }
                     return;
@@ -531,7 +531,7 @@ impl VolumeIndex {
                         record.modified_ts = ts;
                         let was_dir = record.is_dir();
                         record.flags = (record.flags
-                            & !(cairn_core::FLAG_DIRECTORY | cairn_core::FLAG_REPARSE_POINT))
+                            & !(FLAG_DIRECTORY | cairn_core::FLAG_REPARSE_POINT))
                             | mapped;
                         if was_dir != record.is_dir() {
                             if !was_dir {

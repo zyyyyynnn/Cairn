@@ -99,7 +99,7 @@ impl DirectoryPathCache {
         let table = crate::frn_index::hashmap_table_bytes::<u32, Arc<str>>(lock.capacity());
         let strings: usize = lock
             .values()
-            .map(|s| 2 * std::mem::size_of::<usize>() + s.len())
+            .map(|s| 2 * size_of::<usize>() + s.len())
             .sum();
         table + strings
     }

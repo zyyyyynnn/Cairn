@@ -213,7 +213,7 @@ fn scan_path(
 
 fn decode_text(bytes: &[u8]) -> Result<String, String> {
     if let Some(rest) = bytes.strip_prefix(&[0xFF, 0xFE]) {
-        if rest.len() % 2 != 0 {
+        if !rest.len().is_multiple_of(2) {
             return Err("odd-length UTF-16LE input".to_string());
         }
         let units: Vec<u16> = (0..rest.len() / 2)
@@ -222,7 +222,7 @@ fn decode_text(bytes: &[u8]) -> Result<String, String> {
         return String::from_utf16(&units).map_err(|err| err.to_string());
     }
     if let Some(rest) = bytes.strip_prefix(&[0xFE, 0xFF]) {
-        if rest.len() % 2 != 0 {
+        if !rest.len().is_multiple_of(2) {
             return Err("odd-length UTF-16BE input".to_string());
         }
         let units: Vec<u16> = (0..rest.len() / 2)

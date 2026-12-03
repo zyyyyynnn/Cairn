@@ -8,7 +8,6 @@ use crate::client::{CairnClient, ClientError};
 use cairn_protocol::message::{
     Envelope, PIPE_NAME, QueryDefaults, ResponsePayload, SortSpec, SourceId,
 };
-use std::future::Future;
 use std::sync::Arc;
 use std::time::Duration;
 use tokio::sync::Mutex;

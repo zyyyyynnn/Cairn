@@ -440,7 +440,7 @@ impl MultiVolumeEngine {
                     .iter()
                     .any(|&ex| ex.eq_ignore_ascii_case(&vol.drive_letter))
             })
-            .map(volume_index::VolumeIndex::to_source_summary)
+            .map(VolumeIndex::to_source_summary)
             .collect();
         summaries.extend(
             folders

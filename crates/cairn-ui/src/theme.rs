@@ -968,7 +968,7 @@ mod tests {
             ] {
                 let ratio = contrast_ratio(theme.ring, surface);
                 assert!(
-                    ratio >= super::RING_CONTRAST_FLOOR,
+                    ratio >= RING_CONTRAST_FLOOR,
                     "{dark:?} ring contrast {ratio} on {surface:?} is below 3:1"
                 );
             }

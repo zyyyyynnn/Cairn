@@ -16,7 +16,7 @@ use std::fs;
 use std::path::{Component, Path, PathBuf};
 use syn::spanned::Spanned;
 use syn::visit::{self, Visit};
-use syn::{Fields, ImplItem, Item, TraitItem, Visibility};
+use syn::{Fields, ForeignItem, ImplItem, Item, TraitItem, Visibility};
 
 pub(crate) fn check_comments(workspace: &Path) -> Result<(), String> {
     let files = collect_rust_files(workspace)?;
@@ -411,26 +411,63 @@ fn allowed_doc_lines(
 
 struct UnsafeFnDocs<'a>(&'a mut BTreeSet<usize>);
 
+fn signature_is_unsafe(sig: &syn::Signature) -> bool {
+    matches!(&sig.safety, syn::Safety::Unsafe(_))
+}
+
 impl<'ast> Visit<'ast> for UnsafeFnDocs<'_> {
+    fn visit_item_mod(&mut self, node: &'ast syn::ItemMod) {
+        if has_cfg_test(&node.attrs) {
+            return;
+        }
+        visit::visit_item_mod(self, node);
+    }
+
     fn visit_item_fn(&mut self, node: &'ast syn::ItemFn) {
-        if node.sig.unsafety.is_some() {
+        if has_cfg_test(&node.attrs) {
+            return;
+        }
+        if signature_is_unsafe(&node.sig) {
             collect_attrs(&node.attrs, self.0);
         }
         visit::visit_item_fn(self, node);
     }
 
     fn visit_impl_item_fn(&mut self, node: &'ast syn::ImplItemFn) {
-        if node.sig.unsafety.is_some() {
+        if has_cfg_test(&node.attrs) {
+            return;
+        }
+        if signature_is_unsafe(&node.sig) {
             collect_attrs(&node.attrs, self.0);
         }
         visit::visit_impl_item_fn(self, node);
     }
 
     fn visit_trait_item_fn(&mut self, node: &'ast syn::TraitItemFn) {
-        if node.sig.unsafety.is_some() {
+        if has_cfg_test(&node.attrs) {
+            return;
+        }
+        if signature_is_unsafe(&node.sig) {
             collect_attrs(&node.attrs, self.0);
         }
         visit::visit_trait_item_fn(self, node);
+    }
+
+    fn visit_item_foreign_mod(&mut self, node: &'ast syn::ItemForeignMod) {
+        if has_cfg_test(&node.attrs) {
+            return;
+        }
+        visit::visit_item_foreign_mod(self, node);
+    }
+
+    fn visit_foreign_item_fn(&mut self, node: &'ast syn::ForeignItemFn) {
+        if has_cfg_test(&node.attrs) {
+            return;
+        }
+        if !matches!(node.sig.safety, syn::Safety::Safe(_)) {
+            collect_attrs(&node.attrs, self.0);
+        }
+        visit::visit_foreign_item_fn(self, node);
     }
 }
 
@@ -444,12 +481,17 @@ fn collect_items(
     for entry in items {
         match entry {
             Item::Mod(module) => {
+                if has_cfg_test(&module.attrs) {
+                    continue;
+                }
                 collect_attrs(&module.attrs, lines);
-                let cfg_test = has_cfg_test(&module.attrs);
-                let child_public = public && is_public(&module.vis) && !cfg_test;
+                let child_public = public && is_public(&module.vis);
                 if let Some((_, items)) = &module.content {
                     collect_items(items, child_public, reexported, public_types, lines);
                 }
+            }
+            Item::ForeignMod(item) if !has_cfg_test(&item.attrs) => {
+                collect_foreign_items(&item.items, public, reexported, lines);
             }
             Item::Struct(item) => {
                 let clap = has_clap_derive(&item.attrs);
@@ -498,7 +540,7 @@ fn collect_items(
             Item::Fn(item)
                 if item_public(entry, public)
                     || is_reexported(entry, reexported)
-                    || (item.sig.unsafety.is_some() && !has_cfg_test(&item.attrs)) =>
+                    || (signature_is_unsafe(&item.sig) && !has_cfg_test(&item.attrs)) =>
             {
                 collect_attrs(&item.attrs, lines);
             }
@@ -528,12 +570,36 @@ fn collect_items(
     }
 }
 
-fn item_public(item: &syn::Item, public: bool) -> bool {
+fn collect_foreign_items(
+    items: &[ForeignItem],
+    public: bool,
+    reexported: &BTreeSet<String>,
+    lines: &mut BTreeSet<usize>,
+) {
+    for item in items {
+        let (vis, attrs, ident) = match item {
+            ForeignItem::Fn(item) => (&item.vis, &item.attrs, Some(&item.sig.ident)),
+            ForeignItem::Static(item) => (&item.vis, &item.attrs, Some(&item.ident)),
+            ForeignItem::Type(item) => (&item.vis, &item.attrs, Some(&item.ident)),
+            _ => continue,
+        };
+        if has_cfg_test(attrs) {
+            continue;
+        }
+        let visible = (public && is_public(vis))
+            || ident.is_some_and(|ident| reexported.contains(&ident.to_string()));
+        if visible {
+            collect_attrs(attrs, lines);
+        }
+    }
+}
+
+fn item_public(item: &Item, public: bool) -> bool {
     item_vis_attrs(item)
         .is_some_and(|(vis, attrs)| public && is_public(vis) && !has_cfg_test(attrs))
 }
 
-fn is_reexported(item: &syn::Item, reexported: &BTreeSet<String>) -> bool {
+fn is_reexported(item: &Item, reexported: &BTreeSet<String>) -> bool {
     let Some(name) = item_ident(item) else {
         return false;
     };
@@ -541,7 +607,7 @@ fn is_reexported(item: &syn::Item, reexported: &BTreeSet<String>) -> bool {
         && item_vis_attrs(item).is_some_and(|(_, attrs)| !has_cfg_test(attrs))
 }
 
-fn item_vis_attrs(item: &syn::Item) -> Option<(&Visibility, &[syn::Attribute])> {
+fn item_vis_attrs(item: &Item) -> Option<(&Visibility, &[syn::Attribute])> {
     match item {
         Item::Struct(item) => Some((&item.vis, &item.attrs)),
         Item::Enum(item) => Some((&item.vis, &item.attrs)),
@@ -557,7 +623,7 @@ fn item_vis_attrs(item: &syn::Item) -> Option<(&Visibility, &[syn::Attribute])> 
     }
 }
 
-fn item_ident(item: &syn::Item) -> Option<&syn::Ident> {
+fn item_ident(item: &Item) -> Option<&syn::Ident> {
     match item {
         Item::Struct(item) => Some(&item.ident),
         Item::Enum(item) => Some(&item.ident),
@@ -649,7 +715,7 @@ fn has_clap_derive(attrs: &[syn::Attribute]) -> bool {
 
 fn impl_is_public(item: &syn::ItemImpl, public_types: &BTreeSet<String>) -> bool {
     type_name(&item.self_ty).is_some_and(|name| public_types.contains(&name))
-        || item.trait_.as_ref().is_some_and(|(_, path, _)| {
+        || item.trait_.as_ref().is_some_and(|(path, _)| {
             path.segments
                 .last()
                 .is_some_and(|segment| public_types.contains(&segment.ident.to_string()))
@@ -917,6 +983,99 @@ mod tests {
         let lines = allowed_doc_lines(&file, false, &empty, &empty);
         for allowed in [2, 3, 7] {
             assert!(lines.contains(&allowed), "line {allowed} should be allowed");
+        }
+    }
+
+    #[test]
+    fn foreign_function_docs_follow_explicit_safety() {
+        let file = syn::parse_file(
+            r#"
+unsafe extern "C" {
+    /// # Safety
+    /// inherited contract
+    fn inherited();
+    /// # Safety
+    /// explicit contract
+    unsafe fn explicit();
+    /// safe contract
+    safe fn safe();
+}
+extern "C" {
+    /// # Safety
+    /// bare extern contract
+    fn bare();
+}
+"#,
+        )
+        .expect("fixture parses");
+        let empty = BTreeSet::new();
+        let lines = allowed_doc_lines(&file, false, &empty, &empty);
+        for allowed in [3, 4, 6, 7, 13, 14] {
+            assert!(lines.contains(&allowed), "line {allowed} should be allowed");
+        }
+        assert!(!lines.contains(&9), "line 9 should be rejected");
+    }
+
+    #[test]
+    fn public_foreign_items_keep_public_docs() {
+        let file = syn::parse_file(
+            r#"
+unsafe extern "C" {
+    /// public safe function
+    pub safe fn public_safe();
+    /// public static
+    pub static PUBLIC_VALUE: u8;
+    /// private safe function
+    safe fn private_safe();
+}
+"#,
+        )
+        .expect("fixture parses");
+        let empty = BTreeSet::new();
+        let public_lines = allowed_doc_lines(&file, true, &empty, &empty);
+        for allowed in [3, 5] {
+            assert!(
+                public_lines.contains(&allowed),
+                "line {allowed} should be allowed"
+            );
+        }
+        assert!(!public_lines.contains(&7));
+
+        let reexported = BTreeSet::from(["public_safe".to_string()]);
+        let reexported_lines = allowed_doc_lines(&file, false, &reexported, &empty);
+        assert!(reexported_lines.contains(&3));
+        assert!(!reexported_lines.contains(&5));
+        assert!(!reexported_lines.contains(&7));
+    }
+
+    #[test]
+    fn cfg_test_unsafe_items_do_not_gain_doc_exemptions() {
+        let dir = source_workspace(
+            r#"
+#[cfg(test)]
+/// test function contract
+unsafe fn test_only() {}
+
+#[cfg(test)]
+/// test foreign contract
+unsafe extern "C" {
+    fn foreign();
+}
+
+#[cfg(test)]
+mod tests {
+    /// nested test contract
+    unsafe fn nested() {}
+}
+"#,
+        );
+        let report = check_comments(dir.path()).expect_err("test-only docs must fail");
+        for prose in [
+            "test function contract",
+            "test foreign contract",
+            "nested test contract",
+        ] {
+            assert!(report.contains(prose), "{report}");
         }
     }
 

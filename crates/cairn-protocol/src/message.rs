@@ -494,7 +494,7 @@ mod tests {
         ]
     }
 
-    fn wire_slot<T: serde::Serialize>(payload: &T) -> u8 {
+    fn wire_slot<T: Serialize>(payload: &T) -> u8 {
         let frame = encode_frame(payload).expect("encode");
         frame[HEADER_SIZE]
     }

@@ -377,8 +377,8 @@ impl<'ast> Visit<'ast> for FnVisitor<'_> {
                 let mut arms_paused = !match_expr.arms.is_empty();
                 for arm in &match_expr.arms {
                     self.tokio_paused = saved_paused;
-                    if let Some((_, guard)) = &arm.guard {
-                        self.visit_expr(guard.as_ref());
+                    if let syn::Pat::Guard(guard) = &arm.pat {
+                        self.visit_expr(guard.guard.as_ref());
                     }
                     self.visit_expr(arm.body.as_ref());
                     arms_paused &= self.tokio_paused;
@@ -741,6 +741,15 @@ mod tests {
 
         let loop_body = "#[cfg(test)]\nmod tests {\n    #[tokio::test]\n    async fn t(cond: bool) { while cond { tokio::time::pause(); } tokio::time::sleep(std::time::Duration::from_millis(1)).await; }\n}\n";
         assert_eq!(scan("crates/demo/src/lib.rs", loop_body).sleep, 1);
+    }
+
+    #[test]
+    fn match_guard_pause_state_is_conservative() {
+        let partial_guard = "#[cfg(test)]\nmod tests {\n    #[tokio::test]\n    async fn t(cond: bool) { match cond { true if { tokio::time::pause(); true } => {} false => {} } tokio::time::sleep(std::time::Duration::from_millis(1)).await; }\n}\n";
+        assert_eq!(scan("crates/demo/src/lib.rs", partial_guard).sleep, 1);
+
+        let full_guard = "#[cfg(test)]\nmod tests {\n    #[tokio::test]\n    async fn t(cond: bool) { match cond { true if { tokio::time::pause(); true } => {} false if { tokio::time::pause(); true } => {} } tokio::time::sleep(std::time::Duration::from_millis(1)).await; }\n}\n";
+        assert_eq!(scan("crates/demo/src/lib.rs", full_guard).sleep, 0);
     }
 
     #[test]

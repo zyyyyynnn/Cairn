@@ -16,7 +16,6 @@ use gpui_kit::component::input::Input;
 use gpui_kit::component::{ActiveTheme, Icon, IconName, Sizable as _, h_flex, v_flex};
 use gpui_kit::gpui::prelude::FluentBuilder as _;
 use gpui_kit::gpui::*;
-use gpui_kit::gpui::{Animation, AnimationExt};
 
 use crate::app::{SetupApp, visible_progress};
 use crate::model::{InstalledProduct, Screen};

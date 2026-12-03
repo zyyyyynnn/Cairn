@@ -57,7 +57,7 @@ impl SafeSecurityDescriptor {
         }
 
         let sa = SECURITY_ATTRIBUTES {
-            nLength: std::mem::size_of::<SECURITY_ATTRIBUTES>() as u32,
+            nLength: size_of::<SECURITY_ATTRIBUTES>() as u32,
             lpSecurityDescriptor: sd_ptr.0,
             bInheritHandle: false.into(),
         };
@@ -778,7 +778,7 @@ mod windows_acl {
                 token.0,
                 false,
                 Some(&request),
-                std::mem::size_of::<TOKEN_PRIVILEGES>() as u32,
+                size_of::<TOKEN_PRIVILEGES>() as u32,
                 Some(&mut previous),
                 Some(&mut previous_length),
             )
@@ -919,16 +919,12 @@ mod tests {
     #[cfg(windows)]
     fn apply_sddl(path: &std::path::Path, sddl: &str) -> Result<(), DataDirectoryError> {
         use std::os::windows::ffi::OsStrExt;
-        use windows::Win32::Foundation::{HLOCAL, LocalFree};
-        use windows::Win32::Security::Authorization::{
-            ConvertStringSecurityDescriptorToSecurityDescriptorW, SDDL_REVISION_1, SE_FILE_OBJECT,
-            SetNamedSecurityInfoW,
-        };
+        use windows::Win32::Security::Authorization::{SE_FILE_OBJECT, SetNamedSecurityInfoW};
         use windows::Win32::Security::{
             ACL, DACL_SECURITY_INFORMATION, GetSecurityDescriptorDacl,
-            PROTECTED_DACL_SECURITY_INFORMATION, PSECURITY_DESCRIPTOR,
+            PROTECTED_DACL_SECURITY_INFORMATION,
         };
-        use windows::core::{BOOL, PCWSTR};
+        use windows::core::BOOL;
 
         struct DescriptorGuard(PSECURITY_DESCRIPTOR);
         impl Drop for DescriptorGuard {
@@ -1010,7 +1006,7 @@ mod tests {
             SE_TAKE_OWNERSHIP_NAME, TOKEN_QUERY,
         };
         use windows::Win32::System::Threading::{GetCurrentProcess, OpenProcessToken};
-        use windows::core::{BOOL, PCWSTR};
+        use windows::core::BOOL;
 
         let mut luid = LUID {
             LowPart: 0,
@@ -1376,7 +1372,7 @@ mod tests {
     #[cfg(windows)]
     #[test]
     fn the_privilege_report_agrees_with_the_token_that_holds_it() {
-        let adjusted = super::windows_acl::enable_take_ownership_privilege();
+        let adjusted = windows_acl::enable_take_ownership_privilege();
         let in_effect = take_ownership_privilege_is_effective();
 
         match adjusted {

@@ -151,9 +151,7 @@ impl PathMatches {
             {
                 self.root_tail.as_deref()
             } else {
-                self.boundary_tails
-                    .get(&parent)
-                    .map(std::convert::AsRef::as_ref)
+                self.boundary_tails.get(&parent).map(AsRef::as_ref)
             };
             return Some(
                 tail.is_some_and(|tail| starts_with_ascii(name, tail, plan.term.case_sensitive)),

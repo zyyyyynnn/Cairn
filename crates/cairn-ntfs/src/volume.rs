@@ -174,7 +174,7 @@ impl RawVolumeHandle {
                 self.handle,
                 crate::usn::FSCTL_READ_USN_JOURNAL,
                 Some(&in_data as *const _ as *const _),
-                std::mem::size_of::<crate::usn::ReadUsnJournalDataV0>() as u32,
+                size_of::<crate::usn::ReadUsnJournalDataV0>() as u32,
                 Some(out_buf.as_mut_ptr() as *mut _),
                 out_buf.len() as u32,
                 Some(&mut bytes_returned),

@@ -13,7 +13,6 @@ use crate::frn_index::hashmap_table_bytes;
 use serde::{Deserialize, Serialize};
 use std::cell::RefCell;
 use std::collections::{HashMap, HashSet};
-use std::mem::size_of;
 use std::sync::atomic::{AtomicU64, Ordering};
 
 const HAS_LENGTH: u8 = 1 << 0;
@@ -1137,7 +1136,7 @@ mod tests {
         let mut tables = super::PropertySideTables::new(true);
         let mut expected = std::collections::HashMap::new();
         let mut state = 0x4d59_5df4_d0f3_3173u64;
-        for step in 1..=20_000 {
+        for step in 1u32..=20_000 {
             state ^= state << 13;
             state ^= state >> 7;
             state ^= state << 17;
@@ -1153,14 +1152,14 @@ mod tests {
             assert!(tables.upsert(source, record_key, &data, step as i64));
             expected.insert((source, record_key), (data, step as i64));
 
-            if step % 7 == 0 {
+            if step.is_multiple_of(7) {
                 let removed_key = ((state >> 16) % 20_000) + 1;
                 let removed_source =
                     crate::property_store::SourceId(((state >> 32) % 4) as u32 + 1);
                 let expected_removed = expected.remove(&(removed_source, removed_key)).is_some();
                 assert_eq!(tables.remove(removed_source, removed_key), expected_removed);
             }
-            if step % 113 == 0 {
+            if step.is_multiple_of(113) {
                 tables.compact_strings();
             }
         }
