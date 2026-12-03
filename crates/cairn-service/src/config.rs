@@ -258,12 +258,12 @@ mod tests {
         assert!(!def.admin_only_query);
 
         std::thread::scope(|scope| {
-            for idx in 0..6 {
+            for idx in 0u32..6 {
                 let path_ref = &valid_path;
                 scope.spawn(move || {
                     let next = ServiceConfig {
-                        admin_only_query: idx % 2 == 0,
-                        content_index_enabled: idx % 2 == 1,
+                        admin_only_query: idx.is_multiple_of(2),
+                        content_index_enabled: !idx.is_multiple_of(2),
                         ..Default::default()
                     };
                     next.save_atomic(path_ref).unwrap();

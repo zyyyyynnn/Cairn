@@ -12,11 +12,9 @@ use std::sync::{Arc, Mutex};
 use tantivy::collector::{Collector, SegmentCollector, TopDocs};
 use tantivy::fastfield::Column;
 use tantivy::query::{BooleanQuery, Occur, QueryParser, TermQuery};
-use tantivy::schema::IndexRecordOption;
 use tantivy::schema::*;
 use tantivy::{
-    DocId, Index, IndexReader, IndexWriter, ReloadPolicy, Score, SegmentOrdinal, SegmentReader,
-    TantivyDocument, Term, doc,
+    DocId, Index, IndexReader, IndexWriter, ReloadPolicy, Score, SegmentOrdinal, SegmentReader, doc,
 };
 use thiserror::Error;
 
@@ -1123,7 +1121,7 @@ mod tests {
         );
 
         let empty = temp.path().join("empty-content");
-        std::fs::create_dir(&empty).unwrap();
+        fs::create_dir(&empty).unwrap();
         assert!(
             ContentSearcher::open(&empty).is_err(),
             "a directory without a schema is not a searchable index"
@@ -1279,7 +1277,7 @@ mod tests {
             snippets.len()
         );
         assert!(snippets.iter().all(|s| s.contains("关键字搜索")));
-        let unique: std::collections::HashSet<&str> = snippets.iter().map(String::as_str).collect();
+        let unique: HashSet<&str> = snippets.iter().map(String::as_str).collect();
         assert_eq!(
             unique.len(),
             snippets.len(),

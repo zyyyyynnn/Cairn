@@ -67,7 +67,7 @@ impl ServiceRuntime {
     /// after the index is saved, so the host exits with a failure status instead of looking stopped.
     pub async fn run(
         self,
-        shutdown: impl std::future::Future<Output = ()>,
+        shutdown: impl Future<Output = ()>,
     ) -> Result<(), Box<dyn std::error::Error>> {
         let Self {
             engine,

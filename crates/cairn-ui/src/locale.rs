@@ -44,7 +44,7 @@ pub fn system_prefers_dark() -> bool {
         use windows::core::w;
 
         let mut light_theme = 1u32;
-        let mut size = std::mem::size_of::<u32>() as u32;
+        let mut size = size_of::<u32>() as u32;
         // SAFETY: the key and value names are static null-terminated strings, the destination is a
         // live u32 and its size is passed with the pointer.
         let status = unsafe {

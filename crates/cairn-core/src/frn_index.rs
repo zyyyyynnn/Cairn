@@ -4,8 +4,6 @@
 
 //! Compact FRN-to-record-index lookup and full-ledger index memory accounting.
 
-use std::mem::size_of;
-
 const OVERFLOW_FLAG: u32 = 1 << 31;
 const OVERFLOW_MASK: u32 = !OVERFLOW_FLAG;
 const EMPTY: u8 = 0;

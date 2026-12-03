@@ -331,7 +331,7 @@ fn clear_content_runs_even_after_business_cancel_and_stops_on_shutdown() {
     engine
         .content_pipeline
         .cancel_flag()
-        .store(true, std::sync::atomic::Ordering::SeqCst);
+        .store(true, Ordering::SeqCst);
 
     engine.run_clear_content();
     let logged = std::fs::read_to_string(&args_log).expect("worker should have been invoked");

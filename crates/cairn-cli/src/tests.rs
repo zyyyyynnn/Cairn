@@ -211,8 +211,8 @@ fn make_row(frn: u64, name: &str, path: &str, size: u64) -> cairn_protocol::mess
 struct StubTransport {
     connect_error: Option<String>,
     query_error: Option<String>,
-    query_response: Option<cairn_protocol::message::Envelope<ResponsePayload>>,
-    control_response: Option<cairn_protocol::message::Envelope<ResponsePayload>>,
+    query_response: Option<Envelope<ResponsePayload>>,
+    control_response: Option<Envelope<ResponsePayload>>,
     reload_response: Option<Result<(bool, String), TransportError>>,
     pages: Vec<(usize, Vec<cairn_protocol::message::FileRowData>)>,
     recorded_offsets: std::cell::RefCell<Vec<(usize, usize)>>,
@@ -233,17 +233,12 @@ impl StubTransport {
 }
 
 impl CliTransport for StubTransport {
-    fn get_status(
-        &self,
-    ) -> Result<cairn_protocol::message::Envelope<ResponsePayload>, TransportError> {
+    fn get_status(&self) -> Result<Envelope<ResponsePayload>, TransportError> {
         self.check_err()?;
-        Ok(self
-            .control_response
-            .clone()
-            .unwrap_or(cairn_protocol::message::Envelope {
-                volumes: Vec::new(),
-                payload: ResponsePayload::StatusAck,
-            }))
+        Ok(self.control_response.clone().unwrap_or(Envelope {
+            volumes: Vec::new(),
+            payload: ResponsePayload::StatusAck,
+        }))
     }
 
     fn query(
@@ -253,7 +248,7 @@ impl CliTransport for StubTransport {
         defaults: QueryDefaults,
         sort_spec: &SortSpec,
         _first_page_limit: usize,
-    ) -> Result<cairn_protocol::message::Envelope<ResponsePayload>, TransportError> {
+    ) -> Result<Envelope<ResponsePayload>, TransportError> {
         self.check_err()?;
         self.recorded_queries.borrow_mut().push((
             raw_query.to_string(),
@@ -268,7 +263,7 @@ impl CliTransport for StubTransport {
         session_id: u64,
         offset: usize,
         limit: usize,
-    ) -> Result<cairn_protocol::message::Envelope<ResponsePayload>, TransportError> {
+    ) -> Result<Envelope<ResponsePayload>, TransportError> {
         self.recorded_offsets.borrow_mut().push((offset, limit));
         let rows = self
             .pages
@@ -276,7 +271,7 @@ impl CliTransport for StubTransport {
             .find(|(page_off, _)| *page_off == offset)
             .map(|(_, rows)| rows.clone())
             .unwrap_or_default();
-        Ok(cairn_protocol::message::Envelope {
+        Ok(Envelope {
             volumes: vec![],
             payload: ResponsePayload::RowsResult {
                 session_id,
@@ -286,9 +281,7 @@ impl CliTransport for StubTransport {
         })
     }
 
-    fn get_sources(
-        &self,
-    ) -> Result<cairn_protocol::message::Envelope<ResponsePayload>, TransportError> {
+    fn get_sources(&self) -> Result<Envelope<ResponsePayload>, TransportError> {
         self.check_err()?;
         self.recorded_controls
             .borrow_mut()
@@ -296,10 +289,7 @@ impl CliTransport for StubTransport {
         Ok(self.control_response.clone().expect("control_response"))
     }
 
-    fn add_folder_source(
-        &self,
-        path: &str,
-    ) -> Result<cairn_protocol::message::Envelope<ResponsePayload>, TransportError> {
+    fn add_folder_source(&self, path: &str) -> Result<Envelope<ResponsePayload>, TransportError> {
         self.check_err()?;
         self.recorded_controls
             .borrow_mut()
@@ -310,7 +300,7 @@ impl CliTransport for StubTransport {
     fn remove_folder_source(
         &self,
         path: &str,
-    ) -> Result<cairn_protocol::message::Envelope<ResponsePayload>, TransportError> {
+    ) -> Result<Envelope<ResponsePayload>, TransportError> {
         self.check_err()?;
         self.recorded_controls
             .borrow_mut()
@@ -318,10 +308,7 @@ impl CliTransport for StubTransport {
         Ok(self.control_response.clone().expect("control_response"))
     }
 
-    fn rescan(
-        &self,
-        volume_id: Option<u16>,
-    ) -> Result<cairn_protocol::message::Envelope<ResponsePayload>, TransportError> {
+    fn rescan(&self, volume_id: Option<u16>) -> Result<Envelope<ResponsePayload>, TransportError> {
         self.check_err()?;
         self.recorded_controls
             .borrow_mut()
@@ -332,7 +319,7 @@ impl CliTransport for StubTransport {
     fn rescan_source(
         &self,
         source_id: cairn_protocol::message::SourceId,
-    ) -> Result<cairn_protocol::message::Envelope<ResponsePayload>, TransportError> {
+    ) -> Result<Envelope<ResponsePayload>, TransportError> {
         self.check_err()?;
         self.recorded_controls
             .borrow_mut()
@@ -348,9 +335,7 @@ impl CliTransport for StubTransport {
         self.reload_response.clone().expect("reload_response")
     }
 
-    fn get_property_index_status(
-        &self,
-    ) -> Result<cairn_protocol::message::Envelope<ResponsePayload>, TransportError> {
+    fn get_property_index_status(&self) -> Result<Envelope<ResponsePayload>, TransportError> {
         self.check_err()?;
         self.recorded_controls
             .borrow_mut()
@@ -361,7 +346,7 @@ impl CliTransport for StubTransport {
     fn set_property_index_enabled(
         &self,
         enabled: bool,
-    ) -> Result<cairn_protocol::message::Envelope<ResponsePayload>, TransportError> {
+    ) -> Result<Envelope<ResponsePayload>, TransportError> {
         self.check_err()?;
         self.recorded_controls
             .borrow_mut()
@@ -373,7 +358,7 @@ impl CliTransport for StubTransport {
         &self,
         after_seq: u64,
         limit: usize,
-    ) -> Result<cairn_protocol::message::Envelope<ResponsePayload>, TransportError> {
+    ) -> Result<Envelope<ResponsePayload>, TransportError> {
         self.check_err()?;
         self.recorded_controls
             .borrow_mut()
@@ -384,7 +369,7 @@ impl CliTransport for StubTransport {
     fn set_index_journal_enabled(
         &self,
         enabled: bool,
-    ) -> Result<cairn_protocol::message::Envelope<ResponsePayload>, TransportError> {
+    ) -> Result<Envelope<ResponsePayload>, TransportError> {
         self.check_err()?;
         self.recorded_controls
             .borrow_mut()
@@ -403,7 +388,7 @@ fn execute_cli_returns_exit_code_2_on_connect_failure() {
     let mut out = Vec::new();
     let mut err = Vec::new();
     let code = execute_cli(args, &transport, &mut out, &mut err);
-    assert_eq!(code, std::process::ExitCode::from(2));
+    assert_eq!(code, ExitCode::from(2));
     let err_text = String::from_utf8(err).unwrap();
     assert!(err_text.contains("Cannot connect to Cairn Service"));
     assert!(out.is_empty());
@@ -420,7 +405,7 @@ fn execute_cli_returns_exit_code_1_on_request_or_payload_error() {
     let mut err = Vec::new();
     assert_eq!(
         execute_cli(args, &transport_err, &mut out, &mut err),
-        std::process::ExitCode::from(1)
+        ExitCode::from(1)
     );
     assert!(
         String::from_utf8(err)
@@ -430,7 +415,7 @@ fn execute_cli_returns_exit_code_1_on_request_or_payload_error() {
 
     let args = CliArgs::try_parse_from(["CairnCli", "hello"]).unwrap();
     let service_err = StubTransport {
-        query_response: Some(cairn_protocol::message::Envelope {
+        query_response: Some(Envelope {
             volumes: vec![],
             payload: ResponsePayload::Error {
                 code: 500,
@@ -443,7 +428,7 @@ fn execute_cli_returns_exit_code_1_on_request_or_payload_error() {
     let mut err = Vec::new();
     assert_eq!(
         execute_cli(args, &service_err, &mut out, &mut err),
-        std::process::ExitCode::from(1)
+        ExitCode::from(1)
     );
     assert!(String::from_utf8(err).unwrap().contains("Search error 500"));
 }
@@ -466,7 +451,7 @@ fn execute_cli_streams_paginated_json_and_csv_with_cjk_escaping() {
     let page3 = vec![make_row(5, "delta.log", r"C:\dir\delta.log", 50)];
 
     let mk_transport = || StubTransport {
-        query_response: Some(cairn_protocol::message::Envelope {
+        query_response: Some(Envelope {
             volumes: vec![],
             payload: ResponsePayload::QueryResult {
                 query_id: 1,
@@ -488,7 +473,7 @@ fn execute_cli_streams_paginated_json_and_csv_with_cjk_escaping() {
     let mut out = Vec::new();
     let mut err = Vec::new();
     let code = execute_cli(json_args, &transport, &mut out, &mut err);
-    assert_eq!(code, std::process::ExitCode::SUCCESS);
+    assert_eq!(code, ExitCode::SUCCESS);
     let decoded: Vec<cairn_protocol::message::FileRowData> =
         serde_json::from_slice(&out).expect("valid streamed JSON");
     assert_eq!(decoded.len(), 5);
@@ -511,7 +496,7 @@ fn execute_cli_streams_paginated_json_and_csv_with_cjk_escaping() {
     let mut out = Vec::new();
     let mut err = Vec::new();
     let code = execute_cli(csv_args, &transport, &mut out, &mut err);
-    assert_eq!(code, std::process::ExitCode::SUCCESS);
+    assert_eq!(code, ExitCode::SUCCESS);
     assert!(
         String::from_utf8(out)
             .unwrap()
@@ -745,7 +730,7 @@ fn execute_cli_dispatches_platform_subcommands_and_reports_refusals() {
         control_response: Some(Envelope {
             volumes: vec![cairn_protocol::status::VolumeStatusSummary {
                 drive_letter: 'C',
-                status: cairn_protocol::status::VolumeState::Synced,
+                status: VolumeState::Synced,
                 indexed_count: 42,
                 usn_enabled: true,
                 volume_guid: String::new(),

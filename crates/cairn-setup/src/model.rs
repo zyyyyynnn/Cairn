@@ -231,7 +231,7 @@ mod tests {
     fn a_same_version_build_is_only_up_to_date_with_the_same_product_code() {
         let installed = InstalledProduct {
             version: super::PRODUCT_VERSION.to_string(),
-            install_dir: std::path::PathBuf::from(r"C:\Program Files\Cairn"),
+            install_dir: PathBuf::from(r"C:\Program Files\Cairn"),
             product_code: Some("{AAAA}".to_string()),
         };
         assert!(installed.is_same_build(Some("{aaaa}")));

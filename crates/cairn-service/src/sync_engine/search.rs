@@ -20,7 +20,7 @@ use cairn_core::sort::{
     SortColumn, SortContext, SortDirection, SortSpec, compare_cross_source_records,
 };
 use cairn_core::syntax::{QueryDefaults, QueryExpr, parse_query_with_extensions};
-use rayon::{prelude::*, slice::ParallelSliceMut};
+use rayon::prelude::*;
 use std::collections::HashMap;
 use std::sync::{Arc, OnceLock};
 

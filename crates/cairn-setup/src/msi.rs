@@ -477,7 +477,7 @@ unsafe extern "system" fn external_ui_handler(
     0
 }
 
-pub fn package_product_code(package: &std::path::Path) -> Option<String> {
+pub fn package_product_code(package: &Path) -> Option<String> {
     use windows::Win32::System::ApplicationInstallationAndServicing::{
         MSIDBOPEN_READONLY, MsiCloseHandle, MsiDatabaseOpenViewW, MsiOpenDatabaseW, MsiViewExecute,
         MsiViewFetch,

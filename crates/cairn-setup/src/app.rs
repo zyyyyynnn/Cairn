@@ -1208,9 +1208,9 @@ mod tests {
         use std::io::Write as _;
 
         let mut file = tempfile::NamedTempFile::new().expect("temp log file");
-        let lines: Vec<String> = (0..40)
+        let lines: Vec<String> = (0u32..40)
             .map(|i| {
-                if i % 2 == 0 {
+                if i.is_multiple_of(2) {
                     format!("LINE_{i:02} MSI: Product Cairn step {i}")
                 } else {
                     format!(

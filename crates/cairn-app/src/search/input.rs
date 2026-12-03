@@ -300,7 +300,7 @@ impl SearchInputState {
         new_text: &str,
     ) {
         let now = Instant::now();
-        if let Some(ref last_committed) = self.last_committed_text
+        if let Some(last_committed) = &self.last_committed_text
             && let Some(last_time) = self.last_commit_time
             && now.duration_since(last_time) < Duration::from_millis(80)
             && last_committed == new_text
@@ -322,7 +322,7 @@ impl SearchInputState {
             let s = u8_r.start.min(u8_r.end).min(self.text.len());
             let e = u8_r.start.max(u8_r.end).min(self.text.len());
             (s, e)
-        } else if let Some(ref marked) = self.marked_range {
+        } else if let Some(marked) = &self.marked_range {
             let s = marked.start.min(marked.end).min(self.text.len());
             let e = marked.start.max(marked.end).min(self.text.len());
             (s, e)
@@ -637,7 +637,7 @@ impl SearchInputState {
                     u8_r.start.min(u8_r.end).min(self.text.len()),
                     u8_r.start.max(u8_r.end).min(self.text.len()),
                 )
-            } else if let Some(ref marked) = self.marked_range {
+            } else if let Some(marked) = &self.marked_range {
                 (
                     marked.start.min(marked.end).min(self.text.len()),
                     marked.start.max(marked.end).min(self.text.len()),

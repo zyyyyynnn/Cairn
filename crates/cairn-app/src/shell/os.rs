@@ -80,7 +80,7 @@ pub fn open_file(path: &str) -> Result<(), Box<dyn std::error::Error>> {
         let wide_verb: Vec<u16> = "open\0".encode_utf16().collect();
 
         let mut exec_info = SHELLEXECUTEINFOW {
-            cbSize: std::mem::size_of::<SHELLEXECUTEINFOW>() as u32,
+            cbSize: size_of::<SHELLEXECUTEINFOW>() as u32,
             fMask: 0,
             hwnd: HWND(std::ptr::null_mut()),
             lpVerb: PCWSTR(wide_verb.as_ptr()),
@@ -154,7 +154,7 @@ pub fn show_properties_dialog(path: &str) -> Result<(), Box<dyn std::error::Erro
         let wide_verb: Vec<u16> = "properties\0".encode_utf16().collect();
 
         let mut exec_info = SHELLEXECUTEINFOW {
-            cbSize: std::mem::size_of::<SHELLEXECUTEINFOW>() as u32,
+            cbSize: size_of::<SHELLEXECUTEINFOW>() as u32,
             fMask: SEE_MASK_INVOKEIDLIST,
             hwnd: HWND(std::ptr::null_mut()),
             lpVerb: PCWSTR(wide_verb.as_ptr()),
