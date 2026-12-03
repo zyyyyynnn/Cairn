@@ -231,7 +231,7 @@ impl CairnApp {
             self.clear_query_and_scope(window, cx);
             return;
         }
-        crate::app::hide_main_window();
+        self.hide_to_tray(cx);
     }
     pub fn select_all(&mut self, _: &SelectAll, window: &mut Window, cx: &mut Context<'_, Self>) {
         let results_active = !self.results.table.selected_indices.is_empty()

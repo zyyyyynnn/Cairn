@@ -49,7 +49,6 @@ use cairn_protocol::status::{
     ContentIndexStatus, IndexJournalEntry, IndexJournalStatus, PropertyIndexStatus,
     SourceStatusSummary,
 };
-use gpui_kit::component::WindowExt as _;
 use gpui_kit::component::input::{InputEvent, InputState};
 use gpui_kit::component::menu::PopupMenu;
 use gpui_kit::gpui::*;
@@ -58,6 +57,8 @@ use std::ops::Range;
 use std::rc::Rc;
 use std::sync::Arc;
 use std::time::Instant;
+
+mod window_lifecycle;
 
 /// Every repeated distance and size in the shell, as a multiple of the window's `rem` — which is
 /// the theme's base font, so zoom moves spacing, type and control frames together. The title-bar
@@ -332,6 +333,12 @@ impl ServiceDomain {
         self.sources_generation = self.sources_generation.wrapping_add(1);
         self.sources_generation
     }
+
+    pub(crate) fn invalidate_probe(&mut self) {
+        self.next_probe_generation();
+        self.active_probe = None;
+        self.connection.set_probing(false);
+    }
 }
 
 pub(crate) struct OpenGroupMenu {
@@ -418,6 +425,13 @@ impl TableRevealState {
     }
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum WindowLifecycle {
+    Visible,
+    Hidden,
+    Exiting,
+}
+
 pub struct CairnApp {
     pub i18n: Rc<I18nManager>,
     pub(crate) label_cache: crate::shell::i18n::StaticLabelCache,
@@ -432,6 +446,7 @@ pub struct CairnApp {
     pub(crate) result_menu_dismiss: Option<Subscription>,
     pub _focus_lost: Vec<Subscription>,
     pub _keyboard_modality: Subscription,
+    _window_activation: Subscription,
     pub sidebar_collapsed: bool,
     pub(crate) sidebar_focus: FocusHandle,
     pub nav_history: NavHistory,
@@ -449,6 +464,9 @@ pub struct CairnApp {
     pub(crate) window_resize: crate::shell::window_resize::WindowResizeTracker,
     window_resize_subscription: Option<Subscription>,
     pub(crate) runtime_ports: Arc<dyn crate::startup::AppRuntimePorts>,
+    pub(crate) lifecycle: WindowLifecycle,
+    tray_disconnect: Option<tokio::sync::oneshot::Receiver<()>>,
+    pub(crate) tray_disconnect_generation: u64,
 }
 
 impl CairnApp {
@@ -466,13 +484,14 @@ impl CairnApp {
     ) -> Self {
         crate::shell::perf::mark("app new");
         let crate::startup::StartupBundle {
-            plan: _,
+            plan,
             settings,
             system_dark,
             i18n,
             session,
             runtime_ports,
         } = startup;
+        let start_hidden = plan.start_hidden;
 
         let mut table = TableState::default();
         table.sort_spec =
@@ -502,6 +521,11 @@ impl CairnApp {
             target.focus(window, cx);
         });
         let keyboard_modality = cairn_ui::focus::observe_keyboard(cx);
+        let window_activation = cx.observe_window_activation(window, |this, window, cx| {
+            if this.lifecycle == WindowLifecycle::Hidden && window.is_window_active() {
+                this.show_from_tray(window, cx);
+            }
+        });
 
         let rename_input =
             cx.new(|cx| InputState::new(window, cx).placeholder(i18n.get_text("rename_label")));
@@ -588,6 +612,7 @@ impl CairnApp {
             result_menu_dismiss: None,
             _focus_lost: vec![focus_lost],
             _keyboard_modality: keyboard_modality,
+            _window_activation: window_activation,
             sidebar_collapsed: false,
             sidebar_focus,
             nav_history: NavHistory::new(NavState {
@@ -614,8 +639,17 @@ impl CairnApp {
             window_resize: Default::default(),
             window_resize_subscription: None,
             runtime_ports,
+            lifecycle: if start_hidden {
+                WindowLifecycle::Hidden
+            } else {
+                WindowLifecycle::Visible
+            },
+            tray_disconnect: None,
+            tray_disconnect_generation: 0,
         };
-        window.focus(&app.query.search_focus, cx);
+        if !start_hidden {
+            window.focus(&app.query.search_focus, cx);
+        }
         // See docs/engineering/frontend.md#壳层布局与动效.
         app.window_resize_subscription =
             Some(cx.observe_window_bounds(window, |this, window, cx| {
@@ -629,12 +663,20 @@ impl CairnApp {
                 }
             }));
         app.schedule_startup_notices(hotkey_unavailable, cx);
-        app.check_service_connection(cx);
+        if start_hidden {
+            app.release_background_state(cx);
+        } else {
+            app.check_service_connection(cx);
+        }
         app
     }
 
     pub(crate) fn cached_text(&self, key: &'static str) -> gpui_kit::gpui::SharedString {
         self.label_cache.get(&self.i18n, key)
+    }
+
+    pub(crate) fn service_polling_allowed(&self) -> bool {
+        self.lifecycle == WindowLifecycle::Visible && self.service.connection.is_connected()
     }
 
     pub(crate) fn cached_control_name(
@@ -702,45 +744,6 @@ impl CairnApp {
         self.query.search_input.text = text.to_string();
         self.query.search_input.selection = text.len()..text.len();
         self.request_result_set(crate::search::ResultSetChange::Probe, cx);
-    }
-
-    #[cfg(windows)]
-    pub(crate) fn handle_tray_command(
-        &mut self,
-        command: crate::shell::tray::TrayCommand,
-        window: &mut Window,
-        cx: &mut Context<'_, Self>,
-    ) {
-        use crate::shell::tray::TrayCommand;
-
-        let modal_active = window.has_active_dialog(cx) || window.has_active_sheet(cx);
-        if modal_active {
-            self.close_group();
-            cx.notify();
-        } else {
-            self.close_group_and_restore_focus(window, cx);
-        }
-        let _ = crate::shell::tray::activate_current_window();
-        window.activate_window();
-        if modal_active && !matches!(command, TrayCommand::Show | TrayCommand::Exit) {
-            return;
-        }
-        match command {
-            TrayCommand::Show => {}
-            TrayCommand::Search => {
-                self.query.search_focus.focus(window, cx);
-                cx.notify();
-            }
-            TrayCommand::Settings => {
-                self.show_group(
-                    crate::shell::command_groups::MenuGroup::Settings,
-                    window,
-                    cx,
-                );
-            }
-            TrayCommand::CheckUpdates => self.start_update_check(window, cx),
-            TrayCommand::Exit => cx.quit(),
-        }
     }
 
     fn query_text_style(&self, window: &Window) -> (Pixels, TextStyle) {

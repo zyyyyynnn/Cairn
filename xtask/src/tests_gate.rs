@@ -46,7 +46,6 @@ const BARE_IS_ERR_BASELINE: &[(&str, usize)] = &[
     ("crates/cairn-service/src/caller_auth.rs", 3),
     ("crates/cairn-service/src/config.rs", 4),
     ("crates/cairn-service/src/persistence.rs", 2),
-    ("crates/cairn-service/src/sync_engine/folder_source.rs", 2),
     ("crates/cairn-service/src/sync_engine/tests/engine.rs", 1),
     ("crates/cairn-service/tests/platform_seam.rs", 1),
     ("crates/cairn-setup/src/platform.rs", 2),

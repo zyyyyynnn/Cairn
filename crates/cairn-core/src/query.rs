@@ -12,7 +12,7 @@ use crate::filter::DupeMode;
 use crate::model::FileRecord;
 use crate::path_cache::DirectoryPathCache;
 use crate::property_store::{PropertyKind, PropertySideTables, SourceId};
-use crate::sort::{SortContext, SortSpec, sort_indices_with_spec};
+use crate::sort::{SortColumn, SortContext, SortDirection, SortSpec, sort_indices_with_spec};
 use crate::syntax::{QueryExpr, SearchTerm};
 use serde::{Deserialize, Serialize};
 use std::collections::{HashMap, HashSet};
@@ -54,6 +54,9 @@ pub struct QueryPolicy<'a> {
     pub content_hit: Option<ContentHitResolver<'a>>,
     /// Skip per-source sorting when the caller merges and sorts results across multiple sources.
     pub skip_sort: bool,
+    /// A precomputed ascending order and its column. Queries whose match set is large relative
+    /// to the source can take their order from this slice instead of sorting matches.
+    pub presorted_order: Option<(SortColumn, &'a [u32])>,
 }
 
 /// Explicit degradation reason emitted when an extended capability was requested while disabled.
@@ -85,6 +88,9 @@ pub fn execute_query(
     if applied_sort.keys.is_empty() {
         applied_sort = SortSpec::default();
     }
+    let presorted_order = policy.presorted_order.and_then(|(column, order)| {
+        (single_ascending_column(&applied_sort) == Some(column)).then_some(order)
+    });
 
     let highlight_terms = expr.collect_highlight_terms();
     let degraded = detect_degraded_properties(properties, expr, &applied_sort);
@@ -141,8 +147,18 @@ pub fn execute_query(
     let mut matched = execute_query_with_context(&eval_ctx, &eval_expr, cancel);
 
     if !policy.skip_sort && !cancel.is_cancelled() && matched.len() > 1 {
-        let sort_ctx = source.sort_context(Some(properties));
-        sort_indices_with_spec(&mut matched, &sort_ctx, &applied_sort, cancel);
+        let ordered = if wants_presorted_order(&applied_sort, matched.len(), source.records.len()) {
+            presorted_order
+                .and_then(|order| order_matched_by_presorted(order, &matched, source.records.len()))
+        } else {
+            None
+        };
+        if let Some(ordered) = ordered {
+            matched = ordered;
+        } else {
+            let sort_ctx = source.sort_context(Some(properties));
+            sort_indices_with_spec(&mut matched, &sort_ctx, &applied_sort, cancel);
+        }
     }
 
     QueryResult {
@@ -153,7 +169,48 @@ pub fn execute_query(
     }
 }
 
+const PRESORTED_FILTER_MIN_RATIO: usize = 16;
+
+/// Returns the sole column when `spec` has exactly one ascending key.
+pub fn single_ascending_column(spec: &SortSpec) -> Option<SortColumn> {
+    (spec.keys.len() == 1 && spec.primary().direction == SortDirection::Ascending)
+        .then(|| spec.primary().column)
+}
+
+fn wants_presorted_order(spec: &SortSpec, matched: usize, total: usize) -> bool {
+    single_ascending_column(spec).is_some()
+        && total > 0
+        && matched.saturating_mul(PRESORTED_FILTER_MIN_RATIO) >= total
+}
+
+fn order_matched_by_presorted(order: &[u32], matched: &[u32], total: usize) -> Option<Vec<u32>> {
+    if order.is_empty() || total == 0 || matched.is_empty() {
+        return None;
+    }
+    let mut bits = vec![0u64; total.div_ceil(64)];
+    for &idx in matched {
+        let slot = idx as usize;
+        if slot >= total {
+            return None;
+        }
+        bits[slot / 64] |= 1u64 << (slot % 64);
+    }
+    let mut ordered = Vec::with_capacity(matched.len());
+    for &idx in order {
+        let slot = idx as usize;
+        if slot < total && (bits[slot / 64] >> (slot % 64)) & 1 == 1 {
+            ordered.push(idx);
+            bits[slot / 64] &= !(1u64 << (slot % 64));
+        }
+    }
+    (ordered.len() == matched.len()).then_some(ordered)
+}
+
 fn drive_letter_from_root(root: &str) -> Option<char> {
+    let root = root
+        .strip_prefix(r"\\?\")
+        .or_else(|| root.strip_prefix(r"\\.\"))
+        .unwrap_or(root);
     let bytes = root.as_bytes();
     (bytes.len() >= 2 && bytes[0].is_ascii_alphabetic() && bytes[1] == b':')
         .then(|| (bytes[0] as char).to_ascii_uppercase())

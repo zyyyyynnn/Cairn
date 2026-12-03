@@ -27,7 +27,7 @@
 
 ## 动机与范围
 
-目标是避免启动路径等待冷挂起的独显完成设备创建。本机测量（Ryzen 9 7940H、Radeon 780M、RTX 4070 Laptop、Windows 11）显示：核显 80.9–89.5 ms，独显 826.0–3106.1 ms。数据见 [performance-benchmarks.md](performance-benchmarks.md) §2。
+目标是避免启动路径等待冷挂起的独显完成设备创建。启动测量方法与回退条件见 [performance-benchmarks.md](performance-benchmarks.md)。
 
 结论覆盖单机混合显卡场景：独显处于低功耗或断电状态、核显常驻。桌面或独显直连机器上强制核显可能引入跨适配器拷贝。
 

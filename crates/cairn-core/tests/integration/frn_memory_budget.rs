@@ -26,6 +26,46 @@ fn single_link_files_stay_inline_and_promote_only_multi_hardlinks() {
 }
 
 #[test]
+fn compact_lookup_reuses_tombstones_and_rehashes_without_losing_entries() {
+    let mut lookup = FrnLookup::with_capacity(4);
+    for i in 0..4u32 {
+        lookup.push(u64::from(i), i);
+    }
+    assert!(lookup.remove(2));
+    assert!(!lookup.remove(2));
+    lookup.push(2_000_000, 99);
+    assert_eq!(lookup.get(2_000_000), Some(&[99][..]));
+    assert_eq!(lookup.get(2), None);
+
+    lookup.reserve(1_024);
+    for i in 4u32..2_048 {
+        lookup.push(u64::from(i), i);
+    }
+    for i in 0u32..2_048 {
+        if i == 2 {
+            assert_eq!(lookup.get(u64::from(i)), None);
+        } else {
+            assert_eq!(lookup.get(u64::from(i)), Some(&[i][..]));
+        }
+    }
+}
+
+#[test]
+fn compact_lookup_stays_below_twenty_bytes_per_entry() {
+    let count = 100_000u32;
+    let mut lookup = FrnLookup::with_capacity(count as usize);
+    for i in 0..count {
+        lookup.push(u64::from(i), i);
+    }
+    assert_eq!(lookup.len(), count as usize);
+    assert!(
+        lookup.allocated_bytes() < count as usize * 20,
+        "compact lookup used {} bytes",
+        lookup.allocated_bytes()
+    );
+}
+
+#[test]
 fn the_footprint_arithmetic_keeps_its_components_independent() {
     let footprint = IndexMemoryFootprint {
         record_count: 10_000,

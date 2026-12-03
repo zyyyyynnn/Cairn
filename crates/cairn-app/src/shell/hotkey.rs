@@ -27,7 +27,7 @@ pub(crate) fn register() -> Result<GlobalHotkey, String> {
         .spawn(move || {
             while let Ok(event) = GlobalHotKeyEvent::receiver().recv() {
                 if event.id == id && event.state == HotKeyState::Pressed {
-                    crate::shell::tray::toggle_main_window();
+                    crate::shell::tray::request_toggle();
                 }
             }
         })

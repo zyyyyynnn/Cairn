@@ -402,14 +402,21 @@ impl CairnApp {
         self.run_query(cx, change);
     }
 
-    pub(crate) fn supersede_index_query(&mut self) -> bool {
+    pub(crate) fn take_in_flight_query_cancels(&mut self) -> Option<Vec<u64>> {
         self.query.cancel_in_flight_page();
         if !self.query.coordinator.is_searching() {
-            return false;
+            return None;
         }
         let mut transport = QueuedTransport::default();
         self.query.coordinator.cancel_in_flight(&mut transport);
-        self.spawn_queued_cancels(transport.cancels);
+        Some(transport.cancels)
+    }
+
+    pub(crate) fn supersede_index_query(&mut self) -> bool {
+        let Some(cancels) = self.take_in_flight_query_cancels() else {
+            return false;
+        };
+        self.spawn_queued_cancels(cancels);
         true
     }
 
