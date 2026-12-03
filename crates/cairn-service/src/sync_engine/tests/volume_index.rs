@@ -874,6 +874,29 @@ fn idle_trim_releases_the_presorted_column_and_path_cache() {
 }
 
 #[test]
+fn idle_trim_aborts_when_its_predicate_stops_matching() {
+    let temp_dir = tempfile::tempdir().expect("tempdir");
+    let engine = MultiVolumeEngine::with_index_dir_and_drives(temp_dir.path(), Vec::new());
+    let mut volume = VolumeIndex::new('C');
+    volume.ingest_items(vec![
+        index_item(1, 0, "C:", true),
+        sized_item(2, 1, "a.bin", false, 100),
+    ]);
+    volume.ensure_presorted_column(SortColumn::Name);
+    engine.add_volume(volume);
+
+    engine.trim_idle_caches_if(|| false);
+    engine.with_volumes(|volumes| {
+        assert!(volumes[&'C'].has_presorted_column(SortColumn::Name));
+    });
+
+    engine.trim_idle_caches_if(|| true);
+    engine.with_volumes(|volumes| {
+        assert!(!volumes[&'C'].has_presorted_column(SortColumn::Name));
+    });
+}
+
+#[test]
 fn the_public_ledger_covers_an_ingested_volume_and_its_single_column() {
     let mut vol = VolumeIndex::new('C');
     let mut items = vec![index_item(1, 0, "C:", true)];

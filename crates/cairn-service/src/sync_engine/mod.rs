@@ -170,13 +170,19 @@ impl MultiVolumeEngine {
 
     /// Releases query-only caches when the last client connection leaves. The index and journal
     /// remain authoritative; the next query rebuilds the presorted column and path cache.
-    pub fn trim_idle_caches(&self) {
+    pub fn trim_idle_caches_if(&self, should_continue: impl Fn() -> bool) {
         let mut volumes = self.volumes.write().unwrap();
+        if !should_continue() {
+            return;
+        }
         for volume in volumes.values_mut() {
             volume.trim_idle_caches();
         }
         drop(volumes);
         let mut folders = self.folder_sources.write().unwrap();
+        if !should_continue() {
+            return;
+        }
         for folder in folders.values_mut() {
             folder.trim_idle_caches();
         }
