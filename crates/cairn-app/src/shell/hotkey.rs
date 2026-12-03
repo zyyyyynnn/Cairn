@@ -19,13 +19,13 @@ pub(crate) fn register() -> Result<GlobalHotkey, String> {
     let manager = GlobalHotKeyManager::new().map_err(|err| format!("hotkey manager: {err}"))?;
     let hotkey = default_hotkey();
     let id = hotkey.id();
-    manager
-        .register(hotkey)
-        .map_err(|err| format!("register Ctrl+Alt+Space: {err}"))?;
     GlobalHotKeyEvent::set_event_handler(Some(move |event: GlobalHotKeyEvent| {
         if event.id == id && event.state == HotKeyState::Pressed {
             crate::shell::tray::request_toggle();
         }
     }));
+    manager
+        .register(hotkey)
+        .map_err(|err| format!("register Ctrl+Alt+Space: {err}"))?;
     Ok(GlobalHotkey { _manager: manager })
 }

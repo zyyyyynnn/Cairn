@@ -1305,7 +1305,7 @@ mod tests {
         vol.ingest_items(items);
         if delete_every > 0 {
             let deletions: Vec<UsnChange> = (0..count)
-                .filter(|i| i % delete_every == 0)
+                .filter(|i| i.is_multiple_of(delete_every))
                 .map(|i| UsnChange::Deleted {
                     frn: base_frn + i as u64,
                 })
