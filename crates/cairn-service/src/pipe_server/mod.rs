@@ -204,9 +204,17 @@ struct ClientLease {
 
 impl Drop for ClientLease {
     fn drop(&mut self) {
-        if self.sessions.release_client(&self.owner) {
-            self.engine.trim_idle_caches();
-        }
+        let Some(generation) = self.sessions.release_client(&self.owner) else {
+            return;
+        };
+        let sessions = Arc::clone(&self.sessions);
+        let engine = Arc::clone(&self.engine);
+        let Ok(runtime) = tokio::runtime::Handle::try_current() else {
+            return;
+        };
+        runtime.spawn_blocking(move || {
+            let _ = sessions.with_idle_guard(generation, || engine.trim_idle_caches());
+        });
     }
 }
 
