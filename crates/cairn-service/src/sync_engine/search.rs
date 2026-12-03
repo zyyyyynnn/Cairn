@@ -1074,7 +1074,7 @@ impl MultiVolumeEngine {
                 }
                 let sid = src.view.source_id;
                 let generation = src.view.generation;
-
+                let presorted_order = presorted_orders.get(&sid).copied();
                 let mut matched = match content_only_plan {
                     Some(
                         ContentHits::Disjunction(by_source) | ContentHits::Conjunction(by_source),
@@ -1091,7 +1091,7 @@ impl MultiVolumeEngine {
                             sort: applied_sort.clone(),
                             content_hit: Some(&resolver),
                             skip_sort: !single_source,
-                            presorted_order: presorted_orders.get(&sid).copied(),
+                            presorted_order,
                         };
                         execute_query(&src.view, &properties, &query_expr, &policy, cancel).rows
                     }
@@ -1121,7 +1121,7 @@ impl MultiVolumeEngine {
                             sort: applied_sort.clone(),
                             content_hit: Some(&resolver),
                             skip_sort: !single_source,
-                            presorted_order: presorted_orders.get(&sid).copied(),
+                            presorted_order,
                         };
                         execute_query(&src.view, &properties, &query_expr, &policy, cancel).rows
                     }
@@ -1130,7 +1130,7 @@ impl MultiVolumeEngine {
                             sort: applied_sort.clone(),
                             content_hit: None,
                             skip_sort: !single_source,
-                            presorted_order: presorted_orders.get(&sid).copied(),
+                            presorted_order,
                         };
                         execute_query(&src.view, &properties, &query_expr, &policy, cancel).rows
                     }

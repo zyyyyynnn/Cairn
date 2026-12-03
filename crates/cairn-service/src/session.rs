@@ -101,6 +101,7 @@ pub struct SessionManager {
     sessions: RwLock<HashMap<u64, QuerySession>>,
     active_queries: RwLock<HashMap<(QueryOwner, u64), CancellationToken>>,
     connections: Mutex<HashMap<QueryOwner, usize>>,
+    connection_generation: AtomicU64,
     next_session_id: AtomicU64,
     max_sessions: usize,
     ttl_nanos: u64,
@@ -119,6 +120,7 @@ impl SessionManager {
             sessions: RwLock::new(HashMap::new()),
             active_queries: RwLock::new(HashMap::new()),
             connections: Mutex::new(HashMap::new()),
+            connection_generation: AtomicU64::new(0),
             next_session_id: AtomicU64::new(1),
             max_sessions,
             ttl_nanos: ttl.as_nanos().min(u64::MAX as u128) as u64,
@@ -128,18 +130,15 @@ impl SessionManager {
 
     /// Records one open pipe connection for `owner`.
     pub fn register_client(&self, owner: &QueryOwner) {
-        *self
-            .connections
-            .lock()
-            .unwrap()
-            .entry(owner.clone())
-            .or_default() += 1;
+        let mut connections = self.connections.lock().unwrap();
+        *connections.entry(owner.clone()).or_default() += 1;
+        self.connection_generation.fetch_add(1, Ordering::SeqCst);
     }
 
     /// Drops one open connection. The last connection of a client releases that client's cached
     /// sessions and cancels its in-flight queries: nothing can page or join them after the process
-    /// leaves. Returns whether no client connections remain.
-    pub fn release_client(&self, owner: &QueryOwner) -> bool {
+    /// leaves. Returns the idle generation when no client connections remain.
+    pub fn release_client(&self, owner: &QueryOwner) -> Option<u64> {
         let mut connections = self.connections.lock().unwrap();
         let owner_released = match connections.get_mut(owner) {
             Some(count) if *count > 1 => {
@@ -169,7 +168,20 @@ impl SessionManager {
                     }
                 });
         }
-        connections.is_empty()
+        (owner_released && connections.is_empty())
+            .then(|| self.connection_generation.load(Ordering::SeqCst))
+    }
+
+    /// Runs `action` only while the connection set is empty and the generation still matches.
+    /// The connection lock stays held so a new client cannot race the idle cleanup.
+    pub fn with_idle_guard<R>(&self, generation: u64, action: impl FnOnce() -> R) -> Option<R> {
+        let connections = self.connections.lock().unwrap();
+        if !connections.is_empty()
+            || self.connection_generation.load(Ordering::SeqCst) != generation
+        {
+            return None;
+        }
+        Some(action())
     }
 
     /// Registers an in-flight query and preemptively cancels that client's earlier in-flight queries,
@@ -1087,13 +1099,13 @@ mod tests {
         let my_session = create_items(&sessions, mine.clone(), vec![item(generation)]);
         let other_session = create_items(&sessions, other.clone(), vec![item(generation)]);
 
-        sessions.release_client(&mine);
+        let _ = sessions.release_client(&mine);
         assert!(
             get_rows(&sessions, &mine, my_session, 0, 10, &volumes).is_ok(),
             "a remaining connection keeps the session"
         );
 
-        sessions.release_client(&mine);
+        let _ = sessions.release_client(&mine);
         assert_eq!(
             get_rows(&sessions, &mine, my_session, 0, 10, &volumes),
             Err(RowsError::UnknownSession)
@@ -1114,7 +1126,7 @@ mod tests {
         let my_query = sessions.begin_query(&mine, 1);
         let other_query = sessions.begin_query(&other, 1);
 
-        sessions.release_client(&mine);
+        let _ = sessions.release_client(&mine);
         assert!(my_query.is_cancelled());
         assert!(!other_query.is_cancelled());
     }
@@ -1127,8 +1139,29 @@ mod tests {
         sessions.register_client(&first);
         sessions.register_client(&second);
 
-        assert!(!sessions.release_client(&first));
-        assert!(sessions.release_client(&second));
+        assert!(sessions.release_client(&first).is_none());
+        let generation = sessions
+            .release_client(&second)
+            .expect("all clients released");
+        assert!(sessions.with_idle_guard(generation, || true).is_some());
+
+        sessions.register_client(&first);
+        assert!(sessions.with_idle_guard(generation, || true).is_none());
+    }
+
+    #[test]
+    fn a_new_client_generation_cancels_a_pending_idle_guard() {
+        let sessions = SessionManager::default();
+        let first = owner(7);
+        let second = owner(8);
+        sessions.register_client(&first);
+        let generation = sessions
+            .release_client(&first)
+            .expect("all clients released");
+
+        sessions.register_client(&second);
+        assert!(sessions.with_idle_guard(generation, || true).is_none());
+        let _ = sessions.release_client(&second);
     }
 
     #[test]
