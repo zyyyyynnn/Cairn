@@ -119,7 +119,9 @@ jobs:
       - name: Audit GitHub Actions
         run: zizmor .github/workflows .github/actions
       - name: Install Rust toolchain
-        uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca # stable
+        uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca # nightly
+        with:
+          toolchain: nightly
       - name: Resolve Cargo home
         run: |
           set -euo pipefail
@@ -225,8 +227,9 @@ jobs:
           persist-credentials: false
       - name: Install Rust toolchain
         if: needs.changes.outputs.docs_only != 'true'
-        uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca # stable
+        uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca # nightly
         with:
+          toolchain: nightly
           components: rustfmt
       - name: Format check
         if: needs.changes.outputs.docs_only != 'true'

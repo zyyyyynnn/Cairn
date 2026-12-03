@@ -505,8 +505,8 @@ fn query_evaluates_len_attrib_depth_children_and_duplicates() {
         vec!["shared.md", "shared.txt", "shared.txt"]
     );
     let unique = run("unique:");
-    assert!(!unique.contains(&"shared.txt".to_string()));
-    assert!(unique.contains(&"main.rs".to_string()));
+    assert!(!unique.iter().any(|name| name == "shared.txt"));
+    assert!(unique.iter().any(|name| name == "main.rs"));
     let _ = empty_dir;
 }
 

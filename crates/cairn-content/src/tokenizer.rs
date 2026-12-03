@@ -198,11 +198,11 @@ mod tests {
             texts.push(stream.token().text.clone());
         }
 
-        assert!(texts.contains(&"cairn".to_string()));
-        assert!(texts.contains(&"架构".to_string()));
-        assert!(texts.contains(&"构设".to_string()));
-        assert!(texts.contains(&"设计".to_string()));
-        assert!(texts.contains(&"v1".to_string()));
+        assert!(texts.iter().any(|text| text == "cairn"));
+        assert!(texts.iter().any(|text| text == "架构"));
+        assert!(texts.iter().any(|text| text == "构设"));
+        assert!(texts.iter().any(|text| text == "设计"));
+        assert!(texts.iter().any(|text| text == "v1"));
     }
 
     #[test]

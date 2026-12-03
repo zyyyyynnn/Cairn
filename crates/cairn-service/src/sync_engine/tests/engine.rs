@@ -72,7 +72,7 @@ fn test_multi_volume_engine_save_load_lifecycle() {
 
     assert_eq!(total, 2);
     assert_eq!(results.len(), 2);
-    assert!(highlights.contains(&"file.txt".to_string()));
+    assert!(highlights.iter().any(|term| term == "file.txt"));
 
     let summaries = loaded_engine.get_volume_summaries();
     assert_eq!(summaries.len(), 2);
