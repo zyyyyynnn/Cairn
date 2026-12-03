@@ -22,15 +22,10 @@ pub(crate) fn register() -> Result<GlobalHotkey, String> {
     manager
         .register(hotkey)
         .map_err(|err| format!("register Ctrl+Alt+Space: {err}"))?;
-    std::thread::Builder::new()
-        .name("cairn-hotkey".to_string())
-        .spawn(move || {
-            while let Ok(event) = GlobalHotKeyEvent::receiver().recv() {
-                if event.id == id && event.state == HotKeyState::Pressed {
-                    crate::shell::tray::request_toggle();
-                }
-            }
-        })
-        .map_err(|err| format!("hotkey listener: {err}"))?;
+    GlobalHotKeyEvent::set_event_handler(Some(move |event: GlobalHotKeyEvent| {
+        if event.id == id && event.state == HotKeyState::Pressed {
+            crate::shell::tray::request_toggle();
+        }
+    }));
     Ok(GlobalHotkey { _manager: manager })
 }
