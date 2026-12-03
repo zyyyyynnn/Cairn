@@ -667,16 +667,20 @@ fn generate_sha256sums(staging_dir: &Path, sums_path: &Path) -> Result<(), Box<d
     Ok(())
 }
 
+fn hex_lower(bytes: &[u8]) -> String {
+    const HEX: &[u8; 16] = b"0123456789abcdef";
+    let mut output = String::with_capacity(bytes.len() * 2);
+    for byte in bytes {
+        output.push(HEX[(byte >> 4) as usize] as char);
+        output.push(HEX[(byte & 0x0f) as usize] as char);
+    }
+    output
+}
+
 /// Computes the SHA-256 digest of `data` as lowercase hex.
 pub fn sha256_digest(data: &[u8]) -> String {
     use sha2::{Digest, Sha256};
-    let mut hasher = Sha256::new();
-    hasher.update(data);
-    hasher
-        .finalize()
-        .iter()
-        .map(|byte| format!("{byte:02x}"))
-        .collect()
+    hex_lower(&Sha256::digest(data))
 }
 
 #[cfg(test)]
