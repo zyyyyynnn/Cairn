@@ -25,7 +25,7 @@ use crate::search::query_orchestration::ViewportMetrics;
 use crate::shell::accessibility::{self, ControlElement, KeyControl};
 use crate::shell::assets::RADIO_DOT_ICON_PATH;
 use crate::shell::command_groups::{GroupCommand, MenuGroup, menu_groups};
-use crate::shell::commands::{self, ToggleSidebar, WINDOW_CONTEXT, WINDOW_CONTROL_CONTEXT};
+use crate::shell::commands::{self, ToggleSidebar, WINDOW_CONTEXT};
 use crate::shell::theme::{self, ShellTokens};
 use crate::shell::window_resize::{SETTLE_POLL, WindowResizeTracker};
 use gpui_kit::assets::IconName as AssetIconName;
@@ -44,69 +44,9 @@ use std::rc::Rc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Instant;
 
-struct WindowControl<'a> {
-    control: &'static KeyControl,
-    label: SharedString,
-    icon: IconName,
-    area: WindowControlArea,
-    focus: &'a FocusHandle,
-}
+mod window_controls;
 
-fn render_window_control(
-    control: WindowControl<'_>,
-    window: &Window,
-    cx: &App,
-    tokens: &ShellTokens,
-    on_click: impl Fn(&mut Window) + 'static,
-) -> ControlElement {
-    let WindowControl {
-        control,
-        label,
-        icon,
-        area,
-        focus,
-    } = control;
-    let is_close = matches!(area, WindowControlArea::Close);
-    let action: std::rc::Rc<dyn Fn(&mut Window)> = std::rc::Rc::new(on_click);
-    let click_action = action.clone();
-    let key_action = action;
-    accessibility::element(control)
-        .aria_label(label)
-        .tab_stop(true)
-        .track_focus(focus)
-        .key_context(WINDOW_CONTROL_CONTEXT)
-        .window_control_area(area)
-        .flex()
-        .w(cairn_ui::focus::CAPTION_WIDTH)
-        .h_full()
-        .justify_center()
-        .content_center()
-        .items_center()
-        .text_color(tokens.foreground)
-        .when(is_close, |this| {
-            this.hover(|style| style.bg(tokens.danger).text_color(tokens.danger_foreground))
-                .active(|style| style.bg(tokens.danger))
-        })
-        .when(!is_close, |this| {
-            this.hover(|style| style.bg(tokens.row_hover))
-                .active(|style| style.bg(tokens.row_hover))
-        })
-        .on_click(move |_, window, _| click_action(window))
-        .on_key_down(move |event, window, _| {
-            if matches!(event.keystroke.key.as_str(), "enter" | "space") {
-                key_action(window);
-            }
-        })
-        .child(cairn_ui::focus::caption_glyph(
-            icon,
-            theme::UI_ICON_SIZE,
-            focus,
-            tokens.foreground,
-            cairn_ui::focus::keyboard_navigation(cx),
-            window,
-            cx,
-        ))
-}
+use window_controls::{WindowControl, render_window_control};
 
 static FIRST_ROWS_FRAME: AtomicBool = AtomicBool::new(false);
 
@@ -680,6 +620,7 @@ impl CairnApp {
         let toggle_view = view.clone();
         let back_view = view.clone();
         let forward_view = view.clone();
+        let close_view = view.clone();
         let can_back = self.can_go_back();
         let can_forward = self.can_go_forward();
         let is_collapsed = self.sidebar_collapsed;
@@ -857,7 +798,7 @@ impl CairnApp {
                         window,
                         cx,
                         tokens,
-                        |window| window.minimize_window(),
+                        |window, _| window.minimize_window(),
                     ))
                     .child(render_window_control(
                         WindowControl {
@@ -874,7 +815,7 @@ impl CairnApp {
                         window,
                         cx,
                         tokens,
-                        |window| window.zoom_window(),
+                        |window, _| window.zoom_window(),
                     ))
                     .child(render_window_control(
                         WindowControl {
@@ -887,7 +828,11 @@ impl CairnApp {
                         window,
                         cx,
                         tokens,
-                        gpui_kit::Window::remove_window,
+                        move |_, cx| {
+                            close_view.update(cx, |this, cx| {
+                                this.request_window_close(cx);
+                            });
+                        },
                     )),
             )
     }

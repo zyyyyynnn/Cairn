@@ -28,7 +28,9 @@ Cairn 使用 Rust 与 GPUI 构建 Windows 高性能本地文件搜索与索引�
 
 根 `Cargo.toml` 的 `[profile.dev]` 使用 `debug = "line-tables-only"`，保留 panic 的文件与行号堆栈，同时减少调试信息体积。需要查看局部变量时，临时设置 `CARGO_PROFILE_DEV_DEBUG=true`。
 
-优先使用系统或包管理器维护的独立 `lld-link.exe`。若复用工具链自带的 `rust-lld.exe`，建议只在 Cairn 开发会话中设置 `CARGO_TARGET_X86_64_PC_WINDOWS_MSVC_LINKER`；写入用户级 `%USERPROFILE%\.cargo\config.toml` 会作用于本机全部 Rust 项目，且 `rustup` 升级后需要刷新静态副本。Windows Defender 排除项只在管理员会话中可靠读取和修改，详见 [testing.md](docs/engineering/testing.md)。
+优先使用系统或包管理器维护的独立 `lld-link.exe`。若复用工具链自带的 `rust-lld.exe`，建议只在 Cairn 开发会话中设置 `CARGO_TARGET_X86_64_PC_WINDOWS_MSVC_LINKER`；
+写入用户级 `%USERPROFILE%\.cargo\config.toml` 会作用于本机全部 Rust 项目，且 `rustup` 升级后需要刷新静态副本。
+Windows Defender 排除项只在管理员会话中可靠读取和修改，详见 [testing.md](docs/engineering/testing.md)。
 
 ## 架构原则与编码规范
 

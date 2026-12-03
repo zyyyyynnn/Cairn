@@ -39,7 +39,8 @@
 
 | 约束 | 规则 |
 | --- | --- |
-| 单实例唤醒 | GPUI 窗口类名可能与其他应用共用。Cairn 通过 `EnumWindows` 匹配标题 `Cairn` 或校验进程；对最小化窗口调用 `ShowWindow(SW_RESTORE)`，对隐藏窗口调用 `ShowWindow(SW_SHOW)`，再执行 `BringWindowToTop` 与 `SetForegroundWindow`。没有活动窗口时允许新实例自愈；托盘唤醒走同一路径。 |
+| 单实例唤醒 | 首个实例创建消息专用窗口并注册私有消息；第二实例投递显示请求后退出，旧实例经托盘 `Show` 命令按窗口生命周期处理，`Hidden` 恢复并探测、`Visible` 置前、`Exiting` 忽略。运行实例内部仍用 `EnumWindows` 匹配标题与 PID，再执行 `ShowWindow`、`BringWindowToTop` 与 `SetForegroundWindow`；托盘唤醒走同一路径。 |
+| 窗口生命周期 | `WindowLifecycle::{Visible, Hidden, Exiting}` 收敛关闭、托盘与退出。关闭按钮、`Esc` 与托盘切换隐藏窗口时，中止查询、释放结果行、片段、日志与 Tooltip 状态、暂停状态轮询并断开 `ServiceSession`；恢复时索引查询重新探测，回收站等本地列表从保留清单重建行。开机自启命令带 `--autostart`，窗口以 `show: false` 创建并立即释放后台状态；单实例显示请求经托盘命令回到 `Visible`。退出先停止后台服务，成功后才调用 `cx.quit()`，失败恢复可见并提示。 |
 | 主题切换 | 在同一个 `Theme::update` 中同时修改 mode 与修复颜色可能被丢弃；先切 mode，再在下一步修复颜色。 |
 | UI 验收 | 窗口截图、焦点与输入法验证在真实窗口中完成。`shell/accessibility.rs` 的控件注册表只保证键、角色与文案自洽；实际渲染与角色报告依赖真实窗口验收。 |
 | Sidebar 无障碍 | `Sidebar<E>` 不提供独立 a11y 树，不要把根节点当作导航 landmark；需要可访问交互时，由应用层建立显式 role / name / focus 结构。 |
@@ -47,7 +48,7 @@
 | 滚动条外观 | `Theme::sync_scrollbar_appearance` 将 Windows 自动隐藏设置映射为 `ScrollbarMode::Hover`（开启自动隐藏）或 `ScrollbarMode::Always`（关闭）。 |
 | 显式状态机 | 搜索匹配使用 `QueryMatchMode::{Plain(TextModifiers), Regex}`；导航历史使用 `NavHistory`；工作区位置与结果表面使用 `ActiveLocation::{Index, RecycleBin}`、`LocationProfile` 与 `SurfaceLocation::{Index, LocalListing(LocalListingStage)}`，约束命令、排序回退与列显隐。 |
 | 异步代次 | `ServiceDomain::probe_generation`、`SubsystemState::generation`（配合 `begin_load` / `finish_load_if_current` / `supersede_load` / `begin_action`）与 `DeleteRefreshContext` 隔离并发异步回调，防止过期任务覆盖当前状态；`schedule_delayed_refresh` 仅在服务已连接时调度。 |
-| 运行时端口 | `AppRuntimePorts` 注入设置持久化、全局热键与更新状态读取。更新只接受 `https://` 且命中 GitHub 主机白名单的重定向/下载链路，限制下载体量，并通过唯一临时文件 `sync_all()` + `MoveFileExW` 原子落盘；配置持久化同样使用 `create_new(true)` + `sync_all()` + `MoveFileExW`。定位文件经 Shell COM `SHParseDisplayName` + `SHOpenFolderAndSelectItems` 执行；托盘命令通过类型化 `TrayCommand` 的 `tokio::sync::mpsc` channel 投递到 GPUI 主线程，退出由主线程调用 `cx.quit()`；窗口查找限定当前 PID 或校验进程映像路径。 |
+| 运行时端口 | `AppRuntimePorts` 注入设置持久化、全局热键与更新状态读取。更新只接受 `https://` 且命中 GitHub 主机白名单的重定向/下载链路，限制下载体量，并通过唯一临时文件 `sync_all()` + `MoveFileExW` 原子落盘；配置持久化同样使用 `create_new(true)` + `sync_all()` + `MoveFileExW`。定位文件经 Shell COM `SHParseDisplayName` + `SHOpenFolderAndSelectItems` 执行；托盘命令通过类型化 `TrayCommand` 的 `tokio::sync::mpsc` channel 投递到 GPUI 主线程，退出由主线程在后台服务停止成功后调用 `cx.quit()`；窗口查找限定当前 PID 与主窗口标题。 |
 
 ## 壳层布局与动效
 
@@ -77,13 +78,13 @@
 
 ## 相关代码
 
-- `crates/cairn-app/src/app.rs`、`crates/cairn-app/src/startup.rs`：布局阶梯、窗口尺寸与 `AppRuntimePorts`。
+- `crates/cairn-app/src/app/mod.rs`、`crates/cairn-app/src/app/window_lifecycle.rs`、`crates/cairn-app/src/startup.rs`：布局阶梯、窗口尺寸、窗口生命周期与 `AppRuntimePorts`。
 - `crates/cairn-app/src/shell/theme.rs`：字号、主题与等宽数字。
 - `crates/cairn-app/src/shell/location.rs`、`crates/cairn-app/src/shell/nav_history.rs`：`ActiveLocation` / `LocationProfile` 与 `NavHistory`。
 - `crates/cairn-app/src/search/modifiers.rs`、`crates/cairn-app/src/search/bar_view.rs`：`QueryMatchMode`、搜索框与光标。
 - `crates/cairn-app/src/table/columns.rs`、`crates/cairn-app/src/table/surface.rs`：列定义、排序回退与 `SurfaceLocation`。
 - `crates/cairn-app/src/shell/menu_popup.rs`、`crates/cairn-app/src/shell/selection_actions.rs`：顶栏弹层与选区动作。
-- `crates/cairn-app/src/service/mod.rs`、`crates/cairn-app/src/shell/update.rs`、`crates/cairn-app/src/shell/tray.rs`：代次守卫、原子更新与单实例/托盘退出。
+- `crates/cairn-app/src/service/mod.rs`、`crates/cairn-app/src/shell/update.rs`、`crates/cairn-app/src/shell/tray.rs`、`crates/cairn-app/src/shell/single_instance.rs`：代次守卫、原子更新与单实例/托盘退出。
 - `crates/cairn-app/src/shell/accessibility.rs`：可观察控件注册。
 
 ## 搜索输入与 IME

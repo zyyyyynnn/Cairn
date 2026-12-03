@@ -8,16 +8,23 @@ use crate::arena::NamePool;
 use crate::model::FileRecord;
 use crate::path_cache::{DirectoryPathCache, root_path_for_drive};
 use crate::pinyin::pinyin_matches_anchored;
-use crate::property_store::{PropertySideTables, SourceId};
-use crate::query::{DupeOracle, HierarchyOracle};
+use crate::property_store::SourceId;
 use crate::syntax::{QueryExpr, SearchTerm};
-use crate::text_match::{TextMatchOptions, normalize_for_match};
+use crate::text_match::normalize_for_match;
 use memchr::memmem::Finder;
 use rayon::prelude::*;
-use regex::{Regex, RegexBuilder};
+use regex::Regex;
 use std::ops::Range;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
+
+mod compiled;
+mod context;
+mod path_match;
+use compiled::{CompiledExpr, CompiledTermPlan};
+pub use context::ContentHitResolver;
+pub(crate) use context::EvalContext;
+use path_match::{PathMatchCache, PathPrecomputation, match_path};
 
 /// Cooperative cancellation token checked during long scans and sorts.
 #[derive(Clone, Default)]
@@ -43,23 +50,6 @@ impl CancellationToken {
     }
 }
 
-/// Resolves whether a content term's full-text hits include one record, keyed by record index.
-pub type ContentHitResolver<'a> = &'a (dyn Fn(&str, u32) -> bool + Sync);
-
-#[derive(Clone, Copy)]
-pub(crate) struct EvalContext<'a> {
-    pub source_id: SourceId,
-    pub records: &'a [FileRecord],
-    pub arena: &'a NamePool,
-    pub path_cache: &'a DirectoryPathCache,
-    pub root: &'a Arc<str>,
-    pub drive_letter: Option<char>,
-    pub content_hit: Option<ContentHitResolver<'a>>,
-    pub properties: Option<&'a PropertySideTables>,
-    pub hierarchy: Option<&'a HierarchyOracle>,
-    pub dupes: Option<&'a DupeOracle>,
-}
-
 pub(crate) fn execute_query_with_context(
     ctx: &EvalContext<'_>,
     query: &QueryExpr,
@@ -82,6 +72,7 @@ pub(crate) fn execute_query_with_context(
     }
 
     let compiled = CompiledExpr::compile(query);
+    let path_matches = PathPrecomputation::prepare(&compiled.path_terms, ctx, cancel);
     let chunk_size = 16384;
 
     let scan_range = |range: Range<u32>| -> Vec<u32> {
@@ -90,12 +81,20 @@ pub(crate) fn execute_query_with_context(
         }
 
         let mut matched = Vec::new();
+        let mut path_cache = PathMatchCache::default();
         for idx in range {
             let rec = &ctx.records[idx as usize];
             if rec.is_tombstone() {
                 continue;
             }
-            if evaluate_compiled_expr(rec, idx, ctx, &compiled) {
+            if evaluate_compiled_expr(
+                rec,
+                idx,
+                ctx,
+                &compiled.expr,
+                &path_matches,
+                &mut path_cache,
+            ) {
                 if matched.is_empty() {
                     matched.reserve(64);
                 }
@@ -394,109 +393,27 @@ impl CompiledGlob {
     }
 }
 
-#[derive(Clone, Debug)]
-struct CompiledTermPlan {
-    term: SearchTerm,
-    ext_has_glob: bool,
-    ascii_lower_bytes: Option<Vec<u8>>,
-    lower: String,
-    finder: Finder<'static>,
-    regex: Option<Regex>,
-    glob: Option<CompiledGlob>,
-    text_opts: TextMatchOptions,
-    normalized_query: String,
-    normalized_glob: Option<CompiledGlob>,
-}
-
-impl CompiledTermPlan {
-    fn compile(term: &SearchTerm) -> Self {
-        let ext_has_glob = term
-            .ext_filter
-            .iter()
-            .any(|pattern| pattern.contains('*') || pattern.contains('?'));
-        let regex = if term.is_regex {
-            RegexBuilder::new(&term.text)
-                .case_insensitive(!term.case_sensitive)
-                .build()
-                .ok()
-        } else {
-            None
-        };
-        let glob = (term.whole_filename && !term.is_regex)
-            .then(|| CompiledGlob::compile(&term.text, term.case_sensitive));
-        let text_opts = TextMatchOptions {
-            case_sensitive: term.case_sensitive,
-            ignore_punctuation: term.ignore_punctuation,
-            ignore_whitespace: term.ignore_whitespace,
-            ignore_diacritics: term.ignore_diacritics,
-        };
-        let normalized_query = if text_opts.needs_custom_normalization() {
-            normalize_for_match(&term.text, text_opts)
-        } else {
-            String::new()
-        };
-        let normalized_glob =
-            (term.whole_filename && !term.is_regex && text_opts.needs_custom_normalization())
-                .then(|| CompiledGlob::compile(&normalized_query, true));
-        let ascii_lower_bytes = term.text.is_ascii().then(|| {
-            term.text
-                .as_bytes()
-                .iter()
-                .map(u8::to_ascii_lowercase)
-                .collect()
-        });
-        let lower = term.text.to_lowercase();
-        let folded = NamePool::fold_query_bytes(&term.text);
-        let finder = Finder::new(&folded).into_owned();
-        Self {
-            term: term.clone(),
-            ext_has_glob,
-            ascii_lower_bytes,
-            lower,
-            finder,
-            regex,
-            glob,
-            text_opts,
-            normalized_query,
-            normalized_glob,
-        }
-    }
-}
-
-#[derive(Clone, Debug)]
-enum CompiledExpr {
-    Term(Box<CompiledTermPlan>),
-    And(Vec<CompiledExpr>),
-    Or(Vec<CompiledExpr>),
-    Not(Box<CompiledExpr>),
-}
-
-impl CompiledExpr {
-    fn compile(query: &QueryExpr) -> Self {
-        match query {
-            QueryExpr::Term(term) => Self::Term(Box::new(CompiledTermPlan::compile(term))),
-            QueryExpr::And(terms) => Self::And(terms.iter().map(Self::compile).collect()),
-            QueryExpr::Or(terms) => Self::Or(terms.iter().map(Self::compile).collect()),
-            QueryExpr::Not(inner) => Self::Not(Box::new(Self::compile(inner))),
-        }
-    }
-}
-
 fn evaluate_compiled_expr(
     rec: &FileRecord,
     idx: u32,
     ctx: &EvalContext<'_>,
     expr: &CompiledExpr,
+    path_matches: &PathPrecomputation,
+    path_cache: &mut PathMatchCache,
 ) -> bool {
     match expr {
-        CompiledExpr::Term(plan) => evaluate_compiled_term(rec, idx, ctx, plan),
+        CompiledExpr::Term(plan) => {
+            evaluate_compiled_term(rec, idx, ctx, plan, path_matches, path_cache)
+        }
         CompiledExpr::And(terms) => terms
             .iter()
-            .all(|sub| evaluate_compiled_expr(rec, idx, ctx, sub)),
+            .all(|sub| evaluate_compiled_expr(rec, idx, ctx, sub, path_matches, path_cache)),
         CompiledExpr::Or(terms) => terms
             .iter()
-            .any(|sub| evaluate_compiled_expr(rec, idx, ctx, sub)),
-        CompiledExpr::Not(inner) => !evaluate_compiled_expr(rec, idx, ctx, inner),
+            .any(|sub| evaluate_compiled_expr(rec, idx, ctx, sub, path_matches, path_cache)),
+        CompiledExpr::Not(inner) => {
+            !evaluate_compiled_expr(rec, idx, ctx, inner, path_matches, path_cache)
+        }
     }
 }
 
@@ -521,6 +438,8 @@ fn evaluate_compiled_term(
     idx: u32,
     ctx: &EvalContext<'_>,
     plan: &CompiledTermPlan,
+    path_matches: &PathPrecomputation,
+    path_cache: &mut PathMatchCache,
 ) -> bool {
     let term = &plan.term;
 
@@ -625,10 +544,7 @@ fn evaluate_compiled_term(
     }
 
     if term.match_path {
-        let full_path =
-            ctx.path_cache
-                .get_full_path_with_root(ctx.records, ctx.arena, ctx.root, idx);
-        match_compiled_text(&full_path, None, plan)
+        match_path(rec, idx, ctx, plan, path_matches, path_cache)
     } else {
         let name = ctx.arena.get_name(rec.name_offset, rec.name_len);
         let folded_name = ctx.arena.get_folded(rec.name_offset, rec.name_len);
@@ -1246,7 +1162,7 @@ mod tests {
         let path_cache = DirectoryPathCache::new();
         let cancel = CancellationToken::new();
         let root = root_path_for_drive('C');
-        let props = PropertySideTables::disabled();
+        let props = crate::property_store::PropertySideTables::disabled();
         let view = crate::query::SourceView {
             source_id: SourceId::for_drive('C').unwrap(),
             root_prefix: &root,
@@ -1261,6 +1177,7 @@ mod tests {
             sort: crate::sort::SortSpec::default(),
             content_hit: Some(&content_hits),
             skip_sort: false,
+            presorted_order: None,
         };
 
         let query = parse_query("!content:needle");

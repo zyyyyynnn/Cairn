@@ -146,6 +146,20 @@ mod visibility_tests {
     use crate::shell::menu_popup::menu_entries;
     use gpui_kit::gpui::AppContext as _;
 
+    fn bin_item(name: &str) -> crate::shell::os::RecycleBinItem {
+        crate::shell::os::RecycleBinItem {
+            name: name.to_string(),
+            name_lower: name.to_lowercase(),
+            extension_lower: crate::shell::os::extract_extension_lower(name),
+            original_dir: r"C:\Docs".to_string(),
+            original_dir_lower: r"c:\docs".to_string(),
+            fs_path: format!(r"C:\$Recycle.Bin\S-1-5-21\$R{name}"),
+            deleted_ts: 1,
+            size: 2,
+            is_dir: false,
+        }
+    }
+
     #[test]
     fn clear_content_follows_content_or_failure_not_only_state() {
         gpui_kit::application().run(|cx: &mut gpui_kit::gpui::App| {
@@ -303,7 +317,7 @@ mod visibility_tests {
     }
 
     #[test]
-    fn escape_stops_only_a_narrowed_query() {
+    fn escape_cancels_queries_and_hides_to_tray() {
         gpui_kit::application().run(|cx: &mut gpui_kit::gpui::App| {
             gpui_kit::init(cx);
             let _ = gpui_kit::open_window(
@@ -328,10 +342,158 @@ mod visibility_tests {
                         this.request_result_set(ResultSetChange::Replace, cx);
                         assert!(!this.query.is_cancelled());
                         this.escape_query(&EscapeQuery, window, cx);
-                        assert!(this.query.is_searching());
-                        assert!(!this.query.is_cancelled());
+                        assert!(!this.query.is_searching());
+                        assert!(this.query.is_cancelled());
+                        assert_eq!(this.lifecycle, crate::app::WindowLifecycle::Hidden);
+                        assert_eq!(this.results.table.total_rows(), 0);
                     });
 
+                    cx.quit();
+                    app
+                },
+            );
+        });
+    }
+
+    #[test]
+    fn closing_to_tray_releases_rows_and_keeps_the_query_text() {
+        gpui_kit::application().run(|cx: &mut gpui_kit::gpui::App| {
+            gpui_kit::init(cx);
+            let _ = gpui_kit::open_window(
+                gpui_kit::gpui::WindowOptions {
+                    show: false,
+                    focus: false,
+                    ..gpui_kit::gpui::WindowOptions::default()
+                },
+                cx,
+                |window, cx| {
+                    let app = cx.new(|cx| CairnApp::new(window, cx));
+                    app.update(cx, |this, cx| {
+                        this.query.search_input.set_text("report");
+                        this.results
+                            .table
+                            .set_rows(vec![cairn_protocol::message::FileRowData::default()], 1);
+                        this.query.active_session_id = Some(7);
+                        this.lifecycle = crate::app::WindowLifecycle::Visible;
+                        this.tooltip_suppression.suppress();
+                        let generation = this.tray_disconnect_generation;
+
+                        this.request_window_close(cx);
+
+                        assert!(this.tray_disconnect_generation > generation);
+
+                        assert_eq!(this.lifecycle, crate::app::WindowLifecycle::Hidden);
+                        assert!(!this.tooltip_suppression.is_suppressed());
+                        assert_eq!(this.results.table.total_rows(), 0);
+                        assert_eq!(this.query.search_input.text, "report");
+                        assert!(this.query.active_session_id.is_none());
+
+                        this.show_from_tray(window, cx);
+                        assert_eq!(this.lifecycle, crate::app::WindowLifecycle::Visible);
+                    });
+                    cx.quit();
+                    app
+                },
+            );
+        });
+    }
+
+    #[test]
+    fn closing_to_tray_restores_the_recycle_bin_listing() {
+        gpui_kit::application().run(|cx: &mut gpui_kit::gpui::App| {
+            gpui_kit::init(cx);
+            let _ = gpui_kit::open_window(
+                gpui_kit::gpui::WindowOptions {
+                    show: false,
+                    focus: false,
+                    ..gpui_kit::gpui::WindowOptions::default()
+                },
+                cx,
+                |window, cx| {
+                    let app = cx.new(|cx| CairnApp::new(window, cx));
+                    app.update(cx, |this, cx| {
+                        this.recycle_bin
+                            .install_listing(vec![std::sync::Arc::new(bin_item("report.txt"))]);
+                        this.apply_recycle_bin_filter(true, cx);
+                        assert_eq!(this.results.table.total_rows(), 1);
+
+                        this.request_window_close(cx);
+
+                        assert_eq!(this.lifecycle, crate::app::WindowLifecycle::Hidden);
+                        assert_eq!(this.results.table.total_rows(), 0);
+
+                        this.show_from_tray(window, cx);
+
+                        assert_eq!(this.lifecycle, crate::app::WindowLifecycle::Visible);
+                        assert_eq!(this.results.table.total_rows(), 1);
+                    });
+                    cx.quit();
+                    app
+                },
+            );
+        });
+    }
+
+    #[test]
+    fn tray_commands_are_ignored_while_exiting() {
+        gpui_kit::application().run(|cx: &mut gpui_kit::gpui::App| {
+            gpui_kit::init(cx);
+            let _ = gpui_kit::open_window(
+                gpui_kit::gpui::WindowOptions {
+                    show: false,
+                    focus: false,
+                    ..gpui_kit::gpui::WindowOptions::default()
+                },
+                cx,
+                |window, cx| {
+                    let app = cx.new(|cx| CairnApp::new(window, cx));
+                    app.update(cx, |this, cx| {
+                        this.lifecycle = crate::app::WindowLifecycle::Exiting;
+                        this.handle_tray_command(
+                            crate::shell::tray::TrayCommand::Settings,
+                            window,
+                            cx,
+                        );
+                        assert_eq!(this.lifecycle, crate::app::WindowLifecycle::Exiting);
+                        assert!(this.open_group_menu.is_none());
+                    });
+                    cx.quit();
+                    app
+                },
+            );
+        });
+    }
+
+    #[test]
+    fn a_hidden_recycle_bin_load_does_not_install_rows() {
+        gpui_kit::application().run(|cx: &mut gpui_kit::gpui::App| {
+            gpui_kit::init(cx);
+            let _ = gpui_kit::open_window(
+                gpui_kit::gpui::WindowOptions {
+                    show: false,
+                    focus: false,
+                    ..gpui_kit::gpui::WindowOptions::default()
+                },
+                cx,
+                |window, cx| {
+                    let app = cx.new(|cx| CairnApp::new(window, cx));
+                    app.update(cx, |this, cx| {
+                        this.lifecycle = crate::app::WindowLifecycle::Hidden;
+                        let generation = this.recycle_bin.begin_load();
+                        this.finish_recycle_bin_load(
+                            generation,
+                            Ok(vec![bin_item("report.txt")]),
+                            true,
+                            None,
+                            cx,
+                        );
+
+                        assert_eq!(this.results.table.total_rows(), 0);
+
+                        this.show_from_tray(window, cx);
+
+                        assert_eq!(this.results.table.total_rows(), 1);
+                    });
                     cx.quit();
                     app
                 },

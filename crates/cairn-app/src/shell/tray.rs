@@ -26,6 +26,7 @@ const MENU_KEYS: [&str; 5] = [
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum TrayCommand {
+    Toggle,
     Show,
     Search,
     Settings,
@@ -46,6 +47,18 @@ fn send_command(command: TrayCommand) -> bool {
         .is_some_and(|sender| sender.send(command).is_ok())
 }
 
+pub(crate) fn init_command_channel() {
+    if COMMAND_SENDER.get().is_some() {
+        return;
+    }
+    let (command_tx, command_rx) = tokio::sync::mpsc::unbounded_channel();
+    if COMMAND_SENDER.set(command_tx).is_ok()
+        && let Ok(mut receiver) = COMMAND_RECEIVER.lock()
+    {
+        *receiver = Some(command_rx);
+    }
+}
+
 pub(crate) fn take_command_receiver() -> Option<UnboundedReceiver<TrayCommand>> {
     COMMAND_RECEIVER.lock().ok()?.take()
 }
@@ -54,53 +67,7 @@ pub(crate) fn labels_with_i18n(i18n: &I18nManager) -> [String; 5] {
     MENU_KEYS.map(|key| i18n.get_text(key))
 }
 
-fn process_matches_cairn(pid: u32) -> bool {
-    use windows::Win32::Foundation::{CloseHandle, HANDLE};
-    use windows::Win32::System::Threading::{
-        OpenProcess, PROCESS_NAME_WIN32, PROCESS_QUERY_LIMITED_INFORMATION,
-        QueryFullProcessImageNameW,
-    };
-    use windows::core::PWSTR;
-
-    struct OwnedHandle(HANDLE);
-    impl Drop for OwnedHandle {
-        fn drop(&mut self) {
-            // SAFETY: `self.0` came from `OpenProcess` in this function.
-            unsafe {
-                let _ = CloseHandle(self.0);
-            }
-        }
-    }
-
-    // SAFETY: queries the executable path for an existing PID with least privilege.
-    let Ok(handle) = (unsafe { OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, false, pid) }) else {
-        return false;
-    };
-    let handle = OwnedHandle(handle);
-    let mut buf = [0u16; 1024];
-    let mut len = buf.len() as u32;
-    // SAFETY: `buf` is writable for `len` UTF-16 code units.
-    if unsafe {
-        QueryFullProcessImageNameW(
-            handle.0,
-            PROCESS_NAME_WIN32,
-            PWSTR(buf.as_mut_ptr()),
-            &mut len,
-        )
-    }
-    .is_err()
-    {
-        return false;
-    }
-    let candidate = std::path::PathBuf::from(String::from_utf16_lossy(&buf[..len as usize]));
-    std::env::current_exe().is_ok_and(|current| {
-        candidate
-            .to_string_lossy()
-            .eq_ignore_ascii_case(&current.to_string_lossy())
-    })
-}
-
-fn find_cairn_window(match_current_process: bool) -> Option<windows::Win32::Foundation::HWND> {
+fn find_cairn_window() -> Option<windows::Win32::Foundation::HWND> {
     use windows::Win32::Foundation::{HWND, LPARAM};
     use windows::Win32::UI::WindowsAndMessaging::{
         EnumWindows, GetWindowTextW, GetWindowThreadProcessId,
@@ -109,7 +76,6 @@ fn find_cairn_window(match_current_process: bool) -> Option<windows::Win32::Foun
 
     struct EnumCtx {
         current_pid: u32,
-        match_current_process: bool,
         found: Option<HWND>,
     }
 
@@ -122,21 +88,14 @@ fn find_cairn_window(match_current_process: bool) -> Option<windows::Win32::Foun
             let ctx = &mut *(lparam.0 as *mut EnumCtx);
             let mut pid = 0u32;
             let _ = GetWindowThreadProcessId(hwnd, Some(&mut pid));
-            let pid_ok = if ctx.match_current_process {
-                pid == ctx.current_pid
-            } else {
-                pid != 0 && pid != ctx.current_pid
-            };
-            if !pid_ok {
+            if pid != ctx.current_pid {
                 return BOOL(1);
             }
             let mut title_buf = [0u16; 64];
             let title_len = GetWindowTextW(hwnd, &mut title_buf);
             if title_len > 0 {
                 let title = String::from_utf16_lossy(&title_buf[..title_len as usize]);
-                if title == crate::WINDOW_TITLE
-                    && (ctx.match_current_process || process_matches_cairn(pid))
-                {
+                if title == crate::WINDOW_TITLE {
                     ctx.found = Some(hwnd);
                     return BOOL(0);
                 }
@@ -147,7 +106,6 @@ fn find_cairn_window(match_current_process: bool) -> Option<windows::Win32::Foun
 
     let mut ctx = EnumCtx {
         current_pid: std::process::id(),
-        match_current_process,
         found: None,
     };
     // SAFETY: `EnumWindows` invokes `enum_proc` synchronously while `ctx` stays alive on this stack frame.
@@ -158,7 +116,7 @@ fn find_cairn_window(match_current_process: bool) -> Option<windows::Win32::Foun
 }
 
 pub(crate) fn find_main_window() -> Option<windows::Win32::Foundation::HWND> {
-    find_cairn_window(true)
+    find_cairn_window()
 }
 
 fn activate_window(hwnd: windows::Win32::Foundation::HWND) {
@@ -179,14 +137,6 @@ fn activate_window(hwnd: windows::Win32::Foundation::HWND) {
     }
 }
 
-pub(crate) fn activate_existing_cairn_window() -> bool {
-    let Some(hwnd) = find_cairn_window(false) else {
-        return false;
-    };
-    activate_window(hwnd);
-    true
-}
-
 pub(crate) fn activate_current_window() -> bool {
     let Some(hwnd) = find_main_window() else {
         return false;
@@ -195,24 +145,30 @@ pub(crate) fn activate_current_window() -> bool {
     true
 }
 
-pub(crate) fn toggle_main_window() {
+pub(crate) fn main_window_visible_and_foreground() -> bool {
     use windows::Win32::UI::WindowsAndMessaging::{GetForegroundWindow, IsWindowVisible};
 
     let Some(hwnd) = find_main_window() else {
-        return;
+        return false;
     };
     // SAFETY: `hwnd` is a top-level HWND matched by `find_main_window`.
     let visible = unsafe { IsWindowVisible(hwnd).as_bool() };
     // SAFETY: `GetForegroundWindow` reads the current foreground window handle from User32.
-    let foreground = unsafe { GetForegroundWindow() } == hwnd;
-    if visible && foreground {
-        crate::app::hide_main_window();
-    } else {
+    visible && unsafe { GetForegroundWindow() } == hwnd
+}
+
+pub(crate) fn request_toggle() {
+    if !send_command(TrayCommand::Toggle) {
         let _ = activate_current_window();
     }
 }
 
+pub(crate) fn request_show_command() -> bool {
+    send_command(TrayCommand::Show)
+}
+
 pub(crate) fn init_with_i18n(i18n: &I18nManager) -> Option<TrayIcon> {
+    init_command_channel();
     let menu = Menu::new();
     let [
         show_text,
@@ -241,13 +197,6 @@ pub(crate) fn init_with_i18n(i18n: &I18nManager) -> Option<TrayIcon> {
         .with_menu(Box::new(menu))
         .build()
         .ok()?;
-
-    let (command_tx, command_rx) = tokio::sync::mpsc::unbounded_channel();
-    if COMMAND_SENDER.set(command_tx).is_ok()
-        && let Ok(mut receiver) = COMMAND_RECEIVER.lock()
-    {
-        *receiver = Some(command_rx);
-    }
 
     let show_id = show.id().clone();
     let search_id = search.id().clone();

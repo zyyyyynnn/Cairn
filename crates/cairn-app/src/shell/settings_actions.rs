@@ -16,7 +16,7 @@ use crate::shell::commands::{
     ToggleSidebar, ToggleWholeWord, ZoomIn, ZoomOut,
 };
 use crate::shell::location::ActiveLocation;
-use crate::shell::settings::THEME_SYSTEM;
+use crate::shell::settings::{CloseAction, THEME_SYSTEM};
 use crate::shell::theme;
 use crate::table::columns::{ColumnBoundary, ColumnWidths, SortColumn, TableColumn};
 use gpui_kit::gpui::*;
@@ -308,15 +308,25 @@ impl CairnApp {
         self.repaint_shell_and_overlays(cx);
     }
 
+    pub(super) fn set_close_action(&mut self, action: CloseAction, cx: &mut Context<'_, Self>) {
+        if self.settings.close_action == action {
+            return;
+        }
+        self.settings.close_action = action;
+        self.save_settings();
+        cx.notify();
+    }
+
     pub(super) fn set_autostart(&mut self, enable: bool, cx: &mut Context<'_, Self>) {
         if self.settings.autostart == enable {
             return;
         }
-        self.settings.autostart = enable;
-        self.save_settings();
         if let Err(err) = crate::shell::settings::set_autostart_registry(enable) {
             tracing::warn!("Failed to update autostart registry entry: {err}");
+            return;
         }
+        self.settings.autostart = enable;
+        self.save_settings();
         self.repaint_shell_and_overlays(cx);
     }
 

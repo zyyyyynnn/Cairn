@@ -9,7 +9,7 @@
 | `IDX-*` / `NFR-01..03` | 索引、扫描、规模与启动 | [engineering/indexing.md](engineering/indexing.md)、[engineering/performance.md](engineering/performance.md) |
 | `QRY-*` / `NFR-03..04` | 查询语义、语法与响应 | [product/search-syntax.md](product/search-syntax.md) |
 | `UI-*` / `NFR-11` | 壳层、交互与可访问性 | [product/ui.md](product/ui.md)、[engineering/quality.md](engineering/quality.md) |
-| `IDX-11..13` / `QRY-10` / `UI-11` | 索引平台对齐：文件夹源、属性索引、只读日志、搜索语言与列显隐 | [engineering/index-platform.md](engineering/index-platform.md) |
+| `IDX-11..13` / `QRY-10` / `UI-11` | 索引平台扩展：文件夹源、属性索引、只读日志、搜索语言与列显隐 | [engineering/index-platform.md](engineering/index-platform.md) |
 | `DSV-*` | 目录大小聚合与回收站 | [engineering/indexing.md](engineering/indexing.md)、[product/ui.md](product/ui.md) |
 | `SVC-*` / `SET-*` / `NFR-08..10` | 服务、IPC、配置与安全 | [engineering/ipc-security.md](engineering/ipc-security.md) |
 | `CLI-*` / `REL-*` | 命令行与发布 | [engineering/release.md](engineering/release.md) |
@@ -40,7 +40,7 @@
 
 | 目标 | 说明 |
 | --- | --- |
-| 速度与资源标杆 | 文件名搜索中位延迟与常驻内存基准全面对标 Everything 1.5。 |
+| 速度与资源 | 文件名搜索延迟与常驻内存达到 NFR 预算。 |
 | 零静默过期 | 文件系统变更近实时反映至结果；卷处于非同步状态时，协议与界面必须显式标注，严禁静默返回过期数据。 |
 | 中文输入法原生态体验 | 解决 GPUI / Zed 在 Windows 下的组合丢字、重复上屏与候选窗错位。 |
 | 服务只读与操作安全 | 特权服务保持 100% 只读；写操作由免提权客户端调用 Win32 `IFileOperation` 执行。 |
@@ -48,7 +48,7 @@
 
 ### 1.4 北极星成功指标（North Star Metrics）
 
-| 编号 | 维度 | 对标基准与量化验收标准 |
+| 编号 | 维度 | 量化验收标准 |
 | --- | --- | --- |
 | **SM-1** | 文件名搜索速度 | 同机、同语料、同查询集（≥10 条典型查询，按名称排序取完整结果集，预热 2 次取 6 次中位数）对比 Everything 1.5，中位延迟不劣于对方；400 万条下常见查询首屏 **P95 ≤ 30ms**。 |
 | **SM-2** | 常驻内存 | 400 万条索引下，`CairnService` 不高于 Everything 1.5：基础索引 **≤ 125 字节/条**（约 500MB），每个预排序索引 **4 字节/条**；GUI 空闲 **≤ 150MB**。 |
@@ -95,14 +95,14 @@
 - Everything IPC / `es.exe` 兼容层（独立只读进程、默认关闭）。
 - ARM64 构建。
 
-### 2.3 Everything 1.5 索引平台对齐
+### 2.3 索引平台扩展
 
-- **对标基线**：只使用 Everything 1.5 官方文档与发布说明，不引用更早版本。
+- **外部依据**：只使用 Everything 1.5 官方文档与发布说明，不引用更早版本。
 - **索引源**：先实现任意文件夹源并抽象 `IndexSource`；FAT / exFAT、ReFS、EFU 依次跟进；映射网络盘、远程索引、HTTP / ETP / FTP 与 Everything Server 保持非目标。
 - **属性索引**：3–5 个高频属性；开启后 ≤160 字节/条，基础配置 ≤125 字节/条；Worker 抽取、超时隔离、默认关闭。
 - **索引日志**：只读，由 USN 或索引源变更派生，容量有界；可查询与导出，不提供写接口。
 - **搜索与结果**：拼音、忽略标点/空白、变音符号、长度/属性/层级/去重/唯一函数与多键排序；列显隐先行；Tabs / Sessions、预览/缩略图、多文件重命名与撤销列为后续。
-- **分组**：1.5 没有通用 Groups 视图，Cairn 不以分组为对标项。
+- **分组**：Everything 1.5 没有通用 Groups 视图；Cairn 不提供通用结果分组。
 
 ### 2.4 边界与非目标（Non-Goals）
 
@@ -110,13 +110,13 @@
 2. **免提权客户端操作**：仅允许免提权 GUI 通过 Win32 `IFileOperation` / `SHEmptyRecycleBin` 执行删除、还原、永久删除与清空回收站；日常删除与永久删除使用统一确认框，清空回收站保留原生警告。
 3. **平台与介质**：聚焦本机固定 NTFS 卷；不含 macOS、Linux、云盘同步盘、网络共享（SMB / ETP）与远程查询管道。
 4. **功能边界**：不引入语义 / AI 向量搜索、OCR、远程遥测、用户账号体系或动态外部插件。
-5. **Everything 非目标面**：不提供 HTTP / ETP / FTP 供数、Everything Server 多用户共享、动态插件、便携 ZIP、通用结果分组或 IPC 字节兼容；结果内查找（Findbar）不在范围。
+5. **兼容非目标**：不提供 HTTP / ETP / FTP 供数、Everything Server 多用户共享、动态插件、便携 ZIP、通用结果分组或 Everything IPC 字节兼容；结果内查找（Findbar）不在范围。
 6. **索引平台边界**：所有索引源由已安装服务独占管理，不引入用户态回退或范围切换；文件夹源只覆盖服务身份可读取的路径。
 
 ### 2.5 能力判据（Criteria）
 
 1. **三档判据**：能力必须在语法（core 解析器识别）、执行（service / engine 实际过滤）与界面可达（GUI / CLI 入口与反馈）三档全部具备，才判定为“已具备”。有代码但无调用入口的标记为“未实现”。
-2. **一手出处**：对标能力只以 Everything 1.5 官方支持文档或作者发布说明为准。
+2. **一手出处**：能力判据只以 Everything 1.5 官方支持文档或作者发布说明为准。
 3. **排除项**：不采纳网络供数（ETP / HTTP Server / SDK）、遍历型工具特征（gitignore、`fd -d` 深度限制）与终端 TUI 范式。
 
 ---
@@ -222,7 +222,7 @@
 | 5 | 全局热键 | 已实现 | `Ctrl+Alt+Space` 呼出/隐藏窗口；组合被占用时启动提示一次，托盘入口保持可用。 |
 | 6 | 手动重扫与配置重载 | 已实现 | 协议、服务端 handler、鉴权、GUI“索引 > 重扫描”（含各源）与 CLI `rescan` / `rescan-source` / `reload-config` 均已实现。 |
 | 7 | 离线 MFT 镜像 | 已实现 | `cairn-ntfs::mft_reader` 支持独立镜像或内存流解析，并有集成测试（`mft_reader_seam`）；CLI `import-mft` 构建紧凑记录与目录大小聚合，输出统计并支持 CSV 导出，无需服务与管理员权限。 |
-| 8 | Everything 1.5 索引平台对齐 | 部分达标（P1） | 文件夹源与 `IndexSource`（IDX-11）、属性侧表与 Worker 抽取（IDX-12）、只读索引日志与查看器（IDX-13）、QRY-10 的语法与执行已贯通服务、CLI 与界面。属性索引内存实测：1/8 覆盖 130.76 B/条，100% 低基数 158.05 B/条，唯一作者/标签高基数 222.62 B/条，见 [performance-benchmarks.md](engineering/performance-benchmarks.md) §1。 |
+| 8 | 索引平台扩展 | 部分达标（P1） | 文件夹源与 `IndexSource`（IDX-11）、属性侧表与 Worker 抽取（IDX-12）、只读索引日志与查看器（IDX-13）、QRY-10 的语法与执行已贯通服务、CLI 与界面。属性索引内存按发布前 400 万条实测复核（NFR-05；测量方法见 [performance-benchmarks.md](engineering/performance-benchmarks.md)）。 |
 | 9 | 管道主动广播推送 | 设计决策 | 卷状态与进度经 `Envelope.volumes` 与 `GetStatus` 轮询同步（SVC-06）；不提供主动推送通道。推送所需的协议语义、订阅管理与断线补偿不纳入范围。 |
 
 **索引平台补充**
@@ -251,7 +251,7 @@
 | **IDX-09** | P0 | 支持按路径或通配符排除目录；NTFS 系统元文件（前 24 条 `$MFT`、`$LogFile` 等）默认排除。 | 规则热生效无需重启；隐藏/系统属性位正确入档并支持过滤。 |
 | **IDX-10** | P1 | 支持从 `$MFT` 镜像离线构建与验证索引。 | 无需管理员权限即可完成解析与差分测试。 |
 | **IDX-11** | P1 | 通用 `IndexSource` 抽象与文件夹索引：服务管理源，支持首次扫描、变更监控/缓冲、每日重扫、离线保留、排除、状态与总计；NTFS 适配器保持现状。 | 源可查询、排除与重建；服务可读路径可索引；盘符复用不串数据；非同步状态不得标为 `Synced`。 |
-| **IDX-12** | P1 | 可选属性索引：时长、作者、标签、尺寸与帧速率，按源与记录建侧表，Worker 抽取并超时隔离；未启用时不增加常驻内存。 | 关闭时基础索引 ≤125 B/条；开启后 4M 低基数稳态跟踪堆账本 ≤160 B/条（1/8 覆盖 130.76，100% 覆盖 158.05，不含 Worker、任务队列与 RSS 峰值）；高基数 222.62 B/条不纳入达标结论；解析挂起或崩溃可降级且不阻塞文件名查询。 |
+| **IDX-12** | P1 | 可选属性索引：时长、作者、标签、尺寸与帧速率，按源与记录建侧表，Worker 抽取并超时隔离；未启用时不增加常驻内存。 | 关闭时基础索引 ≤125 B/条；开启后 4M 低基数稳态跟踪堆账本 ≤160 B/条（不含 Worker、任务队列与 RSS 峰值）；高基数唯一字符串不纳入达标结论；解析挂起或崩溃可降级且不阻塞文件名查询。 |
 | **IDX-13** | P1 | 只读索引日志：由 USN 或索引源变更派生，记录创建、重命名、移动、修改与删除；容量有界，可查询与导出。 | 覆盖外部变更；容量上限与轮转有测试；不破坏服务只读红线。 |
 
 ### 4.2 搜索与检索（QRY）
@@ -280,7 +280,7 @@
 | **UI-05** | P0 | 右键菜单：打开、打开所在位置、复制完整路径、复制文件名、属性（`Alt+Enter`）、重命名（恰好一行，`F2` 或右键就地编辑）与 `Delete` 移入回收站。 | 菜单跟随鼠标并在越界时翻转；重命名与删除由 GUI 内 `IFileOperation` 执行。 |
 | **UI-06** | P0 | IME 四大缺陷根治：组合输入零重复、零丢字；候选窗紧贴光标且不遮挡输入行；UTF-16 / UTF-8 选区双向无损换算。 | 完整通过微软拼音、搜狗拼音与微信输入法实测清单（[quality.md](engineering/quality.md)）。 |
 | **UI-07** | P0 | `fluent-bundle` 中英双语；源码禁止硬编码界面字符串，`zh-CN.ftl` 与 `en-US.ftl` 键 100% 对齐。 | `xtask check-i18n` 缺失任意键即失败。 |
-| **UI-08** | P1 | 托盘图标与菜单；`Local\CairnAppInstanceMutex` 保证单实例并唤起已有窗口；全局热键呼出/隐藏；关闭动作遵循偏好。 | 托盘与热键稳定唤起，无资源泄漏与僵死进程。 |
+| **UI-08** | P1 | 托盘图标与菜单；`Local\CairnAppInstanceMutex` 保证单实例并唤起已有窗口；全局热键呼出/隐藏；关闭动作遵循偏好（默认最小化到托盘，可选退出程序）；开机自启以隐藏窗口启动。 | 托盘与热键稳定唤起；隐藏时释放后台内容；退出后无残留进程与服务。 |
 | **UI-09** | P1 | 灰阶语义令牌体系；设置提供系统/浅色/深色三态；界面保持纯灰阶。令牌细节见 [ui.md](product/ui.md)。 | 系统态跟随 Windows；显式态无非灰阶色块。 |
 | **UI-10** | P1 | 高 DPI 与多显示器缩放：跨 1.0×–2.0× 显示器拖拽时重算字体排印、列宽与 IME 候选窗坐标。 | 跨屏布局不崩塌，文字与图标清晰。 |
 | **UI-11** | P1 | 列显隐：名称锁定，位置、大小、修改日期、创建日期、时长、作者、标签、尺寸与帧速率可切换并持久化；隐藏当前排序列时回退名称序；回收站不提供列显隐。Tabs / Sessions、预览、多文件重命名与撤销暂不纳入。 | 键盘可完成列配置；持久化生效；不破坏虚拟滚动性能。 |

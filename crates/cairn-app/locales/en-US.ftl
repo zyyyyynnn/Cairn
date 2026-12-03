@@ -156,7 +156,7 @@ service_unauthorized_title = This account cannot use the background service; use
 # Inline retry control for recoverable connection failures (reachable by pointer and keyboard).
 service_probe_label = Connecting to the background service
 service_retry_button = Retry connection
-# Starting the service is the only runtime elevation, and it happens only on this explicit click.
+# Runtime elevation is limited to this explicit start button and stopping the service when exiting.
 service_start_button = Start background service
 
 # Preferences live in the title bar's Settings menu (SET-01).
@@ -177,6 +177,11 @@ settings_zoom_compact = Compact
 settings_zoom_standard = Standard
 settings_zoom_relaxed = Relaxed
 settings_autostart = Start with Windows
+settings_close_action = When closing the window
+settings_close_to_tray = Minimize to tray
+settings_close_exit = Exit Cairn
+exit_stop_failed_title = Could not exit Cairn
+exit_stop_failed_body = The service did not stop. Try again.
 menu_sort = Sort
 menu_check_updates = Check for updates
 menu_download_and_install = Download and install

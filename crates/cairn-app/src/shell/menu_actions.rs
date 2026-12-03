@@ -391,6 +391,7 @@ impl CairnApp {
             GroupCommand::SetLanguage(code) => self.settings.language == code,
             GroupCommand::SetZoom(preset) => ZoomPreset::nearest(self.zoom_level) == preset,
             GroupCommand::ToggleAutostart => self.settings.autostart,
+            GroupCommand::SetCloseAction(action) => self.settings.close_action == action,
             GroupCommand::ToggleContentSearch => index.content_index_is_on(),
             GroupCommand::TogglePropertyIndex => index.property_index_is_on(),
             _ => false,
@@ -490,6 +491,7 @@ impl CairnApp {
                 let enabled = !self.settings.autostart;
                 self.set_autostart(enabled, cx);
             }
+            GroupCommand::SetCloseAction(action) => self.set_close_action(action, cx),
             GroupCommand::OpenIndexJournal => {
                 self.close_group();
                 self.open_index_journal_dialog(window, cx);

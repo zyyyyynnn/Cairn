@@ -23,6 +23,13 @@ pub const THEME_SYSTEM: &str = "system";
 pub const THEME_LIGHT: &str = "light";
 pub const THEME_DARK: &str = "dark";
 
+pub const AUTOSTART_FLAG: &str = "--autostart";
+
+#[cfg(windows)]
+const AUTOSTART_RUN_KEY: &str = r"Software\Microsoft\Windows\CurrentVersion\Run";
+#[cfg(windows)]
+const AUTOSTART_VALUE_NAME: &str = "Cairn";
+
 fn default_language() -> String {
     LANGUAGE_SYSTEM.to_string()
 }
@@ -168,6 +175,14 @@ impl Default for ColumnSettings {
     }
 }
 
+#[derive(Clone, Copy, Debug, Default, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum CloseAction {
+    #[default]
+    MinimizeToTray,
+    Exit,
+}
+
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
 pub struct AppSettings {
     #[serde(default = "default_language")]
@@ -183,6 +198,8 @@ pub struct AppSettings {
     #[serde(default)]
     pub exclude_system: bool,
     #[serde(default)]
+    pub close_action: CloseAction,
+    #[serde(default)]
     pub columns: ColumnSettings,
 }
 
@@ -195,6 +212,7 @@ impl Default for AppSettings {
             autostart: false,
             exclude_hidden: false,
             exclude_system: false,
+            close_action: CloseAction::MinimizeToTray,
             columns: ColumnSettings::default(),
         }
     }
@@ -215,34 +233,103 @@ pub fn default_settings_path() -> PathBuf {
     PathBuf::from("settings.toml")
 }
 
+fn autostart_command(exe: &Path) -> String {
+    format!("\"{}\" {AUTOSTART_FLAG}", exe.to_string_lossy())
+}
+
+fn autostart_value_targets_exe(value: &str, exe: &Path) -> bool {
+    let value = value.trim();
+    let expected = autostart_command(exe);
+    let quoted = expected
+        .strip_suffix(AUTOSTART_FLAG)
+        .map(str::trim_end)
+        .unwrap_or(expected.as_str());
+    value.eq_ignore_ascii_case(&exe.to_string_lossy())
+        || value.eq_ignore_ascii_case(quoted)
+        || value.eq_ignore_ascii_case(&expected)
+}
+
+#[cfg(windows)]
+fn read_autostart_value() -> Option<String> {
+    use windows::Win32::Foundation::ERROR_SUCCESS;
+    use windows::Win32::System::Registry::{HKEY_CURRENT_USER, RRF_RT_REG_SZ, RegGetValueW};
+    use windows::core::{HSTRING, PCWSTR};
+
+    let subkey = HSTRING::from(AUTOSTART_RUN_KEY);
+    let value_name = HSTRING::from(AUTOSTART_VALUE_NAME);
+    let mut buffer = [0u16; 1024];
+    let mut size = (buffer.len() * 2) as u32;
+    // SAFETY: `subkey` and `value_name` outlive the call; `buffer` provides the byte capacity
+    // passed in `size`.
+    let status = unsafe {
+        RegGetValueW(
+            HKEY_CURRENT_USER,
+            PCWSTR(subkey.as_ptr()),
+            PCWSTR(value_name.as_ptr()),
+            RRF_RT_REG_SZ,
+            None,
+            Some(buffer.as_mut_ptr() as *mut core::ffi::c_void),
+            Some(&mut size),
+        )
+    };
+    if status != ERROR_SUCCESS {
+        return None;
+    }
+    let length = (size as usize / 2).saturating_sub(1).min(buffer.len());
+    Some(String::from_utf16_lossy(&buffer[..length]))
+}
+
+#[cfg(windows)]
+pub fn reconcile_autostart_entry() {
+    let Ok(exe) = std::env::current_exe() else {
+        return;
+    };
+    let Some(current) = read_autostart_value() else {
+        return;
+    };
+    if autostart_value_targets_exe(&current, &exe)
+        && current != autostart_command(&exe)
+        && let Err(err) = set_autostart_registry(true)
+    {
+        tracing::warn!("failed to upgrade the autostart entry: {err}");
+    }
+}
+
 #[cfg(windows)]
 pub fn set_autostart_registry(enable: bool) -> Result<(), Box<dyn std::error::Error>> {
+    use windows::Win32::Foundation::{ERROR_FILE_NOT_FOUND, ERROR_SUCCESS};
     use windows::Win32::System::Registry::{
         HKEY_CURRENT_USER, KEY_SET_VALUE, REG_SZ, RegCloseKey, RegDeleteValueW, RegOpenKeyExW,
         RegSetValueExW,
     };
-    use windows::core::w;
+    use windows::core::{HSTRING, PCWSTR};
 
-    let subkey = w!(r"Software\Microsoft\Windows\CurrentVersion\Run");
-    let value_name = w!("Cairn");
+    let subkey = HSTRING::from(AUTOSTART_RUN_KEY);
+    let value_name = HSTRING::from(AUTOSTART_VALUE_NAME);
+    let current_exe = enable.then(std::env::current_exe).transpose()?;
 
-    // SAFETY: `subkey` and `value_name` are static null-terminated strings, `wide` stays valid
-    // for `RegSetValueExW`, and `hkey` is closed before returning.
+    // SAFETY: `subkey` and `value_name` outlive the calls, `wide` stays valid for
+    // `RegSetValueExW`, and `hkey` is closed before returning.
     unsafe {
         let mut hkey = windows::Win32::System::Registry::HKEY::default();
-        let status = RegOpenKeyExW(HKEY_CURRENT_USER, subkey, None, KEY_SET_VALUE, &mut hkey);
+        let status = RegOpenKeyExW(
+            HKEY_CURRENT_USER,
+            PCWSTR(subkey.as_ptr()),
+            None,
+            KEY_SET_VALUE,
+            &mut hkey,
+        );
         if status.is_err() {
             return Err(format!("RegOpenKeyExW failed with code {status:?}").into());
         }
 
-        if enable {
-            let current_exe = std::env::current_exe()?;
-            let exe_str = current_exe.to_string_lossy().to_string();
+        if let Some(current_exe) = current_exe {
+            let exe_str = autostart_command(&current_exe);
             let wide: Vec<u16> = exe_str.encode_utf16().chain(std::iter::once(0)).collect();
 
             let res = RegSetValueExW(
                 hkey,
-                value_name,
+                PCWSTR(value_name.as_ptr()),
                 None,
                 REG_SZ,
                 Some(std::slice::from_raw_parts(
@@ -255,8 +342,11 @@ pub fn set_autostart_registry(enable: bool) -> Result<(), Box<dyn std::error::Er
                 return Err(format!("RegSetValueExW failed: {res:?}").into());
             }
         } else {
-            let _ = RegDeleteValueW(hkey, value_name);
+            let res = RegDeleteValueW(hkey, PCWSTR(value_name.as_ptr()));
             let _ = RegCloseKey(hkey);
+            if res != ERROR_SUCCESS && res != ERROR_FILE_NOT_FOUND {
+                return Err(format!("RegDeleteValueW failed: {res:?}").into());
+            }
         }
     }
     Ok(())
@@ -400,6 +490,7 @@ mod tests {
             autostart: true,
             exclude_hidden: true,
             exclude_system: true,
+            close_action: CloseAction::Exit,
             columns: ColumnSettings {
                 name_width: 350.0,
                 sort_spec: "size-desc,name-asc".to_string(),
@@ -417,6 +508,66 @@ mod tests {
         for col in OptionalColumn::ALL {
             assert!(loaded.columns.is_optional_shown(col));
         }
+    }
+
+    #[test]
+    fn autostart_entry_quotes_the_exe_and_requests_a_hidden_start() {
+        assert_eq!(
+            autostart_command(Path::new(r"C:\Program Files\Cairn\Cairn.exe")),
+            r#""C:\Program Files\Cairn\Cairn.exe" --autostart"#
+        );
+    }
+
+    #[test]
+    fn legacy_autostart_values_are_recognized_for_reconciliation() {
+        let exe = Path::new(r"C:\Program Files\Cairn\Cairn.exe");
+        assert!(autostart_value_targets_exe(
+            r"C:\Program Files\Cairn\Cairn.exe",
+            exe
+        ));
+        assert!(autostart_value_targets_exe(
+            r#""C:\Program Files\Cairn\Cairn.exe""#,
+            exe
+        ));
+        assert!(autostart_value_targets_exe(
+            r#""C:\Program Files\Cairn\Cairn.exe" --autostart"#,
+            exe
+        ));
+        assert!(!autostart_value_targets_exe(
+            r"C:\Program Files\Other\Cairn.exe",
+            exe
+        ));
+        assert!(autostart_value_targets_exe(
+            r"  c:\program files\cairn\cairn.exe  ",
+            exe
+        ));
+        assert!(autostart_value_targets_exe(
+            r#""C:\PROGRAM FILES\CAIRN\CAIRN.EXE" --AUTOSTART"#,
+            exe
+        ));
+    }
+
+    #[test]
+    fn close_action_defaults_to_tray_and_roundtrips_the_exit_choice() {
+        assert_eq!(
+            AppSettings::default().close_action,
+            CloseAction::MinimizeToTray
+        );
+        let legacy: AppSettings = toml::from_str("").unwrap();
+        assert_eq!(legacy.close_action, CloseAction::MinimizeToTray);
+
+        let settings = AppSettings {
+            close_action: CloseAction::Exit,
+            ..AppSettings::default()
+        };
+        let encoded = toml::to_string(&settings).unwrap();
+        assert!(encoded.contains("close_action = \"exit\""));
+        assert_eq!(
+            toml::from_str::<AppSettings>(&encoded)
+                .unwrap()
+                .close_action,
+            CloseAction::Exit
+        );
     }
 
     #[test]

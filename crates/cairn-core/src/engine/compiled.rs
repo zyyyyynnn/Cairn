@@ -1,0 +1,128 @@
+// Cairn - High-performance Windows file search engine
+// Copyright (c) 2026 Cairn Contributors
+// SPDX-License-Identifier: Apache-2.0
+
+use super::{CompiledGlob, path_match::PathTermPlan};
+use crate::arena::NamePool;
+use crate::syntax::{QueryExpr, SearchTerm};
+use crate::text_match::{TextMatchOptions, normalize_for_match};
+use memchr::memmem::Finder;
+use regex::{Regex, RegexBuilder};
+
+#[derive(Clone, Debug)]
+pub(super) struct CompiledTermPlan {
+    pub(super) term: SearchTerm,
+    pub(super) ext_has_glob: bool,
+    pub(super) ascii_lower_bytes: Option<Vec<u8>>,
+    pub(super) lower: String,
+    pub(super) finder: Finder<'static>,
+    pub(super) regex: Option<Regex>,
+    pub(super) glob: Option<CompiledGlob>,
+    pub(super) text_opts: TextMatchOptions,
+    pub(super) normalized_query: String,
+    pub(super) normalized_glob: Option<CompiledGlob>,
+    pub(super) path_term_index: Option<usize>,
+}
+
+impl CompiledTermPlan {
+    pub(super) fn compile(term: &SearchTerm) -> Self {
+        let ext_has_glob = term
+            .ext_filter
+            .iter()
+            .any(|pattern| pattern.contains('*') || pattern.contains('?'));
+        let regex = if term.is_regex {
+            RegexBuilder::new(&term.text)
+                .case_insensitive(!term.case_sensitive)
+                .build()
+                .ok()
+        } else {
+            None
+        };
+        let glob = (term.whole_filename && !term.is_regex)
+            .then(|| CompiledGlob::compile(&term.text, term.case_sensitive));
+        let text_opts = TextMatchOptions {
+            case_sensitive: term.case_sensitive,
+            ignore_punctuation: term.ignore_punctuation,
+            ignore_whitespace: term.ignore_whitespace,
+            ignore_diacritics: term.ignore_diacritics,
+        };
+        let normalized_query = if text_opts.needs_custom_normalization() {
+            normalize_for_match(&term.text, text_opts)
+        } else {
+            String::new()
+        };
+        let normalized_glob =
+            (term.whole_filename && !term.is_regex && text_opts.needs_custom_normalization())
+                .then(|| CompiledGlob::compile(&normalized_query, true));
+        let ascii_lower_bytes = term.text.is_ascii().then(|| {
+            term.text
+                .as_bytes()
+                .iter()
+                .map(u8::to_ascii_lowercase)
+                .collect()
+        });
+        let lower = term.text.to_lowercase();
+        let folded = NamePool::fold_query_bytes(&term.text);
+        let finder = Finder::new(&folded).into_owned();
+        Self {
+            term: term.clone(),
+            ext_has_glob,
+            ascii_lower_bytes,
+            lower,
+            finder,
+            regex,
+            glob,
+            text_opts,
+            normalized_query,
+            normalized_glob,
+            path_term_index: None,
+        }
+    }
+}
+
+#[derive(Clone, Debug)]
+pub(super) enum CompiledExpr {
+    Term(Box<CompiledTermPlan>),
+    And(Vec<CompiledExpr>),
+    Or(Vec<CompiledExpr>),
+    Not(Box<CompiledExpr>),
+}
+
+pub(super) struct CompiledQuery {
+    pub(super) expr: CompiledExpr,
+    pub(super) path_terms: Vec<PathTermPlan>,
+}
+
+impl CompiledExpr {
+    pub(super) fn compile(query: &QueryExpr) -> CompiledQuery {
+        let mut path_terms = Vec::new();
+        let expr = Self::compile_with(query, &mut path_terms);
+        CompiledQuery { expr, path_terms }
+    }
+
+    fn compile_with(query: &QueryExpr, path_terms: &mut Vec<PathTermPlan>) -> Self {
+        match query {
+            QueryExpr::Term(term) => {
+                let mut plan = CompiledTermPlan::compile(term);
+                if let Some(path_plan) = PathTermPlan::classify(&plan) {
+                    plan.path_term_index = Some(path_terms.len());
+                    path_terms.push(path_plan);
+                }
+                Self::Term(Box::new(plan))
+            }
+            QueryExpr::And(terms) => Self::And(
+                terms
+                    .iter()
+                    .map(|sub| Self::compile_with(sub, path_terms))
+                    .collect(),
+            ),
+            QueryExpr::Or(terms) => Self::Or(
+                terms
+                    .iter()
+                    .map(|sub| Self::compile_with(sub, path_terms))
+                    .collect(),
+            ),
+            QueryExpr::Not(inner) => Self::Not(Box::new(Self::compile_with(inner, path_terms))),
+        }
+    }
+}

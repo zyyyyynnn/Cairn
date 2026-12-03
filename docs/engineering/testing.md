@@ -30,7 +30,9 @@ $env:CARGO_TARGET_X86_64_PC_WINDOWS_MSVC_LINKER = Join-Path $lldDir 'lld-link.ex
 
 写入用户级 `%USERPROFILE%\.cargo\config.toml` 会作用于本机全部 Rust 项目，且 `rustup` 升级后需刷新静态副本；不希望影响其他项目时使用上面的会话级变量。
 
-Windows Defender 策略只在管理员会话中可靠读取。先通过 `WindowsPrincipal` 判定管理员身份，再读取 `(Get-MpPreference).ExclusionPath`；非管理员会话不得把读取失败解释为“未排除”。检查路径时优先使用 `$env:CARGO_HOME`，回退 `%USERPROFILE%\.cargo`。需要新增排除项时，先确认仓库与 Cargo 目录路径，再由用户按需执行提权后的 `Add-MpPreference`。
+Windows Defender 策略只在管理员会话中可靠读取。先通过 `WindowsPrincipal` 判定管理员身份，再读取 `(Get-MpPreference).ExclusionPath`；
+非管理员会话不得把读取失败解释为“未排除”。检查路径时优先使用 `$env:CARGO_HOME`，回退 `%USERPROFILE%\.cargo`。
+需要新增排除项时，先确认仓库与 Cargo 目录路径，再由用户按需执行提权后的 `Add-MpPreference`。
 
 ## 分层与落点
 
@@ -72,7 +74,7 @@ Windows Defender 策略只在管理员会话中可靠读取。先通过 `Windows
 
 | 规则 | 内容 |
 | --- | --- |
-| 公开入口覆盖 | 行为改动必须在公开入口或显式 Seam 上有测试；只测私有 helper 不构成覆盖，预算、构建与调用方之间的偏差只有公开入口能暴露。 |
+| 公开入口覆盖 | 行为改动必须在公开入口或显式 Seam 上有测试；私有 helper 测试无法暴露预算、构建与调用方之间的偏差。 |
 | 缺陷回归 | 修复缺陷先写能红的测试；该层无法自动构造时，在 PR 记录一次人工验证并说明无法自动化的原因。 |
 | 接口同步 | 新增公开接口同步新增测试；删除或收敛实现时同步清理只服务于旧实现的测试与临时钩子。 |
 | 环境独立 | 测试不依赖执行顺序、真实用户目录与网络；临时目录统一使用 `tempfile`。 |
@@ -104,7 +106,8 @@ Windows Defender 策略只在管理员会话中可靠读取。先通过 `Windows
 
 需要管理员运行的开发入口：`CairnService.exe --console`。先停止已安装的 `CairnService`，验证结束后重新启动。
 
-- **全局热键**：启动应用后按 `Ctrl+Alt+Space`，前台窗口应隐藏；再次按下应从托盘恢复并聚焦。先用其他程序占用该组合后启动，应用应提示一次，托盘仍可打开窗口。
+- **全局热键与托盘**：启动应用后按 `Ctrl+Alt+Space`，前台窗口应隐藏；再次按下应从托盘恢复并聚焦。先用其他程序占用该组合后启动，应用应提示一次，托盘仍可打开窗口。关闭到托盘后，GUI 与服务的内存占用应较查询后下降；退出后 GUI、服务进程与安装服务均应结束。
+- **开机自启**：打开“开机自启”后，注册表 Run 值应带 `--autostart`；以 `Cairn.exe --autostart` 启动时窗口不显示、进程驻留托盘，从托盘或热键恢复后查询可用。
 - **属性增量重抽（USN）**：安装版服务运行、属性索引开启时，创建、修改并删除一个探针图片，用 `CairnCli "probe dimensions:<宽>x<高>"` 查询。
 - **预期结果**：查询结果随文件更新；删除后结果与 `indexed_records` 回落。该路径读取真实 USN 日志，无卷访问的自动测试无法构造。
 - **服务配置安全写入**：`ServiceConfig::save_atomic_secure` 的受限 ACL 需要 `SeRestorePrivilege`。

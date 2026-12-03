@@ -291,7 +291,7 @@ impl CairnApp {
             while let Some(outcome) = rx.recv().await {
                 let keep_going = this
                     .update(cx, |this: &mut CairnApp, cx| {
-                        if !this.service.connection.is_connected() {
+                        if !this.service_polling_allowed() {
                             return false;
                         }
                         match outcome {
@@ -585,7 +585,7 @@ impl CairnApp {
                 .timer(SUBSYSTEM_BACKFILL_POLL_INTERVAL)
                 .await;
             let _ = this.update(cx, |this: &mut CairnApp, cx| {
-                if this.service.connection.is_connected() {
+                if this.service_polling_allowed() {
                     refresh(this, cx);
                 }
             });
@@ -681,7 +681,7 @@ impl CairnApp {
                 match outcome {
                     Ok(Ok(())) => {
                         let _ = this.service.content.finish_action_ok();
-                        this.refresh_content_status(cx);
+                        this.refresh_if_active(cx, Self::refresh_content_status);
                     }
                     Ok(Err(err)) => {
                         tracing::warn!("content index action failed: {err}");
@@ -794,7 +794,7 @@ impl CairnApp {
                     );
                 }
                 if !reconciled && superseded {
-                    this.refresh_property_index_status(cx);
+                    this.refresh_if_active(cx, Self::refresh_property_index_status);
                 }
                 this.repaint_shell_and_overlays(cx);
             },
@@ -931,7 +931,7 @@ impl CairnApp {
                                 let is_enabled = status.enabled;
                                 this.service.journal.finish_load(status);
                                 if is_enabled {
-                                    this.refresh_index_journal_dialog(cx);
+                                    this.refresh_if_active(cx, Self::refresh_index_journal_dialog);
                                 } else {
                                     this.service.journal_entries.finish_load(Vec::new());
                                 }
@@ -955,9 +955,9 @@ impl CairnApp {
                 }
                 if !reconciled {
                     if superseded_entries {
-                        this.refresh_index_journal_dialog(cx);
+                        this.refresh_if_active(cx, Self::refresh_index_journal_dialog);
                     } else if superseded_status {
-                        this.refresh_index_journal_status(cx);
+                        this.refresh_if_active(cx, Self::refresh_index_journal_status);
                     }
                 }
                 this.repaint_shell_and_overlays(cx);
@@ -1087,7 +1087,7 @@ impl CairnApp {
                 || superseded_refresh
                 || self.any_folder_source_loading())
         {
-            self.refresh_sources(cx);
+            self.refresh_if_active(cx, Self::refresh_sources);
         }
         self.repaint_shell_and_overlays(cx);
     }
@@ -1152,7 +1152,7 @@ impl CairnApp {
             if !scope_is_live {
                 self.query.source_scope = None;
             }
-            if !self.location_profile().is_local_listing {
+            if !self.location_profile().is_local_listing && self.service_polling_allowed() {
                 let change = if !self.results.has_presented_results {
                     crate::search::ResultSetChange::Probe
                 } else {
@@ -1198,8 +1198,8 @@ impl CairnApp {
                             let title = this.i18n.get_text("toast_rescan_started_title");
                             let body = this.i18n.get_text("toast_rescan_started_body");
                             this.show_info_toast(title, body, cx);
-                            this.start_status_refresh(cx);
-                            this.refresh_sources(cx);
+                            this.refresh_if_active(cx, Self::start_status_refresh);
+                            this.refresh_if_active(cx, Self::refresh_sources);
                             None
                         }
                         ResponsePayload::Error { code, message } => {
@@ -1252,8 +1252,8 @@ impl CairnApp {
                                 .i18n
                                 .get_text_with_args("toast_rescan_source_started_body", &args);
                             this.show_info_toast(title, body, cx);
-                            this.start_status_refresh(cx);
-                            this.refresh_sources(cx);
+                            this.refresh_if_active(cx, Self::start_status_refresh);
+                            this.refresh_if_active(cx, Self::refresh_sources);
                             None
                         }
                         ResponsePayload::Error { code, message } => {
