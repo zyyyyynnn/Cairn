@@ -854,6 +854,26 @@ fn switching_the_presorted_column_releases_the_previous_order() {
 }
 
 #[test]
+fn idle_trim_releases_the_presorted_column_and_path_cache() {
+    let mut vol = VolumeIndex::new('C');
+    vol.ingest_items(vec![
+        index_item(1, 0, "C:", true),
+        sized_item(3, 1, "a.bin", false, 100),
+    ]);
+    vol.ensure_presorted_column(SortColumn::Name);
+    assert!(vol.has_presorted_column(SortColumn::Name));
+    let _ = vol
+        .path_cache()
+        .get_full_path(vol.records(), vol.arena(), 'C', 1);
+    assert!(vol.path_cache().allocated_bytes() > 0);
+
+    vol.trim_idle_caches();
+
+    assert!(!vol.has_presorted_column(SortColumn::Name));
+    assert_eq!(vol.path_cache().allocated_bytes(), 0);
+}
+
+#[test]
 fn the_public_ledger_covers_an_ingested_volume_and_its_single_column() {
     let mut vol = VolumeIndex::new('C');
     let mut items = vec![index_item(1, 0, "C:", true)];

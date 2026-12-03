@@ -12,11 +12,10 @@ use super::property_refresh::PropertyRefreshHandles;
 use super::volume_index::presort::PresortedCache;
 use super::volume_status::VolumeStatus;
 use crate::exclusion::{ExclusionPath, ExclusionRules};
-use crate::filetime::system_time_to_filetime;
 use cairn_core::DirectorySizeIndex;
 use cairn_core::arena::NamePool;
 use cairn_core::frn_index::{FrnLookup, IndexMemoryFootprint, hashmap_table_bytes};
-use cairn_core::model::{FLAG_REPARSE_POINT, FileRecord, flags_from_win32_attributes};
+use cairn_core::model::FileRecord;
 use cairn_core::path_cache::{DirectoryPathCache, normalize_root};
 #[cfg(test)]
 use cairn_core::property_store::PropertySideTables;
@@ -25,11 +24,21 @@ use cairn_core::query::SourceView;
 use cairn_core::sort::SortColumn;
 use cairn_protocol::status::{JournalChangeKind, SourceKind, SourceStatusSummary, VolumeState};
 use std::collections::{HashMap, HashSet};
-use std::fs::{self, Metadata};
+use std::fs;
 use std::mem::size_of;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, RwLock};
-use std::thread::JoinHandle;
+
+mod scan;
+mod watcher;
+
+pub(crate) use scan::metadata_win32_attributes;
+pub use scan::normalize_folder_root;
+pub(super) use scan::normalize_folder_root_syntax;
+use scan::{metadata_record_fields, next_unique_key};
+#[cfg(test)]
+use watcher::parse_notify_buffer;
+pub(crate) use watcher::{FolderWatcherHandle, spawn_folder_watcher};
 
 /// Maximum change events absorbed incrementally before falling back to a full folder rescan.
 pub const FOLDER_CHANGE_BUFFER_CAP: usize = 4_096;
@@ -54,177 +63,6 @@ pub enum FolderWatchEvent {
 pub struct FolderApplyOutcome {
     pub needs_rescan: bool,
     pub changed_records: Vec<u64>,
-}
-
-pub(super) fn normalize_folder_root_syntax(path: &Path) -> Result<String, String> {
-    let raw = path.to_string_lossy().replace('/', "\\");
-    let trimmed = raw.trim();
-    if trimmed.is_empty() {
-        return Err("folder source path cannot be empty".to_string());
-    }
-    let stripped = trimmed.strip_prefix(r"\\?\").unwrap_or(trimmed);
-    if stripped.starts_with(r"\\") {
-        return Err("folder source must be a local drive path".to_string());
-    }
-    let bytes = stripped.as_bytes();
-    if bytes.len() < 2 || !bytes[0].is_ascii_alphabetic() || bytes[1] != b':' {
-        return Err("folder source must be an absolute drive path".to_string());
-    }
-    if bytes.len() > 2 && bytes[2] != b'\\' {
-        return Err("folder source must be an absolute drive path".to_string());
-    }
-    let drive = (bytes[0] as char).to_ascii_uppercase();
-    let mut candidate = format!("{drive}:{}", &stripped[2..]);
-    while candidate.ends_with('\\') && candidate.len() > 2 {
-        candidate.pop();
-    }
-    if candidate.len() == 2 {
-        candidate.push('\\');
-    }
-    let rest = if candidate.len() > 3 {
-        &candidate[3..]
-    } else {
-        ""
-    };
-    let mut segments: Vec<&str> = Vec::new();
-    for segment in rest.split('\\').filter(|segment| !segment.is_empty()) {
-        match segment {
-            "." => {}
-            ".." => {
-                segments.pop();
-            }
-            other => segments.push(other),
-        }
-    }
-    let mut folded = format!("{drive}:\\");
-    if !segments.is_empty() {
-        folded.push_str(&segments.join("\\"));
-    }
-    Ok(folded)
-}
-
-/// Normalizes and validates a folder source root.
-///
-/// Only local drive paths are accepted: UNC shares, device paths, relative paths and reparse-point
-/// roots are refused. The returned path is canonical, so `..`, short names and mixed separators
-/// resolve to one identity.
-pub fn normalize_folder_root(path: &Path) -> Result<(PathBuf, String), String> {
-    let candidate = normalize_folder_root_syntax(path)?;
-
-    let probe = Path::new(&candidate);
-    let drive = candidate
-        .chars()
-        .next()
-        .map_or('C', |ch| ch.to_ascii_uppercase());
-    let root_meta = fs::symlink_metadata(probe)
-        .map_err(|err| format!("folder source {} is unreachable: {err}", probe.display()))?;
-    if !root_meta.is_dir() {
-        return Err(format!(
-            "folder source {} is not a directory",
-            probe.display()
-        ));
-    }
-    #[cfg(windows)]
-    {
-        use std::os::windows::fs::MetadataExt;
-        if root_meta.file_attributes() & 0x400 != 0 {
-            return Err(format!(
-                "folder source {} is a reparse point",
-                probe.display()
-            ));
-        }
-        ensure_local_drive(drive)?;
-    }
-
-    let canonical = fs::canonicalize(probe)
-        .map_err(|err| format!("folder source {} is unreachable: {err}", probe.display()))?;
-    let canonical = canonical.to_string_lossy();
-    let canonical = canonical.strip_prefix(r"\\?\").unwrap_or(&canonical);
-    let mut display = canonical.trim_end_matches('\\').to_string();
-    if display.len() == 2 {
-        display.push('\\');
-    }
-    Ok((PathBuf::from(&display), display))
-}
-
-#[cfg(windows)]
-fn ensure_local_drive(drive: char) -> Result<(), String> {
-    use windows::Win32::Storage::FileSystem::GetDriveTypeW;
-    use windows::core::PCWSTR;
-
-    const DRIVE_UNKNOWN: u32 = 0;
-    const DRIVE_NO_ROOT_DIR: u32 = 1;
-    const DRIVE_REMOTE: u32 = 4;
-
-    let root = [drive as u16, b':' as u16, b'\\' as u16, 0];
-    // SAFETY: `root` is a null-terminated "X:\" drive root.
-    let kind = unsafe { GetDriveTypeW(PCWSTR(root.as_ptr())) };
-    if kind == DRIVE_REMOTE || kind == DRIVE_UNKNOWN || kind == DRIVE_NO_ROOT_DIR {
-        return Err(format!("folder source drive {drive}: is not a local disk"));
-    }
-    Ok(())
-}
-
-fn stable_record_key(rel_key: &str) -> u64 {
-    let mut hash: u64 = 0xcbf2_9ce4_8422_2325;
-    for byte in rel_key.as_bytes() {
-        hash ^= u64::from(*byte);
-        hash = hash.wrapping_mul(0x0000_0100_0000_01b3);
-    }
-    if hash == 0 { 1 } else { hash }
-}
-
-fn next_unique_key(rel_key: &str, lookup: &FrnLookup) -> u64 {
-    let mut key = stable_record_key(rel_key);
-    while lookup.get(key).is_some() {
-        key = key.wrapping_add(0x9E37_79B9_7F4A_7C15);
-        if key == 0 {
-            key = 1;
-        }
-    }
-    key
-}
-
-#[cfg(windows)]
-pub(crate) fn metadata_win32_attributes(meta: &Metadata) -> u32 {
-    use std::os::windows::fs::MetadataExt;
-    meta.file_attributes()
-}
-
-#[cfg(not(windows))]
-pub(crate) fn metadata_win32_attributes(meta: &Metadata) -> u32 {
-    let mut attrs = 0u32;
-    if meta.is_dir() {
-        attrs |= cairn_core::WIN32_ATTR_DIRECTORY;
-    }
-    if meta.file_type().is_symlink() {
-        attrs |= cairn_core::WIN32_ATTR_REPARSE_POINT;
-    }
-    if meta.permissions().readonly() {
-        attrs |= cairn_core::WIN32_ATTR_READONLY;
-    }
-    attrs
-}
-
-fn is_reparse_or_symlink(meta: &Metadata, flags: u16) -> bool {
-    meta.file_type().is_symlink() || (flags & FLAG_REPARSE_POINT) != 0
-}
-
-fn metadata_record_fields(meta: &Metadata) -> (u16, bool, bool, u64, i64, i64) {
-    let attrs = metadata_win32_attributes(meta);
-    let mut flags = flags_from_win32_attributes(attrs);
-    let is_dir = meta.is_dir();
-    if is_dir {
-        flags |= cairn_core::FLAG_DIRECTORY;
-    }
-    let is_reparse = is_reparse_or_symlink(meta, flags);
-    if is_reparse {
-        flags |= FLAG_REPARSE_POINT;
-    }
-    let size = if is_dir { 0 } else { meta.len() };
-    let created_ts = system_time_to_filetime(meta.created());
-    let modified_ts = system_time_to_filetime(meta.modified());
-    (flags, is_dir, is_reparse, size, created_ts, modified_ts)
 }
 
 /// Directory-backed file index source matching NTFS `VolumeIndex` query/sort/row interfaces.
@@ -358,6 +196,11 @@ impl FolderSource {
 
     pub fn presorted_version(&self) -> u64 {
         self.presorted.version()
+    }
+
+    pub fn trim_idle_caches(&mut self) {
+        self.presorted.reset(true);
+        self.path_cache.clear();
     }
 
     pub fn exclusion_epoch(&self) -> u64 {
@@ -1117,304 +960,6 @@ fn install_scanned_source(
     needs_follow_up
 }
 
-pub(crate) struct FolderWatcherHandle {
-    #[cfg(windows)]
-    stop_event: usize,
-    join: Option<JoinHandle<()>>,
-}
-
-impl FolderWatcherHandle {
-    pub(crate) fn is_finished(&self) -> bool {
-        self.join
-            .as_ref()
-            .is_some_and(std::thread::JoinHandle::is_finished)
-    }
-}
-
-impl Drop for FolderWatcherHandle {
-    fn drop(&mut self) {
-        #[cfg(windows)]
-        if self.stop_event != 0 {
-            use windows::Win32::Foundation::{CloseHandle, HANDLE};
-            use windows::Win32::System::Threading::SetEvent;
-            // SAFETY: stop_event is an owned Win32 event handle created by CreateEventW.
-            unsafe {
-                let handle = HANDLE(self.stop_event as *mut core::ffi::c_void);
-                let _ = SetEvent(handle);
-                if let Some(join) = self.join.take() {
-                    let _ = join.join();
-                }
-                let _ = CloseHandle(handle);
-            }
-            self.stop_event = 0;
-            return;
-        }
-        if let Some(join) = self.join.take() {
-            let _ = join.join();
-        }
-    }
-}
-
-#[cfg(windows)]
-pub(crate) fn spawn_folder_watcher(
-    root_path: PathBuf,
-    on_events: impl Fn(Vec<FolderWatchEvent>) + Send + 'static,
-) -> Option<FolderWatcherHandle> {
-    use std::os::windows::ffi::OsStrExt;
-    use windows::Win32::Foundation::{
-        CloseHandle, HANDLE, INVALID_HANDLE_VALUE, WAIT_EVENT, WAIT_OBJECT_0,
-    };
-    use windows::Win32::Storage::FileSystem::{
-        CreateFileW, FILE_FLAG_BACKUP_SEMANTICS, FILE_FLAG_OVERLAPPED, FILE_LIST_DIRECTORY,
-        FILE_NOTIFY_CHANGE_ATTRIBUTES, FILE_NOTIFY_CHANGE_CREATION, FILE_NOTIFY_CHANGE_DIR_NAME,
-        FILE_NOTIFY_CHANGE_FILE_NAME, FILE_NOTIFY_CHANGE_LAST_WRITE, FILE_NOTIFY_CHANGE_SIZE,
-        FILE_SHARE_DELETE, FILE_SHARE_READ, FILE_SHARE_WRITE, OPEN_EXISTING, ReadDirectoryChangesW,
-    };
-    use windows::Win32::System::IO::{CancelIoEx, GetOverlappedResult, OVERLAPPED};
-    use windows::Win32::System::Threading::{
-        CreateEventW, INFINITE, SetEvent, WaitForMultipleObjects,
-    };
-    use windows::core::PCWSTR;
-
-    let wide_dir: Vec<u16> = root_path
-        .as_os_str()
-        .encode_wide()
-        .chain(std::iter::once(0))
-        .collect();
-    // SAFETY: wide_dir is null-terminated; flags request async ReadDirectoryChangesW handle.
-    let dir_handle = unsafe {
-        CreateFileW(
-            PCWSTR(wide_dir.as_ptr()),
-            FILE_LIST_DIRECTORY.0,
-            FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
-            None,
-            OPEN_EXISTING,
-            FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OVERLAPPED,
-            None,
-        )
-    }
-    .ok()?;
-    if dir_handle == INVALID_HANDLE_VALUE || dir_handle.is_invalid() {
-        return None;
-    }
-
-    // SAFETY: manual-reset Win32 event closed on FolderWatcherHandle::drop.
-    let Ok(stop_event) = (unsafe { CreateEventW(None, true, false, None) }) else {
-        // SAFETY: dir_handle was opened above and is no longer used.
-        unsafe {
-            let _ = CloseHandle(dir_handle);
-        }
-        return None;
-    };
-    // SAFETY: auto-reset overlapped IO completion event owned by watcher thread.
-    let Ok(io_event) = (unsafe { CreateEventW(None, false, false, None) }) else {
-        // SAFETY: both handles were opened above and are no longer used.
-        unsafe {
-            let _ = CloseHandle(stop_event);
-            let _ = CloseHandle(dir_handle);
-        }
-        return None;
-    };
-
-    let dir_raw = dir_handle.0 as usize;
-    let stop_raw = stop_event.0 as usize;
-    let io_raw = io_event.0 as usize;
-    let (ready_tx, ready_rx) = std::sync::mpsc::sync_channel::<bool>(1);
-
-    let join = std::thread::Builder::new()
-        .name("cairn-folder-watch".to_string())
-        .spawn(move || {
-            let dir_h = HANDLE(dir_raw as *mut core::ffi::c_void);
-            let stop_h = HANDLE(stop_raw as *mut core::ffi::c_void);
-            let io_h = HANDLE(io_raw as *mut core::ffi::c_void);
-            let mut ready_tx = Some(ready_tx);
-            let mut buffer = vec![0u8; 64 * 1024];
-            let filter = FILE_NOTIFY_CHANGE_FILE_NAME
-                | FILE_NOTIFY_CHANGE_DIR_NAME
-                | FILE_NOTIFY_CHANGE_ATTRIBUTES
-                | FILE_NOTIFY_CHANGE_SIZE
-                | FILE_NOTIFY_CHANGE_LAST_WRITE
-                | FILE_NOTIFY_CHANGE_CREATION;
-
-            loop {
-                let mut overlapped = OVERLAPPED {
-                    hEvent: io_h,
-                    ..Default::default()
-                };
-                // SAFETY: dir_h and buffer remain valid until CancelIoEx/GetOverlappedResult completes.
-                let issued = unsafe {
-                    ReadDirectoryChangesW(
-                        dir_h,
-                        buffer.as_mut_ptr().cast(),
-                        buffer.len() as u32,
-                        true,
-                        filter,
-                        None,
-                        Some(&mut overlapped),
-                        None,
-                    )
-                };
-                if issued.is_err() {
-                    if let Some(tx) = ready_tx.take() {
-                        let _ = tx.send(false);
-                    }
-                    break;
-                }
-                if let Some(tx) = ready_tx.take() {
-                    let _ = tx.send(true);
-                }
-
-                let waits = [stop_h, io_h];
-                // SAFETY: Both event handles stay valid until the loop exits before FolderWatcherHandle closes stop_h.
-                let wait = unsafe { WaitForMultipleObjects(&waits, false, INFINITE) };
-                if wait == WAIT_OBJECT_0 {
-                    // SAFETY: `stop_h` signaled stop; cancel pending overlapped I/O on `dir_h` before closing.
-                    unsafe {
-                        let _ = CancelIoEx(dir_h, Some(&overlapped));
-                        let mut cancelled_bytes = 0u32;
-                        let _ = GetOverlappedResult(dir_h, &overlapped, &mut cancelled_bytes, true);
-                    }
-                    break;
-                }
-                if wait != WAIT_EVENT(WAIT_OBJECT_0.0 + 1) {
-                    on_events(vec![FolderWatchEvent::WatchFailed]);
-                    break;
-                }
-
-                let mut bytes_returned = 0u32;
-                // SAFETY: overlapped signaled completion on io_h.
-                let completed =
-                    unsafe { GetOverlappedResult(dir_h, &overlapped, &mut bytes_returned, true) };
-                if completed.is_err() {
-                    on_events(vec![FolderWatchEvent::WatchFailed]);
-                    break;
-                }
-                if bytes_returned == 0 {
-                    on_events(vec![FolderWatchEvent::Overflow]);
-                    continue;
-                }
-
-                let events = parse_notify_buffer(&root_path, &buffer[..bytes_returned as usize]);
-                if !events.is_empty() {
-                    on_events(events);
-                }
-            }
-
-            // SAFETY: Close directory handle and IO completion event owned by this thread.
-            unsafe {
-                let _ = CloseHandle(io_h);
-                let _ = CloseHandle(dir_h);
-            }
-        })
-        .ok();
-
-    let Some(join_handle) = join else {
-        // SAFETY: Clean up created handles when thread spawn fails.
-        unsafe {
-            let _ = CloseHandle(io_event);
-            let _ = CloseHandle(stop_event);
-            let _ = CloseHandle(dir_handle);
-        }
-        return None;
-    };
-
-    if !ready_rx.recv().unwrap_or(false) {
-        // SAFETY: First ReadDirectoryChangesW failed before entering WaitForMultipleObjects.
-        unsafe {
-            let _ = SetEvent(stop_event);
-        }
-        let _ = join_handle.join();
-        // SAFETY: watcher thread has exited; close `stop_event` owned by startup cleanup.
-        unsafe {
-            let _ = CloseHandle(stop_event);
-        }
-        return None;
-    }
-
-    Some(FolderWatcherHandle {
-        stop_event: stop_raw,
-        join: Some(join_handle),
-    })
-}
-
-#[cfg(windows)]
-fn parse_notify_buffer(root: &Path, buf: &[u8]) -> Vec<FolderWatchEvent> {
-    use windows::Win32::Storage::FileSystem::{
-        FILE_ACTION, FILE_ACTION_ADDED, FILE_ACTION_MODIFIED, FILE_ACTION_REMOVED,
-        FILE_ACTION_RENAMED_NEW_NAME, FILE_ACTION_RENAMED_OLD_NAME,
-    };
-
-    const FILE_NOTIFY_HEADER_BYTES: usize = 12;
-
-    let mut events = Vec::new();
-    let mut offset = 0usize;
-    let mut pending_old: Option<PathBuf> = None;
-
-    while offset + FILE_NOTIFY_HEADER_BYTES <= buf.len() {
-        let next_entry_offset =
-            u32::from_le_bytes(buf[offset..offset + 4].try_into().expect("4-byte header")) as usize;
-        let action = FILE_ACTION(u32::from_le_bytes(
-            buf[offset + 4..offset + 8]
-                .try_into()
-                .expect("4-byte header"),
-        ));
-        let name_bytes = u32::from_le_bytes(
-            buf[offset + 8..offset + 12]
-                .try_into()
-                .expect("4-byte header"),
-        ) as usize;
-        let name_offset = offset + FILE_NOTIFY_HEADER_BYTES;
-        if name_offset + name_bytes > buf.len() || !name_bytes.is_multiple_of(2) {
-            events.push(FolderWatchEvent::Overflow);
-            break;
-        }
-        let u16s: Vec<u16> = buf[name_offset..name_offset + name_bytes]
-            .as_chunks::<2>()
-            .0
-            .iter()
-            .map(|&pair| u16::from_le_bytes(pair))
-            .collect();
-        let rel = String::from_utf16_lossy(&u16s);
-        let full_path = root.join(rel);
-
-        match action {
-            FILE_ACTION_ADDED => events.push(FolderWatchEvent::Added(full_path)),
-            FILE_ACTION_REMOVED => events.push(FolderWatchEvent::Removed(full_path)),
-            FILE_ACTION_MODIFIED => events.push(FolderWatchEvent::Modified(full_path)),
-            FILE_ACTION_RENAMED_OLD_NAME => pending_old = Some(full_path),
-            FILE_ACTION_RENAMED_NEW_NAME => {
-                if let Some(old_path) = pending_old.take() {
-                    events.push(FolderWatchEvent::Renamed {
-                        old_path,
-                        new_path: full_path,
-                    });
-                } else {
-                    events.push(FolderWatchEvent::Added(full_path));
-                }
-            }
-            _ => {}
-        }
-
-        if events.len() > FOLDER_CHANGE_BUFFER_CAP {
-            return vec![FolderWatchEvent::Overflow];
-        }
-        if next_entry_offset == 0 {
-            break;
-        }
-        let next = offset + next_entry_offset;
-        if next <= offset {
-            break;
-        }
-        offset = next;
-    }
-
-    if let Some(old_path) = pending_old.take() {
-        events.push(FolderWatchEvent::Removed(old_path));
-    }
-
-    events
-}
-
 #[cfg(all(test, windows))]
 mod tests {
     use super::*;
@@ -1452,8 +997,14 @@ mod tests {
             normalize_folder_root_syntax(Path::new(r"C:\")).unwrap(),
             r"C:\"
         );
-        assert!(normalize_folder_root_syntax(Path::new(r"C:foo")).is_err());
-        assert!(normalize_folder_root_syntax(Path::new(r"\\server\share")).is_err());
+        assert_eq!(
+            normalize_folder_root_syntax(Path::new(r"C:foo")).unwrap_err(),
+            "folder source must be an absolute drive path"
+        );
+        assert_eq!(
+            normalize_folder_root_syntax(Path::new(r"\\server\share")).unwrap_err(),
+            "folder source must be a local drive path"
+        );
     }
 
     fn test_property_handles() -> PropertyRefreshHandles {

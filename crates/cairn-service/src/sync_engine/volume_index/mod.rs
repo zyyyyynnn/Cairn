@@ -374,6 +374,11 @@ impl VolumeIndex {
         self.path_cache.clear();
     }
 
+    pub fn trim_idle_caches(&mut self) {
+        self.presorted.reset(true);
+        self.path_cache.clear();
+    }
+
     pub fn generation(&self) -> u64 {
         self.generation
     }
