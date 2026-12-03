@@ -828,9 +828,9 @@ impl CairnApp {
                         window,
                         cx,
                         tokens,
-                        move |window, cx| {
+                        move |_, cx| {
                             close_view.update(cx, |this, cx| {
-                                this.request_window_close(window, cx);
+                                this.request_window_close(cx);
                             });
                         },
                     )),

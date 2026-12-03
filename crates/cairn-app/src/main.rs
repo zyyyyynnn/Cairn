@@ -73,6 +73,10 @@ fn main() {
 
     let startup = startup::StartupCoordinator::prepare(&raw_args, &startup::SystemBootstrapPorts);
     let start_hidden = startup.plan.start_hidden;
+    #[cfg(windows)]
+    if startup.settings.autostart {
+        shell::settings::reconcile_autostart_entry();
+    }
     crate::shell::perf::mark("startup prepared");
 
     #[cfg(windows)]
@@ -167,12 +171,11 @@ fn main() {
                     });
                 }
                 let close_entity = entity.clone();
-                window.on_window_should_close(cx, move |window, cx| {
-                    let mut allow = true;
+                window.on_window_should_close(cx, move |_, cx| {
                     close_entity.update(cx, |this, cx| {
-                        allow = this.request_window_close(window, cx);
+                        this.request_window_close(cx);
                     });
-                    allow
+                    false
                 });
                 entity
             })

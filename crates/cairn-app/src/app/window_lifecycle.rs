@@ -5,8 +5,9 @@
 //! Window close, tray visibility and process exit.
 //!
 //! Hiding releases result rows, snippets, menus, journal entries and the service session; showing
-//! probes the current query again once the disconnect settles. Exiting stops the installed service
-//! before quitting, and restores the visible window when that stop fails.
+//! probes the current query again once the disconnect settles. Recycle Bin rows are rebuilt from
+//! the retained local listing instead. Exiting stops the installed service before quitting, and
+//! restores the visible window when that stop fails.
 
 use super::{CairnApp, WindowLifecycle};
 use crate::shell::settings::CloseAction;
@@ -14,16 +15,11 @@ use gpui_kit::component::WindowExt as _;
 use gpui_kit::gpui::{Context, Window};
 
 impl CairnApp {
-    pub(crate) fn request_window_close(
-        &mut self,
-        _window: &mut Window,
-        cx: &mut Context<'_, Self>,
-    ) -> bool {
+    pub(crate) fn request_window_close(&mut self, cx: &mut Context<'_, Self>) {
         match self.settings.close_action {
             CloseAction::MinimizeToTray => self.hide_to_tray(cx),
             CloseAction::Exit => self.request_exit(cx),
         }
-        false
     }
 
     pub(crate) fn hide_to_tray(&mut self, cx: &mut Context<'_, Self>) {
@@ -44,18 +40,17 @@ impl CairnApp {
         self.lifecycle = WindowLifecycle::Visible;
         let _ = crate::shell::tray::activate_current_window();
         window.activate_window();
-        if !was_hidden || !self.background_released {
+        if !was_hidden {
             return;
         }
-        self.background_released = false;
         self.refresh_after_background_release(cx);
     }
 
     fn refresh_after_background_release(&mut self, cx: &mut Context<'_, Self>) {
         if self.location_profile().is_local_listing {
+            self.apply_recycle_bin_filter(false, cx);
             return;
         }
-        self.check_service_connection(cx);
         if let Some(disconnect) = self.tray_disconnect.take() {
             cx.spawn(async move |this, cx| {
                 let _ = disconnect.await;
@@ -63,13 +58,13 @@ impl CairnApp {
                     if this.lifecycle == WindowLifecycle::Visible
                         && !this.location_profile().is_local_listing
                     {
-                        this.request_result_set(crate::search::ResultSetChange::Probe, cx);
+                        this.check_service_connection(cx);
                     }
                 });
             })
             .detach();
         } else {
-            self.request_result_set(crate::search::ResultSetChange::Probe, cx);
+            self.check_service_connection(cx);
         }
     }
 
@@ -77,8 +72,6 @@ impl CairnApp {
         self.close_group();
         self.cancel_in_flight_query(cx);
         self.query.active_session_id = None;
-        self.query.is_fetching_more = false;
-        self.query.cancel_in_flight_page();
         self.query.rejection = None;
         self.query.degraded = None;
         self.results.table.set_rows(Vec::new(), 0);
@@ -87,9 +80,9 @@ impl CairnApp {
         self.results.column_drag = None;
         self.service.journal_entries = Default::default();
         self.toast = crate::shell::toast::ToastState::Hidden;
-        self.open_group_menu = None;
+        self.tooltip_suppression.restore();
         self.result_menu_dismiss.take();
-        self.background_released = !self.location_profile().is_local_listing;
+        self.service.invalidate_probe();
 
         let (tx, rx) = tokio::sync::oneshot::channel();
         self.tray_disconnect = Some(rx);
@@ -126,7 +119,6 @@ impl CairnApp {
                 this.lifecycle = WindowLifecycle::Visible;
                 let _ = crate::shell::tray::activate_current_window();
                 if previous == WindowLifecycle::Hidden {
-                    this.background_released = false;
                     this.refresh_after_background_release(cx);
                 }
                 let title = this.i18n.get_text("exit_stop_failed_title");
