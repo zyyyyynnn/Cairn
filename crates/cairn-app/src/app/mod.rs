@@ -466,6 +466,7 @@ pub struct CairnApp {
     pub(crate) runtime_ports: Arc<dyn crate::startup::AppRuntimePorts>,
     pub(crate) lifecycle: WindowLifecycle,
     tray_disconnect: Option<tokio::sync::oneshot::Receiver<()>>,
+    pub(crate) tray_disconnect_generation: u64,
 }
 
 impl CairnApp {
@@ -644,6 +645,7 @@ impl CairnApp {
                 WindowLifecycle::Visible
             },
             tray_disconnect: None,
+            tray_disconnect_generation: 0,
         };
         if !start_hidden {
             window.focus(&app.query.search_focus, cx);

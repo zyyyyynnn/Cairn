@@ -35,6 +35,8 @@ mod selection_actions;
 pub(crate) mod settings;
 pub(crate) mod settings_actions;
 pub(crate) mod sidebar_view;
+#[cfg(windows)]
+pub(crate) mod single_instance;
 pub(crate) mod state_view;
 pub(crate) mod status_bar;
 pub(crate) mod status_bar_view;

@@ -52,10 +52,12 @@ impl CairnApp {
             return;
         }
         if let Some(disconnect) = self.tray_disconnect.take() {
+            let generation = self.tray_disconnect_generation;
             cx.spawn(async move |this, cx| {
                 let _ = disconnect.await;
                 let _ = this.update(cx, |this, cx| {
-                    if this.lifecycle == WindowLifecycle::Visible
+                    if this.tray_disconnect_generation == generation
+                        && this.lifecycle == WindowLifecycle::Visible
                         && !this.location_profile().is_local_listing
                     {
                         this.check_service_connection(cx);
@@ -70,7 +72,7 @@ impl CairnApp {
 
     pub(super) fn release_background_state(&mut self, cx: &mut Context<'_, Self>) {
         self.close_group();
-        self.cancel_in_flight_query(cx);
+        let cancels = self.take_in_flight_query_cancels().unwrap_or_default();
         self.query.active_session_id = None;
         self.query.rejection = None;
         self.query.degraded = None;
@@ -83,11 +85,27 @@ impl CairnApp {
         self.tooltip_suppression.restore();
         self.result_menu_dismiss.take();
         self.service.invalidate_probe();
+        self.service.next_sources_generation();
+        self.service.in_flight_sources_refresh = None;
+        self.tray_disconnect_generation = self.tray_disconnect_generation.wrapping_add(1);
 
         let (tx, rx) = tokio::sync::oneshot::channel();
         self.tray_disconnect = Some(rx);
         let session = self.service.session.clone();
         cx.spawn(async move |_this, _cx| {
+            if !cancels.is_empty() {
+                let cancel_session = session.clone();
+                let (cancel_tx, cancel_rx) = tokio::sync::oneshot::channel();
+                crate::service::ipc_tasks::get_tokio_runtime().spawn(async move {
+                    for query_id in cancels {
+                        if let Err(err) = cancel_session.cancel(query_id).await {
+                            tracing::warn!("cancel request for query {query_id} failed: {err}");
+                        }
+                    }
+                    let _ = cancel_tx.send(());
+                });
+                let _ = cancel_rx.await;
+            }
             session.disconnect().await;
             let _ = tx.send(());
         })
@@ -98,7 +116,6 @@ impl CairnApp {
         if self.lifecycle == WindowLifecycle::Exiting {
             return;
         }
-        let previous = self.lifecycle;
         self.lifecycle = WindowLifecycle::Exiting;
         self.close_group();
         self.cancel_in_flight_query(cx);
@@ -118,9 +135,7 @@ impl CairnApp {
             let _ = this.update(cx, |this, cx| {
                 this.lifecycle = WindowLifecycle::Visible;
                 let _ = crate::shell::tray::activate_current_window();
-                if previous == WindowLifecycle::Hidden {
-                    this.refresh_after_background_release(cx);
-                }
+                this.refresh_after_background_release(cx);
                 let title = this.i18n.get_text("exit_stop_failed_title");
                 let message = this.i18n.get_text("exit_stop_failed_body");
                 this.show_error_toast(title, message, cx);
@@ -138,6 +153,10 @@ impl CairnApp {
         cx: &mut Context<'_, Self>,
     ) {
         use crate::shell::tray::TrayCommand;
+
+        if self.lifecycle == WindowLifecycle::Exiting {
+            return;
+        }
 
         match command {
             TrayCommand::Toggle => {

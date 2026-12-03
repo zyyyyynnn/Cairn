@@ -376,8 +376,11 @@ mod visibility_tests {
                         this.query.active_session_id = Some(7);
                         this.lifecycle = crate::app::WindowLifecycle::Visible;
                         this.tooltip_suppression.suppress();
+                        let generation = this.tray_disconnect_generation;
 
                         this.request_window_close(cx);
+
+                        assert!(this.tray_disconnect_generation > generation);
 
                         assert_eq!(this.lifecycle, crate::app::WindowLifecycle::Hidden);
                         assert!(!this.tooltip_suppression.is_suppressed());
@@ -423,6 +426,36 @@ mod visibility_tests {
 
                         assert_eq!(this.lifecycle, crate::app::WindowLifecycle::Visible);
                         assert_eq!(this.results.table.total_rows(), 1);
+                    });
+                    cx.quit();
+                    app
+                },
+            );
+        });
+    }
+
+    #[test]
+    fn tray_commands_are_ignored_while_exiting() {
+        gpui_kit::application().run(|cx: &mut gpui_kit::gpui::App| {
+            gpui_kit::init(cx);
+            let _ = gpui_kit::open_window(
+                gpui_kit::gpui::WindowOptions {
+                    show: false,
+                    focus: false,
+                    ..gpui_kit::gpui::WindowOptions::default()
+                },
+                cx,
+                |window, cx| {
+                    let app = cx.new(|cx| CairnApp::new(window, cx));
+                    app.update(cx, |this, cx| {
+                        this.lifecycle = crate::app::WindowLifecycle::Exiting;
+                        this.handle_tray_command(
+                            crate::shell::tray::TrayCommand::Settings,
+                            window,
+                            cx,
+                        );
+                        assert_eq!(this.lifecycle, crate::app::WindowLifecycle::Exiting);
+                        assert!(this.open_group_menu.is_none());
                     });
                     cx.quit();
                     app

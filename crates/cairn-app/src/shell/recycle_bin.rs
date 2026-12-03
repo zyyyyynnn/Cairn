@@ -631,7 +631,7 @@ impl CairnApp {
                 if self.recycle_bin.all().is_empty() && !self.query.search_input.text.is_empty() {
                     self.query.search_input.clear();
                 }
-                if self.lifecycle == crate::app::WindowLifecycle::Hidden {
+                if self.lifecycle != crate::app::WindowLifecycle::Visible {
                     return;
                 }
                 self.apply_recycle_bin_filter(reset_scroll, cx);
