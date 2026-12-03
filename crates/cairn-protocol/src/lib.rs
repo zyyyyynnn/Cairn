@@ -14,7 +14,7 @@ pub mod worker_exit;
 
 pub use codec::{
     CodecError, FrameHeader, HEADER_SIZE, MAX_FRAME_PAYLOAD, encode_frame,
-    encode_frame_with_version, peek_frame_header, try_decode_frame,
+    encode_frame_with_version, encode_lower_hex, peek_frame_header, try_decode_frame,
 };
 pub use message::{
     ClientRequest, ERROR_CODE_ADMIN_ONLY_QUERY, ERROR_CODE_HANDSHAKE_REQUIRED,

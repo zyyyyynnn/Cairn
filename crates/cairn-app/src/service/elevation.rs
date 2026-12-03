@@ -148,7 +148,7 @@ pub fn lock_verified_installer(
         }
         hasher.update(&buffer[..read]);
     }
-    let actual = super::hash::hex_lower(&hasher.finalize());
+    let actual = cairn_protocol::encode_lower_hex(&hasher.finalize());
     if !actual.eq_ignore_ascii_case(expected_sha256) {
         return Err("the installer changed after verification".to_string());
     }
