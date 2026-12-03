@@ -172,16 +172,10 @@ impl SessionManager {
             .then(|| self.connection_generation.load(Ordering::SeqCst))
     }
 
-    /// Runs `action` only while the connection set is empty and the generation still matches.
-    /// The connection lock stays held so a new client cannot race the idle cleanup.
-    pub fn with_idle_guard<R>(&self, generation: u64, action: impl FnOnce() -> R) -> Option<R> {
+    /// Returns whether no clients remain and the generation still matches the idle release.
+    pub fn is_idle_generation(&self, generation: u64) -> bool {
         let connections = self.connections.lock().unwrap();
-        if !connections.is_empty()
-            || self.connection_generation.load(Ordering::SeqCst) != generation
-        {
-            return None;
-        }
-        Some(action())
+        connections.is_empty() && self.connection_generation.load(Ordering::SeqCst) == generation
     }
 
     /// Registers an in-flight query and preemptively cancels that client's earlier in-flight queries,
@@ -1143,14 +1137,14 @@ mod tests {
         let generation = sessions
             .release_client(&second)
             .expect("all clients released");
-        assert!(sessions.with_idle_guard(generation, || true).is_some());
+        assert!(sessions.is_idle_generation(generation));
 
         sessions.register_client(&first);
-        assert!(sessions.with_idle_guard(generation, || true).is_none());
+        assert!(!sessions.is_idle_generation(generation));
     }
 
     #[test]
-    fn a_new_client_generation_cancels_a_pending_idle_guard() {
+    fn a_new_client_generation_invalidates_an_idle_release() {
         let sessions = SessionManager::default();
         let first = owner(7);
         let second = owner(8);
@@ -1160,7 +1154,7 @@ mod tests {
             .expect("all clients released");
 
         sessions.register_client(&second);
-        assert!(sessions.with_idle_guard(generation, || true).is_none());
+        assert!(!sessions.is_idle_generation(generation));
         let _ = sessions.release_client(&second);
     }
 
