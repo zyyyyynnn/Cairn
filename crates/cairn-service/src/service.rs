@@ -48,7 +48,7 @@ pub fn cairn_service_main(_arguments: Vec<std::ffi::OsString>) {
     let event_handler = move |control_event| -> ServiceControlHandlerResult {
         match control_event {
             ServiceControl::Stop | ServiceControl::Shutdown => {
-                let _ = shutdown_tx.blocking_send(());
+                let _ = shutdown_tx.try_send(());
                 ServiceControlHandlerResult::NoError
             }
             ServiceControl::Interrogate => ServiceControlHandlerResult::NoError,
