@@ -70,13 +70,6 @@ impl Default for PresortedCache {
 }
 
 impl PresortedCache {
-    pub(in crate::sync_engine) fn supports_column(col: SortColumn) -> bool {
-        matches!(
-            col,
-            SortColumn::Name | SortColumn::Size | SortColumn::DateModified | SortColumn::Path
-        )
-    }
-
     pub(in crate::sync_engine) fn reset(&mut self, increment_version: bool) {
         self.indices.clear_and_shrink();
         self.column = None;
@@ -130,7 +123,7 @@ impl PresortedCache {
         record_count: usize,
         col: SortColumn,
     ) -> bool {
-        if record_count == 0 || !Self::supports_column(col) {
+        if record_count == 0 || !supports_presorted_column(col) {
             return false;
         }
         self.column != Some(col)
@@ -194,7 +187,7 @@ impl PresortedCache {
         path_cache: &DirectoryPathCache,
         root: &Arc<str>,
     ) {
-        if records.is_empty() || !Self::supports_column(col) {
+        if records.is_empty() || !supports_presorted_column(col) {
             return;
         }
         let built = self.column == Some(col) && self.column_slice(col).is_some();
