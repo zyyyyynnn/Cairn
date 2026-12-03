@@ -23,6 +23,8 @@ pub const THEME_SYSTEM: &str = "system";
 pub const THEME_LIGHT: &str = "light";
 pub const THEME_DARK: &str = "dark";
 
+pub const AUTOSTART_FLAG: &str = "--autostart";
+
 fn default_language() -> String {
     LANGUAGE_SYSTEM.to_string()
 }
@@ -168,6 +170,14 @@ impl Default for ColumnSettings {
     }
 }
 
+#[derive(Clone, Copy, Debug, Default, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum CloseAction {
+    #[default]
+    MinimizeToTray,
+    Exit,
+}
+
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
 pub struct AppSettings {
     #[serde(default = "default_language")]
@@ -183,6 +193,8 @@ pub struct AppSettings {
     #[serde(default)]
     pub exclude_system: bool,
     #[serde(default)]
+    pub close_action: CloseAction,
+    #[serde(default)]
     pub columns: ColumnSettings,
 }
 
@@ -195,6 +207,7 @@ impl Default for AppSettings {
             autostart: false,
             exclude_hidden: false,
             exclude_system: false,
+            close_action: CloseAction::MinimizeToTray,
             columns: ColumnSettings::default(),
         }
     }
@@ -213,6 +226,10 @@ pub fn default_settings_path() -> PathBuf {
             .join("settings.toml");
     }
     PathBuf::from("settings.toml")
+}
+
+fn autostart_command(exe: &Path) -> String {
+    format!("\"{}\" {AUTOSTART_FLAG}", exe.to_string_lossy())
 }
 
 #[cfg(windows)]
@@ -237,7 +254,7 @@ pub fn set_autostart_registry(enable: bool) -> Result<(), Box<dyn std::error::Er
 
         if enable {
             let current_exe = std::env::current_exe()?;
-            let exe_str = current_exe.to_string_lossy().to_string();
+            let exe_str = autostart_command(&current_exe);
             let wide: Vec<u16> = exe_str.encode_utf16().chain(std::iter::once(0)).collect();
 
             let res = RegSetValueExW(
@@ -400,6 +417,7 @@ mod tests {
             autostart: true,
             exclude_hidden: true,
             exclude_system: true,
+            close_action: CloseAction::Exit,
             columns: ColumnSettings {
                 name_width: 350.0,
                 sort_spec: "size-desc,name-asc".to_string(),
@@ -417,6 +435,37 @@ mod tests {
         for col in OptionalColumn::ALL {
             assert!(loaded.columns.is_optional_shown(col));
         }
+    }
+
+    #[test]
+    fn autostart_entry_quotes_the_exe_and_requests_a_hidden_start() {
+        assert_eq!(
+            autostart_command(Path::new(r"C:\Program Files\Cairn\Cairn.exe")),
+            r#""C:\Program Files\Cairn\Cairn.exe" --autostart"#
+        );
+    }
+
+    #[test]
+    fn close_action_defaults_to_tray_and_roundtrips_the_exit_choice() {
+        assert_eq!(
+            AppSettings::default().close_action,
+            CloseAction::MinimizeToTray
+        );
+        let legacy: AppSettings = toml::from_str("").unwrap();
+        assert_eq!(legacy.close_action, CloseAction::MinimizeToTray);
+
+        let settings = AppSettings {
+            close_action: CloseAction::Exit,
+            ..AppSettings::default()
+        };
+        let encoded = toml::to_string(&settings).unwrap();
+        assert!(encoded.contains("close_action = \"exit\""));
+        assert_eq!(
+            toml::from_str::<AppSettings>(&encoded)
+                .unwrap()
+                .close_action,
+            CloseAction::Exit
+        );
     }
 
     #[test]
