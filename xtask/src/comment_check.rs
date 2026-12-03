@@ -411,23 +411,27 @@ fn allowed_doc_lines(
 
 struct UnsafeFnDocs<'a>(&'a mut BTreeSet<usize>);
 
+fn signature_is_unsafe(sig: &syn::Signature) -> bool {
+    matches!(&sig.safety, syn::Safety::Unsafe(_))
+}
+
 impl<'ast> Visit<'ast> for UnsafeFnDocs<'_> {
     fn visit_item_fn(&mut self, node: &'ast syn::ItemFn) {
-        if node.sig.unsafety.is_some() {
+        if signature_is_unsafe(&node.sig) {
             collect_attrs(&node.attrs, self.0);
         }
         visit::visit_item_fn(self, node);
     }
 
     fn visit_impl_item_fn(&mut self, node: &'ast syn::ImplItemFn) {
-        if node.sig.unsafety.is_some() {
+        if signature_is_unsafe(&node.sig) {
             collect_attrs(&node.attrs, self.0);
         }
         visit::visit_impl_item_fn(self, node);
     }
 
     fn visit_trait_item_fn(&mut self, node: &'ast syn::TraitItemFn) {
-        if node.sig.unsafety.is_some() {
+        if signature_is_unsafe(&node.sig) {
             collect_attrs(&node.attrs, self.0);
         }
         visit::visit_trait_item_fn(self, node);
@@ -498,7 +502,7 @@ fn collect_items(
             Item::Fn(item)
                 if item_public(entry, public)
                     || is_reexported(entry, reexported)
-                    || (item.sig.unsafety.is_some() && !has_cfg_test(&item.attrs)) =>
+                    || (signature_is_unsafe(&item.sig) && !has_cfg_test(&item.attrs)) =>
             {
                 collect_attrs(&item.attrs, lines);
             }
@@ -649,7 +653,7 @@ fn has_clap_derive(attrs: &[syn::Attribute]) -> bool {
 
 fn impl_is_public(item: &syn::ItemImpl, public_types: &BTreeSet<String>) -> bool {
     type_name(&item.self_ty).is_some_and(|name| public_types.contains(&name))
-        || item.trait_.as_ref().is_some_and(|(_, path, _)| {
+        || item.trait_.as_ref().is_some_and(|(path, _)| {
             path.segments
                 .last()
                 .is_some_and(|segment| public_types.contains(&segment.ident.to_string()))
