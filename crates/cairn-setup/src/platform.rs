@@ -424,7 +424,7 @@ fn secure_staging_root(root: &Path) -> std::io::Result<()> {
 
     let path = wide(root.as_os_str());
     let security = windows::Win32::Security::SECURITY_ATTRIBUTES {
-        nLength: std::mem::size_of::<windows::Win32::Security::SECURITY_ATTRIBUTES>() as u32,
+        nLength: size_of::<windows::Win32::Security::SECURITY_ATTRIBUTES>() as u32,
         lpSecurityDescriptor: descriptor.0.0,
         bInheritHandle: BOOL(0),
     };
@@ -564,7 +564,7 @@ fn delete_cleanup_handle(handle: HANDLE, is_dir: bool) -> std::io::Result<()> {
                 handle,
                 FileDispositionInfoEx,
                 std::ptr::from_ref(&info).cast(),
-                std::mem::size_of::<FILE_DISPOSITION_INFO_EX>() as u32,
+                size_of::<FILE_DISPOSITION_INFO_EX>() as u32,
             )
         } else {
             let info = FILE_DISPOSITION_INFO { DeleteFile: true };
@@ -572,7 +572,7 @@ fn delete_cleanup_handle(handle: HANDLE, is_dir: bool) -> std::io::Result<()> {
                 handle,
                 FileDispositionInfo,
                 std::ptr::from_ref(&info).cast(),
-                std::mem::size_of::<FILE_DISPOSITION_INFO>() as u32,
+                size_of::<FILE_DISPOSITION_INFO>() as u32,
             )
         }
     };
@@ -641,7 +641,7 @@ fn staging_attributes(handle: HANDLE) -> std::io::Result<u32> {
             handle,
             FileAttributeTagInfo,
             &mut info as *mut _ as *mut core::ffi::c_void,
-            std::mem::size_of::<FILE_ATTRIBUTE_TAG_INFO>() as u32,
+            size_of::<FILE_ATTRIBUTE_TAG_INFO>() as u32,
         )
     }
     .map_err(|error| std::io::Error::other(error.to_string()))?;
@@ -1095,7 +1095,7 @@ fn remove_machine_path_entry(install_dir: &Path) -> Result<(), String> {
         let bytes = unsafe {
             std::slice::from_raw_parts(
                 replacement.as_ptr() as *const u8,
-                replacement.len() * std::mem::size_of::<u16>(),
+                replacement.len() * size_of::<u16>(),
             )
         };
         // SAFETY: `key` is open with `KEY_SET_VALUE` and `bytes` is a NUL-terminated UTF-16 buffer.

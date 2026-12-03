@@ -30,8 +30,8 @@ type SentQuery = (
     Option<SourceId>,
 );
 
-async fn with_test_timeout<T>(fut: impl std::future::Future<Output = T>) -> T {
-    match tokio::time::timeout(std::time::Duration::from_secs(30), fut).await {
+async fn with_test_timeout<T>(fut: impl Future<Output = T>) -> T {
+    match tokio::time::timeout(Duration::from_secs(30), fut).await {
         Ok(value) => value,
         Err(_) => panic!("test future timed out after 30 seconds"),
     }

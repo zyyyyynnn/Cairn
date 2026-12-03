@@ -387,7 +387,7 @@ fn volume_with(name: &str, frn: u64) -> crate::sync_engine::VolumeIndex {
     volume
 }
 
-fn query_session(harness: &Harness) -> (u64, Vec<cairn_protocol::message::FileRowData>) {
+fn query_session(harness: &Harness) -> (u64, Vec<FileRowData>) {
     match harness.handle(
         ClientRequest::Query {
             query_id: 1,
@@ -720,12 +720,9 @@ fn slow_query_does_not_block_concurrent_hello_or_status_on_single_worker_runtime
         env.payload
     });
 
-    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(2);
+    let deadline = Instant::now() + std::time::Duration::from_secs(2);
     while sessions_probe.active_query_count() == 0 {
-        assert!(
-            std::time::Instant::now() < deadline,
-            "server never started the query"
-        );
+        assert!(Instant::now() < deadline, "server never started the query");
         std::thread::sleep(std::time::Duration::from_millis(1));
     }
 

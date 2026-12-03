@@ -707,7 +707,7 @@ impl PresortedIndices {
             + self.by_size.capacity()
             + self.by_date_modified.capacity()
             + self.by_path.capacity())
-            * std::mem::size_of::<u32>()
+            * size_of::<u32>()
     }
 
     /// Ensures a single resident presorted column (`Name`, `Size`, `DateModified`, or `Path`) is built.
@@ -1262,7 +1262,7 @@ mod tests {
         let mut presorted = PresortedIndices::default();
         let root = root_path_for_drive('C');
         presorted.ensure_column_with_root(SortColumn::Name, &records, &arena, &cache, &root);
-        assert!(presorted.allocated_bytes() >= 2_000 * std::mem::size_of::<u32>());
+        assert!(presorted.allocated_bytes() >= 2_000 * size_of::<u32>());
 
         presorted.clear();
         assert_eq!(
@@ -1362,7 +1362,7 @@ mod tests {
                         )
                         .then_with(|| natural_cmp(na, nb)),
                         SortColumn::Path => {
-                            let root = crate::path_cache::root_path_for_drive('C');
+                            let root = root_path_for_drive('C');
                             apply_sort_dir(
                                 cache
                                     .get_parent_path_with_root(&records, &arena, &root, a)

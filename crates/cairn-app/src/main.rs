@@ -60,7 +60,7 @@ fn main() {
         std::process::exit(code as i32);
     }
 
-    crate::shell::perf::mark("process main");
+    shell::perf::mark("process main");
     let _ = tracing_subscriber::fmt::try_init();
 
     #[cfg(windows)]
@@ -79,7 +79,7 @@ fn main() {
     if startup.settings.autostart {
         shell::settings::reconcile_autostart_entry();
     }
-    crate::shell::perf::mark("startup prepared");
+    shell::perf::mark("startup prepared");
 
     #[cfg(windows)]
     let tray_i18n = startup.i18n.clone();
@@ -91,24 +91,24 @@ fn main() {
     #[cfg(windows)]
     let launch_tray_slot = _tray_slot.clone();
 
-    crate::shell::perf::mark("platform init start");
-    gpui_kit::application()
+    shell::perf::mark("platform init start");
+    application()
         .with_assets(shell::assets::CairnAssets)
         .run(move |cx: &mut App| {
-            crate::shell::perf::mark("app loop start");
-            gpui_kit::init(cx);
+            shell::perf::mark("app loop start");
+            init(cx);
             cairn_ui::locale::init_layout_direction(cx);
-            crate::shell::perf::mark("kit ready");
+            shell::perf::mark("kit ready");
             cairn_ui::brand::init_fonts(cx);
-            crate::shell::perf::mark("fonts ready");
+            shell::perf::mark("fonts ready");
             cairn_ui::brand::init_text_rendering(cx);
             shell::commands::init_keymap(cx);
-            crate::shell::perf::mark("keymap ready");
+            shell::perf::mark("keymap ready");
 
             shell::theme::apply_resolved(initial_dark, initial_zoom, cx);
-            crate::shell::perf::mark("theme ready");
+            shell::perf::mark("theme ready");
 
-            let base = gpui_kit::component::TitleBar::window_options();
+            let base = component::TitleBar::window_options();
             let window_options = WindowOptions {
                 titlebar: Some(TitlebarOptions {
                     title: Some(WINDOW_TITLE.into()),
@@ -139,9 +139,9 @@ fn main() {
             let open_match = startup.plan.open_match;
             let mut app_bundle = Some(startup);
 
-            crate::shell::perf::mark("window open");
-            let (_window_handle, _app) = gpui_kit::open_window(window_options, cx, |window, cx| {
-                crate::shell::perf::mark("window factory");
+            shell::perf::mark("window open");
+            let (_window_handle, _app) = open_window(window_options, cx, |window, cx| {
+                shell::perf::mark("window factory");
                 if !start_hidden {
                     window.activate_window();
                 }
@@ -157,7 +157,7 @@ fn main() {
                 });
 
                 if !start_hidden {
-                    if let Some(ref text) = initial_query {
+                    if let Some(text) = &initial_query {
                         let text = text.clone();
                         entity.update(cx, |this, cx| {
                             this.set_initial_query(&text, cx);
@@ -187,9 +187,9 @@ fn main() {
             #[cfg(windows)]
             {
                 *launch_tray_slot.borrow_mut() = Some(shell::tray::init_with_i18n(&tray_i18n));
-                crate::shell::perf::mark("tray ready");
+                shell::perf::mark("tray ready");
             }
-            crate::shell::perf::mark("window opened");
+            shell::perf::mark("window opened");
             #[cfg(windows)]
             if let Some(mut commands) = shell::tray::take_command_receiver() {
                 let view = _app.downgrade();

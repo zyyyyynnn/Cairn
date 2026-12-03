@@ -541,8 +541,8 @@ impl CairnApp {
                     .child(sidebar_caption(locations, locations_title, window, tokens))
                     .children(quick_access)
                     .child(recycle_entry)
-                    .when_some(folder_section, gpui_kit::ParentElement::child)
-                    .when_some(index_state, gpui_kit::ParentElement::child),
+                    .when_some(folder_section, ParentElement::child)
+                    .when_some(index_state, ParentElement::child),
             );
 
         div()

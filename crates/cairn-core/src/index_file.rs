@@ -7,7 +7,6 @@
 //! every reader.
 
 use crate::model::FileRecord;
-use std::mem::size_of;
 use thiserror::Error;
 
 pub const INDEX_MAGIC: &[u8; 8] = b"CAIRNIDX";

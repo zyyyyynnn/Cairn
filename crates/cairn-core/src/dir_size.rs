@@ -28,11 +28,11 @@ enum Placement {
 
 impl DirectorySizeIndex {
     pub fn allocated_bytes(&self) -> usize {
-        self.sizes.capacity() * std::mem::size_of::<u64>()
+        self.sizes.capacity() * size_of::<u64>()
             + (self.child_starts.capacity()
                 + self.child_records.capacity()
                 + self.root_children.capacity())
-                * std::mem::size_of::<u32>()
+                * size_of::<u32>()
     }
 
     pub fn build(records: &[FileRecord], arena: &NamePool) -> Self {

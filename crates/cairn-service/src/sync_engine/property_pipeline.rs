@@ -339,8 +339,8 @@ impl PropertyPipeline {
                 stale += 1;
                 continue;
             }
-            match item.properties {
-                Some(ref props) => {
+            match &item.properties {
+                Some(props) => {
                     if !tables.upsert(item.source_id, item.record_key, props, item.modified_ts) {
                         removed_any = true;
                     }
@@ -1254,10 +1254,7 @@ mod tests {
                 Err("the gated property worker port does not use a binary path".to_string())
             }
 
-            fn property_worker(
-                &self,
-            ) -> Option<Arc<dyn crate::sync_engine::property_pipeline::PropertyWorkerPort>>
-            {
+            fn property_worker(&self) -> Option<Arc<dyn PropertyWorkerPort>> {
                 Some(self.worker.clone())
             }
         }
@@ -1474,7 +1471,7 @@ mod tests {
             },
         );
 
-        let mut vol = crate::sync_engine::VolumeIndex::new('C');
+        let mut vol = VolumeIndex::new('C');
         vol.ingest_items(vec![
             cairn_ntfs::mft::ExtractedItem {
                 frn: 10,

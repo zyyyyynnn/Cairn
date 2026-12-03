@@ -498,29 +498,29 @@ fn evaluate_compiled_term(
         }
     }
 
-    if let Some(ref size_filter) = term.size_filter
+    if let Some(size_filter) = &term.size_filter
         && !size_filter.matches(rec.size)
     {
         return false;
     }
-    if let Some(ref len_filter) = term.len_filter {
+    if let Some(len_filter) = &term.len_filter {
         let name = ctx.arena.get_name(rec.name_offset, rec.name_len);
         if !len_filter.matches(name.chars().count() as u64) {
             return false;
         }
     }
-    if let Some(ref dm_filter) = term.dm_filter
+    if let Some(dm_filter) = &term.dm_filter
         && !dm_filter.matches(rec.modified_ts)
     {
         return false;
     }
-    if let Some(ref dc_filter) = term.dc_filter
+    if let Some(dc_filter) = &term.dc_filter
         && !dc_filter.matches(rec.created_ts)
     {
         return false;
     }
 
-    if let Some(ref parent_req) = term.parent_filter {
+    if let Some(parent_req) = &term.parent_filter {
         let actual_parent =
             ctx.path_cache
                 .get_parent_path_with_root(ctx.records, ctx.arena, ctx.root, idx);
@@ -535,7 +535,7 @@ fn evaluate_compiled_term(
         return false;
     }
 
-    if let Some(ref content_query) = term.content_query {
+    if let Some(content_query) = &term.content_query {
         return ctx.content_hit.is_some_and(|hit| hit(content_query, idx));
     }
 

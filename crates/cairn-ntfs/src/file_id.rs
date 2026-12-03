@@ -60,7 +60,7 @@ pub fn directory_file_id(path: &Path) -> Option<u64> {
             handle,
             FileIdInfo,
             (&mut info as *mut FILE_ID_INFO).cast(),
-            std::mem::size_of::<FILE_ID_INFO>() as u32,
+            size_of::<FILE_ID_INFO>() as u32,
         )
     };
 

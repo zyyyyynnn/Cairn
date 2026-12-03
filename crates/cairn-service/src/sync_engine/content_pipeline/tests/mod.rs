@@ -16,7 +16,7 @@ use cairn_core::sort::{SortColumn, SortDirection, SortSpec};
 use cairn_core::syntax::QueryDefaults;
 use cairn_ntfs::mft::ExtractedItem;
 use cairn_ntfs::usn::{FILE_ATTRIBUTE_REPARSE_POINT, UsnChange};
-use cairn_protocol::status::{ContentIndexState, ContentIndexStatus, ContentIndexTask};
+use cairn_protocol::status::{ContentIndexState, ContentIndexTask};
 use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 use std::time::{Duration, Instant, SystemTime};
