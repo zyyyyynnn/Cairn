@@ -9,7 +9,6 @@
 //! can find its engine without a second file or a self-extraction directory format.
 
 use std::fs::File;
-#[cfg(all(windows, feature = "gui"))]
 use std::fs::OpenOptions;
 use std::io::{Read, Seek, SeekFrom, Write};
 #[cfg(all(windows, feature = "gui"))]
@@ -59,7 +58,7 @@ pub fn append_payload(exe: &Path, msi: &Path) -> Result<(), PayloadError> {
     }
     let checksum = crc32fast::hash(&msi_bytes);
 
-    let mut file = std::fs::OpenOptions::new().append(true).open(exe)?;
+    let mut file = OpenOptions::new().append(true).open(exe)?;
     file.write_all(&msi_bytes)?;
     file.write_all(&(msi_bytes.len() as u64).to_le_bytes())?;
     file.write_all(&checksum.to_le_bytes())?;
@@ -111,6 +110,17 @@ pub fn extract_payload_locked(
 }
 
 #[cfg(all(windows, feature = "gui"))]
+fn hex_lower(bytes: &[u8]) -> String {
+    const HEX: &[u8; 16] = b"0123456789abcdef";
+    let mut output = String::with_capacity(bytes.len() * 2);
+    for byte in bytes {
+        output.push(HEX[(byte >> 4) as usize] as char);
+        output.push(HEX[(byte & 0x0f) as usize] as char);
+    }
+    output
+}
+
+#[cfg(all(windows, feature = "gui"))]
 fn sha256_file(file: &mut File) -> Result<String, PayloadError> {
     file.seek(SeekFrom::Start(0))?;
     let mut hasher = Sha256::new();
@@ -122,11 +132,7 @@ fn sha256_file(file: &mut File) -> Result<String, PayloadError> {
         }
         hasher.update(&buffer[..read]);
     }
-    Ok(hasher
-        .finalize()
-        .iter()
-        .map(|byte| format!("{byte:02x}"))
-        .collect())
+    Ok(hex_lower(&hasher.finalize()))
 }
 
 fn extract_payload_from(file: &mut File, destination: &Path) -> Result<(), PayloadError> {
