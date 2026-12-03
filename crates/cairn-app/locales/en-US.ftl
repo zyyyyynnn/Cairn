@@ -156,7 +156,7 @@ service_unauthorized_title = This account cannot use the background service; use
 # Inline retry control for recoverable connection failures (reachable by pointer and keyboard).
 service_probe_label = Connecting to the background service
 service_retry_button = Retry connection
-# Starting the service is the only runtime elevation, and it happens only on this explicit click.
+# Runtime elevation is limited to this explicit start button and stopping the service when exiting.
 service_start_button = Start background service
 
 # Preferences live in the title bar's Settings menu (SET-01).

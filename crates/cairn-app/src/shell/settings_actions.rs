@@ -321,11 +321,12 @@ impl CairnApp {
         if self.settings.autostart == enable {
             return;
         }
-        self.settings.autostart = enable;
-        self.save_settings();
         if let Err(err) = crate::shell::settings::set_autostart_registry(enable) {
             tracing::warn!("Failed to update autostart registry entry: {err}");
+            return;
         }
+        self.settings.autostart = enable;
+        self.save_settings();
         self.repaint_shell_and_overlays(cx);
     }
 

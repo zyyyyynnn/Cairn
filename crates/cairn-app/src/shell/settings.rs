@@ -238,12 +238,15 @@ fn autostart_command(exe: &Path) -> String {
 }
 
 fn autostart_value_targets_exe(value: &str, exe: &Path) -> bool {
+    let value = value.trim();
     let expected = autostart_command(exe);
     let quoted = expected
         .strip_suffix(AUTOSTART_FLAG)
         .map(str::trim_end)
         .unwrap_or(expected.as_str());
-    value == exe.to_string_lossy() || value == quoted || value == expected
+    value.eq_ignore_ascii_case(&exe.to_string_lossy())
+        || value.eq_ignore_ascii_case(quoted)
+        || value.eq_ignore_ascii_case(&expected)
 }
 
 #[cfg(windows)]
@@ -294,6 +297,7 @@ pub fn reconcile_autostart_entry() {
 
 #[cfg(windows)]
 pub fn set_autostart_registry(enable: bool) -> Result<(), Box<dyn std::error::Error>> {
+    use windows::Win32::Foundation::{ERROR_FILE_NOT_FOUND, ERROR_SUCCESS};
     use windows::Win32::System::Registry::{
         HKEY_CURRENT_USER, KEY_SET_VALUE, REG_SZ, RegCloseKey, RegDeleteValueW, RegOpenKeyExW,
         RegSetValueExW,
@@ -338,8 +342,11 @@ pub fn set_autostart_registry(enable: bool) -> Result<(), Box<dyn std::error::Er
                 return Err(format!("RegSetValueExW failed: {res:?}").into());
             }
         } else {
-            let _ = RegDeleteValueW(hkey, PCWSTR(value_name.as_ptr()));
+            let res = RegDeleteValueW(hkey, PCWSTR(value_name.as_ptr()));
             let _ = RegCloseKey(hkey);
+            if res != ERROR_SUCCESS && res != ERROR_FILE_NOT_FOUND {
+                return Err(format!("RegDeleteValueW failed: {res:?}").into());
+            }
         }
     }
     Ok(())
@@ -528,6 +535,14 @@ mod tests {
         ));
         assert!(!autostart_value_targets_exe(
             r"C:\Program Files\Other\Cairn.exe",
+            exe
+        ));
+        assert!(autostart_value_targets_exe(
+            r"  c:\program files\cairn\cairn.exe  ",
+            exe
+        ));
+        assert!(autostart_value_targets_exe(
+            r#""C:\PROGRAM FILES\CAIRN\CAIRN.EXE" --AUTOSTART"#,
             exe
         ));
     }

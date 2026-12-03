@@ -36,15 +36,12 @@ fn acquire_single_instance_mutex() -> Option<windows::Win32::Foundation::HANDLE>
         match handle {
             Ok(h) => {
                 if GetLastError() == ERROR_ALREADY_EXISTS {
-                    let activated = shell::tray::activate_existing_cairn_window();
-                    if activated {
-                        let _ = windows::Win32::Foundation::CloseHandle(h);
-                        return None;
+                    let requested = shell::single_instance::request_existing_show();
+                    let _ = windows::Win32::Foundation::CloseHandle(h);
+                    if !requested {
+                        tracing::warn!("existing Cairn instance did not accept a show request");
                     }
-                    tracing::warn!(
-                        "Existing Cairn mutex detected but no active window found; launching new instance."
-                    );
-                    Some(h)
+                    None
                 } else {
                     Some(h)
                 }
@@ -70,6 +67,8 @@ fn main() {
     let Some(_mutex) = acquire_single_instance_mutex() else {
         return;
     };
+    #[cfg(windows)]
+    shell::single_instance::install_wake_window();
 
     let startup = startup::StartupCoordinator::prepare(&raw_args, &startup::SystemBootstrapPorts);
     let start_hidden = startup.plan.start_hidden;
@@ -154,21 +153,23 @@ fn main() {
                     app
                 });
 
-                if let Some(ref text) = initial_query {
-                    let text = text.clone();
-                    entity.update(cx, |this, cx| {
-                        this.set_initial_query(&text, cx);
-                    });
-                }
-                if open_match {
-                    entity.update(cx, |this, cx| {
-                        this.set_group_open(
-                            shell::command_groups::MenuGroup::Search,
-                            true,
-                            window,
-                            cx,
-                        );
-                    });
+                if !start_hidden {
+                    if let Some(ref text) = initial_query {
+                        let text = text.clone();
+                        entity.update(cx, |this, cx| {
+                            this.set_initial_query(&text, cx);
+                        });
+                    }
+                    if open_match {
+                        entity.update(cx, |this, cx| {
+                            this.set_group_open(
+                                shell::command_groups::MenuGroup::Search,
+                                true,
+                                window,
+                                cx,
+                            );
+                        });
+                    }
                 }
                 let close_entity = entity.clone();
                 window.on_window_should_close(cx, move |_, cx| {
