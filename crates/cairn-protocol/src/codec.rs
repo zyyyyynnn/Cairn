@@ -474,7 +474,6 @@ mod tests {
     }
 }
 
-/// Pins the serialized `ClientRequest::Query` payload; the header carries the protocol version.
 #[cfg(test)]
 mod wire_layout {
     use super::{HEADER_SIZE, encode_frame};
