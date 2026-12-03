@@ -41,10 +41,14 @@ thread_local! {
 static COMMAND_SENDER: OnceLock<UnboundedSender<TrayCommand>> = OnceLock::new();
 static COMMAND_RECEIVER: Mutex<Option<UnboundedReceiver<TrayCommand>>> = Mutex::new(None);
 
-fn send_command(command: TrayCommand) -> bool {
-    COMMAND_SENDER
-        .get()
-        .is_some_and(|sender| sender.send(command).is_ok())
+fn send_command(command: TrayCommand) {
+    let Some(sender) = COMMAND_SENDER.get() else {
+        tracing::warn!(?command, "tray command channel is not initialized");
+        return;
+    };
+    if sender.send(command).is_err() {
+        tracing::warn!("tray command receiver has stopped");
+    }
 }
 
 pub(crate) fn init_command_channel() {
@@ -158,11 +162,11 @@ pub(crate) fn main_window_visible_and_foreground() -> bool {
 }
 
 pub(crate) fn request_toggle() {
-    let _ = send_command(TrayCommand::Toggle);
+    send_command(TrayCommand::Toggle);
 }
 
-pub(crate) fn request_show_command() -> bool {
-    send_command(TrayCommand::Show)
+pub(crate) fn request_show_command() {
+    send_command(TrayCommand::Show);
 }
 
 pub(crate) fn init_with_i18n(i18n: &I18nManager) -> Option<TrayIcon> {
@@ -187,15 +191,6 @@ pub(crate) fn init_with_i18n(i18n: &I18nManager) -> Option<TrayIcon> {
     let _ = menu.append(&PredefinedMenuItem::separator());
     let _ = menu.append(&exit);
 
-    const ICON_BYTES: &[u8] = include_bytes!("../../../../assets/icons/cairn-32.rgba");
-    let icon = Icon::from_rgba(ICON_BYTES.to_vec(), 32, 32).ok()?;
-    let tray = TrayIconBuilder::new()
-        .with_tooltip("Cairn")
-        .with_icon(icon)
-        .with_menu(Box::new(menu))
-        .build()
-        .ok()?;
-
     let show_id = show.id().clone();
     let search_id = search.id().clone();
     let settings_id = settings.id().clone();
@@ -204,15 +199,15 @@ pub(crate) fn init_with_i18n(i18n: &I18nManager) -> Option<TrayIcon> {
     tray_icon::menu::MenuEvent::set_event_handler(Some(Arc::new(
         move |event: tray_icon::menu::MenuEvent| {
             if event.id == show_id {
-                let _ = send_command(TrayCommand::Show);
+                send_command(TrayCommand::Show);
             } else if event.id == search_id {
-                let _ = send_command(TrayCommand::Search);
+                send_command(TrayCommand::Search);
             } else if event.id == settings_id {
-                let _ = send_command(TrayCommand::Settings);
+                send_command(TrayCommand::Settings);
             } else if event.id == check_updates_id {
-                let _ = send_command(TrayCommand::CheckUpdates);
+                send_command(TrayCommand::CheckUpdates);
             } else if event.id == exit_id {
-                let _ = send_command(TrayCommand::Exit);
+                send_command(TrayCommand::Exit);
             }
         },
     )));
@@ -224,9 +219,18 @@ pub(crate) fn init_with_i18n(i18n: &I18nManager) -> Option<TrayIcon> {
                 ..
             } | tray_icon::TrayIconEvent::DoubleClick { .. }
         ) {
-            let _ = send_command(TrayCommand::Show);
+            send_command(TrayCommand::Show);
         }
     }));
+
+    const ICON_BYTES: &[u8] = include_bytes!("../../../../assets/icons/cairn-32.rgba");
+    let icon = Icon::from_rgba(ICON_BYTES.to_vec(), 32, 32).ok()?;
+    let tray = TrayIconBuilder::new()
+        .with_tooltip("Cairn")
+        .with_icon(icon)
+        .with_menu(Box::new(menu))
+        .build()
+        .ok()?;
 
     MENU_ITEMS.with(|items| {
         *items.borrow_mut() = Some([show, search, settings, check_updates, exit]);
