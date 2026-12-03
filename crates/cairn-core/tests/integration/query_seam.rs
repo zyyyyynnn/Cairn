@@ -89,7 +89,25 @@ impl FixtureBuilder {
 }
 
 fn run_query(fx: &FixtureBuilder, query: &str) -> Vec<String> {
-    run_query_with(fx, query, QueryPolicy::default())
+    run_query_with_root(fx, query, "C:\\")
+}
+
+fn run_query_with_root(fx: &FixtureBuilder, query: &str, root_prefix: &str) -> Vec<String> {
+    let cache = DirectoryPathCache::new();
+    let props = PropertySideTables::disabled();
+    let root = normalize_root(root_prefix);
+    let view = SourceView {
+        source_id: SourceId(0),
+        root_prefix: &root,
+        records: &fx.records,
+        arena: &fx.arena,
+        path_cache: &cache,
+        generation: 0,
+    };
+    let cancel = CancellationToken::new();
+    let expr = parse_query(query);
+    let result = execute_query(&view, &props, &expr, &QueryPolicy::default(), &cancel);
+    fx.names_for(&result.rows)
 }
 
 fn run_query_with(fx: &FixtureBuilder, query: &str, policy: QueryPolicy<'_>) -> Vec<String> {
@@ -162,13 +180,49 @@ fn absolute_path_queries_preserve_prefix_scope_semantics() {
 }
 
 #[test]
+fn absolute_path_queries_require_compatible_roots_and_colon_fragments() {
+    let mut fx = FixtureBuilder::new();
+    let users = fx.push_dir("Users", FileRecord::ROOT_PARENT);
+    fx.push_file("a.txt", users, 0, 100, 10, 10);
+
+    assert_eq!(
+        run_query_with_root(&fx, "path:C:\\Users", r"\\?\C:\"),
+        vec!["a.txt", "Users"]
+    );
+
+    let mut colon = FixtureBuilder::new();
+    let colon_dir = colon.push_dir("a:b", FileRecord::ROOT_PARENT);
+    colon.push_file("c.txt", colon_dir, 0, 100, 10, 10);
+    assert_eq!(
+        run_query_with_root(&colon, "path:a:b\\c", "C:\\"),
+        vec!["c.txt"]
+    );
+
+    let mut direct = FixtureBuilder::new();
+    direct.push_file("a.txt", FileRecord::ROOT_PARENT, 0, 100, 10, 10);
+    assert_eq!(
+        run_query_with_root(&direct, "path:D:\\Projects\\a", r"D:\Projects"),
+        vec!["a.txt"]
+    );
+}
+
+#[test]
+fn relative_path_queries_do_not_match_empty_name_directory_boundaries() {
+    let mut fx = FixtureBuilder::new();
+    let foo = fx.push_dir("foo", FileRecord::ROOT_PARENT);
+    fx.push_dir("", foo);
+
+    assert!(run_query(&fx, r"path:foo\\").is_empty());
+}
+
+#[test]
 fn presorted_order_serves_large_match_sets_and_falls_back_when_incomplete() {
     let mut fx = FixtureBuilder::new();
     fx.push_file("charlie.txt", FileRecord::ROOT_PARENT, 0, 100, 10, 10);
     fx.push_file("alpha.txt", FileRecord::ROOT_PARENT, 0, 100, 10, 10);
     fx.push_file("bravo.txt", FileRecord::ROOT_PARENT, 0, 100, 10, 10);
 
-    let run = |order: Option<&[u32]>, direction: SortDirection| {
+    let run = |order: Option<(SortColumn, &[u32])>, direction: SortDirection| {
         run_query_with(
             &fx,
             "ext:txt",
@@ -183,16 +237,63 @@ fn presorted_order_serves_large_match_sets_and_falls_back_when_incomplete() {
 
     let ascending = [1u32, 2, 0];
     assert_eq!(
-        run(Some(&ascending), SortDirection::Ascending),
+        run(
+            Some((SortColumn::Name, &ascending)),
+            SortDirection::Ascending
+        ),
         vec!["alpha.txt", "bravo.txt", "charlie.txt"]
     );
     assert_eq!(
-        run(Some(&[1u32, 2]), SortDirection::Ascending),
+        run(
+            Some((SortColumn::Name, &[1u32, 2])),
+            SortDirection::Ascending
+        ),
         vec!["alpha.txt", "bravo.txt", "charlie.txt"]
     );
     assert_eq!(
-        run(Some(&ascending), SortDirection::Descending),
+        run(
+            Some((SortColumn::Name, &ascending)),
+            SortDirection::Descending
+        ),
         vec!["charlie.txt", "bravo.txt", "alpha.txt"]
+    );
+}
+
+#[test]
+fn presorted_order_requires_matching_column_and_unique_indices() {
+    let mut fx = FixtureBuilder::new();
+    fx.push_file("charlie.txt", FileRecord::ROOT_PARENT, 0, 20, 10, 10);
+    fx.push_file("alpha.txt", FileRecord::ROOT_PARENT, 0, 30, 10, 10);
+    fx.push_file("bravo.txt", FileRecord::ROOT_PARENT, 0, 10, 10, 10);
+
+    let run = |query: &str, order: Option<(SortColumn, &[u32])>| {
+        run_query_with(
+            &fx,
+            query,
+            QueryPolicy {
+                sort: SortSpec::single(SortColumn::Name, SortDirection::Ascending),
+                content_hit: None,
+                skip_sort: false,
+                presorted_order: order,
+            },
+        )
+    };
+
+    let descending_indices = [2u32, 0, 1];
+    assert_eq!(
+        run("ext:txt", Some((SortColumn::Size, &descending_indices))),
+        vec!["alpha.txt", "bravo.txt", "charlie.txt"]
+    );
+    assert_eq!(
+        run("ext:txt", Some((SortColumn::Name, &[1u32, 1, 0]))),
+        vec!["alpha.txt", "bravo.txt", "charlie.txt"]
+    );
+    assert_eq!(
+        run(
+            "ext:txt sort:size-desc",
+            Some((SortColumn::Name, &descending_indices))
+        ),
+        vec!["alpha.txt", "charlie.txt", "bravo.txt"]
     );
 }
 

@@ -66,6 +66,9 @@ impl FrnLookup {
     }
 
     pub fn reserve(&mut self, additional: usize) {
+        if additional == 0 {
+            return;
+        }
         let required = self.len.saturating_add(additional);
         if Self::needs_grow(required, self.keys.len())
             || self.tombstones > self.keys.len() / TOMBSTONE_REHASH_DIVISOR
@@ -396,6 +399,15 @@ mod tests {
         let mut lookup = FrnLookup::new();
         lookup.reserve(10_000);
         assert_eq!(lookup.keys.len(), FrnLookup::slots_for_load(10_000));
+    }
+
+    #[test]
+    fn reserving_zero_keeps_an_empty_table_unallocated() {
+        let mut lookup = FrnLookup::new();
+        lookup.reserve(0);
+        assert_eq!(lookup.keys.capacity(), 0);
+        assert_eq!(lookup.values.capacity(), 0);
+        assert_eq!(lookup.states.capacity(), 0);
     }
 
     #[test]
