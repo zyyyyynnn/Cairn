@@ -4,9 +4,8 @@
 
 use super::*;
 use crate::config::ServiceConfig;
-use crate::sync_engine::{MultiVolumeEngine, VolumeIndex};
+use crate::sync_engine::MultiVolumeEngine;
 use cairn_core::engine::CancellationToken;
-use cairn_core::sort::SortColumn;
 use cairn_core::syntax::QueryDefaults;
 
 fn engine_with_indexed_content() -> (MultiVolumeEngine, tempfile::TempDir) {

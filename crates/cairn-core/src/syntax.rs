@@ -147,7 +147,7 @@ impl QueryExpr {
     fn extract_content_queries_inner(&self, out: &mut Vec<String>) {
         match self {
             QueryExpr::Term(t) => {
-                if let Some(ref cq) = t.content_query {
+                if let Some(cq) = &t.content_query {
                     let trimmed = cq.trim();
                     if !trimmed.is_empty() {
                         out.push(trimmed.to_string());
@@ -179,7 +179,7 @@ impl QueryExpr {
     fn collect_positive_content_queries(&self, positive: bool, out: &mut Vec<String>) {
         match self {
             QueryExpr::Term(term) => {
-                if positive && let Some(ref content) = term.content_query {
+                if positive && let Some(content) = &term.content_query {
                     let trimmed = content.trim();
                     if !trimmed.is_empty() {
                         out.push(trimmed.to_string());
@@ -285,7 +285,7 @@ impl QueryExpr {
     pub fn extract_sort_spec(&self) -> Option<SortSpec> {
         let mut out = None;
         self.visit_terms(&mut |t| {
-            if let Some(ref s) = t.sort_override {
+            if let Some(s) = &t.sort_override {
                 out = Some(s.clone());
             }
         });

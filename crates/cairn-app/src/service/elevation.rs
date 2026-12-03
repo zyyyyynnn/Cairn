@@ -54,7 +54,7 @@ pub fn run_elevated_self(parameters: &str) -> Result<u32, ElevationError> {
     let wide_verb = to_wide_literal("runas");
 
     let mut exec_info = SHELLEXECUTEINFOW {
-        cbSize: std::mem::size_of::<SHELLEXECUTEINFOW>() as u32,
+        cbSize: size_of::<SHELLEXECUTEINFOW>() as u32,
         fMask: SEE_MASK_NOCLOSEPROCESS,
         hwnd: windows::Win32::Foundation::HWND(std::ptr::null_mut()),
         lpVerb: PCWSTR(wide_verb.as_ptr()),
@@ -148,11 +148,7 @@ pub fn lock_verified_installer(
         }
         hasher.update(&buffer[..read]);
     }
-    let actual: String = hasher
-        .finalize()
-        .iter()
-        .map(|byte| format!("{byte:02x}"))
-        .collect();
+    let actual = cairn_protocol::encode_lower_hex(&hasher.finalize());
     if !actual.eq_ignore_ascii_case(expected_sha256) {
         return Err("the installer changed after verification".to_string());
     }
@@ -194,7 +190,7 @@ pub fn launch_elevated_installer(
     let wide_parameters = to_wide_literal(&installer_parameters(expected_sha256));
     let wide_verb = to_wide_literal("runas");
     let mut exec_info = SHELLEXECUTEINFOW {
-        cbSize: std::mem::size_of::<SHELLEXECUTEINFOW>() as u32,
+        cbSize: size_of::<SHELLEXECUTEINFOW>() as u32,
         fMask: 0,
         hwnd: windows::Win32::Foundation::HWND(std::ptr::null_mut()),
         lpVerb: PCWSTR(wide_verb.as_ptr()),

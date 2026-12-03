@@ -30,7 +30,6 @@ cairn-protocol = { path = "crates/cairn-protocol" }
 cairn-ntfs = { path = "crates/cairn-ntfs" }
 cairn-content = { path = "crates/cairn-content" }
 cairn-service = { path = "crates/cairn-service" }
-cairn-worker = { path = "crates/cairn-worker" }
 cairn-client = { path = "crates/cairn-client" }
 cairn-ui = { path = "crates/cairn-ui" }
 cairn-setup = { path = "crates/cairn-setup", default-features = false }
@@ -64,11 +63,11 @@ lopdf = { version = "0.47", default-features = false }
 
 # GUI & Desktop
 # `component` carries the shell controls (Sidebar, Menu, Dialog, Input, StatusBar, theme tokens).
-# gpui-kit 0.11 owns the matching gpui-base/gpui-component versions; the application does not list
+# gpui-kit owns the matching gpui-base/gpui-component versions; the application does not list
 # them directly.
 gpui-kit = { version = "0.11.0", default-features = false, features = ["assets", "component"] }
-tray-icon = { version = "0.27.0", default-features = false }
-global-hotkey = "0.10"
+tray-icon = { version = "0.28.0", default-features = false }
+global-hotkey = "0.11"
 fluent-bundle = "0.16"
 unic-langid = "0.9"
 
@@ -79,7 +78,7 @@ crc32fast = "1.5"
 tracing = "0.1"
 tracing-subscriber = { version = "0.3", features = ["env-filter"] }
 proptest = "1.12"
-syn = { version = "2.0", features = ["full", "visit"] }
+syn = { version = "3.0", features = ["full", "visit"] }
 proc-macro2 = { version = "1.0", features = ["span-locations"] }
 thiserror = "2.0"
 tempfile = "3.27"

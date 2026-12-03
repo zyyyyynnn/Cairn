@@ -768,7 +768,7 @@ fn property_index_extracts_through_real_worker_and_recovers_from_corrupt_files()
     assert_eq!(reenabled.state, ContentIndexState::Ready);
     assert!(reenabled.indexed_records >= 1);
 
-    let canonical = std::fs::canonicalize(&good_png).expect("canonical banner path");
+    let canonical = fs::canonicalize(&good_png).expect("canonical banner path");
     let canonical = canonical.to_string_lossy();
     let canonical_good = canonical
         .strip_prefix(r"\\?\")

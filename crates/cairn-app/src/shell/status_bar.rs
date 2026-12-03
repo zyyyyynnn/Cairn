@@ -96,7 +96,6 @@ pub(crate) fn format_count(count: usize) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::shell::i18n::I18nManager;
 
     fn volume(status: VolumeState) -> VolumeStatusSummary {
         volume_with_count(status, 1)
@@ -257,9 +256,9 @@ mod tests {
     fn update_volumes_handles_hundreds_of_concurrent_loading_volumes() {
         let mut model = StatusBarModel::default();
         let mut volumes = Vec::with_capacity(120);
-        for i in 0..120 {
+        for i in 0u32..120 {
             let letter = (b'A' + (i % 26) as u8) as char;
-            let status = if i % 2 == 0 {
+            let status = if i.is_multiple_of(2) {
                 VolumeState::Rebuilding
             } else {
                 VolumeState::CatchingUp((i % 100) as u8)

@@ -5,7 +5,7 @@
 //! Brand constants and the decoded app mark, shared by every Cairn window.
 
 use std::borrow::Cow;
-use std::sync::{Arc, LazyLock, OnceLock};
+use std::sync::{Arc, LazyLock, Once};
 
 use gpui_kit::gpui::{
     AnyElement, App, Font, FontFallbacks, FontWeight, Image, ImageFormat, IntoElement as _,
@@ -62,8 +62,8 @@ const CJK_SERIF_REGULAR: &[u8] = include_bytes!("../../../assets/fonts/NotoSerif
 ///
 /// Safe to call multiple times; registers the embedded fonts once per process.
 pub fn init_fonts(cx: &App) {
-    static INIT: OnceLock<()> = OnceLock::new();
-    INIT.get_or_init(|| {
+    static INIT: Once = Once::new();
+    INIT.call_once(|| {
         let fonts = vec![
             Cow::Borrowed(CORMORANT_REGULAR),
             Cow::Borrowed(CORMORANT_SEMIBOLD),

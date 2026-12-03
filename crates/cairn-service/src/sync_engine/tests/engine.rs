@@ -6,12 +6,10 @@ use super::*;
 use crate::config::ServiceConfig;
 use crate::persistence;
 use crate::sync_engine::{
-    MultiVolumeEngine, PostScanDecision, VolumeIndex, apply_post_scan_decision, post_scan_decision,
+    MultiVolumeEngine, PostScanDecision, apply_post_scan_decision, post_scan_decision,
 };
 use cairn_core::engine::CancellationToken;
-use cairn_core::sort::SortColumn;
 use cairn_core::syntax::QueryDefaults;
-use cairn_ntfs::mft::ExtractedItem;
 use cairn_ntfs::usn::UsnChange;
 use cairn_protocol::status::VolumeState;
 use std::sync::atomic::Ordering;
@@ -848,7 +846,7 @@ fn sm5_10000_usn_operations_match_full_rebuild_with_zero_difference() {
             0 | 1 => {
                 let frn = 1000 + i;
                 let parent_frn = 5 + (i % 10);
-                let is_dir = i % 5 == 0;
+                let is_dir = i.is_multiple_of(5);
                 let name = format!("file_{i}_{}.dat", if is_dir { "dir" } else { "file" });
 
                 truth.insert(frn, (parent_frn, name.clone(), is_dir));

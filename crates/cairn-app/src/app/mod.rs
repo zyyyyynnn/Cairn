@@ -671,7 +671,7 @@ impl CairnApp {
         app
     }
 
-    pub(crate) fn cached_text(&self, key: &'static str) -> gpui_kit::gpui::SharedString {
+    pub(crate) fn cached_text(&self, key: &'static str) -> SharedString {
         self.label_cache.get(&self.i18n, key)
     }
 
@@ -682,7 +682,7 @@ impl CairnApp {
     pub(crate) fn cached_control_name(
         &self,
         control: &crate::shell::accessibility::KeyControl,
-    ) -> gpui_kit::gpui::SharedString {
+    ) -> SharedString {
         self.label_cache.get(&self.i18n, control.message())
     }
 
@@ -690,7 +690,7 @@ impl CairnApp {
         &self,
         control: &crate::shell::accessibility::KeyControl,
         index: usize,
-    ) -> gpui_kit::gpui::SharedString {
+    ) -> SharedString {
         self.label_cache.get(&self.i18n, control.message_at(index))
     }
 

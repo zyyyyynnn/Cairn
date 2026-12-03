@@ -25,7 +25,6 @@ use cairn_core::sort::SortColumn;
 use cairn_protocol::status::{JournalChangeKind, SourceKind, SourceStatusSummary, VolumeState};
 use std::collections::{HashMap, HashSet};
 use std::fs;
-use std::mem::size_of;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, RwLock};
 
@@ -631,7 +630,7 @@ impl FolderSource {
                 )
             })
         {
-            if let Some(ref mut j) = journal {
+            if let Some(j) = journal.as_deref_mut() {
                 j.push(IndexJournalChange {
                     source_id: self.source_id,
                     frn: 0,
@@ -662,7 +661,7 @@ impl FolderSource {
                     if let Some((frn, kind)) = self.upsert_live_path(path, &mut changed_records) {
                         table_changed = true;
                         changed_records.push(frn);
-                        if let Some(ref mut j) = journal {
+                        if let Some(j) = journal.as_deref_mut() {
                             j.push(IndexJournalChange {
                                 source_id: self.source_id,
                                 frn,
@@ -687,7 +686,7 @@ impl FolderSource {
                             .tombstone_subtree(&rel_key, &mut changed_records)
                             .unwrap_or(0);
                         table_changed = true;
-                        if let Some(ref mut j) = journal {
+                        if let Some(j) = journal.as_deref_mut() {
                             j.push(IndexJournalChange {
                                 source_id: self.source_id,
                                 frn,
@@ -723,7 +722,7 @@ impl FolderSource {
                         }
                     }
                     table_changed = true;
-                    if let Some(ref mut j) = journal {
+                    if let Some(j) = journal.as_deref_mut() {
                         j.push(IndexJournalChange {
                             source_id: self.source_id,
                             frn: moved_frn,
@@ -969,7 +968,7 @@ mod tests {
     #[test]
     fn snapshot_until_live_watcher_is_enabled() {
         let dir = tempdir().unwrap();
-        std::fs::write(dir.path().join("file.txt"), b"x").unwrap();
+        fs::write(dir.path().join("file.txt"), b"x").unwrap();
         let mut source = FolderSource::new(SourceId(2000), dir.path()).unwrap();
         source.rescan(&[]).unwrap();
         assert_eq!(source.to_summary().status, VolumeState::SnapshotMode);
@@ -1075,7 +1074,7 @@ mod tests {
     fn installing_a_scan_adopts_exclusions_changed_while_it_ran() {
         let dir = tempdir().unwrap();
         let skipped = dir.path().join("skip.txt");
-        std::fs::write(&skipped, b"x").unwrap();
+        fs::write(&skipped, b"x").unwrap();
         let id = SourceId(2100);
         let mut old = FolderSource::new(id, dir.path()).unwrap();
         old.set_excluded_paths(&[skipped.to_string_lossy().into_owned()]);
@@ -1176,7 +1175,7 @@ mod tests {
 
     #[test]
     fn presorted_columns_follow_incremental_events_without_drift() {
-        let dir = tempfile::tempdir().unwrap();
+        let dir = tempdir().unwrap();
         let root = dir.path();
         fs::create_dir_all(root.join("sub")).unwrap();
         fs::write(root.join("delta.txt"), "12345").unwrap();
@@ -1252,7 +1251,7 @@ mod tests {
 
     #[test]
     fn rescan_aggregates_directory_sizes_like_the_volume_index() {
-        let dir = tempfile::tempdir().unwrap();
+        let dir = tempdir().unwrap();
         let root = dir.path();
         fs::create_dir_all(root.join("sub")).unwrap();
         fs::write(root.join("sub").join("inner.txt"), "abcdefgh").unwrap();

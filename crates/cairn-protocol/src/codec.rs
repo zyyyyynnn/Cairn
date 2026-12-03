@@ -14,6 +14,17 @@ pub const MAX_FRAME_PAYLOAD: usize = 16 * 1024 * 1024;
 /// `[u32 length][u16 version]` preceding every payload.
 pub const HEADER_SIZE: usize = 6;
 
+/// Encodes bytes as lowercase hexadecimal.
+pub fn encode_lower_hex(bytes: &[u8]) -> String {
+    const HEX: &[u8; 16] = b"0123456789abcdef";
+    let mut output = String::with_capacity(bytes.len() * 2);
+    for byte in bytes {
+        output.push(HEX[(byte >> 4) as usize] as char);
+        output.push(HEX[(byte & 0x0f) as usize] as char);
+    }
+    output
+}
+
 #[derive(Error, Debug)]
 pub enum CodecError {
     #[error("Frame payload too large: {0} bytes (max {MAX_FRAME_PAYLOAD})")]
@@ -144,6 +155,21 @@ pub fn try_decode_frame<T: DeserializeOwned>(buf: &[u8]) -> Result<Option<(usize
 mod tests {
     use super::*;
     use crate::message::ClientRequest;
+
+    #[test]
+    fn lower_hex_encoding_covers_empty_and_all_byte_values() {
+        assert_eq!(encode_lower_hex(&[]), "");
+        assert_eq!(encode_lower_hex(&[0x00, 0x0f, 0x10, 0xff]), "000f10ff");
+
+        let bytes: Vec<u8> = (0..=u8::MAX).collect();
+        let encoded = encode_lower_hex(&bytes);
+        assert_eq!(encoded.len(), bytes.len() * 2);
+        assert!(encoded.bytes().all(|byte| !byte.is_ascii_uppercase()));
+        for (index, byte) in bytes.iter().enumerate() {
+            let pair = &encoded[index * 2..index * 2 + 2];
+            assert_eq!(u8::from_str_radix(pair, 16).expect("valid hex pair"), *byte);
+        }
+    }
 
     #[test]
     fn test_encode_decode_roundtrip() {
@@ -448,7 +474,6 @@ mod tests {
     }
 }
 
-/// Pins the serialized `ClientRequest::Query` payload; the header carries the protocol version.
 #[cfg(test)]
 mod wire_layout {
     use super::{HEADER_SIZE, encode_frame};
@@ -537,7 +562,7 @@ mod wire_layout {
             "an unknown key must not decode into a default"
         );
         assert!(
-            cairn_core::sort::SortColumn::from_str("bogus")
+            SortColumn::from_str("bogus")
                 .expect_err("the key vocabulary is closed")
                 .to_string()
                 .contains("unknown sort column")

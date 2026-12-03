@@ -500,9 +500,8 @@ impl CairnApp {
     fn spawn_service_connection_task<F, Fut>(&mut self, cx: &mut Context<'_, Self>, work: F)
     where
         F: FnOnce(cairn_client::ServiceSession) -> Fut + Send + 'static,
-        Fut: std::future::Future<Output = (Result<Vec<VolumeStatusSummary>, ClientError>, bool)>
-            + Send
-            + 'static,
+        Fut:
+            Future<Output = (Result<Vec<VolumeStatusSummary>, ClientError>, bool)> + Send + 'static,
     {
         let probe_gen = self.service.next_probe_generation();
         self.service.active_probe = Some(probe_gen);
@@ -558,7 +557,7 @@ impl CairnApp {
         on_done: OnDone,
     ) where
         T: Send + 'static,
-        Fut: std::future::Future<Output = T> + Send + 'static,
+        Fut: Future<Output = T> + Send + 'static,
         OnDone: FnOnce(&mut CairnApp, Option<T>, &mut Context<'_, Self>) + 'static,
     {
         let session = self.service.session.clone();
@@ -1154,9 +1153,9 @@ impl CairnApp {
             }
             if !self.location_profile().is_local_listing && self.service_polling_allowed() {
                 let change = if !self.results.has_presented_results {
-                    crate::search::ResultSetChange::Probe
+                    ResultSetChange::Probe
                 } else {
-                    crate::search::ResultSetChange::Replace
+                    ResultSetChange::Replace
                 };
                 self.request_result_set(change, cx);
             }

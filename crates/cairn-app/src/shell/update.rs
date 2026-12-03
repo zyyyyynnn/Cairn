@@ -299,11 +299,7 @@ async fn download_and_verify(release: &ReleaseInfo) -> Result<(PathBuf, String),
         file.flush().await.map_err(|_| UpdateError::Download)?;
         file.sync_all().await.map_err(|_| UpdateError::Download)?;
 
-        let actual: String = hasher
-            .finalize()
-            .iter()
-            .map(|byte| format!("{byte:02x}"))
-            .collect();
+        let actual = cairn_protocol::encode_lower_hex(&hasher.finalize());
         if !actual.eq_ignore_ascii_case(&expected) {
             return Err(UpdateError::Verify);
         }

@@ -666,7 +666,7 @@ fn test_multi_volume_schwartzian_transform_sort() {
 #[test]
 fn single_volume_filtered_sort_and_exclusions_keep_presorted_unbuilt() {
     let temp = tempfile::tempdir().expect("tempdir");
-    let cfg = crate::config::ServiceConfig {
+    let cfg = ServiceConfig {
         excluded_paths: vec!["ExcludedDir".to_string()],
         ..Default::default()
     };
@@ -747,7 +747,7 @@ fn an_excluded_subtree_keeps_the_all_files_space_total() {
     }
 
     let temp = tempfile::tempdir().expect("tempdir");
-    let cfg = crate::config::ServiceConfig {
+    let cfg = ServiceConfig {
         excluded_paths: vec!["ExcludedDir".to_string()],
         ..Default::default()
     };
@@ -796,7 +796,7 @@ fn an_excluded_subtree_keeps_the_all_files_space_total() {
 #[test]
 fn an_excluded_root_totals_the_visible_top_level_records() {
     let temp = tempfile::tempdir().expect("tempdir");
-    let cfg = crate::config::ServiceConfig {
+    let cfg = ServiceConfig {
         excluded_paths: vec!["*:".to_string()],
         ..Default::default()
     };
@@ -832,7 +832,7 @@ fn an_excluded_root_totals_the_visible_top_level_records() {
 #[test]
 fn a_volume_without_a_root_record_totals_its_visible_top_level() {
     let temp = tempfile::tempdir().expect("tempdir");
-    let cfg = crate::config::ServiceConfig {
+    let cfg = ServiceConfig {
         excluded_paths: vec!["private".to_string()],
         ..Default::default()
     };

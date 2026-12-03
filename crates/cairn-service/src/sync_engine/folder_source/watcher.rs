@@ -16,9 +16,7 @@ pub(crate) struct FolderWatcherHandle {
 
 impl FolderWatcherHandle {
     pub(crate) fn is_finished(&self) -> bool {
-        self.join
-            .as_ref()
-            .is_some_and(std::thread::JoinHandle::is_finished)
+        self.join.as_ref().is_some_and(JoinHandle::is_finished)
     }
 }
 
