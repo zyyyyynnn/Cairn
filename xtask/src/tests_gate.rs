@@ -377,8 +377,8 @@ impl<'ast> Visit<'ast> for FnVisitor<'_> {
                 let mut arms_paused = !match_expr.arms.is_empty();
                 for arm in &match_expr.arms {
                     self.tokio_paused = saved_paused;
-                    if let Some((_, guard)) = &arm.guard {
-                        self.visit_expr(guard.as_ref());
+                    if let syn::Pat::Guard(guard) = &arm.pat {
+                        self.visit_expr(guard.guard.as_ref());
                     }
                     self.visit_expr(arm.body.as_ref());
                     arms_paused &= self.tokio_paused;
