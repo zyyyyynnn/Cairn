@@ -138,7 +138,8 @@ impl SessionManager {
 
     /// Drops one open connection. The last one releases the client's cached sessions and
     /// cancels its in-flight queries: nothing can page or join them after the process leaves.
-    pub fn release_client(&self, owner: &QueryOwner) {
+    /// Returns whether this was that last connection.
+    pub fn release_client(&self, owner: &QueryOwner) -> bool {
         let mut connections = self.connections.lock().unwrap();
         let last = match connections.get_mut(owner) {
             Some(count) if *count > 1 => {
@@ -152,7 +153,7 @@ impl SessionManager {
             None => false,
         };
         if !last {
-            return;
+            return false;
         }
         self.sessions
             .write()
@@ -169,6 +170,7 @@ impl SessionManager {
                     true
                 }
             });
+        true
     }
 
     /// Registers an in-flight query and preemptively cancels that client's earlier in-flight queries,

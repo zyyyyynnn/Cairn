@@ -198,12 +198,15 @@ fn is_pipe_closed_error(err: &std::io::Error) -> bool {
 
 struct ClientLease {
     sessions: Arc<SessionManager>,
+    engine: Arc<MultiVolumeEngine>,
     owner: QueryOwner,
 }
 
 impl Drop for ClientLease {
     fn drop(&mut self) {
-        self.sessions.release_client(&self.owner);
+        if self.sessions.release_client(&self.owner) {
+            self.engine.trim_idle_caches();
+        }
     }
 }
 
@@ -290,6 +293,7 @@ async fn handle_client(
     sessions.register_client(&owner);
     let _lease = ClientLease {
         sessions: Arc::clone(&sessions),
+        engine: Arc::clone(&engine),
         owner: owner.clone(),
     };
 

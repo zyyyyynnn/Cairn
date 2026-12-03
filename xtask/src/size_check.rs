@@ -26,11 +26,6 @@ const PROD_BASELINE: &[(&str, usize)] = &[
     ("crates/cairn-core/src/sort.rs", 1046),
     ("crates/cairn-core/src/syntax.rs", 1130),
     (
-        "crates/cairn-service/src/sync_engine/folder_source.rs",
-        1415,
-    ),
-    ("crates/cairn-service/src/sync_engine/mod.rs", 1188),
-    (
         "crates/cairn-service/src/sync_engine/property_pipeline.rs",
         1003,
     ),
