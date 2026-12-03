@@ -936,7 +936,6 @@ dependencies = [
  "cairn-protocol",
  "thiserror 2.0.21",
  "tokio",
- "tracing",
  "windows 0.62.2",
 ]
 
@@ -947,20 +946,17 @@ dependencies = [
  "tantivy",
  "tempfile",
  "thiserror 2.0.21",
- "tracing",
 ]
 
 [[package]]
 name = "cairn-core"
 version = "0.2.1"
 dependencies = [
- "crc32fast",
  "memchr",
  "proptest",
  "rayon",
  "regex",
  "serde",
- "tempfile",
  "thiserror 2.0.21",
 ]
 
@@ -972,7 +968,6 @@ dependencies = [
  "rayon",
  "tempfile",
  "thiserror 2.0.21",
- "tracing",
  "windows 0.62.2",
 ]
 
@@ -990,7 +985,6 @@ dependencies = [
 name = "cairn-service"
 version = "0.2.1"
 dependencies = [
- "cairn-client",
  "cairn-content",
  "cairn-core",
  "cairn-ntfs",
@@ -1059,7 +1053,6 @@ dependencies = [
  "encoding_rs",
  "lopdf",
  "quick-xml 0.42.0",
- "serde",
  "serde_json",
  "tempfile",
  "thiserror 2.0.21",
