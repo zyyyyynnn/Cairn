@@ -436,6 +436,13 @@ impl<'ast> Visit<'ast> for UnsafeFnDocs<'_> {
         }
         visit::visit_trait_item_fn(self, node);
     }
+
+    fn visit_foreign_item_fn(&mut self, node: &'ast syn::ForeignItemFn) {
+        if signature_is_unsafe(&node.sig) {
+            collect_attrs(&node.attrs, self.0);
+        }
+        visit::visit_foreign_item_fn(self, node);
+    }
 }
 
 fn collect_items(
@@ -532,12 +539,12 @@ fn collect_items(
     }
 }
 
-fn item_public(item: &syn::Item, public: bool) -> bool {
+fn item_public(item: &Item, public: bool) -> bool {
     item_vis_attrs(item)
         .is_some_and(|(vis, attrs)| public && is_public(vis) && !has_cfg_test(attrs))
 }
 
-fn is_reexported(item: &syn::Item, reexported: &BTreeSet<String>) -> bool {
+fn is_reexported(item: &Item, reexported: &BTreeSet<String>) -> bool {
     let Some(name) = item_ident(item) else {
         return false;
     };
@@ -545,7 +552,7 @@ fn is_reexported(item: &syn::Item, reexported: &BTreeSet<String>) -> bool {
         && item_vis_attrs(item).is_some_and(|(_, attrs)| !has_cfg_test(attrs))
 }
 
-fn item_vis_attrs(item: &syn::Item) -> Option<(&Visibility, &[syn::Attribute])> {
+fn item_vis_attrs(item: &Item) -> Option<(&Visibility, &[syn::Attribute])> {
     match item {
         Item::Struct(item) => Some((&item.vis, &item.attrs)),
         Item::Enum(item) => Some((&item.vis, &item.attrs)),
@@ -561,7 +568,7 @@ fn item_vis_attrs(item: &syn::Item) -> Option<(&Visibility, &[syn::Attribute])> 
     }
 }
 
-fn item_ident(item: &syn::Item) -> Option<&syn::Ident> {
+fn item_ident(item: &Item) -> Option<&syn::Ident> {
     match item {
         Item::Struct(item) => Some(&item.ident),
         Item::Enum(item) => Some(&item.ident),
