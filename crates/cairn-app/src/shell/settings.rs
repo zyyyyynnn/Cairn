@@ -306,6 +306,7 @@ pub fn set_autostart_registry(enable: bool) -> Result<(), Box<dyn std::error::Er
 
     let subkey = HSTRING::from(AUTOSTART_RUN_KEY);
     let value_name = HSTRING::from(AUTOSTART_VALUE_NAME);
+    let current_exe = enable.then(std::env::current_exe).transpose()?;
 
     // SAFETY: `subkey` and `value_name` outlive the calls, `wide` stays valid for
     // `RegSetValueExW`, and `hkey` is closed before returning.
@@ -322,8 +323,7 @@ pub fn set_autostart_registry(enable: bool) -> Result<(), Box<dyn std::error::Er
             return Err(format!("RegOpenKeyExW failed with code {status:?}").into());
         }
 
-        if enable {
-            let current_exe = std::env::current_exe()?;
+        if let Some(current_exe) = current_exe {
             let exe_str = autostart_command(&current_exe);
             let wide: Vec<u16> = exe_str.encode_utf16().chain(std::iter::once(0)).collect();
 
