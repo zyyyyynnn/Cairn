@@ -1152,7 +1152,7 @@ impl CairnApp {
             if !scope_is_live {
                 self.query.source_scope = None;
             }
-            if !self.location_profile().is_local_listing {
+            if !self.location_profile().is_local_listing && self.service_polling_allowed() {
                 let change = if !self.results.has_presented_results {
                     crate::search::ResultSetChange::Probe
                 } else {

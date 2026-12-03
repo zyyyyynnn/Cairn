@@ -57,9 +57,13 @@ pub fn elevated_stop_reply(args: &[String]) -> Option<u32> {
     })
 }
 
+const ERROR_ACCESS_DENIED: u32 = 5;
+
 const ERROR_SERVICE_ALREADY_RUNNING: u32 = 1056;
 
 const ERROR_SERVICE_DOES_NOT_EXIST: u32 = 1060;
+
+const ERROR_SERVICE_CANNOT_ACCEPT_CTRL: u32 = 1061;
 
 const ERROR_SERVICE_NOT_ACTIVE: u32 = 1062;
 
@@ -186,12 +190,19 @@ pub fn stop_service_elevated() -> Result<(), ElevationError> {
     }
 }
 
+fn stop_error_needs_elevation(code: u32) -> bool {
+    code == ERROR_ACCESS_DENIED
+}
+
 pub fn stop_installed_service() -> Result<(), String> {
     let code = stop_service_exit_code();
     if stop_exit_code_is_success(code) {
         return Ok(());
     }
-    stop_service_elevated().map_err(|error| error.to_string())
+    if stop_error_needs_elevation(code) {
+        return stop_service_elevated().map_err(|error| error.to_string());
+    }
+    Err(format!("StopService was refused with code {code}"))
 }
 
 fn stop_service_exit_code() -> u32 {
@@ -203,7 +214,7 @@ fn stop_service_exit_code() -> u32 {
         use windows::Win32::System::Services::{
             CloseServiceHandle, ControlService, OpenSCManagerW, OpenServiceW, QueryServiceStatus,
             SC_MANAGER_CONNECT, SERVICE_CONTROL_STOP, SERVICE_QUERY_STATUS, SERVICE_STATUS,
-            SERVICE_STOP, SERVICE_STOPPED,
+            SERVICE_STOP, SERVICE_STOP_PENDING, SERVICE_STOPPED,
         };
         use windows::core::HSTRING;
 
@@ -217,16 +228,27 @@ fn stop_service_exit_code() -> u32 {
             return error;
         };
         let mut status = SERVICE_STATUS::default();
-        let code = match ControlService(service, SERVICE_CONTROL_STOP, &mut status) {
+        let mut code = match ControlService(service, SERVICE_CONTROL_STOP, &mut status) {
             Ok(()) => 0,
             Err(_) => GetLastError().0,
         };
-        let code = if code == 0 {
+        let mut should_wait = code == 0;
+        if code == ERROR_SERVICE_CANNOT_ACCEPT_CTRL {
+            let mut current = SERVICE_STATUS::default();
+            if QueryServiceStatus(service, &mut current).is_err() {
+                code = GetLastError().0;
+            } else if current.dwCurrentState == SERVICE_STOPPED {
+                code = 0;
+            } else if current.dwCurrentState == SERVICE_STOP_PENDING {
+                should_wait = true;
+            }
+        }
+        let code = if should_wait {
             let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
             loop {
                 let mut current = SERVICE_STATUS::default();
                 if QueryServiceStatus(service, &mut current).is_err() {
-                    break ERROR_SERVICE_REQUEST_TIMEOUT;
+                    break GetLastError().0;
                 }
                 if current.dwCurrentState == SERVICE_STOPPED {
                     break 0;
@@ -287,6 +309,15 @@ mod tests {
             elevated_stop_reply(&argv(&[STOP_SERVICE_FLAG, "--collapsed"])),
             Some(ERROR_INVALID_ARGUMENT)
         );
+    }
+
+    #[test]
+    fn only_access_denied_requests_an_elevated_stop() {
+        assert!(stop_error_needs_elevation(ERROR_ACCESS_DENIED));
+        assert!(!stop_error_needs_elevation(ERROR_SERVICE_REQUEST_TIMEOUT));
+        assert!(!stop_error_needs_elevation(
+            ERROR_SERVICE_CANNOT_ACCEPT_CTRL
+        ));
     }
 
     #[test]
