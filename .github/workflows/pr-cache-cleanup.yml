@@ -1,0 +1,43 @@
+name: Clean Up Pull Request Caches
+
+on:
+  pull_request:
+    types: [closed]
+
+permissions: {}
+
+concurrency:
+  group: ${{ github.workflow }}-pr-${{ github.event.pull_request.number }}
+  cancel-in-progress: false
+
+jobs:
+  cleanup:
+    name: Clean Up Pull Request Caches
+    if: github.event.pull_request.head.repo.full_name == github.repository
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      actions: write
+    steps:
+      - name: Delete pull request caches
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          PR_NUMBER: ${{ github.event.pull_request.number }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          cache_ids="$(gh api --paginate \
+            "/repos/${GH_REPO}/actions/caches?ref=refs/pull/${PR_NUMBER}/merge&per_page=100" \
+            --jq '.actions_caches[].id')"
+          if [[ -z "${cache_ids}" ]]; then
+            echo "No caches to delete for pull request ${PR_NUMBER}."
+            exit 0
+          fi
+          deleted=0
+          while IFS= read -r cache_id; do
+            [[ -z "${cache_id}" ]] && continue
+            gh api --method DELETE "/repos/${GH_REPO}/actions/caches/${cache_id}"
+            deleted=$((deleted + 1))
+          done <<< "${cache_ids}"
+          echo "Deleted ${deleted} cache(s) for pull request ${PR_NUMBER}."
