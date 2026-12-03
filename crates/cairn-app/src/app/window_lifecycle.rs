@@ -14,6 +14,30 @@ use crate::shell::settings::CloseAction;
 use gpui_kit::component::WindowExt as _;
 use gpui_kit::gpui::{Context, Window};
 
+async fn settle_session(
+    session: cairn_client::ServiceSession,
+    cancels: Vec<u64>,
+    pending_disconnect: Option<tokio::sync::oneshot::Receiver<()>>,
+) {
+    if let Some(disconnect) = pending_disconnect {
+        let _ = disconnect.await;
+    }
+    if !cancels.is_empty() {
+        let cancel_session = session.clone();
+        let (cancel_tx, cancel_rx) = tokio::sync::oneshot::channel();
+        crate::service::ipc_tasks::get_tokio_runtime().spawn(async move {
+            for query_id in cancels {
+                if let Err(err) = cancel_session.cancel(query_id).await {
+                    tracing::warn!("cancel request for query {query_id} failed: {err}");
+                }
+            }
+            let _ = cancel_tx.send(());
+        });
+        let _ = cancel_rx.await;
+    }
+    session.disconnect().await;
+}
+
 impl CairnApp {
     pub(crate) fn request_window_close(&mut self, cx: &mut Context<'_, Self>) {
         match self.settings.close_action {
@@ -93,20 +117,7 @@ impl CairnApp {
         self.tray_disconnect = Some(rx);
         let session = self.service.session.clone();
         cx.spawn(async move |_this, _cx| {
-            if !cancels.is_empty() {
-                let cancel_session = session.clone();
-                let (cancel_tx, cancel_rx) = tokio::sync::oneshot::channel();
-                crate::service::ipc_tasks::get_tokio_runtime().spawn(async move {
-                    for query_id in cancels {
-                        if let Err(err) = cancel_session.cancel(query_id).await {
-                            tracing::warn!("cancel request for query {query_id} failed: {err}");
-                        }
-                    }
-                    let _ = cancel_tx.send(());
-                });
-                let _ = cancel_rx.await;
-            }
-            session.disconnect().await;
+            settle_session(session, cancels, None).await;
             let _ = tx.send(());
         })
         .detach();
@@ -118,10 +129,11 @@ impl CairnApp {
         }
         self.lifecycle = WindowLifecycle::Exiting;
         self.close_group();
-        self.cancel_in_flight_query(cx);
+        let cancels = self.take_in_flight_query_cancels().unwrap_or_default();
+        let pending_disconnect = self.tray_disconnect.take();
         let session = self.service.session.clone();
         cx.spawn(async move |this, cx| {
-            session.disconnect().await;
+            settle_session(session, cancels, pending_disconnect).await;
             let stopped = cx
                 .background_executor()
                 .spawn(async move { crate::service::service_control::stop_installed_service() })

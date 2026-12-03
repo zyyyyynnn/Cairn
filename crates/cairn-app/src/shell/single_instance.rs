@@ -6,17 +6,21 @@
 //! without touching that process's window behind its lifecycle state.
 
 use std::sync::OnceLock;
+use std::time::Duration;
 
 use windows::Win32::Foundation::{HINSTANCE, HWND, LPARAM, LRESULT, WPARAM};
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows::Win32::UI::WindowsAndMessaging::{
-    CreateWindowExW, DefWindowProcW, FindWindowExW, HWND_MESSAGE, PostMessageW, RegisterClassW,
-    RegisterWindowMessageW, WINDOW_EX_STYLE, WINDOW_STYLE, WNDCLASSW,
+    AllowSetForegroundWindow, ChangeWindowMessageFilterEx, CreateWindowExW, DefWindowProcW,
+    FindWindowExW, GetWindowThreadProcessId, HWND_MESSAGE, MSGFLT_ALLOW, PostMessageW,
+    RegisterClassW, RegisterWindowMessageW, WINDOW_EX_STYLE, WINDOW_STYLE, WNDCLASSW,
 };
 use windows::core::PCWSTR;
 
 const WAKE_WINDOW_CLASS: &str = "Cairn.SingleInstance.Wake";
 const WAKE_MESSAGE_NAME: &str = "Cairn.SingleInstance.Show";
+const WAKE_FIND_ATTEMPTS: usize = 10;
+const WAKE_FIND_INTERVAL: Duration = Duration::from_millis(25);
 
 static WAKE_MESSAGE: OnceLock<u32> = OnceLock::new();
 
@@ -51,7 +55,7 @@ fn wake_message() -> Option<u32> {
 }
 
 pub(crate) fn install_wake_window() -> bool {
-    let Some(_message) = wake_message() else {
+    let Some(message) = wake_message() else {
         tracing::warn!("single-instance wake message is unavailable");
         return false;
     };
@@ -93,7 +97,14 @@ pub(crate) fn install_wake_window() -> bool {
         )
     };
     match window {
-        Ok(hwnd) if !hwnd.0.is_null() => true,
+        Ok(hwnd) if !hwnd.0.is_null() => {
+            // SAFETY: `hwnd` is the message-only window created above and `message` is registered.
+            let filter = unsafe { ChangeWindowMessageFilterEx(hwnd, message, MSGFLT_ALLOW, None) };
+            if let Err(err) = filter {
+                tracing::warn!("single-instance wake message filter failed: {err}");
+            }
+            true
+        }
         _ => {
             tracing::warn!("single-instance wake window could not be created");
             false
@@ -109,19 +120,32 @@ pub(crate) fn request_existing_show() -> bool {
         .encode_utf16()
         .chain(std::iter::once(0))
         .collect();
-    // SAFETY: `class_name` is null-terminated and the lookup is read-only.
-    let Ok(hwnd) = (unsafe {
-        FindWindowExW(
-            Some(HWND_MESSAGE),
-            None,
-            PCWSTR(class_name.as_ptr()),
-            PCWSTR::null(),
-        )
-    }) else {
+    let mut found = None;
+    for attempt in 0..WAKE_FIND_ATTEMPTS {
+        // SAFETY: `class_name` is null-terminated and the lookup is read-only.
+        found = unsafe {
+            FindWindowExW(
+                Some(HWND_MESSAGE),
+                None,
+                PCWSTR(class_name.as_ptr()),
+                PCWSTR::null(),
+            )
+        }
+        .ok()
+        .filter(|hwnd| !hwnd.0.is_null());
+        if found.is_some() || attempt + 1 == WAKE_FIND_ATTEMPTS {
+            break;
+        }
+        std::thread::sleep(WAKE_FIND_INTERVAL);
+    }
+    let Some(hwnd) = found else {
         return false;
     };
-    if hwnd.0.is_null() {
-        return false;
+    let mut target_pid = 0u32;
+    // SAFETY: `hwnd` belongs to the running Cairn instance and the PID output is stack-owned.
+    unsafe {
+        let _ = GetWindowThreadProcessId(hwnd, Some(&mut target_pid));
+        let _ = AllowSetForegroundWindow(target_pid);
     }
     // SAFETY: `hwnd` belongs to the running Cairn instance and `message` is registered above.
     unsafe { PostMessageW(Some(hwnd), message, WPARAM(0), LPARAM(0)).is_ok() }

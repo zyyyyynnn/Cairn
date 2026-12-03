@@ -8,6 +8,7 @@
 pub(crate) mod config_submission;
 pub(crate) mod elevation;
 pub(crate) mod ipc_tasks;
+mod refresh_gate;
 pub(crate) mod service_control;
 pub(crate) mod service_issue;
 

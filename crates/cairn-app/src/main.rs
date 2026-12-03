@@ -68,7 +68,10 @@ fn main() {
         return;
     };
     #[cfg(windows)]
-    shell::single_instance::install_wake_window();
+    {
+        shell::tray::init_command_channel();
+        shell::single_instance::install_wake_window();
+    }
 
     let startup = startup::StartupCoordinator::prepare(&raw_args, &startup::SystemBootstrapPorts);
     let start_hidden = startup.plan.start_hidden;
