@@ -70,6 +70,13 @@ impl ServiceSession {
         }
     }
 
+    /// Closes every underlying pipe. The next request reconnects lazily.
+    pub async fn disconnect(&self) {
+        *self.inner.primary.lock().await = None;
+        *self.inner.control.lock().await = None;
+        *self.inner.cancel.lock().await = None;
+    }
+
     pub async fn get_status(&self) -> Result<Envelope<ResponsePayload>, ClientError> {
         self.call_control(true, |client| Box::pin(client.get_status()))
             .await
