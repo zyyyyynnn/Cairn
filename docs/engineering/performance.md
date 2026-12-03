@@ -66,4 +66,4 @@
 
 ## 3. 基准门槛
 
-基准门槛、测量方法与当前实现实测见 [performance-benchmarks.md](performance-benchmarks.md)；优化前后与外部产品对比归档在项目记忆。
+基准门槛、测量方法与当前实现实测见 [performance-benchmarks.md](performance-benchmarks.md)；优化前后与外部产品对比不进入规范文档。
