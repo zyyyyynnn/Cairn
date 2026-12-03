@@ -226,9 +226,6 @@ fn normalized_root(root: &str) -> Cow<'_, str> {
         return Cow::Borrowed(root);
     }
     let mut normalized = root.to_string();
-    if normalized.ends_with('/') {
-        normalized.pop();
-    }
     if !normalized.is_empty() {
         normalized.push('\\');
     }
@@ -319,6 +316,7 @@ fn prepare_term(
                 tails: &mut boundary_tails,
                 cancel,
                 visited: &mut visited,
+                cancelled: false,
             };
             for root_idx in roots {
                 if cancel.is_cancelled() {
@@ -392,12 +390,17 @@ struct SeparatorPathScan<'a, 'eval> {
     tails: &'a mut HashMap<u32, Box<str>>,
     cancel: &'a CancellationToken,
     visited: &'a mut usize,
+    cancelled: bool,
 }
 
 impl SeparatorPathScan<'_, '_> {
     fn visit(&mut self, idx: u32, path: &mut String, depth: usize) {
+        if self.cancelled {
+            return;
+        }
         *self.visited = self.visited.wrapping_add(1);
         if *self.visited & 0xFFF == 0 && self.cancel.is_cancelled() {
+            self.cancelled = true;
             return;
         }
         if depth >= MAX_PATH_DEPTH || !path.is_ascii() {
@@ -440,6 +443,9 @@ impl SeparatorPathScan<'_, '_> {
             return;
         };
         for &child in kids {
+            if self.cancelled {
+                break;
+            }
             let saved = path.len();
             if !path.ends_with('\\') {
                 path.push('\\');
