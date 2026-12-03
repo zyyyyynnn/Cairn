@@ -21,7 +21,7 @@ pub(in crate::sync_engine) fn orders_for<'a>(
     single_source: bool,
     volumes: &[&'a VolumeIndex],
     folders: &[&'a FolderSource],
-) -> HashMap<SourceId, &'a [u32]> {
+) -> HashMap<SourceId, (SortColumn, &'a [u32])> {
     let Some(column) = single_ascending_column(sort) else {
         return HashMap::new();
     };
@@ -34,12 +34,12 @@ pub(in crate::sync_engine) fn orders_for<'a>(
             SourceId::for_drive(volume.drive_letter),
             volume.presorted_order(column),
         ) {
-            orders.insert(sid, order);
+            orders.insert(sid, (column, order));
         }
     }
     for &folder in folders {
         if let Some(order) = folder.presorted_order(column) {
-            orders.insert(folder.source_id, order);
+            orders.insert(folder.source_id, (column, order));
         }
     }
     orders
