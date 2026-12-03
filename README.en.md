@@ -22,18 +22,29 @@
 
 ## Project Overview
 
-Cairn unifies local file search and multi-source indexing in a single desktop workbench. It parses the NTFS `$MFT` master file table directly and subscribes to the USN change journal, delivering cold-start loading, directory size aggregation, and real-time incremental synchronization at low memory cost.
+Cairn unifies local file search and multi-source indexing in a single desktop workbench.
+It parses the NTFS `$MFT` master file table directly and subscribes to the USN change journal,
+delivering cold-start loading, directory size aggregation, and real-time incremental
+synchronization at low memory cost.
 
-The desktop client uses GPUI Kit for a hardware-accelerated interface and communicates asynchronously with the background indexing service `CairnService` over Windows named pipes. Optional full-text search runs in the isolated `CairnWorker.exe` process, which extracts document text and writes the Tantivy index.
+The desktop client uses GPUI Kit for a hardware-accelerated interface and communicates
+asynchronously with the background indexing service `CairnService` over Windows named pipes.
+Optional full-text search runs in the isolated `CairnWorker.exe` process, which extracts
+document text and writes the Tantivy index.
 
 ## Core Capabilities
 
 - **Real-time NTFS indexing**: reads `$MFT` records and non-resident runlists, and combines USN Journal incremental replay, cache validation, and offline volume reconnection recovery.
 - **Structured query engine**: boolean logic, wildcards, regular expressions, size and time ranges, type filters, and parallel multi-volume Schwartzian-transform sorting.
 - **Process-isolated full-text search**: a CJK bigram and Latin mixed tokenizer; extracts text from plain text, source code, PDF, DOCX, XLSX, and PPTX files.
-- **Index platform**: arbitrary folder sources, optional extended-property indexes, and a bounded read-only index journal, all managed by the background service; `CairnCli` manages sources, rescans, property indexes, journal queries, and offline `$MFT` image import.
-- **Native Shell and Recycle Bin integration**: a virtualized results table, Chinese and English switching, Windows Recycle Bin enumeration and restore, and native properties dialog integration.
-- **Security and privilege boundaries**: named pipes reject remote clients, authorization follows the caller access token, and configuration files and index storage are bound to system-level security descriptors.
+- **Index platform**: arbitrary folder sources, optional extended-property indexes, and a
+  bounded read-only index journal, all managed by the background service; `CairnCli` manages
+  sources, rescans, property indexes, journal queries, and offline `$MFT` image import.
+- **Native Shell and Recycle Bin integration**: a virtualized results table, Chinese and English
+  switching, Windows Recycle Bin enumeration and restore, and native properties dialog integration.
+- **Security and privilege boundaries**: named pipes reject remote clients, authorization follows
+  the caller access token, and configuration files and index storage are bound to system-level
+  security descriptors.
 
 ## Technology Stack
 
@@ -89,7 +100,10 @@ Artifacts are written to `dist/`, including `CairnSetup.exe`, `cairn.msi`, and `
 | `cargo deny check` | Licenses, advisories, and yanked dependencies |
 | `cargo run -p xtask -- check` | i18n, file size, tests, comments, documentation, hygiene, and version gates |
 
-The `#[ignore]` cases that require external binaries, network access, or elevation prerequisites are registered in [testing.md](docs/engineering/testing.md) and checked by `xtask check-hygiene`. Run the content backfill and extended-property Worker end-to-end cases through the local entry points in that document.
+The `#[ignore]` cases that require external binaries, network access, or elevation prerequisites
+are registered in [testing.md](docs/engineering/testing.md) and checked by `xtask check-hygiene`.
+Run the content backfill and extended-property Worker end-to-end cases through the local entry
+points in that document.
 
 ## Repository Layout
 
@@ -128,7 +142,7 @@ The `#[ignore]` cases that require external binaries, network access, or elevati
 | [Frontend and GPUI](docs/engineering/frontend.md) | Layout, focus, IME, and window behavior |
 | [IPC and Security](docs/engineering/ipc-security.md) | Frame limits, pipe ACLs, caller-token authentication, and configuration protection |
 | [Performance](docs/engineering/performance.md) | Performance targets, memory budgets, and query latency |
-| [Performance Benchmarks](docs/engineering/performance-benchmarks.md) | Measurement data, acceptance records, and rollback conditions for the 4M-record property index and GUI startup |
+| [Performance Benchmarks and Gates](docs/engineering/performance-benchmarks.md) | Gate thresholds, measurement protocol, and rollback conditions |
 | [Quality](docs/engineering/quality.md) | Test layers and local quality commands |
 | [Testing and Verification](docs/engineering/testing.md) | Layered test rules, the `#[ignore]` ledger, and manual verification methods |
 | [Build and Release](docs/engineering/release.md) | GPUI Setup, WiX MSI, checksums, and release gates |

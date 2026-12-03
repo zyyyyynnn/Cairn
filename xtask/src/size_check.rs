@@ -23,14 +23,8 @@ const MAX_PROD_LINES: usize = 1000;
 const PROD_BASELINE: &[(&str, usize)] = &[
     ("crates/cairn-app/src/service/ipc_tasks.rs", 1283),
     ("crates/cairn-app/src/shell/os.rs", 1265),
-    ("crates/cairn-core/src/engine.rs", 1044),
     ("crates/cairn-core/src/sort.rs", 1046),
     ("crates/cairn-core/src/syntax.rs", 1130),
-    (
-        "crates/cairn-service/src/sync_engine/folder_source.rs",
-        1415,
-    ),
-    ("crates/cairn-service/src/sync_engine/mod.rs", 1188),
     (
         "crates/cairn-service/src/sync_engine/property_pipeline.rs",
         1003,

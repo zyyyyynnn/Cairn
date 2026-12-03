@@ -3,6 +3,47 @@
 // SPDX-License-Identifier: Apache-2.0
 
 use super::*;
+use crate::sync_engine::folder_source::FolderSource;
+use cairn_core::property_store::SourceId;
+use cairn_core::query::single_ascending_column;
+use cairn_core::sort::{SortColumn, SortSpec};
+use std::collections::HashMap;
+
+pub(in crate::sync_engine) fn supports_presorted_column(col: SortColumn) -> bool {
+    matches!(
+        col,
+        SortColumn::Name | SortColumn::Size | SortColumn::DateModified | SortColumn::Path
+    )
+}
+
+pub(in crate::sync_engine) fn orders_for<'a>(
+    sort: &SortSpec,
+    single_source: bool,
+    volumes: &[&'a VolumeIndex],
+    folders: &[&'a FolderSource],
+) -> HashMap<SourceId, (SortColumn, &'a [u32])> {
+    let Some(column) = single_ascending_column(sort) else {
+        return HashMap::new();
+    };
+    if !single_source || !supports_presorted_column(column) {
+        return HashMap::new();
+    }
+    let mut orders = HashMap::new();
+    for &volume in volumes {
+        if let (Some(sid), Some(order)) = (
+            SourceId::for_drive(volume.drive_letter),
+            volume.presorted_order(column),
+        ) {
+            orders.insert(sid, (column, order));
+        }
+    }
+    for &folder in folders {
+        if let Some(order) = folder.presorted_order(column) {
+            orders.insert(folder.source_id, (column, order));
+        }
+    }
+    orders
+}
 
 pub(in crate::sync_engine) struct PresortedCache {
     pub(in crate::sync_engine) indices: PresortedIndices,
@@ -29,13 +70,6 @@ impl Default for PresortedCache {
 }
 
 impl PresortedCache {
-    pub(in crate::sync_engine) fn supports_column(col: SortColumn) -> bool {
-        matches!(
-            col,
-            SortColumn::Name | SortColumn::Size | SortColumn::DateModified | SortColumn::Path
-        )
-    }
-
     pub(in crate::sync_engine) fn reset(&mut self, increment_version: bool) {
         self.indices.clear_and_shrink();
         self.column = None;
@@ -89,7 +123,7 @@ impl PresortedCache {
         record_count: usize,
         col: SortColumn,
     ) -> bool {
-        if record_count == 0 || !Self::supports_column(col) {
+        if record_count == 0 || !supports_presorted_column(col) {
             return false;
         }
         self.column != Some(col)
@@ -153,7 +187,7 @@ impl PresortedCache {
         path_cache: &DirectoryPathCache,
         root: &Arc<str>,
     ) {
-        if records.is_empty() || !Self::supports_column(col) {
+        if records.is_empty() || !supports_presorted_column(col) {
             return;
         }
         let built = self.column == Some(col) && self.column_slice(col).is_some();

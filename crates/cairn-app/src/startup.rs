@@ -12,7 +12,7 @@ use std::sync::Arc;
 use cairn_client::ServiceSession;
 
 use crate::shell::i18n::I18nManager;
-use crate::shell::settings::AppSettings;
+use crate::shell::settings::{AUTOSTART_FLAG, AppSettings};
 use crate::shell::theme;
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -20,6 +20,7 @@ pub(crate) struct LaunchPlan {
     pub initial_query: Option<String>,
     pub sidebar_collapsed: bool,
     pub open_match: bool,
+    pub start_hidden: bool,
 }
 
 impl LaunchPlan {
@@ -27,12 +28,15 @@ impl LaunchPlan {
         let mut initial_query: Option<String> = None;
         let mut sidebar_collapsed = false;
         let mut open_match = false;
+        let mut start_hidden = false;
 
         for arg in raw_args {
             if arg == "--collapsed" || arg == "--sidebar-collapsed" {
                 sidebar_collapsed = true;
             } else if arg == "--open-match" {
                 open_match = true;
+            } else if arg == AUTOSTART_FLAG {
+                start_hidden = true;
             } else if !arg.starts_with('-') && initial_query.is_none() {
                 initial_query = Some(arg.clone());
             }
@@ -42,6 +46,7 @@ impl LaunchPlan {
             initial_query,
             sidebar_collapsed,
             open_match,
+            start_hidden,
         }
     }
 }
@@ -212,12 +217,14 @@ mod tests {
     #[test]
     fn launch_plan_parses_flags_and_first_positional_query_once() {
         let plan = LaunchPlan::parse(&[
+            "--autostart".to_string(),
             "--collapsed".to_string(),
             "--unknown".to_string(),
             "cargo.toml".to_string(),
             "--open-match".to_string(),
             "ignored-second".to_string(),
         ]);
+        assert!(plan.start_hidden);
         assert!(plan.sidebar_collapsed);
         assert!(plan.open_match);
         assert_eq!(plan.initial_query.as_deref(), Some("cargo.toml"));

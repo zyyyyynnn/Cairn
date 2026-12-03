@@ -151,7 +151,7 @@ service_unauthorized_title = 当前账户无权使用后台服务，改用授权
 # 可恢复连接故障的同行重试按钮（指针与键盘均可达）。
 service_probe_label = 正在连接后台服务
 service_retry_button = 重试连接
-# 启动服务是唯一的运行期提权动作，只在用户点击这个明确按钮时发生。
+# 运行期提权仅用于这个明确的启动按钮，以及退出程序时停止服务。
 service_start_button = 启动后台服务
 
 # 设置项位于顶栏的“设置”菜单里（SET-01）。
@@ -170,6 +170,11 @@ settings_zoom_compact = 紧凑
 settings_zoom_standard = 标准
 settings_zoom_relaxed = 宽松
 settings_autostart = 开机自启
+settings_close_action = 关闭窗口时
+settings_close_to_tray = 最小化到托盘
+settings_close_exit = 退出程序
+exit_stop_failed_title = 无法退出 Cairn
+exit_stop_failed_body = 服务未停止，请稍后重试。
 menu_sort = 排序
 menu_check_updates = 检查更新
 menu_download_and_install = 下载并安装

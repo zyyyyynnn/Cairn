@@ -29,6 +29,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         .init();
 
     let args = Cli::parse();
+    cairn_service::service::initialize_query_runtime()?;
 
     if args.console {
         info!("Running Cairn Service in interactive console mode...");

@@ -36,15 +36,12 @@ fn acquire_single_instance_mutex() -> Option<windows::Win32::Foundation::HANDLE>
         match handle {
             Ok(h) => {
                 if GetLastError() == ERROR_ALREADY_EXISTS {
-                    let activated = shell::tray::activate_existing_cairn_window();
-                    if activated {
-                        let _ = windows::Win32::Foundation::CloseHandle(h);
-                        return None;
+                    let requested = shell::single_instance::request_existing_show();
+                    let _ = windows::Win32::Foundation::CloseHandle(h);
+                    if !requested {
+                        tracing::warn!("existing Cairn instance did not accept a show request");
                     }
-                    tracing::warn!(
-                        "Existing Cairn mutex detected but no active window found; launching new instance."
-                    );
-                    Some(h)
+                    None
                 } else {
                     Some(h)
                 }
@@ -56,6 +53,9 @@ fn acquire_single_instance_mutex() -> Option<windows::Win32::Foundation::HANDLE>
 
 fn main() {
     let raw_args: Vec<String> = std::env::args().skip(1).collect();
+    if let Some(code) = service::service_control::elevated_stop_reply(&raw_args) {
+        std::process::exit(code as i32);
+    }
     if let Some(code) = service::service_control::elevated_start_reply(&raw_args) {
         std::process::exit(code as i32);
     }
@@ -67,8 +67,18 @@ fn main() {
     let Some(_mutex) = acquire_single_instance_mutex() else {
         return;
     };
+    #[cfg(windows)]
+    {
+        shell::tray::init_command_channel();
+        shell::single_instance::install_wake_window();
+    }
 
     let startup = startup::StartupCoordinator::prepare(&raw_args, &startup::SystemBootstrapPorts);
+    let start_hidden = startup.plan.start_hidden;
+    #[cfg(windows)]
+    if startup.settings.autostart {
+        shell::settings::reconcile_autostart_entry();
+    }
     crate::shell::perf::mark("startup prepared");
 
     #[cfg(windows)]
@@ -116,6 +126,8 @@ fn main() {
                     width: px(1280.0),
                     height: px(800.0),
                 }),
+                show: !start_hidden,
+                focus: !start_hidden,
                 ..base
             };
 
@@ -130,7 +142,9 @@ fn main() {
             crate::shell::perf::mark("window open");
             let (_window_handle, _app) = gpui_kit::open_window(window_options, cx, |window, cx| {
                 crate::shell::perf::mark("window factory");
-                window.activate_window();
+                if !start_hidden {
+                    window.activate_window();
+                }
                 let startup = app_bundle
                     .take()
                     .expect("window factory runs once per launch");
@@ -142,22 +156,31 @@ fn main() {
                     app
                 });
 
-                if let Some(ref text) = initial_query {
-                    let text = text.clone();
-                    entity.update(cx, |this, cx| {
-                        this.set_initial_query(&text, cx);
-                    });
+                if !start_hidden {
+                    if let Some(ref text) = initial_query {
+                        let text = text.clone();
+                        entity.update(cx, |this, cx| {
+                            this.set_initial_query(&text, cx);
+                        });
+                    }
+                    if open_match {
+                        entity.update(cx, |this, cx| {
+                            this.set_group_open(
+                                shell::command_groups::MenuGroup::Search,
+                                true,
+                                window,
+                                cx,
+                            );
+                        });
+                    }
                 }
-                if open_match {
-                    entity.update(cx, |this, cx| {
-                        this.set_group_open(
-                            shell::command_groups::MenuGroup::Search,
-                            true,
-                            window,
-                            cx,
-                        );
+                let close_entity = entity.clone();
+                window.on_window_should_close(cx, move |_, cx| {
+                    close_entity.update(cx, |this, cx| {
+                        this.request_window_close(cx);
                     });
-                }
+                    false
+                });
                 entity
             })
             .expect("Failed to open main Cairn window");

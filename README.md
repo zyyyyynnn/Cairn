@@ -128,7 +128,7 @@ cargo run -p xtask -- package
 | [前端与 GPUI](docs/engineering/frontend.md) | 布局、焦点、IME 与窗口行为 |
 | [IPC 与安全](docs/engineering/ipc-security.md) | 协议帧限制、管道 ACL、调用方令牌鉴权与配置保护 |
 | [性能](docs/engineering/performance.md) | 性能目标、内存预算与查询延迟 |
-| [性能基准记录](docs/engineering/performance-benchmarks.md) | 属性索引 400 万条与 GUI 启动的测量数据、验收记录与回退条件 |
+| [性能基准方法与门槛](docs/engineering/performance-benchmarks.md) | 基准门槛、测量方法与回退条件 |
 | [质量](docs/engineering/quality.md) | 测试分层与本地质量命令 |
 | [测试与验证](docs/engineering/testing.md) | 分层测试规则、`#[ignore]` 台账与人工验证方法 |
 | [打包与发布](docs/engineering/release.md) | GPUI Setup、WiX MSI、校验清单与发布门禁 |
