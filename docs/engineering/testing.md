@@ -106,7 +106,8 @@ Windows Defender 策略只在管理员会话中可靠读取。先通过 `Windows
 
 需要管理员运行的开发入口：`CairnService.exe --console`。先停止已安装的 `CairnService`，验证结束后重新启动。
 
-- **全局热键**：启动应用后按 `Ctrl+Alt+Space`，前台窗口应隐藏；再次按下应从托盘恢复并聚焦。先用其他程序占用该组合后启动，应用应提示一次，托盘仍可打开窗口。
+- **全局热键与托盘**：启动应用后按 `Ctrl+Alt+Space`，前台窗口应隐藏；再次按下应从托盘恢复并聚焦。先用其他程序占用该组合后启动，应用应提示一次，托盘仍可打开窗口。关闭到托盘后，GUI 与服务的内存占用应较查询后下降；退出后 GUI、服务进程与安装服务均应结束。
+- **开机自启**：打开“开机自启”后，注册表 Run 值应带 `--autostart`；以 `Cairn.exe --autostart` 启动时窗口不显示、进程驻留托盘，从托盘或热键恢复后查询可用。
 - **属性增量重抽（USN）**：安装版服务运行、属性索引开启时，创建、修改并删除一个探针图片，用 `CairnCli "probe dimensions:<宽>x<高>"` 查询。
 - **预期结果**：查询结果随文件更新；删除后结果与 `indexed_records` 回落。该路径读取真实 USN 日志，无卷访问的自动测试无法构造。
 - **服务配置安全写入**：`ServiceConfig::save_atomic_secure` 的受限 ACL 需要 `SeRestorePrivilege`。
