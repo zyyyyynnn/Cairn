@@ -4,7 +4,7 @@
 
 use super::{CancellationToken, CompiledTermPlan, EvalContext};
 use crate::model::FileRecord;
-use crate::path_cache::drive_letter_prefix;
+use std::borrow::Cow;
 use std::cell::RefCell;
 use std::collections::HashMap;
 use std::sync::Arc;
@@ -58,9 +58,9 @@ impl PathTermPlan {
         }
         let shape = if !term.text.contains('\\') {
             PathShape::NoSeparator
-        } else if drive_letter_prefix(&term.text).is_some() || term.text.starts_with("\\\\") {
+        } else if is_strict_drive_absolute(&term.text) || is_standard_unc(&term.text) {
             PathShape::AbsolutePrefix
-        } else if term.text.len() > MAX_BOUNDARY_QUERY_BYTES {
+        } else if is_device_path(&term.text) || term.text.len() > MAX_BOUNDARY_QUERY_BYTES {
             return None;
         } else {
             PathShape::Relative
@@ -221,6 +221,38 @@ pub(super) fn match_path(
     })
 }
 
+fn normalized_root(root: &str) -> Cow<'_, str> {
+    if root.ends_with('\\') {
+        return Cow::Borrowed(root);
+    }
+    let mut normalized = root.to_string();
+    if normalized.ends_with('/') {
+        normalized.pop();
+    }
+    if !normalized.is_empty() {
+        normalized.push('\\');
+    }
+    Cow::Owned(normalized)
+}
+
+fn is_device_path(path: &str) -> bool {
+    path.starts_with(r"\\?\") || path.starts_with(r"\\.\")
+}
+
+fn is_strict_drive_absolute(path: &str) -> bool {
+    let bytes = path.as_bytes();
+    bytes.len() >= 3 && bytes[0].is_ascii_alphabetic() && bytes[1] == b':' && bytes[2] == b'\\'
+}
+
+fn is_standard_unc(path: &str) -> bool {
+    path.len() > 2 && path.starts_with(r"\\") && !is_device_path(path)
+}
+
+fn absolute_prefix_compatible(root: &str, query: &str) -> bool {
+    (is_strict_drive_absolute(query) && is_strict_drive_absolute(root) && !is_device_path(root))
+        || (is_standard_unc(query) && is_standard_unc(root))
+}
+
 fn prepare_term(
     plan: &PathTermPlan,
     ctx: &EvalContext<'_>,
@@ -230,17 +262,23 @@ fn prepare_term(
     if record_count == 0 {
         return None;
     }
+    let root = normalized_root(ctx.root.as_ref());
+    if plan.shape == PathShape::AbsolutePrefix
+        && !absolute_prefix_compatible(root.as_ref(), &plan.query)
+    {
+        return None;
+    }
     let words = record_count.div_ceil(64);
     let mut container = vec![0u64; words];
     let mut non_ascii = vec![0u64; words];
     let absolute_prefix = plan.shape == PathShape::AbsolutePrefix;
     let root_match = if absolute_prefix {
-        starts_with_ascii(ctx.root.as_ref(), &plan.query, plan.case_sensitive)
+        starts_with_ascii(root.as_ref(), &plan.query, plan.case_sensitive)
     } else {
-        ascii_contains(ctx.root.as_ref(), &plan.query, plan.case_sensitive)
+        ascii_contains(root.as_ref(), &plan.query, plan.case_sensitive)
     };
     let root_tail = if absolute_prefix {
-        prefix_tail(ctx.root.as_ref(), &plan.query, plan.case_sensitive)
+        prefix_tail(root.as_ref(), &plan.query, plan.case_sensitive)
     } else {
         None
     };
@@ -283,8 +321,11 @@ fn prepare_term(
                 visited: &mut visited,
             };
             for root_idx in roots {
+                if cancel.is_cancelled() {
+                    return None;
+                }
                 path.clear();
-                path.push_str(ctx.root);
+                path.push_str(root.as_ref());
                 if !path.ends_with('\\') {
                     path.push('\\');
                 }
@@ -379,7 +420,8 @@ impl SeparatorPathScan<'_, '_> {
         } else {
             let self_match = ascii_contains(path, &self.plan.query, self.plan.case_sensitive);
             let container_match = self_match
-                || (self.plan.query.ends_with('\\')
+                || (!path.ends_with('\\')
+                    && self.plan.query.ends_with('\\')
                     && ends_with_ascii(
                         path,
                         &self.plan.query[..self.plan.query.len() - 1],
