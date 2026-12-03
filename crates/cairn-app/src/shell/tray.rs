@@ -210,14 +210,6 @@ pub(crate) fn main_window_visible_and_foreground() -> bool {
 
 pub(crate) fn request_toggle() {
     if !send_command(TrayCommand::Toggle) {
-        toggle_main_window();
-    }
-}
-
-pub(crate) fn toggle_main_window() {
-    if main_window_visible_and_foreground() {
-        crate::app::hide_main_window();
-    } else {
         let _ = activate_current_window();
     }
 }
