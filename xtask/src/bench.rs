@@ -536,6 +536,7 @@ pub fn run_benchmark(
     let start_load = Instant::now();
     let items = build_fixture_items(use_corpus, fixture_count)?;
     let temp_dir = tempfile::tempdir()?;
+    let _ = cairn_service::service::initialize_query_runtime();
     let engine = build_benchmark_engine(items, temp_dir.path());
     let load_dur = start_load.elapsed();
 
