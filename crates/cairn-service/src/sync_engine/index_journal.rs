@@ -17,7 +17,6 @@ pub const INDEX_JOURNAL_MAX_ENTRIES: usize = 200_000;
 pub const INDEX_JOURNAL_MAX_BYTES: usize = 32 * 1024 * 1024;
 const MAX_JOURNAL_QUERY_LIMIT: usize = 10_000;
 const ENTRY_GROWTH: usize = 4_096;
-const STRING_GROWTH: usize = 256 * 1024;
 const MAX_STRING_BYTES: usize = 16 * 1024 * 1024;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -39,10 +38,6 @@ impl JournalSpan {
         }
     }
 
-    fn is_none(self) -> bool {
-        self.start == u32::MAX
-    }
-
     fn len(self) -> usize {
         self.len as usize
     }
@@ -57,6 +52,7 @@ struct JournalEntry {
     kind: JournalChangeKind,
     path: JournalSpan,
     old_path: JournalSpan,
+    has_old_path: bool,
 }
 
 #[derive(Debug)]
@@ -122,25 +118,28 @@ impl IndexJournal {
         if !self.enabled {
             return;
         }
-        let seq = self.next_seq;
-        self.next_seq = self.next_seq.saturating_add(1);
-        let added_strings = change.path.len() + change.old_path.as_ref().map_or(0, String::len);
+        let added_strings = change
+            .path
+            .len()
+            .saturating_add(change.old_path.as_ref().map_or(0, String::len));
         if !self.ensure_room(added_strings) {
             return;
         }
+        let seq = self.next_seq;
+        self.next_seq = self.next_seq.saturating_add(1);
 
         let path = JournalSpan::new(self.next_string_offset, change.path.len());
         self.strings.extend(change.path.bytes());
         self.next_string_offset = self
             .next_string_offset
             .wrapping_add(change.path.len() as u32);
-        let old_path = if let Some(old_path) = change.old_path {
+        let (old_path, has_old_path) = if let Some(old_path) = change.old_path {
             let span = JournalSpan::new(self.next_string_offset, old_path.len());
             self.strings.extend(old_path.bytes());
             self.next_string_offset = self.next_string_offset.wrapping_add(old_path.len() as u32);
-            span
+            (span, true)
         } else {
-            JournalSpan::NONE
+            (JournalSpan::NONE, false)
         };
         self.entries.push_back(JournalEntry {
             seq,
@@ -150,6 +149,7 @@ impl IndexJournal {
             kind: change.kind,
             path,
             old_path,
+            has_old_path,
         });
     }
 
@@ -167,27 +167,33 @@ impl IndexJournal {
             if self.entries.len() == self.entries.capacity()
                 && self.entries.capacity() < INDEX_JOURNAL_MAX_ENTRIES
             {
+                let before = self.entries.capacity();
                 let remaining = INDEX_JOURNAL_MAX_ENTRIES - self.entries.capacity();
                 self.entries
                     .reserve_exact(ENTRY_GROWTH.min(remaining).max(1));
+                if self.entries.capacity() > before {
+                    continue;
+                }
+                if !self.evict_front() {
+                    return false;
+                }
                 continue;
             }
             if self.strings.len().saturating_add(added_strings) <= self.strings.capacity() {
                 return true;
             }
-            let can_grow = self.strings.capacity() < MAX_STRING_BYTES
-                && (self.strings.capacity() == 0
-                    || self.strings.capacity().saturating_mul(2) <= MAX_STRING_BYTES);
-            if can_grow {
-                let needed = self
+            if self.strings.capacity() < MAX_STRING_BYTES {
+                let before = self.strings.capacity();
+                let target = self
                     .strings
                     .len()
                     .saturating_add(added_strings)
-                    .saturating_sub(self.strings.capacity());
-                let remaining = MAX_STRING_BYTES - self.strings.capacity();
-                self.strings
-                    .reserve_exact(needed.max(STRING_GROWTH).min(remaining).max(1));
-                continue;
+                    .min(MAX_STRING_BYTES);
+                let additional = target.saturating_sub(self.strings.len()).max(1);
+                self.strings.reserve_exact(additional);
+                if self.strings.capacity() > before {
+                    continue;
+                }
             }
             if !self.evict_front() {
                 return false;
@@ -224,10 +230,10 @@ impl IndexJournal {
 
     fn materialize(&self, entry: &JournalEntry) -> IndexJournalEntry {
         let path = self.copy_span(entry.path);
-        let old_path = if entry.old_path.is_none() {
-            None
-        } else {
+        let old_path = if entry.has_old_path {
             Some(self.copy_span(entry.old_path))
+        } else {
+            None
         };
         IndexJournalEntry {
             seq: entry.seq,
@@ -418,5 +424,93 @@ mod tests {
         assert!(status.enabled);
         assert_eq!(status.oldest_seq, 2);
         assert_eq!(status.newest_seq, 2);
+    }
+
+    #[test]
+    fn string_growth_after_eviction_does_not_loop() {
+        let mut journal = IndexJournal::new(true);
+        let chunk = "x".repeat(8 * 1024);
+        for index in 0..64u32 {
+            journal.push(IndexJournalChange {
+                source_id: SourceId(9000),
+                frn: u64::from(index),
+                kind: JournalChangeKind::Modified,
+                path: chunk.clone(),
+                old_path: None,
+                timestamp_ts: 10,
+            });
+        }
+        while journal.strings.len() > 64 * 1024 {
+            assert!(journal.evict_front());
+        }
+        let capacity = journal.strings.capacity();
+        let big = "y".repeat(600 * 1024);
+        journal.push(IndexJournalChange {
+            source_id: SourceId(9000),
+            frn: 100,
+            kind: JournalChangeKind::Modified,
+            path: big.clone(),
+            old_path: None,
+            timestamp_ts: 10,
+        });
+
+        assert!(journal.status().entry_count > 0);
+        assert!(journal.strings.capacity() > capacity);
+        assert!(journal.strings.capacity() >= journal.strings.len());
+        assert_eq!(
+            journal
+                .query(0, 10)
+                .into_iter()
+                .find(|entry| entry.frn == 100)
+                .map(|entry| entry.path),
+            Some(big)
+        );
+    }
+
+    #[test]
+    fn a_failed_push_does_not_consume_a_sequence() {
+        let mut journal = IndexJournal::new(true);
+        journal.push(IndexJournalChange {
+            source_id: SourceId(9000),
+            frn: 1,
+            kind: JournalChangeKind::Modified,
+            path: "x".repeat(MAX_STRING_BYTES + 1),
+            old_path: None,
+            timestamp_ts: 10,
+        });
+        assert_eq!(journal.status().entry_count, 0);
+        assert_eq!(journal.next_seq, 1);
+
+        journal.push(IndexJournalChange {
+            source_id: SourceId(9000),
+            frn: 2,
+            kind: JournalChangeKind::Modified,
+            path: r"C:\library\kept.txt".to_string(),
+            old_path: None,
+            timestamp_ts: 10,
+        });
+        let entries = journal.query(0, 10);
+        assert_eq!(entries.len(), 1);
+        assert_eq!(entries[0].seq, 1);
+    }
+
+    #[test]
+    fn old_path_survives_a_string_offset_near_the_u32_limit() {
+        let mut journal = IndexJournal::new(true);
+        journal.strings_base = u32::MAX - 4;
+        journal.next_string_offset = u32::MAX - 4;
+        journal.push(IndexJournalChange {
+            source_id: SourceId(9000),
+            frn: 1,
+            kind: JournalChangeKind::Renamed,
+            path: "path".to_string(),
+            old_path: Some("old!".to_string()),
+            timestamp_ts: 10,
+        });
+
+        let entries = journal.query(0, 10);
+        assert_eq!(entries.len(), 1);
+        assert_eq!(entries[0].path, "path");
+        assert_eq!(entries[0].old_path.as_deref(), Some("old!"));
     }
 }
