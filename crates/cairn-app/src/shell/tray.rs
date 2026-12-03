@@ -206,23 +206,15 @@ pub(crate) fn init_with_i18n(i18n: &I18nManager) -> Option<TrayIcon> {
     tray_icon::menu::MenuEvent::set_event_handler(Some(Arc::new(
         move |event: tray_icon::menu::MenuEvent| {
             if event.id == show_id {
-                if !send_command(TrayCommand::Show) {
-                    let _ = activate_current_window();
-                }
+                let _ = send_command(TrayCommand::Show);
             } else if event.id == search_id {
-                if !send_command(TrayCommand::Search) {
-                    let _ = activate_current_window();
-                }
+                let _ = send_command(TrayCommand::Search);
             } else if event.id == settings_id {
-                if !send_command(TrayCommand::Settings) {
-                    let _ = activate_current_window();
-                }
+                let _ = send_command(TrayCommand::Settings);
             } else if event.id == check_updates_id {
-                if !send_command(TrayCommand::CheckUpdates) {
-                    let _ = activate_current_window();
-                }
-            } else if event.id == exit_id && !send_command(TrayCommand::Exit) {
-                std::process::exit(0);
+                let _ = send_command(TrayCommand::CheckUpdates);
+            } else if event.id == exit_id {
+                let _ = send_command(TrayCommand::Exit);
             }
         },
     )));
@@ -233,9 +225,8 @@ pub(crate) fn init_with_i18n(i18n: &I18nManager) -> Option<TrayIcon> {
                 button: tray_icon::MouseButton::Left,
                 ..
             } | tray_icon::TrayIconEvent::DoubleClick { .. }
-        ) && !send_command(TrayCommand::Show)
-        {
-            let _ = activate_current_window();
+        ) {
+            let _ = send_command(TrayCommand::Show);
         }
     }));
 
@@ -360,7 +351,7 @@ mod tests {
                     let hwnd = find_main_window().expect("test window has the Cairn title");
                     let is_maximized = || {
                         let mut placement = WINDOWPLACEMENT {
-                            length: std::mem::size_of::<WINDOWPLACEMENT>() as u32,
+                            length: size_of::<WINDOWPLACEMENT>() as u32,
                             ..WINDOWPLACEMENT::default()
                         };
                         // SAFETY: `hwnd` was matched to this process's Cairn window.
