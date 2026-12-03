@@ -522,7 +522,7 @@ fn handle_query_request(
 
     struct ActiveQueryGuard<'a> {
         sessions: &'a SessionManager,
-        owner: &'a crate::session::QueryOwner,
+        owner: &'a QueryOwner,
         query_id: u64,
     }
 

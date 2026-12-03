@@ -17,8 +17,8 @@ use std::os::windows::io::AsRawHandle;
 use std::os::windows::process::CommandExt;
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
+use std::sync::Mutex;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
-use std::sync::{Mutex, OnceLock};
 use std::time::{Duration, Instant};
 
 const MAX_CAPTURED_PIPE_BYTES: u64 = 64 * 1024;
@@ -30,8 +30,8 @@ fn is_cancelled(cancel: &AtomicBool, shutdown: Option<&AtomicBool>) -> bool {
 
 #[cfg(windows)]
 fn worker_job_handle() -> Result<isize, String> {
-    static JOB: OnceLock<Mutex<Option<isize>>> = OnceLock::new();
-    let mut slot = JOB.get_or_init(|| Mutex::new(None)).lock().unwrap();
+    static JOB: Mutex<Option<isize>> = Mutex::new(None);
+    let mut slot = JOB.lock().unwrap();
     if let Some(job) = *slot {
         return Ok(job);
     }

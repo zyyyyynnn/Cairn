@@ -291,7 +291,7 @@ impl MultiVolumeEngine {
                     Ok(loaded) => {
                         vol.restore_from_loaded(loaded);
                         let saved_guid = persistence::load_volume_guid_sidecar(index_dir, d);
-                        if let Some(ref guid) = saved_guid {
+                        if let Some(guid) = &saved_guid {
                             vol.volume_guid = guid.clone();
                         }
 
@@ -557,7 +557,7 @@ impl MultiVolumeEngine {
         self
     }
 
-    fn push_self_data_dir(dirs: &mut Vec<std::path::PathBuf>, dir: &Path) -> bool {
+    fn push_self_data_dir(dirs: &mut Vec<PathBuf>, dir: &Path) -> bool {
         let normalized = dir.to_string_lossy().replace('/', "\\");
         let trimmed = normalized.trim_end_matches('\\');
         if trimmed.is_empty() || (trimmed.len() == 2 && trimmed.ends_with(':')) {
@@ -570,7 +570,7 @@ impl MultiVolumeEngine {
         true
     }
 
-    fn excluded_roots_by_drive(dirs: &[std::path::PathBuf]) -> HashMap<char, HashSet<u64>> {
+    fn excluded_roots_by_drive(dirs: &[PathBuf]) -> HashMap<char, HashSet<u64>> {
         let mut roots: HashMap<char, HashSet<u64>> = HashMap::new();
         for dir in dirs {
             let Some(drive) = Self::drive_letter_of_path(dir) else {
@@ -630,10 +630,7 @@ impl MultiVolumeEngine {
 
 impl MultiVolumeEngine {
     fn collect_volume_summaries(volumes: &HashMap<char, VolumeIndex>) -> Vec<VolumeStatusSummary> {
-        let mut summaries: Vec<_> = volumes
-            .values()
-            .map(volume_index::VolumeIndex::to_summary)
-            .collect();
+        let mut summaries: Vec<_> = volumes.values().map(VolumeIndex::to_summary).collect();
         summaries.sort_by_key(|s| s.drive_letter);
         summaries
     }

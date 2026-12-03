@@ -11,7 +11,6 @@
 use cairn_core::property_store::SourceId;
 use cairn_protocol::status::{IndexJournalEntry, IndexJournalStatus, JournalChangeKind};
 use std::collections::VecDeque;
-use std::mem::size_of;
 
 pub const INDEX_JOURNAL_MAX_ENTRIES: usize = 200_000;
 pub const INDEX_JOURNAL_MAX_BYTES: usize = 32 * 1024 * 1024;

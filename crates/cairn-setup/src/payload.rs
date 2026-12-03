@@ -9,7 +9,6 @@
 //! can find its engine without a second file or a self-extraction directory format.
 
 use std::fs::File;
-#[cfg(all(windows, feature = "gui"))]
 use std::fs::OpenOptions;
 use std::io::{Read, Seek, SeekFrom, Write};
 #[cfg(all(windows, feature = "gui"))]
@@ -59,7 +58,7 @@ pub fn append_payload(exe: &Path, msi: &Path) -> Result<(), PayloadError> {
     }
     let checksum = crc32fast::hash(&msi_bytes);
 
-    let mut file = std::fs::OpenOptions::new().append(true).open(exe)?;
+    let mut file = OpenOptions::new().append(true).open(exe)?;
     file.write_all(&msi_bytes)?;
     file.write_all(&(msi_bytes.len() as u64).to_le_bytes())?;
     file.write_all(&checksum.to_le_bytes())?;
@@ -122,11 +121,7 @@ fn sha256_file(file: &mut File) -> Result<String, PayloadError> {
         }
         hasher.update(&buffer[..read]);
     }
-    Ok(hasher
-        .finalize()
-        .iter()
-        .map(|byte| format!("{byte:02x}"))
-        .collect())
+    Ok(cairn_protocol::encode_lower_hex(&hasher.finalize()))
 }
 
 fn extract_payload_from(file: &mut File, destination: &Path) -> Result<(), PayloadError> {

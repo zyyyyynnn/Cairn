@@ -29,7 +29,6 @@ use cairn_protocol::status::{
     JournalChangeKind, SourceKind, SourceStatusSummary, VolumeState, VolumeStatusSummary,
 };
 use std::collections::{HashMap, HashSet};
-use std::mem::size_of;
 use std::sync::{Arc, Mutex};
 
 pub(super) struct BitSet {

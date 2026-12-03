@@ -261,7 +261,7 @@ pub(crate) fn eval_extra_term(
     idx: u32,
     ctx: &EvalContext<'_>,
 ) -> bool {
-    if let Some(ref df) = term.depth_filter {
+    if let Some(df) = &term.depth_filter {
         let Some(h) = ctx.hierarchy else {
             return false;
         };
@@ -287,24 +287,24 @@ pub(crate) fn eval_extra_term(
         if term.empty_folder_only && total != 0 {
             return false;
         }
-        if let Some(ref f) = term.child_count_filter
+        if let Some(f) = &term.child_count_filter
             && !f.matches(total)
         {
             return false;
         }
-        if let Some(ref f) = term.child_file_count_filter
+        if let Some(f) = &term.child_file_count_filter
             && !f.matches(files as u64)
         {
             return false;
         }
-        if let Some(ref f) = term.child_folder_count_filter
+        if let Some(f) = &term.child_folder_count_filter
             && !f.matches(folders as u64)
         {
             return false;
         }
     }
 
-    if let Some(ref child_pat) = term.child_filter {
+    if let Some(child_pat) = &term.child_filter {
         if !rec.is_dir() {
             return false;
         }
@@ -343,27 +343,27 @@ pub(crate) fn eval_extra_term(
         let Some(props) = properties.get(ctx.source_id, rec.frn, rec.modified_ts) else {
             return false;
         };
-        if let Some(ref lf) = term.length_filter
+        if let Some(lf) = &term.length_filter
             && !props.length_ms.is_some_and(|ms| lf.matches(ms))
         {
             return false;
         }
-        if let Some(ref pat) = term.author_filter
+        if let Some(pat) = &term.author_filter
             && !props.author.is_some_and(|a| matches_property_text(a, pat))
         {
             return false;
         }
-        if let Some(ref pat) = term.tags_filter
+        if let Some(pat) = &term.tags_filter
             && !props.tags.is_some_and(|t| matches_property_text(t, pat))
         {
             return false;
         }
-        if let Some(ref dim_f) = term.dimensions_filter
+        if let Some(dim_f) = &term.dimensions_filter
             && !props.dimensions.is_some_and(|(w, h)| dim_f.matches(w, h))
         {
             return false;
         }
-        if let Some(ref fps_f) = term.framerate_filter
+        if let Some(fps_f) = &term.framerate_filter
             && !props
                 .framerate_mfps
                 .is_some_and(|mfps| fps_f.matches(mfps as u64))
@@ -501,7 +501,7 @@ fn collect_hierarchy_needs(
             {
                 *need_counts = true;
             }
-            if let Some(ref pat) = t.child_filter {
+            if let Some(pat) = &t.child_filter {
                 child_patterns.push(pat.clone());
             }
         }
@@ -738,7 +738,6 @@ fn folded_stem<'a>(arena: &'a NamePool, rec: &FileRecord) -> &'a [u8] {
 mod tests {
     use super::*;
     use crate::model::FLAG_DIRECTORY;
-    use crate::path_cache::DirectoryPathCache;
     use crate::syntax::parse_query;
 
     #[test]

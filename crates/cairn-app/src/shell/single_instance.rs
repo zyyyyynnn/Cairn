@@ -31,7 +31,7 @@ unsafe extern "system" fn wake_proc(
     lparam: LPARAM,
 ) -> LRESULT {
     if WAKE_MESSAGE.get() == Some(&message) {
-        let _ = crate::shell::tray::request_show_command();
+        crate::shell::tray::request_show_command();
         return LRESULT(0);
     }
     // SAFETY: the window procedure forwards every unrelated message to the default handler.

@@ -513,8 +513,8 @@ mod tests {
     use tokio::net::windows::named_pipe::{NamedPipeServer, ServerOptions};
 
     #[cfg(windows)]
-    async fn with_test_timeout<T>(fut: impl std::future::Future<Output = T>) -> T {
-        match tokio::time::timeout(std::time::Duration::from_secs(30), fut).await {
+    async fn with_test_timeout<T>(fut: impl Future<Output = T>) -> T {
+        match tokio::time::timeout(Duration::from_secs(30), fut).await {
             Ok(value) => value,
             Err(_) => panic!("test future timed out after 30 seconds"),
         }
@@ -535,7 +535,7 @@ mod tests {
         };
         assert!(matches!(error, ClientError::ConnectFailed(_)));
         assert!(
-            started.elapsed() < std::time::Duration::from_secs(1),
+            started.elapsed() < Duration::from_secs(1),
             "a missing pipe must fail immediately, not wait out the retry backoff"
         );
     }
@@ -636,7 +636,7 @@ mod tests {
     async fn query_sends_defaults_and_sort_spec_over_wire_and_decodes_rows_body() {
         use cairn_protocol::message::{
             FileRowData, PropertyKind, QueryDegradedReason, RecordPropertyData, SortColumn,
-            SortDirection, SortKey, SortSpec,
+            SortDirection, SortKey,
         };
 
         let (mut server, mut client) = stub_pipe_pair(r"\\.\pipe\cairn.client.stub.query").await;
@@ -969,12 +969,10 @@ mod tests {
 
     #[cfg(windows)]
     async fn platform_control_methods_round_trip_each_request_and_response_body() {
-        use cairn_protocol::message::SourceId;
         use cairn_protocol::status::{
             ContentIndexState, IndexJournalEntry, IndexJournalStatus, JournalChangeKind,
             PropertyIndexStatus, SourceKind, SourceStatusSummary, VolumeState,
         };
-        use tokio::net::windows::named_pipe::ServerOptions;
 
         let pipe = r"\\.\pipe\cairn.client.stub.platform_controls";
         let mut server = ServerOptions::new()

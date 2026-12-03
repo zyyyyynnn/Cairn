@@ -495,10 +495,10 @@ mod tests {
         assert!(matches!(err, ExtractError::Io(_)));
     }
 
-    fn write_zip(path: &std::path::Path, entries: &[(&str, &str)]) {
+    fn write_zip(path: &Path, entries: &[(&str, &str)]) {
         use std::io::Write as _;
 
-        let file = std::fs::File::create(path).expect("zip file");
+        let file = File::create(path).expect("zip file");
         let mut writer = zip::ZipWriter::new(file);
         for (name, body) in entries {
             writer
@@ -655,7 +655,7 @@ mod tests {
     fn zip_over_max_entries_is_rejected_before_extraction() {
         let dir = tempfile::tempdir().expect("tempdir");
         let many_entries_zip = dir.path().join("many.docx");
-        let file = std::fs::File::create(&many_entries_zip).expect("create zip");
+        let file = File::create(&many_entries_zip).expect("create zip");
         let mut writer = zip::ZipWriter::new(file);
         let opts = zip::write::SimpleFileOptions::default();
         for idx in 0..=MAX_ZIP_ENTRIES {

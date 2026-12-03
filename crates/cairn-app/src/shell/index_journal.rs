@@ -77,10 +77,10 @@ impl CairnApp {
 
 fn render_index_journal_dialog(
     view: &Entity<CairnApp>,
-    dialog: gpui_kit::component::dialog::Dialog,
+    dialog: component::dialog::Dialog,
     window: &mut Window,
     cx: &mut App,
-) -> gpui_kit::component::dialog::Dialog {
+) -> component::dialog::Dialog {
     let scroll_handle = window
         .use_keyed_state("index-journal-scroll", cx, |_, _| ScrollHandle::new())
         .read(cx)
@@ -577,7 +577,7 @@ mod tests {
 
     impl Render for JournalRowsHarness {
         fn render(&mut self, window: &mut Window, cx: &mut Context<'_, Self>) -> impl IntoElement {
-            window.set_rem_size(gpui_kit::gpui::px(crate::shell::theme::BASE_FONT_PX));
+            window.set_rem_size(px(crate::shell::theme::BASE_FONT_PX));
             let rem = window.rem_size();
             let tokens = ShellTokens::current(cx);
             let rows = v_flex().w_full().on_children_prepainted(|bounds, _, _| {
@@ -675,7 +675,7 @@ mod tests {
                     assert_eq!(row_bounds.len(), 20, "all 20 journal rows must be laid out");
 
                     let expected_row_height = window.rem_size() * layout::ROW_HEIGHT;
-                    let subpixel_epsilon = gpui_kit::gpui::px(0.01);
+                    let subpixel_epsilon = px(0.01);
                     for (ix, bounds) in row_bounds.iter().enumerate() {
                         assert!(
                             (bounds.size.height - expected_row_height).abs()
@@ -707,7 +707,7 @@ mod tests {
 
     impl Render for JournalHeaderHarness {
         fn render(&mut self, window: &mut Window, cx: &mut Context<'_, Self>) -> impl IntoElement {
-            window.set_rem_size(gpui_kit::gpui::px(crate::shell::theme::BASE_FONT_PX));
+            window.set_rem_size(px(crate::shell::theme::BASE_FONT_PX));
             let rem = window.rem_size();
             let app_ref = self.app.read(cx);
             let props = JournalTitleRow {

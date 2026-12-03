@@ -108,7 +108,7 @@ struct RowRender<'a> {
     band: &'a RowBand<'a>,
 }
 
-fn cell_text_color(tokens: &ShellTokens, is_selected: bool) -> gpui::Hsla {
+fn cell_text_color(tokens: &ShellTokens, is_selected: bool) -> Hsla {
     if is_selected {
         tokens.foreground
     } else {
