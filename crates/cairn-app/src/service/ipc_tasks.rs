@@ -291,7 +291,7 @@ impl CairnApp {
             while let Some(outcome) = rx.recv().await {
                 let keep_going = this
                     .update(cx, |this: &mut CairnApp, cx| {
-                        if !this.service.connection.is_connected() {
+                        if !this.service_polling_allowed() {
                             return false;
                         }
                         match outcome {
@@ -585,7 +585,7 @@ impl CairnApp {
                 .timer(SUBSYSTEM_BACKFILL_POLL_INTERVAL)
                 .await;
             let _ = this.update(cx, |this: &mut CairnApp, cx| {
-                if this.service.connection.is_connected() {
+                if this.service_polling_allowed() {
                     refresh(this, cx);
                 }
             });

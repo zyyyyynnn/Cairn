@@ -333,6 +333,12 @@ impl ServiceDomain {
         self.sources_generation = self.sources_generation.wrapping_add(1);
         self.sources_generation
     }
+
+    pub(crate) fn invalidate_probe(&mut self) {
+        self.next_probe_generation();
+        self.active_probe = None;
+        self.connection.set_probing(false);
+    }
 }
 
 pub(crate) struct OpenGroupMenu {
@@ -459,7 +465,6 @@ pub struct CairnApp {
     window_resize_subscription: Option<Subscription>,
     pub(crate) runtime_ports: Arc<dyn crate::startup::AppRuntimePorts>,
     pub(crate) lifecycle: WindowLifecycle,
-    pub(crate) background_released: bool,
     tray_disconnect: Option<tokio::sync::oneshot::Receiver<()>>,
 }
 
@@ -638,7 +643,6 @@ impl CairnApp {
             } else {
                 WindowLifecycle::Visible
             },
-            background_released: false,
             tray_disconnect: None,
         };
         if !start_hidden {
@@ -667,6 +671,10 @@ impl CairnApp {
 
     pub(crate) fn cached_text(&self, key: &'static str) -> gpui_kit::gpui::SharedString {
         self.label_cache.get(&self.i18n, key)
+    }
+
+    pub(crate) fn service_polling_allowed(&self) -> bool {
+        self.lifecycle == WindowLifecycle::Visible && self.service.connection.is_connected()
     }
 
     pub(crate) fn cached_control_name(
