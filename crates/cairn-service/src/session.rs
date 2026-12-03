@@ -136,12 +136,12 @@ impl SessionManager {
             .or_default() += 1;
     }
 
-    /// Drops one open connection. The last one releases the client's cached sessions and
-    /// cancels its in-flight queries: nothing can page or join them after the process leaves.
-    /// Returns whether this was that last connection.
+    /// Drops one open connection. The last connection of a client releases that client's cached
+    /// sessions and cancels its in-flight queries: nothing can page or join them after the process
+    /// leaves. Returns whether no client connections remain.
     pub fn release_client(&self, owner: &QueryOwner) -> bool {
         let mut connections = self.connections.lock().unwrap();
-        let last = match connections.get_mut(owner) {
+        let owner_released = match connections.get_mut(owner) {
             Some(count) if *count > 1 => {
                 *count -= 1;
                 false
@@ -152,25 +152,24 @@ impl SessionManager {
             }
             None => false,
         };
-        if !last {
-            return false;
+        if owner_released {
+            self.sessions
+                .write()
+                .unwrap()
+                .retain(|_, session| &session.owner != owner);
+            self.active_queries
+                .write()
+                .unwrap()
+                .retain(|(query_owner, _), token| {
+                    if query_owner == owner {
+                        token.cancel();
+                        false
+                    } else {
+                        true
+                    }
+                });
         }
-        self.sessions
-            .write()
-            .unwrap()
-            .retain(|_, session| &session.owner != owner);
-        self.active_queries
-            .write()
-            .unwrap()
-            .retain(|(query_owner, _), token| {
-                if query_owner == owner {
-                    token.cancel();
-                    false
-                } else {
-                    true
-                }
-            });
-        true
+        connections.is_empty()
     }
 
     /// Registers an in-flight query and preemptively cancels that client's earlier in-flight queries,
@@ -1118,6 +1117,18 @@ mod tests {
         sessions.release_client(&mine);
         assert!(my_query.is_cancelled());
         assert!(!other_query.is_cancelled());
+    }
+
+    #[test]
+    fn idle_trim_waits_for_every_client_to_disconnect() {
+        let sessions = SessionManager::default();
+        let first = owner(7);
+        let second = owner(8);
+        sessions.register_client(&first);
+        sessions.register_client(&second);
+
+        assert!(!sessions.release_client(&first));
+        assert!(sessions.release_client(&second));
     }
 
     #[test]
