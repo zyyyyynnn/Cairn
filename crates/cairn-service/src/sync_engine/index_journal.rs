@@ -17,6 +17,7 @@ pub const INDEX_JOURNAL_MAX_ENTRIES: usize = 200_000;
 pub const INDEX_JOURNAL_MAX_BYTES: usize = 32 * 1024 * 1024;
 const MAX_JOURNAL_QUERY_LIMIT: usize = 10_000;
 const ENTRY_GROWTH: usize = 4_096;
+const STRING_GROWTH: usize = 256 * 1024;
 const MAX_STRING_BYTES: usize = 16 * 1024 * 1024;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -188,6 +189,7 @@ impl IndexJournal {
                     .strings
                     .len()
                     .saturating_add(added_strings)
+                    .max(before.saturating_add(STRING_GROWTH))
                     .min(MAX_STRING_BYTES);
                 let additional = target.saturating_sub(self.strings.len()).max(1);
                 self.strings.reserve_exact(additional);
@@ -424,6 +426,28 @@ mod tests {
         assert!(status.enabled);
         assert_eq!(status.oldest_seq, 2);
         assert_eq!(status.newest_seq, 2);
+    }
+
+    #[test]
+    fn small_entries_do_not_grow_the_string_buffer_per_entry() {
+        let mut journal = IndexJournal::new(true);
+        let mut capacity = 0;
+        let mut growths = 0;
+        for index in 0..1_024u32 {
+            journal.push(IndexJournalChange {
+                source_id: SourceId(9000),
+                frn: u64::from(index),
+                kind: JournalChangeKind::Modified,
+                path: "x".repeat(32),
+                old_path: None,
+                timestamp_ts: 10,
+            });
+            if journal.strings.capacity() != capacity {
+                capacity = journal.strings.capacity();
+                growths += 1;
+            }
+        }
+        assert!(growths <= 2, "string buffer grew {growths} times");
     }
 
     #[test]
