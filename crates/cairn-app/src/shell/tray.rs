@@ -47,6 +47,18 @@ fn send_command(command: TrayCommand) -> bool {
         .is_some_and(|sender| sender.send(command).is_ok())
 }
 
+pub(crate) fn init_command_channel() {
+    if COMMAND_SENDER.get().is_some() {
+        return;
+    }
+    let (command_tx, command_rx) = tokio::sync::mpsc::unbounded_channel();
+    if COMMAND_SENDER.set(command_tx).is_ok()
+        && let Ok(mut receiver) = COMMAND_RECEIVER.lock()
+    {
+        *receiver = Some(command_rx);
+    }
+}
+
 pub(crate) fn take_command_receiver() -> Option<UnboundedReceiver<TrayCommand>> {
     COMMAND_RECEIVER.lock().ok()?.take()
 }
@@ -156,6 +168,7 @@ pub(crate) fn request_show_command() -> bool {
 }
 
 pub(crate) fn init_with_i18n(i18n: &I18nManager) -> Option<TrayIcon> {
+    init_command_channel();
     let menu = Menu::new();
     let [
         show_text,
@@ -184,13 +197,6 @@ pub(crate) fn init_with_i18n(i18n: &I18nManager) -> Option<TrayIcon> {
         .with_menu(Box::new(menu))
         .build()
         .ok()?;
-
-    let (command_tx, command_rx) = tokio::sync::mpsc::unbounded_channel();
-    if COMMAND_SENDER.set(command_tx).is_ok()
-        && let Ok(mut receiver) = COMMAND_RECEIVER.lock()
-    {
-        *receiver = Some(command_rx);
-    }
 
     let show_id = show.id().clone();
     let search_id = search.id().clone();
