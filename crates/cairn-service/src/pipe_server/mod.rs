@@ -213,7 +213,7 @@ impl Drop for ClientLease {
             return;
         };
         runtime.spawn_blocking(move || {
-            let _ = sessions.with_idle_guard(generation, || engine.trim_idle_caches());
+            engine.trim_idle_caches_if(|| sessions.is_idle_generation(generation));
         });
     }
 }
