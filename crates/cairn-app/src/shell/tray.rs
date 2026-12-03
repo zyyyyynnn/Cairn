@@ -158,9 +158,7 @@ pub(crate) fn main_window_visible_and_foreground() -> bool {
 }
 
 pub(crate) fn request_toggle() {
-    if !send_command(TrayCommand::Toggle) {
-        let _ = activate_current_window();
-    }
+    let _ = send_command(TrayCommand::Toggle);
 }
 
 pub(crate) fn request_show_command() -> bool {

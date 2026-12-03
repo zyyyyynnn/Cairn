@@ -744,6 +744,15 @@ mod tests {
     }
 
     #[test]
+    fn match_guard_pause_state_is_conservative() {
+        let partial_guard = "#[cfg(test)]\nmod tests {\n    #[tokio::test]\n    async fn t(cond: bool) { match cond { true if { tokio::time::pause(); true } => {} false => {} } tokio::time::sleep(std::time::Duration::from_millis(1)).await; }\n}\n";
+        assert_eq!(scan("crates/demo/src/lib.rs", partial_guard).sleep, 1);
+
+        let full_guard = "#[cfg(test)]\nmod tests {\n    #[tokio::test]\n    async fn t(cond: bool) { match cond { true if { tokio::time::pause(); true } => {} false if { tokio::time::pause(); true } => {} } tokio::time::sleep(std::time::Duration::from_millis(1)).await; }\n}\n";
+        assert_eq!(scan("crates/demo/src/lib.rs", full_guard).sleep, 0);
+    }
+
+    #[test]
     fn assertions_inside_if_conditions_are_not_conditional() {
         let source = "#[cfg(test)]\nmod tests {\n    #[test]\n    fn t(v: u8) {\n        if { assert!(v > 0); v > 0 } { }\n    }\n}\n";
         assert_eq!(scan("crates/demo/src/lib.rs", source).cond, 0);
