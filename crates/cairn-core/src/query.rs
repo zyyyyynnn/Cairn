@@ -54,9 +54,9 @@ pub struct QueryPolicy<'a> {
     pub content_hit: Option<ContentHitResolver<'a>>,
     /// Skip per-source sorting when the caller merges and sorts results across multiple sources.
     pub skip_sort: bool,
-    /// A precomputed ascending order for the single sort key. Queries whose match set is large
-    /// relative to the source can take their order from this slice instead of sorting matches.
-    pub presorted_order: Option<&'a [u32]>,
+    /// A precomputed ascending order and its column. Queries whose match set is large relative
+    /// to the source can take their order from this slice instead of sorting matches.
+    pub presorted_order: Option<(SortColumn, &'a [u32])>,
 }
 
 /// Explicit degradation reason emitted when an extended capability was requested while disabled.
@@ -88,6 +88,9 @@ pub fn execute_query(
     if applied_sort.keys.is_empty() {
         applied_sort = SortSpec::default();
     }
+    let presorted_order = policy.presorted_order.and_then(|(column, order)| {
+        (single_ascending_column(&applied_sort) == Some(column)).then_some(order)
+    });
 
     let highlight_terms = expr.collect_highlight_terms();
     let degraded = detect_degraded_properties(properties, expr, &applied_sort);
@@ -145,8 +148,7 @@ pub fn execute_query(
 
     if !policy.skip_sort && !cancel.is_cancelled() && matched.len() > 1 {
         let ordered = if wants_presorted_order(&applied_sort, matched.len(), source.records.len()) {
-            policy
-                .presorted_order
+            presorted_order
                 .and_then(|order| order_matched_by_presorted(order, &matched, source.records.len()))
         } else {
             None
@@ -198,12 +200,17 @@ fn order_matched_by_presorted(order: &[u32], matched: &[u32], total: usize) -> O
         let slot = idx as usize;
         if slot < total && (bits[slot / 64] >> (slot % 64)) & 1 == 1 {
             ordered.push(idx);
+            bits[slot / 64] &= !(1u64 << (slot % 64));
         }
     }
     (ordered.len() == matched.len()).then_some(ordered)
 }
 
 fn drive_letter_from_root(root: &str) -> Option<char> {
+    let root = root
+        .strip_prefix(r"\\?\")
+        .or_else(|| root.strip_prefix(r"\\.\"))
+        .unwrap_or(root);
     let bytes = root.as_bytes();
     (bytes.len() >= 2 && bytes[0].is_ascii_alphabetic() && bytes[1] == b':')
         .then(|| (bytes[0] as char).to_ascii_uppercase())
