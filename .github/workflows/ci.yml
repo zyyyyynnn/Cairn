@@ -118,10 +118,16 @@ jobs:
           "${RUNNER_TEMP}/actionlint"
       - name: Audit GitHub Actions
         run: zizmor .github/workflows .github/actions
+      - name: Resolve Rust toolchain
+        id: rust-toolchain
+        run: |
+          set -euo pipefail
+          channel="$(python3 -c "import tomllib; f=open('rust-toolchain.toml','rb'); print(tomllib.load(f)['toolchain']['channel']); f.close()")"
+          printf 'channel=%s\n' "$channel" >> "$GITHUB_OUTPUT"
       - name: Install Rust toolchain
-        uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca # nightly
+        uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca # rust-toolchain.toml
         with:
-          toolchain: nightly
+          toolchain: ${{ steps.rust-toolchain.outputs.channel }}
       - name: Resolve Cargo home
         run: |
           set -euo pipefail
@@ -225,11 +231,18 @@ jobs:
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
           persist-credentials: false
+      - name: Resolve Rust toolchain
+        if: needs.changes.outputs.docs_only != 'true'
+        id: rust-toolchain
+        run: |
+          set -euo pipefail
+          channel="$(python3 -c "import tomllib; f=open('rust-toolchain.toml','rb'); print(tomllib.load(f)['toolchain']['channel']); f.close()")"
+          printf 'channel=%s\n' "$channel" >> "$GITHUB_OUTPUT"
       - name: Install Rust toolchain
         if: needs.changes.outputs.docs_only != 'true'
-        uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca # nightly
+        uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca # rust-toolchain.toml
         with:
-          toolchain: nightly
+          toolchain: ${{ steps.rust-toolchain.outputs.channel }}
           components: rustfmt
       - name: Format check
         if: needs.changes.outputs.docs_only != 'true'

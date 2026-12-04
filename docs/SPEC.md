@@ -65,7 +65,7 @@
 | 维度 | 约束 |
 | --- | --- |
 | 运行平台 | Windows 10 (1809+, OS Build 17763+) 与 Windows 11，仅 x64。 |
-| 构建环境 | Rust nightly（锁定于 `rust-toolchain.toml`）、Windows 11、PowerShell 7+、UTF-8。 |
+| 构建环境 | Rust Stable（锁定于 `rust-toolchain.toml`）、Windows 11、PowerShell 7+、UTF-8。 |
 | 运行架构 | 后台 `CairnService` 固定以 `LocalSystem` 运行，读取裸盘 `$MFT` / USN 并维护受保护索引；免提权 GUI 通过本地命名管道通信。 |
 | 服务恢复 | 安装后由 SCM 自动启动；日常启动 `Cairn.exe` 无需提权。服务不可达时先尝试一次免 UAC 的 SCM 静默启动；仍失败则保留工作区并显示离线态与启动/重试入口。 |
 | 界面语言 | 简体中文（`zh-CN`）与美式英文（`en-US`），默认跟随系统并支持手动切换。 |

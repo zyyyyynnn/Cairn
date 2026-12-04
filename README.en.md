@@ -62,7 +62,7 @@ document text and writes the Tantivy index.
 ### Requirements
 
 - Windows 10 / 11 (x64) and PowerShell 7+
-- Rust nightly (see `rust-toolchain.toml`; `x86_64-pc-windows-msvc`)
+- Rust stable (see `rust-toolchain.toml`; `x86_64-pc-windows-msvc`)
 - CMake and NASM (Windows assembly backend for `aws-lc-rs`)
 - WiX Toolset v5 (installer builds)
 
