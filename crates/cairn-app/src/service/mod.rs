@@ -144,38 +144,6 @@ impl<S> SubsystemState<S> {
     }
 }
 
-#[cfg(test)]
-mod tests {
-    use super::SubsystemState;
-
-    #[test]
-    fn stale_load_completion_after_action_is_discarded() {
-        let mut state = SubsystemState {
-            value: "initial",
-            ..Default::default()
-        };
-        let load_gen = state.begin_load().expect("first load starts");
-        assert!(state.is_loading());
-        assert!(state.begin_action().is_some());
-        assert!(!state.is_loading());
-        assert!(
-            !state.finish_load_if_current(load_gen, "stale"),
-            "superseded read must not overwrite newer action state"
-        );
-        assert_eq!(state.value, "initial");
-        assert!(state.finish_action_ok());
-    }
-
-    #[test]
-    fn direct_finish_load_supersedes_older_in_flight_read() {
-        let mut state = SubsystemState::default();
-        let load_gen = state.begin_load().expect("load starts");
-        state.finish_load("cleared");
-        assert!(!state.finish_load_if_current(load_gen, "resurrected"));
-        assert_eq!(state.value, "cleared");
-    }
-}
-
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) enum ServiceConnection {
     Connected {
@@ -319,5 +287,37 @@ impl ServiceConnection {
                 self.silent_start_attempted(),
             );
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::SubsystemState;
+
+    #[test]
+    fn stale_load_completion_after_action_is_discarded() {
+        let mut state = SubsystemState {
+            value: "initial",
+            ..Default::default()
+        };
+        let load_gen = state.begin_load().expect("first load starts");
+        assert!(state.is_loading());
+        assert!(state.begin_action().is_some());
+        assert!(!state.is_loading());
+        assert!(
+            !state.finish_load_if_current(load_gen, "stale"),
+            "superseded read must not overwrite newer action state"
+        );
+        assert_eq!(state.value, "initial");
+        assert!(state.finish_action_ok());
+    }
+
+    #[test]
+    fn direct_finish_load_supersedes_older_in_flight_read() {
+        let mut state = SubsystemState::default();
+        let load_gen = state.begin_load().expect("load starts");
+        state.finish_load("cleared");
+        assert!(!state.finish_load_if_current(load_gen, "resurrected"));
+        assert_eq!(state.value, "cleared");
     }
 }
