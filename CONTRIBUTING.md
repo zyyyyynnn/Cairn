@@ -7,7 +7,7 @@ Cairn 使用 Rust 与 GPUI 构建 Windows 高性能本地文件搜索与索引�
 | 项目 | 要求 |
 | --- | --- |
 | 操作系统 | Windows 10 / 11（x64） |
-| Rust 工具链 | Rust nightly，版本见根目录 `rust-toolchain.toml` |
+| Rust 工具链 | Rust stable，版本见根目录 `rust-toolchain.toml` |
 | 打包依赖 | WiX 5（`dotnet tool install --global wix`） |
 | 构建依赖 | CMake 与 NASM（`aws-lc-rs` 的 Windows 汇编后端） |
 

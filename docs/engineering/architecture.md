@@ -163,7 +163,7 @@ flowchart TD
 
 | 领域 | 选型 | 使用约束 |
 | --- | --- | --- |
-| 开发语言 | Rust nightly（锁定于 `rust-toolchain.toml`） | 内存安全、零成本抽象与高性能并发 |
+| 开发语言 | Rust Stable（锁定于 `rust-toolchain.toml`） | 内存安全、零成本抽象与高性能并发 |
 | 桌面 GUI | `gpui-kit`（基于 GPUI） | GPU 加速渲染、声明式 UI 与 AccessKit 无障碍 |
 | Windows API | `windows-rs` | 官方 Win32 / COM 强类型调用与句柄封装 |
 | 服务宿主 | `windows-service` | 官方 SCM 集成 |
