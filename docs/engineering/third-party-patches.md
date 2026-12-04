@@ -5,12 +5,12 @@
 | 项目 | 值 |
 | --- | --- |
 | crate | `gpui-pre-windows` |
-| 基线 | crates.io `0.3.15` |
-| 基线校验和 | `b0613af77cece0b3ed9086a77a4f799010ff9f0ce2be32766e5eea738a7c1858` |
-| 上游快照 | `zed@a36d485` |
+| 基线 | crates.io `0.3.14` |
+| 基线校验和 | `8badbaa4129a88e4d2fdaa1615fc61b2a59d4ebb2ac36e5de51f75598f0dd992` |
+| 上游快照 | `zed@f126950` |
 | 当前 tag | `deps/gpui-pre-minpower` |
 | 历史分支 | `deps/gpui-pre-minpower`（只追加） |
-| 固定 commit | `69730ac43b555b517f8a216556baaf4da3fcaf5b` |
+| 固定 commit | `922d7931bceb2341115a6f4624753436193f5224` |
 | 审计 diff | [gpui-pre-minpower.patch](patches/gpui-pre-minpower.patch) |
 
 ## 构建路径
@@ -22,7 +22,7 @@
 
 ## 变更
 
-- `src/directx_devices.rs`：先请求 `DXGI_GPU_PREFERENCE_MINIMUM_POWER`，失败后回退到 `EnumAdapters` 顺序枚举；相对 0.3.15 为 37 行新增、20 行删除。
+- `src/directx_devices.rs`：先请求 `DXGI_GPU_PREFERENCE_MINIMUM_POWER`，失败后回退到 `EnumAdapters` 顺序枚举；相对 0.3.14 为 37 行新增、20 行删除。
 - `Cargo.lock`：库 crate 不使用，删除。
 
 ## 动机与范围
