@@ -1140,7 +1140,7 @@ mod quick_filter_extensions {
 
         let untouched = parse_search_term("video:", &QueryDefaults::default(), &overrides);
         assert!(
-            untouched.ext_filter.contains(&"mp4".to_string()),
+            untouched.ext_filter.iter().any(|ext| ext == "mp4"),
             "macros outside the map keep their built-in list"
         );
     }
@@ -1148,7 +1148,7 @@ mod quick_filter_extensions {
     #[test]
     fn an_empty_map_answers_the_built_in_lists() {
         let term = parse_search_term("zip:", &QueryDefaults::default(), &BTreeMap::new());
-        assert!(term.ext_filter.contains(&"7z".to_string()));
+        assert!(term.ext_filter.iter().any(|ext| ext == "7z"));
     }
 
     #[test]
