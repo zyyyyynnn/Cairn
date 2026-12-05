@@ -32,16 +32,13 @@ const SILENT_SKIP_EXEMPTIONS: &[(&str, &str)] = &[(
 
 const BARE_IS_ERR_BASELINE: &[(&str, usize)] = &[
     ("crates/cairn-app/src/service/elevation.rs", 1),
-    ("crates/cairn-app/src/shell/assets.rs", 1),
     ("crates/cairn-app/src/shell/bin_commands.rs", 1),
     ("crates/cairn-app/src/shell/os.rs", 8),
     ("crates/cairn-app/src/shell/settings.rs", 1),
     ("crates/cairn-cli/src/tests.rs", 3),
-    ("crates/cairn-content/src/indexer.rs", 2),
     ("crates/cairn-ntfs/src/boot_sector.rs", 5),
     ("crates/cairn-ntfs/src/mft_reader.rs", 3),
     ("crates/cairn-ntfs/src/runlist.rs", 4),
-    ("crates/cairn-ntfs/src/usn.rs", 1),
     ("crates/cairn-protocol/src/codec.rs", 1),
     ("crates/cairn-service/src/caller_auth.rs", 3),
     ("crates/cairn-service/src/config.rs", 4),
@@ -49,7 +46,7 @@ const BARE_IS_ERR_BASELINE: &[(&str, usize)] = &[
     ("crates/cairn-service/src/sync_engine/tests/engine.rs", 1),
     ("crates/cairn-service/tests/platform_seam.rs", 1),
     ("crates/cairn-setup/src/platform.rs", 2),
-    ("crates/cairn-worker/src/main.rs", 2),
+    ("crates/cairn-worker/src/main.rs", 1),
 ];
 
 const TEST_SLEEP_BASELINE: &[(&str, usize)] = &[
