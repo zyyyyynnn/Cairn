@@ -13,3 +13,20 @@
 ## 执行与反馈
 
 不符合上述规范的言论或行为将被删除或限制。如遇不当行为，请通过邮件反馈：`1974447317@qq.com`。
+
+<details>
+<summary>English</summary>
+
+## Standards
+
+When participating in discussions, issue reports, or code reviews, please follow these principles:
+
+- Focus on technical facts with objective, respectful discussion.
+- Respect differing technical perspectives and back feedback with evidence.
+- Harassment, personal attacks, disparagement, or sharing private information are prohibited.
+
+## Enforcement and Reporting
+
+Comments or behavior that violate these standards will be removed or restricted. To report unacceptable behavior, email `1974447317@qq.com`.
+
+</details>

@@ -124,7 +124,7 @@ flowchart TD
 ### 1.6 命名管道 IPC 协议与帧封装
 
 - 管道地址为 `\\.\pipe\Cairn.Service`，仅已安装的 LocalSystem 服务监听。
-- 协议版本由 `cairn-protocol` 的 `PROTOCOL_VERSION` 定义，与产品版本解耦；只在帧负载布局或消息语义变化时递增。连接必须先完成 `Hello` 握手，版本不一致即拒绝。
+- 协议版本由 `cairn-protocol` 的 `PROTOCOL_VERSION` 定义，与产品版本解耦；握手与版本协商规则见 [ipc-security.md](ipc-security.md)。
 - 帧格式：`[u32: 负载长度][u16: 协议版本][postcard 序列化二进制内容]`。
 - 响应封套：所有服务端响应包裹 `Envelope<T>`，强制携带各卷实时状态列表（`VolumeStatusSummary`），确保客户端每帧都能掌握同步状态。
 

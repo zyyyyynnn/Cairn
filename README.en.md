@@ -98,7 +98,7 @@ Artifacts are written to `dist/`, including `CairnSetup.exe`, `cairn.msi`, and `
 | `$env:RUSTDOCFLAGS="-D warnings"; cargo doc --workspace --no-deps` | Documentation links and warnings |
 | `cargo test --workspace` | Unit, integration, and property tests |
 | `cargo deny check` | Licenses, advisories, and yanked dependencies |
-| `cargo run -p xtask -- check` | i18n, file size, tests, comments, documentation, hygiene, and version gates |
+| `cargo run -p xtask -- check` | All repository gates (see [quality.md](docs/engineering/quality.md)) |
 
 The `#[ignore]` cases that require external binaries, network access, or elevation prerequisites
 are registered in [testing.md](docs/engineering/testing.md) and checked by `xtask check-hygiene`.
@@ -146,7 +146,9 @@ points in that document.
 | [Quality](docs/engineering/quality.md) | Test layers and local quality commands |
 | [Testing and Verification](docs/engineering/testing.md) | Layered test rules, the `#[ignore]` ledger, and manual verification methods |
 | [Build and Release](docs/engineering/release.md) | GPUI Setup, WiX MSI, checksums, and release gates |
+| [Third-Party Patches](docs/engineering/third-party-patches.md) | Patched dependency pinning, diff audit, and upgrade workflow |
 | [Research and Competitors](docs/research/README.md) | External product research and evidence index |
+| [Changelog](CHANGELOG.md) | User-facing release changelog |
 | [Contributing](CONTRIBUTING.md) | Development environment, engineering standards, and PR workflow |
 
 ## License
