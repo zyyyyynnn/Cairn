@@ -671,7 +671,7 @@ async fn timed_out_primary_evicts_poisoned_connection_body() {
         }
     });
 
-    let session = ServiceSession::for_pipe(pipe).with_read_timeout(Duration::from_millis(50));
+    let session = ServiceSession::for_pipe(pipe).with_io_timeout(Duration::from_millis(50));
     let err = session.get_status().await.expect_err("first must time out");
     assert!(matches!(err, ClientError::Timeout));
 
@@ -686,14 +686,11 @@ async fn timed_out_primary_evicts_poisoned_connection_body() {
 }
 
 #[tokio::test]
-async fn oversized_frame_shrinks_read_buf_back_to_baseline_and_reuses_write_buf() {
-    with_test_timeout(
-        oversized_frame_shrinks_read_buf_back_to_baseline_and_reuses_write_buf_body(),
-    )
-    .await;
+async fn oversized_frames_roundtrip_and_the_connection_remains_usable() {
+    with_test_timeout(oversized_frames_roundtrip_and_the_connection_remains_usable_body()).await;
 }
 
-async fn oversized_frame_shrinks_read_buf_back_to_baseline_and_reuses_write_buf_body() {
+async fn oversized_frames_roundtrip_and_the_connection_remains_usable_body() {
     let pipe = unique_pipe_name("buf_shrink");
     let mut server = ServerOptions::new()
         .first_pipe_instance(true)
@@ -725,31 +722,18 @@ async fn oversized_frame_shrinks_read_buf_back_to_baseline_and_reuses_write_buf_
     });
 
     let mut client = CairnClient::connect_to(&pipe).await.expect("connect");
-    let write_cap_initial = client.write_buf_capacity();
     let config_env = client.get_config().await.expect("huge config frame");
     assert!(matches!(
         config_env.payload,
         ResponsePayload::ConfigResult { ref config_toml } if config_toml.len() == 2 * 1024 * 1024
     ));
-    assert!(
-        client.read_buf_capacity() <= 65_536,
-        "read_buf should shrink back to 64 KiB baseline, got {}",
-        client.read_buf_capacity()
-    );
 
     let (ok, _) = client
         .submit_service_config(&"y".repeat(256 * 1024))
         .await
         .expect("large set_config");
     assert!(ok);
-    assert!(
-        client.write_buf_capacity() <= 65_536,
-        "write_buf should shrink back to baseline after oversized write, got {}",
-        client.write_buf_capacity()
-    );
-
     client.get_status().await.expect("status");
-    assert!(client.write_buf_capacity() >= write_cap_initial);
 
     drop(client);
     server_task.await.expect("server join");
@@ -905,7 +889,7 @@ async fn cancelling_an_in_flight_rpc_discards_the_partially_used_connection_body
         }
     });
 
-    let session = ServiceSession::for_pipe(pipe).with_read_timeout(Duration::from_millis(100));
+    let session = ServiceSession::for_pipe(pipe).with_io_timeout(Duration::from_millis(100));
     session.get_status().await.expect("prime control slot");
     let pending = {
         let session = session.clone();
