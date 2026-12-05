@@ -12,7 +12,9 @@
 //! `LocalSystem` service.
 
 use cairn_content::indexer::ContentWriter;
-use cairn_protocol::{ContentIndexTask, PropertyExtractResult, PropertyExtractTask};
+use cairn_protocol::{
+    ContentIndexTask, PropertyExtractResult, PropertyExtractTask, WorkerBatchSummary,
+};
 use cairn_worker::extractor::CompositeExtractor;
 use cairn_worker::property_extract::extract_file_properties;
 use clap::Parser;
@@ -115,13 +117,7 @@ fn apply_batches<RB: BufRead, RD: BufRead>(
     let mut deletions = Vec::new();
     if let Some(delete_reader) = delete_batch {
         for_each_non_empty_line(delete_reader, |line| {
-            match serde_json::from_str::<(u64, u64)>(line) {
-                Ok(pair) => deletions.push(pair),
-                Err(err) => {
-                    failed += 1;
-                    error!("Malformed deletion task: {err}");
-                }
-            }
+            deletions.push(serde_json::from_str::<(u64, u64)>(line)?);
             Ok::<(), Box<dyn std::error::Error>>(())
         })?;
         writer.delete_documents_deferred(&deletions)?;
@@ -197,26 +193,24 @@ fn run_worker<RB: BufRead, RD: BufRead, W: Write>(
     let extractor = CompositeExtractor::new();
     let writer = ContentWriter::open_or_create(index_dir)?;
 
+    let mut summary = WorkerBatchSummary::default();
     if batch.is_some() || delete_batch.is_some() {
         let (processed, failed) =
             apply_batches(&extractor, &writer, batch, delete_batch, clear, max_bytes)?;
-        writer.finish()?;
-        writeln!(
-            out,
-            "{}",
-            serde_json::json!({ "processed": processed, "failed": failed })
-        )?;
-        out.flush()?;
-        return Ok(());
-    }
-
-    if clear {
-        writer.clear()?;
+        summary.processed = processed;
+        summary.failed = failed;
+        writer.wait_for_merges()?;
     } else {
-        info!("Nothing to do: pass --batch, --delete-batch or --clear");
+        if clear {
+            writer.clear()?;
+        } else {
+            info!("Nothing to do: pass --batch, --delete-batch or --clear");
+        }
+        writer.wait_for_merges()?;
     }
 
-    writer.finish()?;
+    writeln!(out, "{}", serde_json::to_string(&summary)?)?;
+    out.flush()?;
     Ok(())
 }
 
@@ -249,12 +243,11 @@ fn run_property_worker<RB: BufRead, W: Write>(
                     return Ok::<(), Box<dyn std::error::Error>>(());
                 }
             };
-            let properties = extract_file_properties(Path::new(&task.path));
             let result = PropertyExtractResult {
                 source_id: task.source_id,
                 record_key: task.record_key,
                 modified_ts: task.modified_ts,
-                properties,
+                extraction: extract_file_properties(Path::new(&task.path)),
             };
             let encoded = serde_json::to_string(&result)?;
             writeln!(out, "{encoded}")?;
@@ -338,7 +331,12 @@ mod tests {
         use std::io::Cursor;
 
         let mut out = Vec::new();
-        assert!(run_property_worker(Some(Cursor::new(b"not json\n")), &mut out).is_err());
+        let error = run_property_worker(Some(Cursor::new(b"not json\n")), &mut out)
+            .expect_err("a malformed property task must fail the worker");
+        assert!(
+            error.to_string().contains("malformed property task"),
+            "{error}"
+        );
         assert!(out.is_empty());
     }
 
@@ -384,6 +382,17 @@ mod tests {
         );
         std::fs::write(&batch_file, batch_contents).expect("write batch");
 
+        apply_batches(
+            &extractor,
+            &writer,
+            Some(open_buf_reader(&batch_file).expect("open batch")),
+            Some(open_buf_reader(&del_file).expect("open dels")),
+            false,
+            1024 * 1024,
+        )
+        .expect_err("a malformed service-generated deletion batch must abort before commit");
+
+        std::fs::write(&del_file, "[1, 2]\n").expect("write valid dels");
         let (processed, failed) = apply_batches(
             &extractor,
             &writer,
@@ -395,7 +404,7 @@ mod tests {
         .expect("apply batches");
 
         assert_eq!(processed, 1);
-        assert_eq!(failed, 2);
+        assert_eq!(failed, 1);
     }
 
     #[derive(Debug)]
@@ -491,9 +500,10 @@ mod tests {
         )
         .expect("update+delete run_worker");
 
-        let summary: serde_json::Value = serde_json::from_slice(&out).expect("stdout JSON summary");
-        assert_eq!(summary["processed"], 1);
-        assert_eq!(summary["failed"], 0);
+        let summary: WorkerBatchSummary =
+            serde_json::from_slice(&out).expect("stdout must carry the typed batch summary");
+        assert_eq!(summary.processed, 1);
+        assert_eq!(summary.failed, 0);
 
         let searcher = ContentSearcher::open(&idx_dir).expect("open searcher");
         assert_eq!(searcher.document_count().unwrap(), 1);
@@ -501,6 +511,26 @@ mod tests {
         assert_eq!(hits.len(), 1);
         assert_eq!((hits[0].volume_id, hits[0].frn), (1, 100));
         assert!(searcher.search("旧文档", 10).unwrap().is_empty());
+    }
+
+    #[test]
+    fn clear_only_run_still_emits_a_batch_summary() {
+        let temp = tempfile::tempdir().expect("tempdir");
+        let idx_dir = temp.path().join("idx");
+        let mut out = Vec::new();
+        run_worker(
+            &idx_dir,
+            None::<std::io::Cursor<&[u8]>>,
+            None::<std::io::Cursor<&[u8]>>,
+            true,
+            1024 * 1024,
+            &mut out,
+        )
+        .expect("clear-only run_worker");
+
+        let summary: WorkerBatchSummary =
+            serde_json::from_slice(&out).expect("stdout must carry the typed batch summary");
+        assert_eq!(summary, WorkerBatchSummary::default());
     }
 
     #[test]
