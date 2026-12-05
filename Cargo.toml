@@ -65,7 +65,8 @@ lopdf = { version = "0.47", default-features = false }
 # `component` carries the shell controls (Sidebar, Menu, Dialog, Input, StatusBar, theme tokens).
 # gpui-kit owns the matching gpui-base/gpui-component versions; the application does not list
 # them directly.
-gpui-kit = { version = "0.11.0", default-features = false, features = ["assets", "component"] }
+gpui-kit = { version = "0.12.0", default-features = false, features = ["assets", "component", "gpui-pre"] }
+raw-window-handle = "0.6"
 tray-icon = { version = "0.28.0", default-features = false }
 global-hotkey = "0.11"
 fluent-bundle = "0.16"
@@ -86,7 +87,7 @@ winresource = "0.1.34"
 
 # Upstream adapter order can select a discrete GPU whose device creation dominates startup.
 [patch.crates-io]
-gpui-pre-windows = { git = "https://github.com/zyyyyynnn/Cairn.git", rev = "922d7931bceb2341115a6f4624753436193f5224" }
+gpui-pre-windows = { git = "https://github.com/zyyyyynnn/Cairn.git", rev = "69730ac43b555b517f8a216556baaf4da3fcaf5b" }
 
 # Workspace builds keep panic file/line stacks without full variable debug info.
 # Set CARGO_PROFILE_DEV_DEBUG=true when local debugging needs variable inspection.

@@ -11,6 +11,9 @@
 
 use crate::extractor::open_no_follow;
 use cairn_core::property_store::RecordPropertyData;
+use cairn_protocol::status::{
+    PropertyExtractFailure, PropertyExtractFailureKind, PropertyExtraction,
+};
 use quick_xml::Reader;
 use quick_xml::events::Event;
 use std::io::{Read, Seek, SeekFrom};
@@ -25,18 +28,23 @@ const MAX_ZIP_ENTRIES: usize = 10_000;
 
 /// Extracts extended properties (`length_ms`, `author`, `tags`, `dimensions`, `framerate_mfps`)
 /// from a file on disk using the in-repo parsers.
-pub fn extract_file_properties(path: &Path) -> Option<RecordPropertyData> {
-    let ext = path
+pub fn extract_file_properties(path: &Path) -> PropertyExtraction {
+    let Some(ext) = path
         .extension()
         .and_then(|e| e.to_str())
-        .map(str::to_ascii_lowercase)?;
+        .map(str::to_ascii_lowercase)
+    else {
+        return PropertyExtraction::NoProperties;
+    };
     if !cairn_core::property_store::PROPERTY_INDEX_EXTENSIONS.contains(&ext.as_str()) {
-        return None;
+        return PropertyExtraction::NoProperties;
     }
 
-    let data = extract_pure_rust_from_path(&ext, path).unwrap_or_default();
-
-    (!data.is_empty()).then_some(data)
+    match extract_pure_rust_from_path(&ext, path) {
+        Ok(Some(data)) if !data.is_empty() => PropertyExtraction::Found { properties: data },
+        Ok(_) => PropertyExtraction::NoProperties,
+        Err(error) => PropertyExtraction::Failed { error },
+    }
 }
 
 /// Parses extended properties directly from an in-memory buffer for format `ext`.
@@ -65,41 +73,69 @@ pub fn parse_properties_from_bytes(ext: &str, bytes: &[u8]) -> Option<RecordProp
     (!data.is_empty()).then_some(data)
 }
 
-fn extract_pure_rust_from_path(ext: &str, path: &Path) -> Option<RecordPropertyData> {
+fn extract_pure_rust_from_path(
+    ext: &str,
+    path: &Path,
+) -> Result<Option<RecordPropertyData>, PropertyExtractFailure> {
     match ext {
         "docx" | "xlsx" | "pptx" | "odt" | "ods" | "odp" => {
-            let file = open_no_follow(path).ok()?;
-            parse_zip_office(file)
+            parse_zip_office_file(open_no_follow(path).map_err(|err| open_failure(&err))?)
         }
         "mp4" | "m4a" | "mov" | "m4v" | "3gp" => parse_mp4_file(path),
         "mp3" => {
-            let mut file = open_no_follow(path).ok()?;
-            let file_len = file.metadata().ok()?.len();
+            let mut file = open_no_follow(path).map_err(|err| open_failure(&err))?;
+            let file_len = file.metadata().map_err(|err| read_failure(&err))?.len();
             let header = read_capped(&mut file, MAX_HEADER_READ_BYTES)?;
-            parse_mp3(&header, Some(file_len))
+            Ok(parse_mp3(&header, Some(file_len)))
         }
         "pdf" => {
-            let mut file = open_no_follow(path).ok()?;
-            let file_len = file.metadata().ok()?.len();
-            if file_len as usize > MAX_CONTAINER_READ_BYTES {
-                return None;
+            let mut file = open_no_follow(path).map_err(|err| open_failure(&err))?;
+            let file_len = file.metadata().map_err(|err| read_failure(&err))?.len();
+            if file_len > MAX_CONTAINER_READ_BYTES as u64 {
+                return Ok(None);
             }
             let bytes = read_capped(&mut file, MAX_CONTAINER_READ_BYTES)?;
-            parse_pdf(&bytes)
+            Ok(parse_pdf(&bytes))
         }
         "png" | "jpg" | "jpeg" | "gif" | "bmp" | "webp" | "wav" | "avi" | "flac" => {
-            let mut file = open_no_follow(path).ok()?;
+            let mut file = open_no_follow(path).map_err(|err| open_failure(&err))?;
             let bytes = read_capped(&mut file, MAX_HEADER_READ_BYTES)?;
-            parse_properties_from_bytes(ext, &bytes)
+            Ok(parse_properties_from_bytes(ext, &bytes))
         }
-        _ => None,
+        _ => Ok(None),
     }
 }
 
-fn read_capped<R: Read>(reader: &mut R, max_bytes: usize) -> Option<Vec<u8>> {
+fn read_capped<R: Read>(
+    reader: &mut R,
+    max_bytes: usize,
+) -> Result<Vec<u8>, PropertyExtractFailure> {
     let mut buf = Vec::new();
-    reader.take(max_bytes as u64).read_to_end(&mut buf).ok()?;
-    Some(buf)
+    reader
+        .take(max_bytes as u64)
+        .read_to_end(&mut buf)
+        .map_err(|err| read_failure(&err))?;
+    Ok(buf)
+}
+
+fn open_failure(error: &std::io::Error) -> PropertyExtractFailure {
+    let kind = if error.kind() == std::io::ErrorKind::PermissionDenied {
+        PropertyExtractFailureKind::AccessDenied
+    } else if error.kind() == std::io::ErrorKind::InvalidInput {
+        PropertyExtractFailureKind::UnsafePath
+    } else {
+        PropertyExtractFailureKind::Io
+    };
+    PropertyExtractFailure::new(kind, error.to_string())
+}
+
+fn read_failure(error: &std::io::Error) -> PropertyExtractFailure {
+    let kind = if error.kind() == std::io::ErrorKind::PermissionDenied {
+        PropertyExtractFailureKind::AccessDenied
+    } else {
+        PropertyExtractFailureKind::Io
+    };
+    PropertyExtractFailure::new(kind, error.to_string())
 }
 
 fn clean_opt_text(value: &str) -> Option<String> {
@@ -527,24 +563,29 @@ fn parse_xing_frames(frame: &[u8]) -> Option<u32> {
         .flatten()
 }
 
-fn parse_mp4_file(path: &Path) -> Option<RecordPropertyData> {
-    let mut file = open_no_follow(path).ok()?;
-    let file_len = file.metadata().ok()?.len();
+fn parse_mp4_file(path: &Path) -> Result<Option<RecordPropertyData>, PropertyExtractFailure> {
+    let mut file = open_no_follow(path).map_err(|err| open_failure(&err))?;
+    let file_len = file.metadata().map_err(|err| read_failure(&err))?.len();
     let mut pos = 0u64;
     let mut header = [0u8; 16];
 
     while pos.checked_add(8).is_some_and(|end| end <= file_len) {
-        file.seek(SeekFrom::Start(pos)).ok()?;
-        file.read_exact(&mut header[..8]).ok()?;
+        file.seek(SeekFrom::Start(pos))
+            .map_err(|err| read_failure(&err))?;
+        file.read_exact(&mut header[..8])
+            .map_err(|err| read_failure(&err))?;
         let size32 = u32::from_be_bytes([header[0], header[1], header[2], header[3]]);
         let kind: [u8; 4] = [header[4], header[5], header[6], header[7]];
         let (box_size, header_len) = if size32 == 1 {
             if pos.checked_add(16).is_none_or(|end| end > file_len) {
                 break;
             }
-            file.read_exact(&mut header[8..16]).ok()?;
-            let ext = u64::from_be_bytes(header[8..16].try_into().ok()?);
-            (ext, 16u64)
+            file.read_exact(&mut header[8..16])
+                .map_err(|err| read_failure(&err))?;
+            let Ok(extended) = header[8..16].try_into() else {
+                break;
+            };
+            (u64::from_be_bytes(extended), 16u64)
         } else if size32 == 0 {
             (file_len - pos, 8u64)
         } else {
@@ -558,14 +599,16 @@ fn parse_mp4_file(path: &Path) -> Option<RecordPropertyData> {
         }
         if &kind == b"moov" {
             let capped = box_size.min(MAX_CONTAINER_READ_BYTES as u64) as usize;
-            file.seek(SeekFrom::Start(pos)).ok()?;
+            file.seek(SeekFrom::Start(pos))
+                .map_err(|err| read_failure(&err))?;
             let mut buf = vec![0u8; capped];
-            file.read_exact(&mut buf).ok()?;
-            return parse_mp4_moov(&buf);
+            file.read_exact(&mut buf)
+                .map_err(|err| read_failure(&err))?;
+            return Ok(parse_mp4_moov(&buf));
         }
         pos = box_end;
     }
-    None
+    Ok(None)
 }
 
 fn parse_mp4_moov(bytes: &[u8]) -> Option<RecordPropertyData> {
@@ -742,6 +785,22 @@ fn extract_mp4_ilst_text(atom: &[u8]) -> Option<String> {
         pos = atom_end;
     }
     None
+}
+
+fn parse_zip_office_file<R: Read + Seek>(
+    mut reader: R,
+) -> Result<Option<RecordPropertyData>, PropertyExtractFailure> {
+    let file_len = reader
+        .seek(SeekFrom::End(0))
+        .map_err(|err| read_failure(&err))?;
+    if file_len > MAX_CONTAINER_READ_BYTES as u64 {
+        return Ok(None);
+    }
+    reader
+        .seek(SeekFrom::Start(0))
+        .map_err(|err| read_failure(&err))?;
+    let bytes = read_capped(&mut reader, MAX_CONTAINER_READ_BYTES)?;
+    Ok(parse_zip_office(std::io::Cursor::new(bytes)))
 }
 
 fn parse_zip_office<R: Read + Seek>(mut reader: R) -> Option<RecordPropertyData> {
@@ -1041,5 +1100,145 @@ mod tests {
         overflow.extend_from_slice(b"udta");
         overflow.extend_from_slice(&u64::MAX.to_be_bytes());
         assert_eq!(parse_mp4_moov(&overflow), None);
+    }
+
+    fn is_ci() -> bool {
+        std::env::var("CI").is_ok_and(|value| {
+            let value = value.trim();
+            !value.is_empty() && !value.eq_ignore_ascii_case("false") && value != "0"
+        })
+    }
+
+    fn write_valid_png(path: &Path) {
+        let mut bytes = Vec::from([137, 80, 78, 71, 13, 10, 26, 10].as_slice());
+        bytes.extend_from_slice(&13u32.to_be_bytes());
+        bytes.extend_from_slice(b"IHDR");
+        bytes.extend_from_slice(&32u32.to_be_bytes());
+        bytes.extend_from_slice(&32u32.to_be_bytes());
+        bytes.extend_from_slice(&[8, 6, 0, 0, 0]);
+        bytes.extend_from_slice(&0u32.to_be_bytes());
+        std::fs::write(path, bytes).expect("write png fixture");
+    }
+
+    #[test]
+    fn corrupt_and_propertyless_files_are_valid_no_properties_results() {
+        let temp = tempfile::tempdir().unwrap();
+
+        let corrupt = temp.path().join("corrupt.png");
+        std::fs::write(&corrupt, b"not a png").unwrap();
+        assert_eq!(
+            extract_file_properties(&corrupt),
+            PropertyExtraction::NoProperties,
+            "a structurally corrupt container degrades to no properties, not to a read failure"
+        );
+
+        let mut empty_bmp = vec![0u8; 26];
+        empty_bmp[..2].copy_from_slice(b"BM");
+        empty_bmp[14..18].copy_from_slice(&40u32.to_le_bytes());
+        let propertyless = temp.path().join("empty.bmp");
+        std::fs::write(&propertyless, &empty_bmp).unwrap();
+        assert_eq!(
+            extract_file_properties(&propertyless),
+            PropertyExtraction::NoProperties
+        );
+
+        let ineligible = temp.path().join("notes.txt");
+        std::fs::write(&ineligible, b"plain text").unwrap();
+        assert_eq!(
+            extract_file_properties(&ineligible),
+            PropertyExtraction::NoProperties
+        );
+    }
+
+    #[test]
+    fn missing_files_report_a_read_failure_instead_of_no_properties() {
+        let temp = tempfile::tempdir().unwrap();
+        match extract_file_properties(&temp.path().join("gone.png")) {
+            PropertyExtraction::Failed { error: failure } => {
+                assert_eq!(failure.kind, PropertyExtractFailureKind::Io);
+            }
+            other => panic!("a missing file must be a failure, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn office_read_failures_are_not_reported_as_propertyless_files() {
+        struct FailingReader {
+            position: u64,
+        }
+
+        impl Read for FailingReader {
+            fn read(&mut self, _buf: &mut [u8]) -> std::io::Result<usize> {
+                Err(std::io::Error::other("device failure"))
+            }
+        }
+
+        impl Seek for FailingReader {
+            fn seek(&mut self, position: SeekFrom) -> std::io::Result<u64> {
+                self.position = match position {
+                    SeekFrom::Start(value) => value,
+                    SeekFrom::End(value) => value.max(0) as u64,
+                    SeekFrom::Current(value) => self.position.saturating_add_signed(value),
+                };
+                Ok(self.position)
+            }
+        }
+
+        match parse_zip_office_file(FailingReader { position: 0 }) {
+            Err(failure) => assert_eq!(failure.kind, PropertyExtractFailureKind::Io),
+            Ok(other) => panic!("an Office read failure must not become {other:?}"),
+        }
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn a_locked_file_reports_a_failure_instead_of_no_properties() {
+        use std::os::windows::fs::OpenOptionsExt;
+
+        let temp = tempfile::tempdir().unwrap();
+        let locked = temp.path().join("locked.png");
+        write_valid_png(&locked);
+        let _held = std::fs::OpenOptions::new()
+            .read(true)
+            .share_mode(0)
+            .open(&locked)
+            .expect("hold the fixture without sharing");
+
+        match extract_file_properties(&locked) {
+            PropertyExtraction::Failed { error: failure } => {
+                assert_eq!(failure.kind, PropertyExtractFailureKind::Io);
+                assert!(
+                    failure.message.contains("os error 32"),
+                    "sharing violation expected: {}",
+                    failure.message
+                );
+            }
+            other => panic!("a locked file must be a failure, got {other:?}"),
+        }
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn a_reparse_point_reports_an_unsafe_path_failure() {
+        use std::os::windows::fs::symlink_file;
+
+        let temp = tempfile::tempdir().unwrap();
+        let target = temp.path().join("target.png");
+        write_valid_png(&target);
+        let link = temp.path().join("link.png");
+        if let Err(error) = symlink_file(&target, &link) {
+            if is_ci() {
+                panic!("symlink creation failed in CI: {error}");
+            }
+            eprintln!("skipping property reparse-point test: {error}");
+            return;
+        }
+
+        match extract_file_properties(&link) {
+            PropertyExtraction::Failed { error: failure } => {
+                assert_eq!(failure.kind, PropertyExtractFailureKind::UnsafePath);
+            }
+            other => panic!("a reparse point must be a failure, got {other:?}"),
+        }
     }
 }

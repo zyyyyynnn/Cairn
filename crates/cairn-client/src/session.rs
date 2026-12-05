@@ -15,7 +15,7 @@ use tokio::sync::Mutex;
 #[derive(Debug)]
 struct SessionInner {
     pipe_name: String,
-    read_timeout: Duration,
+    io_timeout: Duration,
     primary: Mutex<Option<CairnClient>>,
     control: Mutex<Option<CairnClient>>,
     cancel: Mutex<Option<CairnClient>>,
@@ -48,7 +48,7 @@ impl ServiceSession {
         Self {
             inner: Arc::new(SessionInner {
                 pipe_name: pipe_name.into(),
-                read_timeout: CairnClient::DEFAULT_READ_TIMEOUT,
+                io_timeout: CairnClient::DEFAULT_IO_TIMEOUT,
                 primary: Mutex::new(None),
                 control: Mutex::new(None),
                 cancel: Mutex::new(None),
@@ -56,12 +56,13 @@ impl ServiceSession {
         }
     }
 
-    /// Overrides the per-response read timeout used on new connections from this session.
-    pub fn with_read_timeout(self, read_timeout: Duration) -> Self {
+    /// Overrides the deadline for one request exchange (write/flush and response read) used on new
+    /// connections from this session.
+    pub fn with_io_timeout(self, io_timeout: Duration) -> Self {
         Self {
             inner: Arc::new(SessionInner {
                 pipe_name: self.inner.pipe_name.clone(),
-                read_timeout,
+                io_timeout,
                 primary: Mutex::new(None),
                 control: Mutex::new(None),
                 cancel: Mutex::new(None),
@@ -287,8 +288,11 @@ impl ServiceSession {
             let (mut client, used_cached) = match guard.take() {
                 Some(client) => (client, true),
                 None => {
-                    let mut client = CairnClient::connect_to(&self.inner.pipe_name).await?;
-                    client.set_read_timeout(self.inner.read_timeout);
+                    let client = CairnClient::connect_to_with_timeout(
+                        &self.inner.pipe_name,
+                        self.inner.io_timeout,
+                    )
+                    .await?;
                     (client, false)
                 }
             };
@@ -317,10 +321,13 @@ fn is_connection_poisoned(err: &ClientError) -> bool {
         err,
         ClientError::ConnectFailed(_)
             | ClientError::ConnectionClosed
+            | ClientError::ConnectionPoisoned
             | ClientError::Timeout
             | ClientError::Codec(_)
             | ClientError::IncompatibleProtocolVersion { .. }
             | ClientError::HandshakeRejected { .. }
+            | ClientError::UnexpectedResponse
+            | ClientError::ResponseMismatch { .. }
     )
 }
 

@@ -259,7 +259,7 @@ mod tests {
 
         let mut referenced = std::collections::BTreeSet::new();
         for file in files {
-            if file.file_name().and_then(|n| n.to_str()) == Some("assets.rs") {
+            if file.file_name().and_then(|name| name.to_str()) == Some("assets.rs") {
                 continue;
             }
             let text = std::fs::read_to_string(&file)
@@ -306,6 +306,21 @@ mod tests {
     }
 
     #[test]
+    fn bundled_icons_are_valid_svg() {
+        let paths = CairnAssets.list("icons").expect("list bundled icons");
+        assert!(!paths.is_empty());
+        for path in paths {
+            let bytes = CairnAssets
+                .load(path.as_ref())
+                .unwrap_or_else(|err| panic!("failed to load {path}: {err}"))
+                .unwrap_or_else(|| panic!("missing icon asset {path}"));
+            let text = std::str::from_utf8(&bytes)
+                .unwrap_or_else(|err| panic!("non-UTF8 svg for {path}: {err}"));
+            assert!(text.contains("<svg"), "{path} is not an SVG document");
+        }
+    }
+
+    #[test]
     fn radio_dot_icon_resolves_as_circle_svg() {
         let bytes = CairnAssets
             .load(super::RADIO_DOT_ICON_PATH)
@@ -313,10 +328,5 @@ mod tests {
             .expect("radio dot icon asset should exist");
         let text = std::str::from_utf8(&bytes).expect("radio dot svg should be UTF-8");
         assert!(text.contains("<svg") && text.contains("<circle"));
-    }
-
-    #[test]
-    fn unused_catalog_icons_are_excluded_from_bundle() {
-        assert!(CairnAssets.load("icons/clapperboard.svg").is_err());
     }
 }

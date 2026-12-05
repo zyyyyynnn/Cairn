@@ -17,6 +17,7 @@ cairn-core.workspace = true
 cairn-protocol.workspace = true
 cairn-ui.workspace = true
 gpui-kit.workspace = true
+raw-window-handle.workspace = true
 fluent-bundle.workspace = true
 tokio.workspace = true
 tracing.workspace = true
@@ -30,6 +31,7 @@ sha2.workspace = true
 reqwest.workspace = true
 
 [dev-dependencies]
+gpui-pre = { package = "gpui-pre", version = "=0.3.15", features = ["test-support"] }
 tempfile.workspace = true
 
 [build-dependencies]

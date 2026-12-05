@@ -39,7 +39,7 @@ fn test_content_query_intersection_with_mft() {
     ]);
     engine.add_volume(vol);
 
-    let writer = ContentIndex::open_or_create(engine.content_dir()).expect("content index");
+    let writer = ContentWriter::open_or_create(engine.content_dir()).expect("content index");
     writer
         .index_document_deferred(
             2,
@@ -61,7 +61,7 @@ fn test_content_query_intersection_with_mft() {
         )
         .expect("index doc 102");
     writer.commit().expect("commit content index");
-    writer.finish().expect("finish content index");
+    writer.wait_for_merges().expect("finish content index");
     engine.reopen_content_index_ready();
     assert!(engine.content_index_status().state.is_ready());
 
@@ -165,12 +165,12 @@ fn test_clear_content_index_roundtrip() {
     }]);
     engine.add_volume(vol);
 
-    let writer = ContentIndex::open_or_create(engine.content_dir()).expect("content index");
+    let writer = ContentWriter::open_or_create(engine.content_dir()).expect("content index");
     writer
         .index_document_deferred(2, 101, 100, 100, r"C:\test.txt", "全文搜索关键词")
         .unwrap();
     writer.commit().expect("commit content index");
-    writer.finish().expect("finish content index");
+    writer.wait_for_merges().expect("finish content index");
     engine.reopen_content_index_ready();
     assert!(engine.content_index_status().state.is_ready());
 
@@ -247,7 +247,7 @@ fn positive_content_conjunction_never_truncates_beyond_top_k_before_mft_filter()
                 .unwrap();
         }
         writer.commit().unwrap();
-        writer.finish().unwrap();
+        writer.wait_for_merges().unwrap();
     }
 
     let mut vol = VolumeIndex::new('C');

@@ -219,6 +219,10 @@ fn rows_error_requires_refresh(code: u32) -> bool {
     code == cairn_protocol::message::ERROR_CODE_SESSION_EXPIRED
 }
 
+fn page_error_keeps_service_connected(error: &cairn_client::client::ClientError) -> bool {
+    error.server_protocol_code().is_some()
+}
+
 fn rows_page_ready(
     service_connected: bool,
     searching: bool,
@@ -589,9 +593,18 @@ impl CairnApp {
                         this.apply_query_payload(reset_scroll, envelope.payload, cx);
                     }
                     Err(e) => {
-                        this.query.coordinator.abort_waiting_on_error(qid);
                         tracing::warn!("Cairn IPC query error: {}", e);
-                        this.note_service_error(&e);
+                        let Some(reset_scroll) = this.query.coordinator.accept_response(qid) else {
+                            return;
+                        };
+                        match e.server_protocol_code() {
+                            Some(code) => {
+                                this.service.connection.mark_connected();
+                                this.start_status_refresh(cx);
+                                this.apply_query_error(reset_scroll, code, cx);
+                            }
+                            None => this.note_service_error(&e),
+                        }
                     }
                 }
                 cx.notify();
@@ -607,72 +620,69 @@ impl CairnApp {
         payload: cairn_protocol::message::ResponsePayload,
         cx: &mut Context<'_, Self>,
     ) {
-        match payload {
-            cairn_protocol::message::ResponsePayload::QueryResult {
-                query_id,
-                session_id,
-                total_matches,
-                total_bytes,
-                first_page,
-                applied_sort,
-                degraded,
-            } => {
-                self.query.cancel_in_flight_page();
-                self.query.rejection = None;
-                self.query.degraded = degraded;
-                self.results.snippet_preview = None;
-                self.query.active_session_id = Some(session_id);
-                self.results.has_presented_results = true;
-                self.results.table.sort_spec = applied_sort;
-                if reset_scroll && self.table_reveal.is_initial() {
-                    self.begin_table_session();
-                }
-                if reset_scroll {
-                    self.results.rows_scroll.handle.set_offset(Point::default());
-                    self.results.table.scroll_top = 0.0;
-                    self.results.table.set_rows(first_page, total_matches);
-                } else {
-                    self.results.table.refresh_rows(first_page, total_matches);
-                }
-                self.discard_rename_if_row_unloaded(cx);
-                crate::shell::perf::mark(&format!(
-                    "query applied id={query_id} total={total_matches}"
-                ));
-                self.note_table_content(cx);
-                if total_matches == 0 {
-                    self.note_table_empty(cx);
-                }
-                self.service
-                    .status
-                    .set_objects_summary(total_matches, total_bytes);
+        if let cairn_protocol::message::ResponsePayload::QueryResult {
+            query_id,
+            session_id,
+            total_matches,
+            total_bytes,
+            first_page,
+            applied_sort,
+            degraded,
+        } = payload
+        {
+            self.query.cancel_in_flight_page();
+            self.query.rejection = None;
+            self.query.degraded = degraded;
+            self.results.snippet_preview = None;
+            self.query.active_session_id = Some(session_id);
+            self.results.has_presented_results = true;
+            self.results.table.sort_spec = applied_sort;
+            if reset_scroll && self.table_reveal.is_initial() {
+                self.begin_table_session();
             }
-            cairn_protocol::message::ResponsePayload::Error { code, .. } => {
-                self.query.cancel_in_flight_page();
-                if code == cairn_protocol::message::ERROR_CODE_INVALID_REQUEST
-                    && self.query.source_scope.is_some()
-                {
-                    self.query.source_scope = None;
-                    self.query.rejection = None;
-                    self.query.degraded = None;
-                    self.refresh_sources(cx);
-                    self.request_result_set(ResultSetChange::Replace, cx);
-                    return;
-                }
-                self.query.rejection = QueryRejection::from_error_code(code);
-                self.query.degraded = None;
-                self.results.snippet_preview = None;
-                if self.query.rejection.is_some() {
-                    self.results.has_presented_results = true;
-                    if reset_scroll && self.table_reveal.is_initial() {
-                        self.begin_table_session();
-                    }
-                    self.results.table.set_rows(Vec::new(), 0);
-                    self.query.active_session_id = None;
-                    self.service.status.clear_objects_count();
-                    self.note_table_empty(cx);
-                }
+            if reset_scroll {
+                self.results.rows_scroll.handle.set_offset(Point::default());
+                self.results.table.scroll_top = 0.0;
+                self.results.table.set_rows(first_page, total_matches);
+            } else {
+                self.results.table.refresh_rows(first_page, total_matches);
             }
-            _ => {}
+            self.discard_rename_if_row_unloaded(cx);
+            crate::shell::perf::mark(&format!(
+                "query applied id={query_id} total={total_matches}"
+            ));
+            self.note_table_content(cx);
+            if total_matches == 0 {
+                self.note_table_empty(cx);
+            }
+            self.results.summary.set(total_matches, total_bytes);
+        }
+    }
+
+    fn apply_query_error(&mut self, reset_scroll: bool, code: u32, cx: &mut Context<'_, Self>) {
+        self.query.cancel_in_flight_page();
+        if code == cairn_protocol::message::ERROR_CODE_INVALID_REQUEST
+            && self.query.source_scope.is_some()
+        {
+            self.query.source_scope = None;
+            self.query.rejection = None;
+            self.query.degraded = None;
+            self.refresh_sources(cx);
+            self.request_result_set(ResultSetChange::Replace, cx);
+            return;
+        }
+        self.query.rejection = QueryRejection::from_error_code(code);
+        self.query.degraded = None;
+        self.results.snippet_preview = None;
+        if self.query.rejection.is_some() {
+            self.results.has_presented_results = true;
+            if reset_scroll && self.table_reveal.is_initial() {
+                self.begin_table_session();
+            }
+            self.results.table.set_rows(Vec::new(), 0);
+            self.query.active_session_id = None;
+            self.results.summary.clear();
+            self.note_table_empty(cx);
         }
     }
 
@@ -737,23 +747,28 @@ impl CairnApp {
                     return;
                 }
                 match res {
-                    Ok(Ok(envelope)) => match envelope.payload {
-                        cairn_protocol::message::ResponsePayload::RowsResult { rows, .. } => {
+                    Ok(Ok(envelope)) => {
+                        if let cairn_protocol::message::ResponsePayload::RowsResult {
+                            rows, ..
+                        } = envelope.payload
+                        {
                             this.apply_rows_page(offset, rows, row_height, cx);
                             return;
                         }
-                        cairn_protocol::message::ResponsePayload::Error { code, .. }
-                            if rows_error_requires_refresh(code) =>
-                        {
-                            this.results.table.clear_empty_pages();
-                            this.refresh_results(cx);
-                            return;
-                        }
-                        _ => {}
-                    },
+                    }
+                    Ok(Err(e))
+                        if e.server_protocol_code()
+                            .is_some_and(rows_error_requires_refresh) =>
+                    {
+                        this.results.table.clear_empty_pages();
+                        this.refresh_results(cx);
+                        return;
+                    }
                     Ok(Err(e)) => {
                         tracing::warn!("Cairn page fetch error: {e}");
-                        this.note_service_error(&e);
+                        if !page_error_keeps_service_connected(&e) {
+                            this.note_service_error(&e);
+                        }
                     }
                     Err(e) => {
                         tracing::warn!("Cairn page fetch task lost: {e}");
@@ -944,6 +959,19 @@ mod tests {
     }
 
     #[test]
+    fn a_server_protocol_error_keeps_the_service_connection() {
+        assert!(page_error_keeps_service_connected(
+            &cairn_client::client::ClientError::ServerProtocolError {
+                code: cairn_protocol::message::ERROR_CODE_INVALID_REQUEST,
+                message: "invalid page".to_string(),
+            }
+        ));
+        assert!(!page_error_keeps_service_connected(
+            &cairn_client::client::ClientError::Timeout
+        ));
+    }
+
+    #[test]
     fn only_a_session_expiration_error_reasks_the_query() {
         assert!(rows_error_requires_refresh(
             cairn_protocol::message::ERROR_CODE_SESSION_EXPIRED
@@ -957,7 +985,7 @@ mod tests {
     #[test]
     fn a_cancelled_query_is_not_revived_by_a_status_refresh() {
         use gpui_kit::gpui::AppContext as _;
-        gpui_kit::application().run(|cx: &mut gpui_kit::gpui::App| {
+        crate::app::test_support::with_test_app(|cx: &mut gpui_kit::gpui::App| {
             gpui_kit::init(cx);
             let _ = gpui_kit::open_window(
                 gpui_kit::gpui::WindowOptions {
@@ -998,7 +1026,7 @@ mod tests {
     #[test]
     fn cancelling_a_query_marks_it_stopped_and_moves_the_id() {
         use gpui_kit::gpui::AppContext as _;
-        gpui_kit::application().run(|cx: &mut gpui_kit::gpui::App| {
+        crate::app::test_support::with_test_app(|cx: &mut gpui_kit::gpui::App| {
             gpui_kit::init(cx);
             let _ = gpui_kit::open_window(
                 gpui_kit::gpui::WindowOptions {
@@ -1035,7 +1063,7 @@ mod tests {
     #[test]
     fn build_search_command_forwards_exclusion_settings() {
         use gpui_kit::gpui::AppContext as _;
-        gpui_kit::application().run(|cx: &mut gpui_kit::gpui::App| {
+        crate::app::test_support::with_test_app(|cx: &mut gpui_kit::gpui::App| {
             gpui_kit::init(cx);
             let _ = gpui_kit::open_window(
                 gpui_kit::gpui::WindowOptions {
@@ -1074,7 +1102,7 @@ mod tests {
         use cairn_protocol::status::{SourceKind, SourceStatusSummary, VolumeState};
         use gpui_kit::gpui::AppContext as _;
 
-        gpui_kit::application().run(|cx: &mut gpui_kit::gpui::App| {
+        crate::app::test_support::with_test_app(|cx: &mut gpui_kit::gpui::App| {
             gpui_kit::init(cx);
             let _ = gpui_kit::open_window(
                 gpui_kit::gpui::WindowOptions {
@@ -1111,13 +1139,56 @@ mod tests {
     }
 
     #[test]
+    fn protocol_query_errors_drive_rejection_and_scope_recovery() {
+        use cairn_protocol::message::SourceId;
+        use cairn_protocol::message::{ERROR_CODE_INVALID_REQUEST, ERROR_CODE_QUERY_TOO_COMPLEX};
+        use gpui_kit::gpui::AppContext as _;
+
+        crate::app::test_support::with_test_app(|cx: &mut gpui_kit::gpui::App| {
+            gpui_kit::init(cx);
+            let _ = gpui_kit::open_window(
+                gpui_kit::gpui::WindowOptions {
+                    show: false,
+                    focus: false,
+                    ..gpui_kit::gpui::WindowOptions::default()
+                },
+                cx,
+                |window, cx| {
+                    let app = cx.new(|cx| CairnApp::new(window, cx));
+
+                    app.update(cx, |this, cx| {
+                        this.results.summary.set(3, 300);
+                        this.apply_query_error(true, ERROR_CODE_QUERY_TOO_COMPLEX, cx);
+                        assert_eq!(
+                            this.query.rejection,
+                            Some(QueryRejection::TooManyContentTerms)
+                        );
+                        assert!(this.results.table.total_rows() == 0);
+                        assert!(!this.results.summary.is_known());
+
+                        this.query.source_scope = Some(SourceId(7));
+                        this.apply_query_error(true, ERROR_CODE_INVALID_REQUEST, cx);
+                        assert_eq!(
+                            this.query.source_scope, None,
+                            "an invalid source scope is dropped before the replacement query"
+                        );
+                    });
+
+                    cx.quit();
+                    app
+                },
+            );
+        });
+    }
+
+    #[test]
     fn degraded_query_result_sets_notice_and_syncs_applied_sort_until_cleared() {
         use cairn_core::property_store::PropertyKind;
         use cairn_core::sort::{SortColumn, SortDirection, SortSpec};
         use cairn_protocol::message::{QueryDegradedReason, ResponsePayload};
         use gpui_kit::gpui::AppContext as _;
 
-        gpui_kit::application().run(|cx: &mut gpui_kit::gpui::App| {
+        crate::app::test_support::with_test_app(|cx: &mut gpui_kit::gpui::App| {
             gpui_kit::init(cx);
             let _ = gpui_kit::open_window(
                 gpui_kit::gpui::WindowOptions {

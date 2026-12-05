@@ -4,6 +4,7 @@
 
 use super::{CancellationToken, CompiledTermPlan, EvalContext};
 use crate::model::FileRecord;
+use crate::path_cache::{MAX_PATH_DEPTH, drive_letter_prefix, is_device_path};
 use std::borrow::Cow;
 use std::cell::RefCell;
 use std::collections::HashMap;
@@ -13,7 +14,7 @@ thread_local! {
     static PATH_BUFFER: RefCell<String> = const { RefCell::new(String::new()) };
 }
 
-const MAX_PATH_DEPTH: usize = 256;
+const MAX_PATH_PRECOMPUTE_BYTES: usize = 64 * 1024 * 1024;
 const MAX_BOUNDARY_QUERY_BYTES: usize = 128;
 const BOUNDARY_BUFFER_BYTES: usize = MAX_BOUNDARY_QUERY_BYTES * 2;
 const DIR_UNKNOWN: u8 = 0;
@@ -24,14 +25,14 @@ const ASCII_UNKNOWN: u8 = 0;
 const ASCII_FALSE: u8 = 1;
 const ASCII_TRUE: u8 = 2;
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 enum PathShape {
     NoSeparator,
     Relative,
     AbsolutePrefix,
 }
 
-#[derive(Clone)]
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub(super) struct PathTermPlan {
     query: String,
     case_sensitive: bool,
@@ -83,16 +84,53 @@ impl PathPrecomputation {
         ctx: &EvalContext<'_>,
         cancel: &CancellationToken,
     ) -> Self {
+        Self::prepare_with_budget(path_terms, ctx, cancel, MAX_PATH_PRECOMPUTE_BYTES)
+    }
+
+    fn prepare_with_budget(
+        path_terms: &[PathTermPlan],
+        ctx: &EvalContext<'_>,
+        cancel: &CancellationToken,
+        budget: usize,
+    ) -> Self {
+        let mut remaining = budget;
+        let directory_count = ctx.records.iter().filter(|record| record.is_dir()).count();
         let terms = if path_terms.is_empty() || !ctx.root.is_ascii() {
             (0..path_terms.len()).map(|_| None).collect()
         } else {
             path_terms
                 .iter()
-                .map(|plan| prepare_term(plan, ctx, cancel))
+                .map(|plan| {
+                    let estimated = estimate_term_bytes(plan, ctx.records.len(), directory_count);
+                    if estimated > remaining {
+                        return None;
+                    }
+                    let prepared = prepare_term(plan, ctx, cancel);
+                    if prepared.is_some() {
+                        remaining = remaining.saturating_sub(estimated);
+                    }
+                    prepared
+                })
                 .collect()
         };
         Self { terms }
     }
+}
+
+fn estimate_term_bytes(plan: &PathTermPlan, record_count: usize, directory_count: usize) -> usize {
+    let words = record_count.div_ceil(64);
+    let bitsets = words.saturating_mul(8).saturating_mul(3);
+    let scratch = match plan.shape {
+        PathShape::NoSeparator => record_count.saturating_mul(2),
+        _ => directory_count.saturating_mul(16),
+    };
+    let mut estimate = bitsets.saturating_add(scratch).saturating_add(4096);
+    if plan.shape == PathShape::AbsolutePrefix {
+        estimate = estimate.saturating_add(
+            directory_count.saturating_mul(MAX_BOUNDARY_QUERY_BYTES.saturating_add(16)),
+        );
+    }
+    estimate
 }
 
 struct PathMatches {
@@ -230,13 +268,8 @@ fn normalized_root(root: &str) -> Cow<'_, str> {
     Cow::Owned(normalized)
 }
 
-fn is_device_path(path: &str) -> bool {
-    path.starts_with(r"\\?\") || path.starts_with(r"\\.\")
-}
-
 fn is_strict_drive_absolute(path: &str) -> bool {
-    let bytes = path.as_bytes();
-    bytes.len() >= 3 && bytes[0].is_ascii_alphabetic() && bytes[1] == b':' && bytes[2] == b'\\'
+    drive_letter_prefix(path).is_some() && path.as_bytes().get(2).is_some_and(|b| *b == b'\\')
 }
 
 fn is_standard_unc(path: &str) -> bool {
@@ -301,8 +334,7 @@ fn prepare_term(
             }
         }
 
-        let mut path = String::new();
-        {
+        let completed = {
             let mut visited = 0usize;
             let mut scan = SeparatorPathScan {
                 plan,
@@ -316,19 +348,10 @@ fn prepare_term(
                 visited: &mut visited,
                 cancelled: false,
             };
-            for root_idx in roots {
-                if cancel.is_cancelled() {
-                    return None;
-                }
-                path.clear();
-                path.push_str(root.as_ref());
-                if !path.ends_with('\\') {
-                    path.push('\\');
-                }
-                let rec = &ctx.records[root_idx as usize];
-                path.push_str(ctx.arena.get_name(rec.name_offset, rec.name_len));
-                scan.visit(root_idx, &mut path, 0);
-            }
+            scan.run(&roots, root.as_ref())
+        };
+        if !completed {
+            return None;
         }
 
         return Some(PathMatches {
@@ -392,6 +415,25 @@ struct SeparatorPathScan<'a, 'eval> {
 }
 
 impl SeparatorPathScan<'_, '_> {
+    fn run(&mut self, roots: &[u32], root: &str) -> bool {
+        let mut path = String::new();
+        path.push_str(root);
+        if !path.ends_with('\\') {
+            path.push('\\');
+        }
+        let root_len = path.len();
+        for &root_idx in roots {
+            if self.cancelled {
+                break;
+            }
+            path.truncate(root_len);
+            let rec = &self.ctx.records[root_idx as usize];
+            path.push_str(self.ctx.arena.get_name(rec.name_offset, rec.name_len));
+            self.visit(root_idx, &mut path, 0);
+        }
+        !self.cancelled
+    }
+
     fn visit(&mut self, idx: u32, path: &mut String, depth: usize) {
         if self.cancelled {
             return;
@@ -609,5 +651,166 @@ fn boundary_contains_ascii(parent: &str, name: &str, needle: &str, case_sensitiv
         haystack
             .windows(needle.len())
             .any(|window| window.eq_ignore_ascii_case(needle.as_bytes()))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::arena::NamePool;
+    use crate::model::FileRecord;
+    use crate::path_cache::DirectoryPathCache;
+    use crate::property_store::SourceId;
+
+    #[test]
+    fn a_million_record_volume_stays_within_the_path_budget() {
+        for shape in [PathShape::Relative, PathShape::AbsolutePrefix] {
+            let plan = PathTermPlan {
+                query: r"C:\workspace\".to_string(),
+                case_sensitive: false,
+                shape,
+            };
+            assert!(
+                estimate_term_bytes(&plan, 1_000_000, 100_000) < MAX_PATH_PRECOMPUTE_BYTES,
+                "{shape:?} must still precompute on a typical million-record volume"
+            );
+        }
+    }
+
+    #[test]
+    fn precomputation_budget_falls_back_without_allocating_term_matches() {
+        let arena = NamePool::default();
+        let records = [FileRecord {
+            frn: 1,
+            parent_idx: FileRecord::ROOT_PARENT,
+            name_offset: 0,
+            name_len: 0,
+            ext_offset: u16::MAX,
+            volume_id: 0,
+            flags: 0,
+            size: 0,
+            modified_ts: 0,
+            created_ts: 0,
+        }];
+        let cache = DirectoryPathCache::new();
+        let root = Arc::from("C:\\");
+        let ctx = EvalContext {
+            source_id: SourceId(0),
+            records: &records,
+            arena: &arena,
+            path_cache: &cache,
+            root: &root,
+            drive_letter: Some('C'),
+            content_hit: None,
+            properties: None,
+            hierarchy: None,
+            dupes: None,
+        };
+        let plan = PathTermPlan {
+            query: "foo".to_string(),
+            case_sensitive: false,
+            shape: PathShape::NoSeparator,
+        };
+
+        let disabled = PathPrecomputation::prepare_with_budget(
+            std::slice::from_ref(&plan),
+            &ctx,
+            &CancellationToken::new(),
+            0,
+        );
+        assert!(disabled.terms[0].is_none());
+
+        let enabled = PathPrecomputation::prepare_with_budget(
+            std::slice::from_ref(&plan),
+            &ctx,
+            &CancellationToken::new(),
+            MAX_PATH_PRECOMPUTE_BYTES,
+        );
+        assert!(enabled.terms[0].is_some());
+    }
+
+    #[test]
+    fn cancellation_inside_the_last_root_visit_fails_the_scan() {
+        const DIRS: u32 = 4_096;
+        let mut arena = NamePool::with_capacity(64 * 1024);
+        let (root_off, root_name_len, root_ext) = arena.insert("root");
+        let (child_off, child_name_len, child_ext) = arena.insert("child");
+        let dir = |frn: u64, parent_idx: u32, offset: u32, len: u16, ext: u16| FileRecord {
+            frn,
+            parent_idx,
+            name_offset: offset,
+            name_len: len,
+            ext_offset: ext,
+            volume_id: 0,
+            flags: crate::model::FLAG_DIRECTORY,
+            size: 0,
+            modified_ts: 0,
+            created_ts: 0,
+        };
+        let mut records = Vec::with_capacity(DIRS as usize + 1);
+        records.push(dir(
+            1,
+            FileRecord::ROOT_PARENT,
+            root_off,
+            root_name_len,
+            root_ext,
+        ));
+        for i in 0..DIRS {
+            records.push(dir(
+                u64::from(i) + 2,
+                0,
+                child_off,
+                child_name_len,
+                child_ext,
+            ));
+        }
+        let children = HashMap::from([(0u32, (1..=DIRS).collect::<Vec<_>>())]);
+        let plan = PathTermPlan {
+            query: "child".to_string(),
+            case_sensitive: false,
+            shape: PathShape::Relative,
+        };
+        let cache = DirectoryPathCache::new();
+        let root = Arc::from("C:\\");
+        let ctx = EvalContext {
+            source_id: SourceId(0),
+            records: &records,
+            arena: &arena,
+            path_cache: &cache,
+            root: &root,
+            drive_letter: Some('C'),
+            content_hit: None,
+            properties: None,
+            hierarchy: None,
+            dupes: None,
+        };
+        let words = records.len().div_ceil(64);
+        let mut container = vec![0u64; words];
+        let mut self_path = vec![0u64; words];
+        let mut non_ascii = vec![0u64; words];
+        let mut tails = HashMap::new();
+        let cancel = CancellationToken::new();
+        cancel.cancel();
+        let mut visited = 0usize;
+        let mut scan = SeparatorPathScan {
+            plan: &plan,
+            children: &children,
+            ctx: &ctx,
+            container: &mut container,
+            self_path: &mut self_path,
+            non_ascii: &mut non_ascii,
+            tails: &mut tails,
+            cancel: &cancel,
+            visited: &mut visited,
+            cancelled: false,
+        };
+        assert!(
+            !scan.run(&[0], root.as_ref()),
+            "a cancellation observed inside the last root visit must fail the whole scan"
+        );
+        assert_eq!(
+            visited, DIRS as usize,
+            "the scan must stop inside the final root instead of completing it"
+        );
     }
 }

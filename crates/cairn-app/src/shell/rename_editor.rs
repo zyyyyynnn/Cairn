@@ -281,7 +281,7 @@ mod tests {
 
     #[test]
     fn a_rename_request_owns_one_row_and_replaces_another_rows_draft() {
-        gpui_kit::application().run(|cx: &mut gpui_kit::gpui::App| {
+        crate::app::test_support::with_test_app(|cx: &mut gpui_kit::gpui::App| {
             gpui_kit::init(cx);
             let _ = gpui_kit::open_window(
                 gpui_kit::gpui::WindowOptions {

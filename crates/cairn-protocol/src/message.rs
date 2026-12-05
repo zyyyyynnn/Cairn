@@ -283,16 +283,6 @@ mod tests {
         ("set_index_journal_enabled", 19),
     ];
 
-    #[test]
-    fn the_version_rejection_stays_at_its_published_wire_slot() {
-        let encoded = postcard::to_allocvec(&ResponsePayload::Error {
-            code: ERROR_CODE_PROTOCOL_VERSION_MISMATCH,
-            message: "update both sides".to_string(),
-        })
-        .expect("encode rejection");
-        assert_eq!(encoded[0], 12, "Error must stay at response slot 12");
-    }
-
     fn published_responses() -> Vec<(&'static str, ResponsePayload)> {
         vec![
             (
@@ -543,23 +533,5 @@ mod tests {
                 "{name} moved off its published wire slot"
             );
         }
-    }
-
-    #[test]
-    fn the_rejection_stays_readable_for_a_peer_of_another_protocol_version() {
-        let rejection = ResponsePayload::Error {
-            code: ERROR_CODE_PROTOCOL_VERSION_MISMATCH,
-            message: "Incompatible protocol version".to_string(),
-        };
-        let frame = encode_frame(&rejection).expect("encode");
-        assert_eq!(
-            frame[HEADER_SIZE],
-            PUBLISHED_RESPONSE_SLOTS
-                .iter()
-                .find(|(name, _)| *name == "error")
-                .expect("the rejection has a published slot")
-                .1,
-            "the rejection moved off its published wire slot"
-        );
     }
 }

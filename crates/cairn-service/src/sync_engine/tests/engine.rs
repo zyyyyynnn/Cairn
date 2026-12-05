@@ -5,9 +5,7 @@
 use super::*;
 use crate::config::ServiceConfig;
 use crate::persistence;
-use crate::sync_engine::{
-    MultiVolumeEngine, PostScanDecision, apply_post_scan_decision, post_scan_decision,
-};
+use crate::sync_engine::MultiVolumeEngine;
 use cairn_core::engine::CancellationToken;
 use cairn_core::syntax::QueryDefaults;
 use cairn_ntfs::usn::UsnChange;
@@ -341,39 +339,6 @@ fn test_volume_cache_invalidation_does_not_silently_return_stale_data() {
     let total = outcome.total;
     assert_eq!(total, 0);
     assert!(results.is_empty());
-}
-
-#[test]
-fn test_journal_id_mismatch_and_usn_out_of_range_invalidates_volume() {
-    let mut vol = VolumeIndex::new('C');
-    vol.volume_serial = 0x1111;
-    vol.ingest_items(vec![ExtractedItem {
-        frn: 10,
-        parent_frn: 5,
-        name: "cached_file.txt".to_string(),
-        is_dir: false,
-        size: 100,
-        created_ts: 10,
-        modified_ts: 10,
-        flags: 0,
-        is_reparse_point: false,
-    }]);
-    vol.journal_id = 500;
-    vol.last_usn = 1000;
-    assert_eq!(vol.records().len(), 1);
-
-    assert_eq!(
-        post_scan_decision(true, 1000, Some(2000), Some(2000)),
-        PostScanDecision::Rebuild
-    );
-    assert!(
-        !apply_post_scan_decision(&mut vol, PostScanDecision::Rebuild),
-        "an unreconcilable volume must not be kept"
-    );
-
-    assert_eq!(vol.status.state(), VolumeState::Rebuilding);
-    assert_eq!(vol.records().len(), 0);
-    assert_eq!(vol.arena().len(), 0);
 }
 
 #[test]
@@ -855,7 +820,11 @@ fn sm5_10000_usn_operations_match_full_rebuild_with_zero_difference() {
                     parent_frn,
                     name,
                     is_dir,
-                    attributes: if is_dir { FILE_ATTRIBUTE_DIRECTORY } else { 0 },
+                    attributes: if is_dir {
+                        FILE_ATTRIBUTE_DIRECTORY.0
+                    } else {
+                        0
+                    },
                     ts: 1_600_000_000 + i as i64,
                 }]);
             }

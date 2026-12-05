@@ -5,10 +5,10 @@
 use super::{BatchOutcome, ContentCommand};
 use cairn_protocol::status::{ContentIndexState, ContentIndexTask};
 use std::collections::{HashMap, HashSet};
-use std::path::Path;
+use std::path::PathBuf;
 
 use crate::config::ServiceConfig;
-use crate::exclusion::{ExclusionPath, ExclusionRules};
+use crate::exclusion::{ExcludedRoots, ExclusionPath, ExclusionRules};
 use crate::sync_engine::volume_index::RefreshedRecordMetadata;
 use crate::sync_engine::{MultiVolumeEngine, VolumeIndex};
 
@@ -19,18 +19,23 @@ pub(super) struct ContentRules<'a> {
     cfg: &'a ServiceConfig,
     excluded: ExclusionRules,
     content_excluded: ExclusionRules,
+    self_roots: ExcludedRoots,
 }
 
 impl<'a> ContentRules<'a> {
-    pub(super) fn new(cfg: &'a ServiceConfig) -> Self {
+    pub(super) fn new(cfg: &'a ServiceConfig, self_data_dirs: &[PathBuf]) -> Self {
         Self {
             cfg,
             excluded: ExclusionRules::parse(&cfg.excluded_paths),
             content_excluded: ExclusionRules::parse(&cfg.content_excluded_paths),
+            self_roots: ExcludedRoots::new(self_data_dirs),
         }
     }
 
     fn excludes(&self, path: &str) -> bool {
+        if self.self_roots.excludes(path) {
+            return true;
+        }
         if self.excluded.is_empty() && self.content_excluded.is_empty() {
             return false;
         }
@@ -81,12 +86,6 @@ impl MultiVolumeEngine {
         )
     }
 
-    fn is_self_data_path(&self, path: &str) -> bool {
-        self.self_data_dirs
-            .iter()
-            .any(|root| path_is_under(path, root))
-    }
-
     pub(super) fn content_task(
         &self,
         volume: &VolumeIndex,
@@ -98,7 +97,7 @@ impl MultiVolumeEngine {
         }
         let rec = &volume.records()[index];
         let path = Self::record_path(volume, index);
-        if self.is_self_data_path(&path) || rules.excludes(&path) {
+        if rules.excludes(&path) {
             return None;
         }
         Some(ContentIndexTask {
@@ -150,7 +149,7 @@ impl MultiVolumeEngine {
                 };
                 for &index in indices {
                     let index = index as usize;
-                    if self.is_self_data_path(&Self::record_path(volume, index)) {
+                    if rules.self_roots.excludes(&Self::record_path(volume, index)) {
                         continue;
                     }
                     match self.content_task(volume, index, rules) {
@@ -189,7 +188,9 @@ impl MultiVolumeEngine {
                 };
                 if volume.record_indices_for_frn(*frn).is_some_and(|indices| {
                     indices.iter().all(|&index| {
-                        self.is_self_data_path(&Self::record_path(volume, index as usize))
+                        rules
+                            .self_roots
+                            .excludes(&Self::record_path(volume, index as usize))
                     })
                 }) {
                     return false;
@@ -309,7 +310,7 @@ impl MultiVolumeEngine {
             return;
         }
 
-        let rules = ContentRules::new(&cfg);
+        let rules = ContentRules::new(&cfg, &self.self_data_dirs);
         let (tasks, ineligible) = self.changed_content_tasks(&changes_by_drive, &rules);
         let mut pending = pending_deletions;
         pending.extend(ineligible);
@@ -344,7 +345,7 @@ impl MultiVolumeEngine {
             return;
         }
 
-        let rules = ContentRules::new(&cfg);
+        let rules = ContentRules::new(&cfg, &self.self_data_dirs);
         let total = self.count_eligible(&rules);
         self.set_content_progress(0, total);
 
@@ -369,9 +370,9 @@ impl MultiVolumeEngine {
                 }
                 let clear = !cleared;
                 match self.run_worker_batch_with(port, &tasks, &[], clear) {
-                    BatchOutcome::Completed => {
+                    BatchOutcome::Completed(summary) => {
                         cleared = true;
-                        processed += tasks.len() as u64;
+                        processed += summary.processed;
                         self.set_content_progress(processed, total);
                     }
                     BatchOutcome::Cancelled => {
@@ -389,7 +390,7 @@ impl MultiVolumeEngine {
 
         if !cleared {
             match self.run_worker_batch_with(port, &[], &[], true) {
-                BatchOutcome::Completed => {}
+                BatchOutcome::Completed(_) => {}
                 BatchOutcome::Cancelled => {
                     self.set_content_disabled();
                     return;
@@ -439,7 +440,7 @@ impl MultiVolumeEngine {
 
         if tasks.is_empty() {
             match run_batch(&[], deletions, false) {
-                BatchOutcome::Completed => {}
+                BatchOutcome::Completed(_) => {}
                 BatchOutcome::Cancelled => {
                     self.drop_content_searcher();
                     self.set_content_disabled();
@@ -464,7 +465,7 @@ impl MultiVolumeEngine {
                     &[]
                 };
                 match run_batch(chunk, chunk_deletions, false) {
-                    BatchOutcome::Completed => {}
+                    BatchOutcome::Completed(_) => {}
                     BatchOutcome::Cancelled => {
                         self.drop_content_searcher();
                         self.set_content_disabled();
@@ -489,27 +490,12 @@ fn directory_and_reparse(metadata: &std::fs::Metadata) -> (bool, bool) {
         use std::os::windows::fs::MetadataExt;
         let attributes = metadata.file_attributes();
         (
-            attributes & FILE_ATTRIBUTE_DIRECTORY != 0,
-            attributes & FILE_ATTRIBUTE_REPARSE_POINT != 0,
+            attributes & FILE_ATTRIBUTE_DIRECTORY.0 != 0,
+            attributes & FILE_ATTRIBUTE_REPARSE_POINT.0 != 0,
         )
     }
     #[cfg(not(windows))]
     {
         (metadata.is_dir(), metadata.file_type().is_symlink())
     }
-}
-
-fn path_is_under(path: &str, root: &Path) -> bool {
-    let path = path.replace('/', "\\");
-    let path = path.trim_end_matches('\\');
-    let root = root.to_string_lossy().replace('/', "\\");
-    let root = root.trim_end_matches('\\');
-    if path.is_empty() || root.is_empty() || path.len() < root.len() {
-        return false;
-    }
-    let Some(prefix) = path.get(..root.len()) else {
-        return false;
-    };
-    prefix.eq_ignore_ascii_case(root)
-        && (path.len() == root.len() || path.as_bytes()[root.len()] == b'\\')
 }

@@ -10,6 +10,7 @@ use std::fs;
 use std::path::Path;
 use std::sync::{Arc, Mutex};
 use tantivy::collector::{Collector, SegmentCollector, TopDocs};
+use tantivy::directory::MmapDirectory;
 use tantivy::fastfield::Column;
 use tantivy::query::{BooleanQuery, Occur, QueryParser, TermQuery};
 use tantivy::schema::*;
@@ -101,44 +102,7 @@ impl ContentSearcher {
 
     /// Bytes occupied by the index directory on disk.
     pub fn index_size_bytes(&self) -> u64 {
-        fn is_reparse_or_symlink(meta: &fs::Metadata) -> bool {
-            if meta.file_type().is_symlink() {
-                return true;
-            }
-            #[cfg(windows)]
-            {
-                use std::os::windows::fs::MetadataExt;
-                const FILE_ATTRIBUTE_REPARSE_POINT: u32 = 0x400;
-                if (meta.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT) != 0 {
-                    return true;
-                }
-            }
-            false
-        }
-
-        fn dir_size(path: &Path) -> u64 {
-            let Ok(entries) = fs::read_dir(path) else {
-                return 0;
-            };
-            entries
-                .flatten()
-                .map(|entry| {
-                    let entry_path = entry.path();
-                    let Ok(meta) = fs::symlink_metadata(&entry_path) else {
-                        return 0;
-                    };
-                    if is_reparse_or_symlink(&meta) {
-                        return 0;
-                    }
-                    if meta.is_dir() {
-                        dir_size(&entry_path)
-                    } else {
-                        meta.len()
-                    }
-                })
-                .sum()
-        }
-        dir_size(&self.index_dir)
+        crate::fs_size::directory_size_bytes(&self.index_dir)
     }
 
     /// Returns every `(volume_id, frn)` the query matches, without snippets or scores. Negation,
@@ -469,11 +433,8 @@ fn build_content_schema() -> Schema {
 
 fn open_or_create_tantivy_index(dir_path: &Path) -> Result<Index, ContentIndexError> {
     fs::create_dir_all(dir_path)?;
-    let schema = build_content_schema();
-    let index = match Index::open_in_dir(dir_path) {
-        Ok(idx) => idx,
-        Err(_) => Index::create_in_dir(dir_path, schema)?,
-    };
+    let directory = MmapDirectory::open(dir_path).map_err(tantivy::TantivyError::from)?;
+    let index = Index::open_or_create(directory, build_content_schema())?;
     index
         .tokenizers()
         .register(CJK_BIGRAM_LATIN_TOKENIZER, CjkBigramLatinTokenizer);
@@ -616,99 +577,13 @@ impl ContentWriter {
 
     /// Consumes the writer and waits until Tantivy has finished every pending merge. A process
     /// that exits right after `commit` aborts its merge threads and leaves one segment per commit.
-    pub fn finish(self) -> Result<(), ContentIndexError> {
+    pub fn wait_for_merges(self) -> Result<(), ContentIndexError> {
         let writer = Arc::try_unwrap(self.writer).map_err(|_| ContentIndexError::WriterInUse)?;
         let writer = writer
             .into_inner()
             .map_err(|_| ContentIndexError::WriterPoisoned)?;
         writer.wait_merging_threads()?;
         Ok(())
-    }
-}
-
-/// Full-text search index backed by Tantivy.
-pub struct ContentIndex {
-    searcher: ContentSearcher,
-    writer: ContentWriter,
-}
-
-impl ContentIndex {
-    /// Opens or creates a Tantivy index in `index_dir`.
-    pub fn open_or_create<P: AsRef<Path>>(index_dir: P) -> Result<Self, ContentIndexError> {
-        let dir_path = index_dir.as_ref();
-        let index = open_or_create_tantivy_index(dir_path)?;
-        let searcher = ContentSearcher::from_index(index.clone(), dir_path)?;
-        let writer = ContentWriter::from_index(&index)?;
-
-        Ok(Self { searcher, writer })
-    }
-
-    /// Adds or replaces one document without committing. A backfill batch uses this for every
-    /// file and commits once at the end; committing per document turns a large batch into an
-    /// fsync storm.
-    pub fn index_document_deferred(
-        &self,
-        volume_id: u64,
-        frn: u64,
-        size: u64,
-        modified_ts: i64,
-        path: &str,
-        body: &str,
-    ) -> Result<(), ContentIndexError> {
-        self.writer
-            .index_document_deferred(volume_id, frn, size, modified_ts, path, body)
-    }
-
-    /// Removes documents for deleted or no-longer-eligible `(volume_id, frn)` pairs without
-    /// committing. A debounced batch deletes all of them and commits once.
-    pub fn delete_documents_deferred(
-        &self,
-        documents: &[(u64, u64)],
-    ) -> Result<(), ContentIndexError> {
-        self.writer.delete_documents_deferred(documents)
-    }
-
-    /// Commits everything added since the previous commit.
-    pub fn commit(&self) -> Result<(), ContentIndexError> {
-        self.writer.commit()
-    }
-
-    /// Number of committed documents in the index.
-    pub fn document_count(&self) -> Result<u64, ContentIndexError> {
-        self.searcher.document_count()
-    }
-
-    /// Bytes occupied by the index directory on disk.
-    pub fn index_size_bytes(&self) -> u64 {
-        self.searcher.index_size_bytes()
-    }
-
-    /// Queries the full-text content index.
-    pub fn search(
-        &self,
-        query_str: &str,
-        limit: usize,
-    ) -> Result<Vec<ContentHit>, ContentIndexError> {
-        self.searcher.search(query_str, limit)
-    }
-
-    /// Removes every document without committing. The worker issues one clear, one delete batch
-    /// and one document batch per process and commits them together.
-    pub fn clear_deferred(&self) -> Result<(), ContentIndexError> {
-        self.writer.clear_deferred()
-    }
-
-    /// Clears the entire content index (CNT-07).
-    pub fn clear(&self) -> Result<(), ContentIndexError> {
-        self.writer.clear()
-    }
-
-    /// Consumes the writer and waits until Tantivy has finished every pending merge. A process
-    /// that exits right after `commit` aborts its merge threads and leaves one segment per commit.
-    pub fn finish(self) -> Result<(), ContentIndexError> {
-        let ContentIndex { searcher, writer } = self;
-        drop(searcher);
-        writer.finish()
     }
 }
 
@@ -847,42 +722,108 @@ mod tests {
     use super::*;
     use tempfile::tempdir;
 
-    fn index_committed(
-        index: &ContentIndex,
+    fn open_test_writer(dir: &Path) -> ContentWriter {
+        ContentWriter::open_or_create(dir).expect("open content writer")
+    }
+
+    fn open_test_searcher(dir: &Path) -> ContentSearcher {
+        ContentSearcher::open(dir).expect("open content searcher")
+    }
+
+    fn commit_document(
+        writer: &ContentWriter,
         volume_id: u64,
         frn: u64,
         size: u64,
         modified_ts: i64,
         path: &str,
         body: &str,
-    ) -> Result<(), ContentIndexError> {
-        index.index_document_deferred(volume_id, frn, size, modified_ts, path, body)?;
-        index.commit()
+    ) {
+        writer
+            .index_document_deferred(volume_id, frn, size, modified_ts, path, body)
+            .expect("index doc failed");
+        writer.commit().expect("commit failed");
+    }
+
+    #[test]
+    fn open_or_create_reopens_an_existing_index_without_recreating_it() {
+        let temp = tempdir().unwrap();
+        {
+            let writer = open_test_writer(temp.path());
+            commit_document(&writer, 0, 1, 16, 1, r"C:\docs\a.txt", "persisted body");
+            writer.wait_for_merges().expect("wait for merges");
+        }
+
+        let writer = open_test_writer(temp.path());
+        writer.wait_for_merges().expect("reopen writer");
+        let searcher = open_test_searcher(temp.path());
+        assert_eq!(searcher.document_count().unwrap(), 1);
+        assert_eq!(searcher.search("persisted", 10).unwrap().len(), 1);
+    }
+
+    #[test]
+    fn schema_drift_is_reported_instead_of_recreating_the_index() {
+        let temp = tempdir().unwrap();
+        let mut foreign_schema = Schema::builder();
+        foreign_schema.add_text_field("unrelated", STRING);
+        let foreign = foreign_schema.build();
+        Index::create_in_dir(temp.path(), foreign).expect("create foreign index");
+
+        let err = ContentWriter::open_or_create(temp.path())
+            .err()
+            .expect("an index with a foreign schema must not be reused or replaced");
+        assert!(
+            matches!(
+                err,
+                ContentIndexError::Tantivy(tantivy::TantivyError::SchemaError(_))
+            ),
+            "expected a schema mismatch, got {err:?}"
+        );
+        let Err(_) = ContentSearcher::open(temp.path()) else {
+            panic!("the foreign schema must not become searchable");
+        };
+    }
+
+    #[test]
+    fn corrupt_metadata_is_reported_instead_of_recreating_the_index() {
+        let temp = tempdir().unwrap();
+        let corrupt_meta = b"not a tantivy meta.json";
+        fs::write(temp.path().join("meta.json"), corrupt_meta).unwrap();
+
+        let err = ContentWriter::open_or_create(temp.path())
+            .err()
+            .expect("corrupt metadata must fail instead of recreating the index");
+        assert!(
+            matches!(err, ContentIndexError::Tantivy(_)),
+            "expected a tantivy open error, got {err:?}"
+        );
+        assert_eq!(
+            fs::read(temp.path().join("meta.json")).unwrap(),
+            corrupt_meta,
+            "the open path must not overwrite the unreadable metadata"
+        );
     }
 
     #[test]
     fn search_all_frns_returns_every_match_not_just_the_top_k() {
         let temp = tempdir().unwrap();
-        let index = ContentIndex::open_or_create(temp.path()).expect("open failed");
+        let writer = open_test_writer(temp.path());
         for frn in [1u64, 2, 3] {
-            index_committed(
-                &index,
+            commit_document(
+                &writer,
                 0,
                 frn,
                 16,
                 1,
                 &format!("C:\\docs\\{frn}.txt"),
                 "shared needle body",
-            )
-            .expect("index doc failed");
+            );
         }
 
-        let top = index.search("needle", 1).expect("search failed");
+        let searcher = open_test_searcher(temp.path());
+        let top = searcher.search("needle", 1).expect("search failed");
         assert_eq!(top.len(), 1, "the scored search honours its top-k bound");
-        let all = index
-            .searcher
-            .search_all_frns("needle")
-            .expect("full hit set");
+        let all = searcher.search_all_frns("needle").expect("full hit set");
         assert_eq!(all.len(), 3, "the full hit set ignores the top-k bound");
         let mut pairs: Vec<(u64, u64)> = all;
         pairs.sort_unstable();
@@ -896,20 +837,27 @@ mod tests {
     #[test]
     fn search_all_frns_union_equals_the_union_of_per_term_hit_sets() {
         let temp = tempdir().unwrap();
-        let index = ContentIndex::open_or_create(temp.path()).expect("open failed");
+        let writer = open_test_writer(temp.path());
         for (frn, body) in [
             (1u64, "alpha"),
             (2, "beta"),
             (3, "alpha beta"),
             (4, "gamma"),
         ] {
-            index_committed(&index, 0, frn, 16, 1, &format!("C:\\docs\\{frn}.txt"), body)
-                .expect("index doc failed");
+            commit_document(
+                &writer,
+                0,
+                frn,
+                16,
+                1,
+                &format!("C:\\docs\\{frn}.txt"),
+                body,
+            );
         }
 
+        let searcher = open_test_searcher(temp.path());
         let terms = vec!["alpha".to_string(), "beta".to_string()];
-        let mut union = index
-            .searcher
+        let mut union = searcher
             .search_all_frns_union(&terms)
             .expect("union hit set");
         union.sort_unstable();
@@ -917,7 +865,7 @@ mod tests {
 
         let mut per_term: Vec<(u64, u64)> = Vec::new();
         for term in &terms {
-            per_term.extend(index.searcher.search_all_frns(term).expect("per-term set"));
+            per_term.extend(searcher.search_all_frns(term).expect("per-term set"));
         }
         per_term.sort_unstable();
         per_term.dedup();
@@ -932,15 +880,22 @@ mod tests {
     #[test]
     fn search_terms_conjoins_parsed_terms_instead_of_joining_strings() {
         let temp = tempdir().unwrap();
-        let index = ContentIndex::open_or_create(temp.path()).expect("open failed");
+        let writer = open_test_writer(temp.path());
         for (frn, body) in [(1u64, "alpha"), (2, "alpha gamma"), (3, "beta gamma")] {
-            index_committed(&index, 0, frn, 16, 1, &format!("C:\\docs\\{frn}.txt"), body)
-                .expect("index doc failed");
+            commit_document(
+                &writer,
+                0,
+                frn,
+                16,
+                1,
+                &format!("C:\\docs\\{frn}.txt"),
+                body,
+            );
         }
 
+        let searcher = open_test_searcher(temp.path());
         let terms = vec!["alpha OR beta".to_string(), "gamma".to_string()];
-        let hits = index
-            .searcher
+        let hits = searcher
             .search_terms_all_frns(&terms)
             .expect("full conjunction");
         let mut frns: Vec<u64> = hits.iter().map(|(_, frn)| *frn).collect();
@@ -955,25 +910,25 @@ mod tests {
     #[test]
     fn content_search_degrades_unparseable_text_to_its_tokens() {
         let temp = tempdir().unwrap();
-        let index = ContentIndex::open_or_create(temp.path()).expect("open failed");
-        index_committed(
-            &index,
+        let writer = open_test_writer(temp.path());
+        commit_document(
+            &writer,
             0,
             1,
             16,
             1,
             r"C:\docs\note.txt",
             "cairn docs project",
-        )
-        .expect("index doc failed");
+        );
 
-        let hits = index.search("cairn:docs", 10).expect("fallback search");
+        let searcher = open_test_searcher(temp.path());
+        let hits = searcher.search("cairn:docs", 10).expect("fallback search");
         assert_eq!(
             hits.len(),
             1,
             "a path-like term must fall back to its tokens"
         );
-        let empty = index.search("(", 10).expect("tokenless fallback");
+        let empty = searcher.search("(", 10).expect("tokenless fallback");
         assert!(
             empty.is_empty(),
             "a term with no tokens must match nothing, not fail the query"
@@ -983,20 +938,20 @@ mod tests {
     #[test]
     fn test_content_index_roundtrip() {
         let temp = tempdir().unwrap();
-        let index = ContentIndex::open_or_create(temp.path()).expect("open failed");
+        let writer = open_test_writer(temp.path());
 
-        index_committed(
-            &index,
+        commit_document(
+            &writer,
             0,
             1001,
             1024,
             1600000000,
             "C:\\docs\\arch.md",
             "Cairn 架构设计与高性能全文检索系统",
-        )
-        .expect("index doc failed");
+        );
 
-        let hits = index.search("架构设计", 10).expect("search failed");
+        let searcher = open_test_searcher(temp.path());
+        let hits = searcher.search("架构设计", 10).expect("search failed");
         assert_eq!(hits.len(), 1);
         assert_eq!(hits[0].frn, 1001);
         assert!(
@@ -1010,25 +965,26 @@ mod tests {
     #[test]
     fn the_same_frn_on_two_volumes_is_two_independent_documents() {
         let temp = tempdir().unwrap();
-        let index = ContentIndex::open_or_create(temp.path()).expect("open failed");
+        let writer = open_test_writer(temp.path());
 
-        index_committed(&index, 2, 101, 10, 1, r"C:\a.md", "alpha unique").unwrap();
-        index_committed(&index, 3, 101, 10, 1, r"D:\b.md", "beta unique").unwrap();
+        commit_document(&writer, 2, 101, 10, 1, r"C:\a.md", "alpha unique");
+        commit_document(&writer, 3, 101, 10, 1, r"D:\b.md", "beta unique");
 
-        let alpha = index.search("alpha", 10).unwrap();
+        let searcher = open_test_searcher(temp.path());
+        let alpha = searcher.search("alpha", 10).unwrap();
         assert_eq!(alpha.len(), 1);
         assert_eq!(alpha[0].volume_id, 2);
-        let beta = index.search("beta", 10).unwrap();
+        let beta = searcher.search("beta", 10).unwrap();
         assert_eq!(beta.len(), 1);
         assert_eq!(beta[0].volume_id, 3);
 
-        index_committed(&index, 2, 101, 10, 2, r"C:\a.md", "replaced alpha").unwrap();
-        assert!(index.search("unique", 10).unwrap().len() == 1);
-        let replaced = index.search("replaced", 10).unwrap();
+        commit_document(&writer, 2, 101, 10, 2, r"C:\a.md", "replaced alpha");
+        assert!(searcher.search("unique", 10).unwrap().len() == 1);
+        let replaced = searcher.search("replaced", 10).unwrap();
         assert_eq!(replaced.len(), 1);
         assert_eq!(replaced[0].volume_id, 2);
         assert_eq!(
-            index.search("beta", 10).unwrap()[0].volume_id,
+            searcher.search("beta", 10).unwrap()[0].volume_id,
             3,
             "updating one volume must not delete the other volume's record"
         );
@@ -1037,71 +993,68 @@ mod tests {
     #[test]
     fn test_delete_by_volume_and_frn_keeps_other_documents() {
         let temp = tempdir().unwrap();
-        let index = ContentIndex::open_or_create(temp.path()).expect("open failed");
-        index_committed(
-            &index,
+        let writer = open_test_writer(temp.path());
+        commit_document(
+            &writer,
             0,
             1001,
             1,
             1,
             "C:\\gone.txt",
             "needle in the gone file",
-        )
-        .unwrap();
-        index_committed(
-            &index,
+        );
+        commit_document(
+            &writer,
             1,
             1001,
             1,
             1,
             "D:\\kept.txt",
             "needle on another volume",
-        )
-        .unwrap();
-        index_committed(
-            &index,
+        );
+        commit_document(
+            &writer,
             0,
             1002,
             1,
             1,
             "C:\\kept.txt",
             "needle in another file",
-        )
-        .unwrap();
+        );
 
-        index
+        writer
             .delete_documents_deferred(&[(0, 1001)])
             .expect("delete failed");
-        index.commit().expect("commit delete");
+        writer.commit().expect("commit delete");
 
-        let hits = index.search("needle", 10).expect("search failed");
+        let searcher = open_test_searcher(temp.path());
+        let hits = searcher.search("needle", 10).expect("search failed");
         assert_eq!(hits.len(), 2);
         assert!(
             !hits.iter().any(|hit| hit.volume_id == 0 && hit.frn == 1001),
             "the deleted document must not survive"
         );
-        assert!(index.document_count().unwrap() == 2);
+        assert!(searcher.document_count().unwrap() == 2);
     }
 
     #[test]
     fn read_only_searcher_reads_an_existing_index() {
         let temp = tempdir().unwrap();
         {
-            let index = ContentIndex::open_or_create(temp.path()).expect("open failed");
-            index_committed(
-                &index,
+            let writer = open_test_writer(temp.path());
+            commit_document(
+                &writer,
                 1,
                 7,
                 10,
                 1,
                 r"C:\readme.txt",
                 "only searchable text",
-            )
-            .expect("index doc failed");
-            index.finish().expect("finish failed");
+            );
+            writer.wait_for_merges().expect("wait for merges");
         }
 
-        let searcher = ContentSearcher::open(temp.path()).expect("read-only open failed");
+        let searcher = open_test_searcher(temp.path());
         assert_eq!(searcher.document_count().unwrap(), 1);
         let hits = searcher.search("searchable", 10).expect("search failed");
         assert_eq!(hits.len(), 1);
@@ -1114,7 +1067,9 @@ mod tests {
         let temp = tempdir().unwrap();
         let missing = temp.path().join("missing-content");
 
-        assert!(ContentSearcher::open(&missing).is_err());
+        let Err(_) = ContentSearcher::open(&missing) else {
+            panic!("a missing index must not be opened as a searcher");
+        };
         assert!(
             !missing.exists(),
             "opening a searcher must not create the index directory"
@@ -1122,10 +1077,9 @@ mod tests {
 
         let empty = temp.path().join("empty-content");
         fs::create_dir(&empty).unwrap();
-        assert!(
-            ContentSearcher::open(&empty).is_err(),
-            "a directory without a schema is not a searchable index"
-        );
+        let Err(_) = ContentSearcher::open(&empty) else {
+            panic!("a directory without a schema is not a searchable index");
+        };
     }
 
     fn store_segment_file_count(dir: &Path) -> usize {
@@ -1143,9 +1097,9 @@ mod tests {
     }
 
     #[test]
-    fn finishing_the_writer_merges_segments_from_many_commits() {
+    fn waiting_for_merges_compacts_segments_from_many_commits() {
         let temp = tempdir().unwrap();
-        let writer = ContentWriter::open_or_create(temp.path()).expect("open writer failed");
+        let writer = open_test_writer(temp.path());
         let commits = 12u64;
         let docs_per_commit = 20u64;
 
@@ -1167,9 +1121,9 @@ mod tests {
         }
 
         assert!(store_segment_file_count(temp.path()) > 0);
-        writer.finish().expect("finish failed");
+        writer.wait_for_merges().expect("wait for merges");
 
-        let searcher = ContentSearcher::open(temp.path()).expect("read-only open failed");
+        let searcher = open_test_searcher(temp.path());
         let segments = store_segment_file_count(temp.path());
         assert!(segments > 0);
         assert!(
@@ -1190,7 +1144,7 @@ mod tests {
     fn content_writer_updates_deletes_and_clears_for_subsequent_searcher() {
         let temp = tempdir().unwrap();
 
-        let writer = ContentWriter::open_or_create(temp.path()).expect("open content writer");
+        let writer = open_test_writer(temp.path());
         writer
             .index_document_deferred(1, 42, 10, 100, r"C:\notes.md", "架构设计 文档")
             .unwrap();
@@ -1198,17 +1152,17 @@ mod tests {
             .index_document_deferred(2, 42, 20, 200, r"D:\notes.md", "架构设计 副本")
             .unwrap();
         writer.commit().unwrap();
-        writer.finish().unwrap();
+        writer.wait_for_merges().unwrap();
 
-        let writer = ContentWriter::open_or_create(temp.path()).expect("reopen content writer");
+        let writer = open_test_writer(temp.path());
         writer
             .index_document_deferred(1, 42, 30, 300, r"C:\notes.md", "新版 索引架构")
             .unwrap();
         writer.delete_documents_deferred(&[(2, 42)]).unwrap();
         writer.commit().unwrap();
-        writer.finish().unwrap();
+        writer.wait_for_merges().unwrap();
 
-        let searcher = ContentSearcher::open(temp.path()).expect("open searcher");
+        let searcher = open_test_searcher(temp.path());
         assert_eq!(searcher.document_count().unwrap(), 1);
         let cjk_hits = searcher.search("索引架构", 10).unwrap();
         assert_eq!(cjk_hits.len(), 1);
@@ -1216,21 +1170,21 @@ mod tests {
         assert!(searcher.search("副本", 10).unwrap().is_empty());
 
         drop(searcher);
-        let writer = ContentWriter::open_or_create(temp.path()).expect("open for clear");
+        let writer = open_test_writer(temp.path());
         writer.clear().unwrap();
-        writer.finish().unwrap();
-        let searcher = ContentSearcher::open(temp.path()).expect("reopen searcher");
+        writer.wait_for_merges().unwrap();
+        let searcher = open_test_searcher(temp.path());
         assert_eq!(searcher.document_count().unwrap(), 0);
     }
 
     #[test]
     fn a_long_lived_searcher_does_not_block_a_writer_merge() {
         let temp = tempdir().unwrap();
-        let index = ContentIndex::open_or_create(temp.path()).expect("seed index");
+        let writer = open_test_writer(temp.path());
         for commit in 0..12u64 {
             for doc in 0..20u64 {
                 let frn = commit * 20 + doc + 1;
-                index
+                writer
                     .index_document_deferred(
                         0,
                         frn,
@@ -1241,14 +1195,14 @@ mod tests {
                     )
                     .unwrap();
             }
-            index.commit().unwrap();
+            writer.commit().unwrap();
         }
 
-        index.finish().expect("seed writer");
-        let searcher = ContentSearcher::open(temp.path()).expect("long-lived searcher");
-        let writer = ContentIndex::open_or_create(temp.path()).expect("worker index");
+        writer.wait_for_merges().expect("seed writer");
+        let searcher = open_test_searcher(temp.path());
+        let worker = open_test_writer(temp.path());
         for doc in 0..20u64 {
-            writer
+            worker
                 .index_document_deferred(
                     0,
                     10_000 + doc,
@@ -1259,9 +1213,9 @@ mod tests {
                 )
                 .unwrap();
         }
-        writer.commit().unwrap();
-        writer
-            .finish()
+        worker.commit().unwrap();
+        worker
+            .wait_for_merges()
             .expect("worker merge must not be blocked by the reader");
         assert!(searcher.search("worker", 100).is_ok());
     }
@@ -1307,35 +1261,33 @@ mod tests {
     #[test]
     fn search_terms_all_frns_and_snippets_for_keys_never_truncate_conjunctions() {
         let temp = tempdir().unwrap();
-        let index = ContentIndex::open_or_create(temp.path()).expect("open failed");
+        let writer = open_test_writer(temp.path());
         for frn in 1..=5u64 {
             let body = if frn <= 4 {
                 format!("prefix text alpha middle filler beta item-{frn} suffix")
             } else {
                 "only alpha here".to_string()
             };
-            index_committed(
-                &index,
+            commit_document(
+                &writer,
                 0,
                 frn,
                 32,
                 1,
                 &format!("C:\\docs\\{frn}.txt"),
                 &body,
-            )
-            .expect("index doc failed");
+            );
         }
 
+        let searcher = open_test_searcher(temp.path());
         let terms = vec!["alpha".to_string(), "beta".to_string()];
-        let mut all = index
-            .searcher
+        let mut all = searcher
             .search_terms_all_frns(&terms)
             .expect("full conjunction");
         all.sort_unstable();
         assert_eq!(all, vec![(0, 1), (0, 2), (0, 3), (0, 4)]);
 
-        let fetched = index
-            .searcher
+        let fetched = searcher
             .snippets_for_keys(&[(0, 4), (0, 99)], &terms)
             .expect("snippets_for_keys");
         assert_eq!(fetched.len(), 1);
@@ -1355,9 +1307,9 @@ mod tests {
         fs::create_dir_all(&external_dir).unwrap();
         fs::write(external_dir.join("large.bin"), vec![b'x'; 64 * 1024]).unwrap();
 
-        let index = ContentIndex::open_or_create(&index_dir).expect("open index");
-        index.commit().unwrap();
-        let searcher = ContentSearcher::open(&index_dir).expect("open searcher");
+        let writer = open_test_writer(&index_dir);
+        writer.commit().unwrap();
+        let searcher = open_test_searcher(&index_dir);
         let base_size = searcher.index_size_bytes();
 
         let junction_path = index_dir.join("loop_junction");

@@ -9,64 +9,32 @@ use std::path::PathBuf;
 use std::rc::Rc;
 use std::sync::mpsc::Receiver;
 
-use cairn_ui::brand::{BODY_LINE_HEIGHT, RADIUS, heading_text};
-use cairn_ui::theme::{dialog_surface, overlay_scrollbar};
-use cairn_ui::tooltip;
 use gpui_kit::Focusable;
-use gpui_kit::component::button::{Button, ButtonVariants as _};
-use gpui_kit::component::dialog::DialogEntrance;
 use gpui_kit::component::input::{InputEvent, InputState};
-use gpui_kit::component::scroll::Scrollbar;
-use gpui_kit::component::{
-    ActiveTheme as _, IconName, Sizable as _, WindowExt as _, h_flex, v_flex,
-};
 use gpui_kit::gpui::{
-    AppContext as _, Context, Entity, FocusHandle, FontWeight, InteractiveElement as _, KeyBinding,
-    MouseButton, ParentElement as _, Pixels, Point, ScrollHandle, StatefulInteractiveElement as _,
-    Styled as _, Subscription, WeakEntity, Window, div, px, relative,
+    AppContext as _, Context, Entity, FocusHandle, KeyBinding, Subscription, WeakEntity, Window,
 };
 
 use crate::i18n::I18n;
+use crate::install_dir;
 use crate::installed;
+use crate::log_dialog::show_log_dialog;
 use crate::model::{
-    InstalledProduct, Launch, PathProblem, Screen, Stage, default_install_dir, initial_screen,
+    InstalledProduct, Launch, PathProblem, Screen, Stage, default_install_dir,
     validate_install_path,
 };
-use crate::motion::{COMPLETION_FADE, COMPLETION_HOLD, PAGE_ENTER, PAGE_EXIT, SetupMotion};
+use crate::motion::{
+    COMPLETION_FADE, COMPLETION_HOLD, PAGE_ENTER, PAGE_EXIT, SetupMotion, progress_percent,
+    visible_progress,
+};
 use crate::msi::{self, MsiEvent};
-use crate::payload::PayloadError;
+use crate::payload;
 use crate::platform;
 use crate::preview::Preview;
-use crate::quiet;
 
 pub const WINDOW_CONTEXT: &str = "CairnSetup";
 
 gpui_kit::gpui::actions!(cairn_setup, [CancelSetup,]);
-
-fn error_key_from_payload(error: &PayloadError) -> &'static str {
-    match error {
-        PayloadError::Missing
-        | PayloadError::TooLarge
-        | PayloadError::AlreadyEmbedded
-        | PayloadError::EmptyInput => "error_no_payload",
-        PayloadError::CorruptFooter | PayloadError::Checksum | PayloadError::SetupHash => {
-            "error_msi_invalid"
-        }
-        PayloadError::Io(_) => "error_msi_fatal",
-    }
-}
-
-fn progress_percent(previous: Option<f32>, current: u32, total: u32) -> Option<f32> {
-    if total == 0 {
-        return None;
-    }
-    let next = (current as f32 / total as f32 * 100.0).clamp(0.0, 100.0);
-    Some(previous.map_or(next, |value| value.max(next)))
-}
-
-pub(crate) fn visible_progress(progress: Option<f32>) -> f32 {
-    progress.unwrap_or(0.0).min(99.0)
-}
 
 fn uninstall_can_fall_back_to_cleanup(kind: msi::FailureKind) -> bool {
     kind == msi::FailureKind::NotInstalled
@@ -74,6 +42,23 @@ fn uninstall_can_fall_back_to_cleanup(kind: msi::FailureKind) -> bool {
 
 fn record_remaining_after_cleanup(forced: bool, codes: Result<Vec<String>, u32>) -> bool {
     forced && codes.map_or(true, |codes| !codes.is_empty())
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum RetryRoute {
+    Rediscover,
+    Uninstall,
+    Install,
+}
+
+fn retry_route(discovery_failed: bool, uninstall_flow: bool) -> RetryRoute {
+    if discovery_failed {
+        RetryRoute::Rediscover
+    } else if uninstall_flow {
+        RetryRoute::Uninstall
+    } else {
+        RetryRoute::Install
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -129,6 +114,7 @@ pub struct SetupApp {
     pub(crate) installed: Option<InstalledProduct>,
     pub(crate) install_dir: Option<PathBuf>,
     pub(crate) uninstall_attempted: bool,
+    discovery_failed: bool,
     active_product_codes: Vec<String>,
     pub(crate) forced_cleanup: bool,
     pub(crate) root_focus: FocusHandle,
@@ -152,18 +138,16 @@ impl SetupApp {
         preview: Option<Preview>,
         dark: bool,
     ) -> Self {
-        let live_installed = installed::installed_product();
-        let installed = match preview.as_ref() {
-            Some(preview) => preview.installed_product(),
-            None => live_installed,
+        let crate::installation::InstallationDiscovery {
+            installed: installed_state,
+            log: enumeration_log,
+            screen,
+        } = crate::installation::discover(preview.as_ref(), launch);
+        let (installed, enumeration_failed) = match installed_state {
+            installed::InstalledProductState::Present(product) => (Some(product), false),
+            installed::InstalledProductState::Absent => (None, false),
+            installed::InstalledProductState::Unavailable { .. } => (None, true),
         };
-        let legacy_burn = preview.is_none()
-            && launch == Launch::Setup
-            && !installed::legacy_burn_uninstallers().is_empty();
-        let screen = preview.as_ref().map_or_else(
-            || initial_screen(launch, installed.as_ref(), legacy_burn),
-            |preview| preview.screen,
-        );
         let launch = preview.as_ref().map_or(launch, |preview| preview.launch);
 
         let (path_input, path_change) = if launch == Launch::Setup {
@@ -227,6 +211,7 @@ impl SetupApp {
         let error = preview
             .as_ref()
             .and_then(|preview| preview.error)
+            .or_else(|| enumeration_failed.then_some("error_msi_unknown"))
             .or_else(|| {
                 (launch == Launch::Uninstall && installed.is_none())
                     .then_some("error_not_installed")
@@ -258,7 +243,10 @@ impl SetupApp {
             completion_counter: 0,
             screen_transition: None,
             transition_counter: 0,
-            log: preview.as_ref().and_then(|preview| preview.log.clone()),
+            log: preview
+                .as_ref()
+                .and_then(|preview| preview.log.clone())
+                .or(enumeration_log),
             error,
             notice: None,
             cleanup_incomplete: false,
@@ -271,6 +259,7 @@ impl SetupApp {
             uninstall_attempted: preview
                 .as_ref()
                 .is_some_and(|preview| preview.uninstall_attempted),
+            discovery_failed: enumeration_failed,
             active_product_codes: Vec::new(),
             forced_cleanup: false,
             root_focus,
@@ -536,6 +525,14 @@ impl SetupApp {
         cx.notify();
     }
 
+    fn fail_enumeration(&mut self, cx: &mut Context<'_, Self>, detail: String) {
+        self.log = crate::installation::record_failure(self.launch, detail);
+        self.discovery_failed = true;
+        self.error = Some("error_msi_unknown");
+        self.request_screen(Screen::Failed, cx);
+        cx.notify();
+    }
+
     pub(crate) fn start_install(&mut self, window: &mut Window, cx: &mut Context<'_, Self>) {
         if self.launch != Launch::Setup || self.is_busy() {
             return;
@@ -555,10 +552,22 @@ impl SetupApp {
                 return;
             }
         };
-        let (msi, payload_dir) = match quiet::msi_for_this_build(None) {
+        let legacy = match crate::installation::setup_discovery() {
+            Ok(legacy) => legacy,
+            Err(code) => {
+                self.fail_enumeration(
+                    cx,
+                    format!(
+                        "Cairn installation discovery failed: {code}\nCairn setup did not start.\n"
+                    ),
+                );
+                return;
+            }
+        };
+        let (msi, payload_dir) = match payload::msi_for_this_build(None) {
             Ok(value) => value,
             Err(error) => {
-                self.error = Some(error_key_from_payload(&error));
+                self.error = Some(error.error_key());
                 self.request_screen(Screen::Failed, cx);
                 cx.notify();
                 return;
@@ -573,7 +582,6 @@ impl SetupApp {
                 return;
             }
         };
-        let legacy = installed::legacy_burn_uninstallers();
         let request = msi::InstallRequest {
             msi,
             install_dir: install_dir.clone(),
@@ -607,39 +615,23 @@ impl SetupApp {
         self.active_product_codes.clear();
         self.forced_cleanup = false;
         self.record_remaining = false;
-        let product = installed::installed_product();
-        let Some(product) = product else {
-            self.error = Some("error_not_installed");
-            self.request_screen(Screen::Failed, cx);
-            cx.notify();
-            return;
+        let product = match installed::installed_product() {
+            installed::InstalledProductState::Present(product) => product,
+            installed::InstalledProductState::Absent => {
+                self.error = Some("error_not_installed");
+                self.request_screen(Screen::Failed, cx);
+                cx.notify();
+                return;
+            }
+            installed::InstalledProductState::Unavailable { code } => {
+                self.fail_enumeration(cx, format!("MSI product enumeration failed: {code}\n"));
+                return;
+            }
         };
         let product_codes = match installed::find_product_codes_checked() {
             Ok(codes) => codes,
             Err(error) => {
-                match platform::uninstall_log_path() {
-                    Ok(log) => {
-                        if let Err(write_err) = std::fs::write(
-                            &log,
-                            format!("MSI product enumeration failed: {error}\n"),
-                        ) {
-                            tracing::warn!(
-                                "could not write uninstall log {}: {write_err}",
-                                log.display()
-                            );
-                            self.log = None;
-                        } else {
-                            self.log = Some(log);
-                        }
-                    }
-                    Err(log_error) => {
-                        self.log = None;
-                        tracing::warn!("uninstall log is unavailable: {log_error}");
-                    }
-                }
-                self.error = Some("error_msi_unknown");
-                self.request_screen(Screen::Failed, cx);
-                cx.notify();
+                self.fail_enumeration(cx, format!("MSI product enumeration failed: {error}\n"));
                 return;
             }
         };
@@ -663,8 +655,14 @@ impl SetupApp {
             for failure in &failures {
                 tracing::warn!("uninstall cleanup: {failure}");
             }
-            if let Err(error) = platform::spawn_install_dir_cleanup(&cleanup_dir) {
-                failures.push(format!("install folder: {error}"));
+            match install_dir::spawn_install_dir_cleanup(&cleanup_dir) {
+                Ok(deferred) => {
+                    if let Some(warning) = deferred.residual_warning() {
+                        tracing::warn!("uninstall cleanup: {warning}");
+                        failures.push(warning);
+                    }
+                }
+                Err(error) => failures.push(format!("install folder: {error}")),
             }
             failures
         });
@@ -692,21 +690,7 @@ impl SetupApp {
         let install_dir = product.install_dir;
         let cleanup_dir = install_dir.clone();
         let session = msi::start_cleanup(
-            move || {
-                let Some(_lock) = platform::acquire_msi_execution(30_000) else {
-                    return Err("another Windows Installer operation is running".to_string());
-                };
-                match installed::find_product_codes_checked() {
-                    Ok(codes) if codes.is_empty() => {
-                        platform::remove_orphan_registration(&cleanup_dir)
-                    }
-                    Ok(_) => Err(
-                        "Cairn was installed while the uninstaller was open; close this window and try again."
-                            .to_string(),
-                    ),
-                    Err(error) => Err(format!("MSI product enumeration failed: {error}")),
-                }
-            },
+            move || installed::remove_registration_if_unexpected(&[], &cleanup_dir),
             log.clone(),
         );
 
@@ -745,20 +729,7 @@ impl SetupApp {
         };
         let expected = self.active_product_codes.clone();
         let session = msi::start_cleanup(
-            move || {
-                let Some(_lock) = platform::acquire_msi_execution(30_000) else {
-                    return Err("another Windows Installer operation is running".to_string());
-                };
-                let current = installed::find_product_codes_checked()
-                    .map_err(|error| format!("MSI product enumeration failed: {error}"))?;
-                if !installed::all_products_are_expected(&current, &expected) {
-                    return Err(
-                        "Cairn was installed while this window was open; close this window and start again."
-                            .to_string(),
-                    );
-                }
-                platform::remove_orphan_registration(&install_dir)
-            },
+            move || installed::remove_registration_if_unexpected(&expected, &install_dir),
             log.clone(),
         );
 
@@ -924,183 +895,55 @@ impl SetupApp {
     }
 
     pub(crate) fn retry(&mut self, window: &mut Window, cx: &mut Context<'_, Self>) {
-        if self.is_uninstall() || self.uninstall_attempted {
-            self.start_uninstall(cx);
-        } else {
-            self.start_install(window, cx);
+        match retry_route(
+            self.discovery_failed,
+            self.is_uninstall() || self.uninstall_attempted,
+        ) {
+            RetryRoute::Rediscover => self.rediscover(window, cx),
+            RetryRoute::Uninstall => self.start_uninstall(cx),
+            RetryRoute::Install => self.start_install(window, cx),
         }
     }
-}
 
-fn log_scroll_offset(
-    offset: Point<Pixels>,
-    max_offset: Point<Pixels>,
-    key: &str,
-    line_step: Pixels,
-    page_step: Pixels,
-) -> Point<Pixels> {
-    let min_y = -max_offset.y.max(px(0.0));
-    let y = match key {
-        "up" => (offset.y + line_step).clamp(min_y, px(0.0)),
-        "down" => (offset.y - line_step).clamp(min_y, px(0.0)),
-        "pageup" => (offset.y + page_step).clamp(min_y, px(0.0)),
-        "pagedown" => (offset.y - page_step).clamp(min_y, px(0.0)),
-        "home" => px(0.0),
-        "end" => min_y,
-        _ => offset.y,
-    };
-    Point::new(offset.x, y)
-}
-
-fn show_log_dialog(
-    window: &mut Window,
-    cx: &mut Context<'_, SetupApp>,
-    title: String,
-    text: String,
-    close_label: String,
-) -> ScrollHandle {
-    let surface = dialog_surface(cx.theme());
-    let scroll_handle = ScrollHandle::new();
-    let returned_scroll = scroll_handle.clone();
-    let focus_handle = cx.focus_handle().tab_stop(true);
-    let focus_body = Rc::new(Cell::new(true));
-    window.open_dialog(cx, move |dialog, window, cx| {
-        if focus_body.replace(false) {
-            focus_handle.focus(window, cx);
-        }
-        let rem = window.rem_size();
-        let body_height = (window.viewport_size().height * 0.55).clamp(rem * 8.0, rem * 18.0);
-        let body = v_flex()
-            .w_full()
-            .text_sm()
-            .line_height(relative(BODY_LINE_HEIGHT))
-            .font_family("Consolas");
-        let body = text.lines().enumerate().fold(body, |body, (index, line)| {
-            let display = if line.is_empty() {
-                " ".to_string()
-            } else {
-                line.to_string()
-            };
-            let row = div()
-                .id(("setup-log-line", index))
-                .w_full()
-                .min_w_0()
-                .truncate();
-            if line.is_empty() {
-                return body.child(row.child(display));
+    fn rediscover(&mut self, window: &mut Window, cx: &mut Context<'_, Self>) {
+        let discovery = crate::installation::discover(None, self.launch);
+        let product = discovery.installed.installed_product().cloned();
+        self.discovery_failed = discovery.installed.is_unavailable();
+        self.error = if self.discovery_failed {
+            Some("error_msi_unknown")
+        } else if self.is_uninstall() && product.is_none() {
+            Some("error_not_installed")
+        } else {
+            None
+        };
+        if let Some(product) = &product
+            && let Some(input) = self.path_input.clone()
+        {
+            let dir = product.install_dir.to_string_lossy().to_string();
+            if validate_install_path(&dir).is_ok() {
+                input.update(cx, |state, cx| state.set_value(dir, window, cx));
             }
-            let full_text = line.to_string();
-            body.child(
-                row.aria_label(full_text.clone())
-                    .tooltip(tooltip::element(move |window, _| {
-                        div()
-                            .id("setup-log-tooltip-content")
-                            .max_w(window.rem_size() * 28.0)
-                            .whitespace_normal()
-                            .line_height(relative(BODY_LINE_HEIGHT))
-                            .child(full_text.clone())
-                    }))
-                    .child(display),
-            )
-        });
-        let keyboard_scroll = scroll_handle.clone();
-        let click_focus = focus_handle.clone();
-        let scroll_body = div()
-            .id("setup-log-body")
-            .w_full()
-            .h(body_height)
-            .overflow_y_scroll()
-            .track_scroll(&scroll_handle)
-            .track_focus(&focus_handle)
-            .aria_label(title.clone())
-            .on_mouse_down(MouseButton::Left, move |_, window, cx| {
-                cairn_ui::focus::set_keyboard_navigation(false, cx);
-                click_focus.focus(window, cx);
-            })
-            .on_key_down(move |event, _, cx| {
-                let key = event.keystroke.key.as_str();
-                if !matches!(key, "up" | "down" | "pageup" | "pagedown" | "home" | "end") {
-                    return;
-                }
-                let offset = keyboard_scroll.offset();
-                let next = log_scroll_offset(
-                    offset,
-                    keyboard_scroll.max_offset(),
-                    key,
-                    rem * BODY_LINE_HEIGHT,
-                    (body_height - rem).max(rem),
-                );
-                if next != offset {
-                    keyboard_scroll.set_offset(next);
-                    cx.refresh_windows();
-                }
-                cx.stop_propagation();
-            })
-            .child(body);
-        let focus_edge = cairn_ui::focus::edge(
-            &focus_handle,
-            cx.theme().ring,
-            RADIUS,
-            cairn_ui::focus::keyboard_navigation(cx),
-            window,
-            cx,
-        );
-        let scroller = h_flex()
-            .w_full()
-            .items_stretch()
-            .child(
-                div()
-                    .relative()
-                    .flex_1()
-                    .min_w_0()
-                    .child(scroll_body)
-                    .children(focus_edge),
-            )
-            .child(
-                div()
-                    .flex_shrink_0()
-                    .w(Scrollbar::width())
-                    .h(body_height)
-                    .child(overlay_scrollbar(
-                        Scrollbar::vertical(&scroll_handle)
-                            .id("setup-log-scrollbar")
-                            .viewport_from_layout(),
-                    )),
-            );
-        let title_row = h_flex()
-            .w_full()
-            .items_center()
-            .justify_between()
-            .child(heading_text(title.clone(), FontWeight::SEMIBOLD))
-            .child(
-                div().w(Scrollbar::width()).flex_shrink_0().child(
-                    Button::new("setup-log-close")
-                        .small()
-                        .ghost()
-                        .icon(IconName::Close)
-                        .accessibility_label(close_label.clone())
-                        .w_full()
-                        .on_click(|_, window, cx| window.close_dialog(cx)),
-                ),
-            );
-        dialog
-            .width(window.rem_size() * 36.0)
-            .bg(surface)
-            .entrance(DialogEntrance::FadeSlide)
-            .close_button(false)
-            .title(title_row)
-            .child(scroller)
-    });
-    returned_scroll
+        }
+        if let Some(log) = discovery.log {
+            self.log = Some(log);
+        }
+        self.install_dir = product.as_ref().map(|product| product.install_dir.clone());
+        self.installed = product;
+        self.notice = None;
+        self.set_path_error(None);
+        self.request_screen(discovery.screen, cx);
+        cx.notify();
+    }
 }
 
 #[cfg(test)]
 mod tests {
     use super::{
-        SetupApp, log_scroll_offset, progress_percent, record_remaining_after_cleanup,
-        show_log_dialog, uninstall_can_fall_back_to_cleanup, visible_progress,
+        RetryRoute, SetupApp, record_remaining_after_cleanup, retry_route,
+        uninstall_can_fall_back_to_cleanup,
     };
     use crate::i18n::I18n;
+    use crate::log_dialog::{log_scroll_offset, show_log_dialog};
     use crate::model::{Launch, Screen, Stage};
     use crate::msi::FailureKind;
     use crate::preview::Preview;
@@ -1115,6 +958,14 @@ mod tests {
         ));
         assert!(!uninstall_can_fall_back_to_cleanup(FailureKind::Fatal));
         assert!(!uninstall_can_fall_back_to_cleanup(FailureKind::Cancelled));
+    }
+
+    #[test]
+    fn a_failed_discovery_retries_discovery_before_installing() {
+        assert_eq!(retry_route(true, false), RetryRoute::Rediscover);
+        assert_eq!(retry_route(true, true), RetryRoute::Rediscover);
+        assert_eq!(retry_route(false, true), RetryRoute::Uninstall);
+        assert_eq!(retry_route(false, false), RetryRoute::Install);
     }
 
     #[test]
@@ -1343,23 +1194,6 @@ mod tests {
                 .expect("window update succeeds");
             cx.quit();
         });
-    }
-
-    #[test]
-    fn progress_never_moves_backwards_when_msi_resets_an_action() {
-        assert_eq!(progress_percent(None, 0, 100), Some(0.0));
-        assert_eq!(progress_percent(Some(42.0), 0, 100), Some(42.0));
-        let forward = progress_percent(Some(42.0), 60, 100).expect("known total");
-        assert!((forward - 60.0).abs() < 0.001, "{forward}");
-        assert_eq!(progress_percent(Some(60.0), 10, 100), Some(60.0));
-        assert_eq!(progress_percent(Some(60.0), 0, 0), None);
-    }
-
-    #[test]
-    fn the_working_bar_never_claims_completion() {
-        assert_eq!(visible_progress(None), 0.0);
-        assert_eq!(visible_progress(Some(42.0)), 42.0);
-        assert_eq!(visible_progress(Some(100.0)), 99.0);
     }
 
     #[test]

@@ -7,21 +7,25 @@
 use cairn_core::flags_from_win32_attributes;
 use thiserror::Error;
 
-pub const FSCTL_QUERY_USN_JOURNAL: u32 = 0x000900F4;
-pub const FSCTL_READ_USN_JOURNAL: u32 = 0x000900BB;
+pub use windows::Win32::Storage::FileSystem::{
+    FILE_ATTRIBUTE_DIRECTORY, FILE_ATTRIBUTE_REPARSE_POINT,
+};
+pub use windows::Win32::System::Ioctl::{
+    FSCTL_QUERY_USN_JOURNAL, FSCTL_READ_USN_JOURNAL, READ_USN_JOURNAL_DATA_V0, USN_JOURNAL_DATA_V0,
+    USN_REASON_BASIC_INFO_CHANGE, USN_REASON_CLOSE, USN_REASON_DATA_EXTEND,
+    USN_REASON_DATA_OVERWRITE, USN_REASON_DATA_TRUNCATION, USN_REASON_FILE_CREATE,
+    USN_REASON_FILE_DELETE, USN_REASON_RENAME_NEW_NAME, USN_REASON_RENAME_OLD_NAME, USN_RECORD_V2,
+};
 
-pub const USN_REASON_DATA_OVERWRITE: u32 = 0x00000001;
-pub const USN_REASON_DATA_EXTEND: u32 = 0x00000002;
-pub const USN_REASON_DATA_TRUNCATION: u32 = 0x00000004;
-pub const USN_REASON_FILE_CREATE: u32 = 0x00000100;
-pub const USN_REASON_FILE_DELETE: u32 = 0x00000200;
-pub const USN_REASON_RENAME_OLD_NAME: u32 = 0x00001000;
-pub const USN_REASON_RENAME_NEW_NAME: u32 = 0x00002000;
-pub const USN_REASON_BASIC_INFO_CHANGE: u32 = 0x00008000;
-pub const USN_REASON_CLOSE: u32 = 0x80000000;
-
-pub const FILE_ATTRIBUTE_DIRECTORY: u32 = 0x00000010;
-pub const FILE_ATTRIBUTE_REPARSE_POINT: u32 = 0x00000400;
+const RECORD_FILE_REFERENCE: usize = std::mem::offset_of!(USN_RECORD_V2, FileReferenceNumber);
+const RECORD_PARENT_REFERENCE: usize =
+    std::mem::offset_of!(USN_RECORD_V2, ParentFileReferenceNumber);
+const RECORD_TIMESTAMP: usize = std::mem::offset_of!(USN_RECORD_V2, TimeStamp);
+const RECORD_REASON: usize = std::mem::offset_of!(USN_RECORD_V2, Reason);
+const RECORD_ATTRIBUTES: usize = std::mem::offset_of!(USN_RECORD_V2, FileAttributes);
+const RECORD_NAME_LENGTH: usize = std::mem::offset_of!(USN_RECORD_V2, FileNameLength);
+const RECORD_NAME_OFFSET: usize = std::mem::offset_of!(USN_RECORD_V2, FileNameOffset);
+const RECORD_V2_FIXED_LEN: usize = std::mem::offset_of!(USN_RECORD_V2, FileName);
 
 /// Translates the Win32 attributes carried by a USN record into `FileRecord` flag bits.
 pub fn file_record_flags(attributes: u32) -> u16 {
@@ -42,45 +46,15 @@ pub enum UsnError {
     MalformedRecord(usize),
 }
 
-/// Metadata queried from the volume's USN journal.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct UsnJournalData {
-    pub journal_id: u64,
-    pub first_usn: i64,
-    pub next_usn: i64,
-    pub lowest_valid_usn: i64,
-}
-
-impl UsnJournalData {
-    pub fn parse(buf: &[u8]) -> Result<Self, UsnError> {
-        if buf.len() < 56 {
-            return Err(UsnError::BufferTooSmall(buf.len()));
-        }
-
-        let journal_id = u64::from_le_bytes(buf[0..8].try_into().unwrap());
-        let first_usn = i64::from_le_bytes(buf[8..16].try_into().unwrap());
-        let next_usn = i64::from_le_bytes(buf[16..24].try_into().unwrap());
-        let lowest_valid_usn = i64::from_le_bytes(buf[24..32].try_into().unwrap());
-
-        Ok(Self {
-            journal_id,
-            first_usn,
-            next_usn,
-            lowest_valid_usn,
-        })
+/// Decodes a `FSCTL_QUERY_USN_JOURNAL` output buffer into its generated layout.
+pub fn parse_journal_data(buf: &[u8]) -> Result<USN_JOURNAL_DATA_V0, UsnError> {
+    if buf.len() < size_of::<USN_JOURNAL_DATA_V0>() {
+        return Err(UsnError::BufferTooSmall(buf.len()));
     }
-}
-
-/// Win32 input parameter structure for `FSCTL_READ_USN_JOURNAL`.
-#[repr(C)]
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct ReadUsnJournalDataV0 {
-    pub start_usn: i64,
-    pub reason_mask: u32,
-    pub return_only_on_close: u32,
-    pub timeout: u64,
-    pub bytes_to_wait_for: u64,
-    pub usn_journal_id: u64,
+    // SAFETY: `USN_JOURNAL_DATA_V0` is a `repr(C)` plain-integer struct without pointers, and
+    // `buf` covers its full size, so an unaligned read of the buffer is valid. The generated
+    // layout is the little-endian Win32 ABI, which is the only ABI this reader runs on.
+    Ok(unsafe { std::ptr::read_unaligned(buf.as_ptr().cast::<USN_JOURNAL_DATA_V0>()) })
 }
 
 /// High-level parsed event emitted from a USN journal record.
@@ -141,10 +115,14 @@ pub fn parse_usn_records(buf: &[u8]) -> Result<(i64, Vec<UsnChange>), UsnError> 
 
         let major_ver = u16::from_le_bytes(buf[cursor + 4..cursor + 6].try_into().unwrap());
         if major_ver == 2 {
-            if record_len < 60 {
+            if record_len < RECORD_V2_FIXED_LEN {
                 return Err(UsnError::MalformedRecord(cursor));
             }
-            let reason = u32::from_le_bytes(buf[cursor + 40..cursor + 44].try_into().unwrap());
+            let reason = u32::from_le_bytes(
+                buf[cursor + RECORD_REASON..cursor + RECORD_REASON + 4]
+                    .try_into()
+                    .unwrap(),
+            );
             let is_close = (reason & USN_REASON_CLOSE) != 0;
             let is_rename =
                 (reason & (USN_REASON_RENAME_NEW_NAME | USN_REASON_RENAME_OLD_NAME)) != 0;
@@ -153,21 +131,46 @@ pub fn parse_usn_records(buf: &[u8]) -> Result<(i64, Vec<UsnChange>), UsnError> 
                 continue;
             }
 
-            let frn = u64::from_le_bytes(buf[cursor + 8..cursor + 16].try_into().unwrap());
-            let parent_frn = u64::from_le_bytes(buf[cursor + 16..cursor + 24].try_into().unwrap());
-            let timestamp = i64::from_le_bytes(buf[cursor + 32..cursor + 40].try_into().unwrap());
-            let file_attrs = u32::from_le_bytes(buf[cursor + 52..cursor + 56].try_into().unwrap());
-            let is_dir = (file_attrs & FILE_ATTRIBUTE_DIRECTORY) != 0;
+            let frn = u64::from_le_bytes(
+                buf[cursor + RECORD_FILE_REFERENCE..cursor + RECORD_FILE_REFERENCE + 8]
+                    .try_into()
+                    .unwrap(),
+            );
+            let parent_frn = u64::from_le_bytes(
+                buf[cursor + RECORD_PARENT_REFERENCE..cursor + RECORD_PARENT_REFERENCE + 8]
+                    .try_into()
+                    .unwrap(),
+            );
+            let timestamp = i64::from_le_bytes(
+                buf[cursor + RECORD_TIMESTAMP..cursor + RECORD_TIMESTAMP + 8]
+                    .try_into()
+                    .unwrap(),
+            );
+            let file_attrs = u32::from_le_bytes(
+                buf[cursor + RECORD_ATTRIBUTES..cursor + RECORD_ATTRIBUTES + 4]
+                    .try_into()
+                    .unwrap(),
+            );
+            let is_dir = (file_attrs & FILE_ATTRIBUTE_DIRECTORY.0) != 0;
 
             let decode_name = |scratch: &mut Vec<u16>| -> Result<String, UsnError> {
-                let fn_len =
-                    u16::from_le_bytes(buf[cursor + 56..cursor + 58].try_into().unwrap()) as usize;
-                let fn_offset =
-                    u16::from_le_bytes(buf[cursor + 58..cursor + 60].try_into().unwrap()) as usize;
+                let fn_len = u16::from_le_bytes(
+                    buf[cursor + RECORD_NAME_LENGTH..cursor + RECORD_NAME_LENGTH + 2]
+                        .try_into()
+                        .unwrap(),
+                ) as usize;
+                let fn_offset = u16::from_le_bytes(
+                    buf[cursor + RECORD_NAME_OFFSET..cursor + RECORD_NAME_OFFSET + 2]
+                        .try_into()
+                        .unwrap(),
+                ) as usize;
                 let Some(fn_end) = fn_offset.checked_add(fn_len) else {
                     return Err(UsnError::MalformedRecord(cursor));
                 };
-                if fn_len == 0 || !fn_len.is_multiple_of(2) || fn_offset < 60 || fn_end > record_len
+                if fn_len == 0
+                    || !fn_len.is_multiple_of(2)
+                    || fn_offset < RECORD_V2_FIXED_LEN
+                    || fn_end > record_len
                 {
                     return Err(UsnError::MalformedRecord(cursor));
                 }
@@ -247,8 +250,37 @@ mod tests {
         FLAG_ARCHIVE, FLAG_DIRECTORY, FLAG_HIDDEN, FLAG_REPARSE_POINT, FLAG_SYSTEM,
         WIN32_ATTR_ARCHIVE, WIN32_ATTR_HIDDEN, WIN32_ATTR_SYSTEM,
     };
+    use std::mem::offset_of;
 
     // See docs/engineering/testing.md#二进制夹具偏移
+
+    #[test]
+    fn generated_bindings_pin_the_usn_abi() {
+        assert_eq!(size_of::<READ_USN_JOURNAL_DATA_V0>(), 40);
+        assert_eq!(offset_of!(READ_USN_JOURNAL_DATA_V0, StartUsn), 0);
+        assert_eq!(offset_of!(READ_USN_JOURNAL_DATA_V0, ReasonMask), 8);
+        assert_eq!(offset_of!(READ_USN_JOURNAL_DATA_V0, ReturnOnlyOnClose), 12);
+        assert_eq!(offset_of!(READ_USN_JOURNAL_DATA_V0, Timeout), 16);
+        assert_eq!(offset_of!(READ_USN_JOURNAL_DATA_V0, BytesToWaitFor), 24);
+        assert_eq!(offset_of!(READ_USN_JOURNAL_DATA_V0, UsnJournalID), 32);
+
+        assert_eq!(size_of::<USN_JOURNAL_DATA_V0>(), 56);
+        assert_eq!(offset_of!(USN_JOURNAL_DATA_V0, UsnJournalID), 0);
+        assert_eq!(offset_of!(USN_JOURNAL_DATA_V0, FirstUsn), 8);
+        assert_eq!(offset_of!(USN_JOURNAL_DATA_V0, NextUsn), 16);
+        assert_eq!(offset_of!(USN_JOURNAL_DATA_V0, LowestValidUsn), 24);
+
+        assert_eq!(size_of::<USN_RECORD_V2>(), 64);
+        assert_eq!(RECORD_V2_FIXED_LEN, 60);
+        assert_eq!(offset_of!(USN_RECORD_V2, FileReferenceNumber), 8);
+        assert_eq!(offset_of!(USN_RECORD_V2, ParentFileReferenceNumber), 16);
+        assert_eq!(offset_of!(USN_RECORD_V2, TimeStamp), 32);
+        assert_eq!(offset_of!(USN_RECORD_V2, Reason), 40);
+        assert_eq!(offset_of!(USN_RECORD_V2, FileAttributes), 52);
+        assert_eq!(offset_of!(USN_RECORD_V2, FileNameLength), 56);
+        assert_eq!(offset_of!(USN_RECORD_V2, FileNameOffset), 58);
+        assert_eq!(offset_of!(USN_RECORD_V2, FileName), 60);
+    }
 
     #[test]
     fn test_delete_priority() {
@@ -325,7 +357,7 @@ mod tests {
         buf[40..48].copy_from_slice(&1234i64.to_le_bytes());
         let reason = USN_REASON_FILE_CREATE | USN_REASON_CLOSE;
         buf[48..52].copy_from_slice(&reason.to_le_bytes());
-        let attributes = FILE_ATTRIBUTE_REPARSE_POINT | 0x20;
+        let attributes = FILE_ATTRIBUTE_REPARSE_POINT.0 | 0x20;
         buf[60..64].copy_from_slice(&attributes.to_le_bytes());
         buf[64..66].copy_from_slice(&(name_bytes as u16).to_le_bytes());
         buf[66..68].copy_from_slice(&60u16.to_le_bytes());
@@ -352,7 +384,7 @@ mod tests {
             FLAG_REPARSE_POINT
         );
         assert_eq!(
-            file_record_flags(FILE_ATTRIBUTE_DIRECTORY) & FLAG_DIRECTORY,
+            file_record_flags(FILE_ATTRIBUTE_DIRECTORY.0) & FLAG_DIRECTORY,
             FLAG_DIRECTORY
         );
         assert_eq!(
@@ -362,25 +394,23 @@ mod tests {
     }
 
     #[test]
-    fn test_read_usn_journal_data_v0_layout() {
-        assert_eq!(size_of::<ReadUsnJournalDataV0>(), 40);
-    }
-
-    #[test]
-    fn test_usn_journal_data_parse() {
+    fn parse_journal_data_decodes_the_generated_layout() {
         let mut buf = [0u8; 56];
         buf[0..8].copy_from_slice(&0x0102030405060708u64.to_le_bytes());
         buf[8..16].copy_from_slice(&100i64.to_le_bytes());
         buf[16..24].copy_from_slice(&500i64.to_le_bytes());
         buf[24..32].copy_from_slice(&50i64.to_le_bytes());
 
-        let parsed = UsnJournalData::parse(&buf).expect("should parse");
-        assert_eq!(parsed.journal_id, 0x0102030405060708);
-        assert_eq!(parsed.first_usn, 100);
-        assert_eq!(parsed.next_usn, 500);
-        assert_eq!(parsed.lowest_valid_usn, 50);
+        let parsed = parse_journal_data(&buf).expect("should parse");
+        assert_eq!(parsed.UsnJournalID, 0x0102030405060708);
+        assert_eq!(parsed.FirstUsn, 100);
+        assert_eq!(parsed.NextUsn, 500);
+        assert_eq!(parsed.LowestValidUsn, 50);
 
-        assert!(UsnJournalData::parse(&buf[..40]).is_err());
+        assert!(matches!(
+            parse_journal_data(&buf[..40]),
+            Err(UsnError::BufferTooSmall(40))
+        ));
     }
 
     #[test]
@@ -462,7 +492,7 @@ mod tests {
             15,
             1,
             USN_REASON_BASIC_INFO_CHANGE | USN_REASON_CLOSE,
-            FILE_ATTRIBUTE_DIRECTORY,
+            FILE_ATTRIBUTE_DIRECTORY.0,
             &new_bytes,
         );
 
@@ -498,7 +528,7 @@ mod tests {
                 UsnChange::BasicInfoChanged {
                     frn: 15,
                     ts: 999,
-                    attributes: FILE_ATTRIBUTE_DIRECTORY,
+                    attributes: FILE_ATTRIBUTE_DIRECTORY.0,
                 },
             ]
         );

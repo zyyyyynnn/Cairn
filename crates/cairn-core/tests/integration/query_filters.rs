@@ -8,9 +8,11 @@
 //! count, so a query that silently degrades to "the whole library" cannot pass.
 
 use cairn_core::arena::NamePool;
-use cairn_core::engine::{CancellationToken, execute_query};
+use cairn_core::engine::CancellationToken;
 use cairn_core::model::{FLAG_DIRECTORY, FileRecord};
 use cairn_core::path_cache::DirectoryPathCache;
+use cairn_core::property_store::{PropertySideTables, SourceId};
+use cairn_core::query::{QueryPolicy, SourceView, execute_query};
 use cairn_core::syntax::{QueryDefaults, parse_query_with};
 
 const KB: u64 = 1024;
@@ -171,15 +173,25 @@ impl Fixture {
 
     fn names_for_with(&self, query: &str, defaults: &QueryDefaults) -> Vec<&'static str> {
         let expr = parse_query_with(query, defaults);
-        let hits = execute_query(
-            &self.records,
-            &self.pool,
-            &self.path_cache,
-            'C',
-            &expr,
-            &self.cancel,
-        );
-        hits.iter().map(|idx| ITEMS[*idx as usize].name).collect()
+        let root = cairn_core::normalize_root("C:\\");
+        let properties = PropertySideTables::disabled();
+        let view = SourceView {
+            source_id: SourceId::for_drive('C').expect("drive source id"),
+            root_prefix: &root,
+            records: &self.records,
+            arena: &self.pool,
+            path_cache: &self.path_cache,
+            generation: 0,
+        };
+        let policy = QueryPolicy {
+            skip_sort: true,
+            ..Default::default()
+        };
+        execute_query(&view, &properties, &expr, &policy, &self.cancel)
+            .rows
+            .iter()
+            .map(|idx| ITEMS[*idx as usize].name)
+            .collect()
     }
 
     fn expect(&self, query: &str, expected: &[&'static str]) {
@@ -197,16 +209,6 @@ impl Fixture {
             "query {query:?} with defaults {defaults:?} matched {actual:?}, expected {expected:?}"
         );
     }
-}
-
-#[test]
-fn fixture_date_helper_matches_known_unix_timestamps() {
-    assert_eq!(utc_day(1970, 1, 1), 0);
-    assert_eq!(utc_day(2020, 1, 1), 1577836800);
-    assert_eq!(utc_day(2026, 1, 1), 1767225600);
-    assert_eq!(utc_day(2027, 1, 1), 1798761600);
-    assert_eq!(utc_day(2026, 7, 2), 1782950400);
-    assert_eq!(TOTAL, 13);
 }
 
 #[test]

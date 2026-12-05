@@ -18,7 +18,7 @@
 //! - `submission_from_service_answer` keeps a policy refusal (`Ok((false, _))` or `Unauthorized`) apart from an unreachable service: rejected versus never delivered.
 
 use cairn_client::ServiceSession;
-use cairn_client::client::{CairnClient, ClientError};
+use cairn_client::client::ClientError;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum IndexScopeChange {
@@ -118,7 +118,7 @@ fn prepare_failed(detail: String) -> SubmissionState {
 async fn read_live_config(session: &ServiceSession) -> Result<ServiceConfigDocument, ClientError> {
     let envelope = session.get_config().await?;
 
-    match CairnClient::unwrap_service_response(envelope.payload)? {
+    match envelope.payload {
         cairn_protocol::message::ResponsePayload::ConfigResult { config_toml } => Ok(config_toml),
         _ => Err(ClientError::UnexpectedResponse),
     }

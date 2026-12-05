@@ -27,11 +27,7 @@ impl MultiVolumeEngine {
             vols.values()
                 .filter(|v| v.status.state() == VolumeState::SnapshotMode)
                 .map(|v| v.drive_letter)
-                .filter(|d| {
-                    !cfg.excluded_drives
-                        .iter()
-                        .any(|ex| ex.eq_ignore_ascii_case(d))
-                })
+                .filter(|&d| !cfg.is_drive_excluded(d))
                 .collect()
         };
 
@@ -75,6 +71,13 @@ impl MultiVolumeEngine {
         }
     }
 
+    fn incomplete_scan_status(previous: VolumeState) -> VolumeState {
+        match previous {
+            VolumeState::Offline => VolumeState::Offline,
+            _ => VolumeState::SnapshotMode,
+        }
+    }
+
     pub fn rescan_volume(&self, drive: char) -> Result<usize, String> {
         #[cfg(windows)]
         {
@@ -87,8 +90,8 @@ impl MultiVolumeEngine {
                 .ok_or_else(|| format!("volume {drive}: is not indexed"))?;
             let scan_start = open_journal_at_scan_start(drive);
             let result = match cairn_ntfs::scan_live_volume_mft(drive, 4096) {
-                Ok(items) if !items.is_empty() => {
-                    let count = items.len();
+                Ok(scan) if !scan.items.is_empty() && scan.stats.is_complete() => {
+                    let count = scan.items.len();
                     let live_identity = cairn_ntfs::volume_identity::enumerate_volumes()
                         .into_iter()
                         .find(|id| {
@@ -102,7 +105,7 @@ impl MultiVolumeEngine {
                     if let Some(identity) = live_identity {
                         vol.set_identity(identity);
                     }
-                    vol.ingest_items(items);
+                    vol.ingest_items(scan.items);
                     finalize_scanned_volume(&mut *vol, &self.index_dir, scan_start)?;
                     tracing::info!(
                         "Volume {drive}: rescanned {} records, state {:?}",
@@ -111,9 +114,20 @@ impl MultiVolumeEngine {
                     );
                     Ok(count)
                 }
-                Ok(_) => {
-                    self.restore_volume_status(drive, previous_status);
-                    Err(format!("live MFT scan for {drive}: returned no records"))
+                Ok(scan) => {
+                    if !scan.stats.is_complete() {
+                        self.restore_volume_status(
+                            drive,
+                            Self::incomplete_scan_status(previous_status),
+                        );
+                        Err(format!(
+                            "live MFT scan for {drive}: incomplete ({} corrupt, {} truncated)",
+                            scan.stats.corrupt_records, scan.stats.truncated_records
+                        ))
+                    } else {
+                        self.restore_volume_status(drive, previous_status);
+                        Err(format!("live MFT scan for {drive}: returned no records"))
+                    }
                 }
                 Err(e) => {
                     self.restore_volume_status(drive, previous_status);
@@ -148,11 +162,7 @@ impl MultiVolumeEngine {
 
     pub fn add_volume(&self, mut vol: VolumeIndex) {
         let cfg = self.config.read().unwrap();
-        if cfg
-            .excluded_drives
-            .iter()
-            .any(|&ex| ex.eq_ignore_ascii_case(&vol.drive_letter))
-        {
+        if cfg.is_drive_excluded(vol.drive_letter) {
             return;
         }
         let full_path_rules =
@@ -195,11 +205,11 @@ impl MultiVolumeEngine {
     pub(super) fn cached_position_is_usable(
         cached_journal_id: u64,
         last_usn: i64,
-        current: &cairn_ntfs::usn::UsnJournalData,
+        current: &cairn_ntfs::usn::USN_JOURNAL_DATA_V0,
     ) -> bool {
-        (cached_journal_id == 0 || cached_journal_id == current.journal_id)
-            && last_usn >= current.first_usn
-            && last_usn <= current.next_usn
+        (cached_journal_id == 0 || cached_journal_id == current.UsnJournalID)
+            && last_usn >= current.FirstUsn
+            && last_usn <= current.NextUsn
     }
 
     pub(super) fn backlog_is_too_large(last_usn: i64, next_usn: i64) -> bool {
@@ -231,11 +241,7 @@ impl MultiVolumeEngine {
                 let cfg = self.config.read().unwrap();
                 lock.keys()
                     .copied()
-                    .filter(|&d| {
-                        !cfg.excluded_drives
-                            .iter()
-                            .any(|&ex| ex.eq_ignore_ascii_case(&d))
-                    })
+                    .filter(|&d| !cfg.is_drive_excluded(d))
                     .collect()
             };
 
@@ -295,7 +301,7 @@ impl MultiVolumeEngine {
 
                 let (active_jid, query_usn) = if journal_id == 0 {
                     match handle.query_usn_journal() {
-                        Ok(data) => (data.journal_id, data.next_usn),
+                        Ok(data) => (data.UsnJournalID, data.NextUsn),
                         Err(cairn_ntfs::usn::UsnError::QueryFailed(code))
                             if is_device_offline_win32_error(code) =>
                         {
@@ -313,7 +319,7 @@ impl MultiVolumeEngine {
 
                 match handle.read_usn_journal(active_jid, query_usn, &mut buf) {
                     Ok((next_usn, changes)) => {
-                        let tail_usn = handle.query_usn_journal().ok().map(|data| data.next_usn);
+                        let tail_usn = handle.query_usn_journal().ok().map(|data| data.NextUsn);
                         let mut lock = self.volumes.write().unwrap();
                         if let Some(vol) = lock.get_mut(&drive) {
                             let previous_usn = vol.last_usn;
@@ -426,6 +432,26 @@ fn property_changed_record(change: &UsnChange) -> Option<u64> {
 #[cfg(all(test, windows))]
 mod tests {
     use super::*;
+
+    #[test]
+    fn an_incomplete_rescan_never_preserves_a_synced_claim() {
+        assert_eq!(
+            MultiVolumeEngine::incomplete_scan_status(VolumeState::Synced),
+            VolumeState::SnapshotMode
+        );
+        assert_eq!(
+            MultiVolumeEngine::incomplete_scan_status(VolumeState::CatchingUp(80)),
+            VolumeState::SnapshotMode
+        );
+        assert_eq!(
+            MultiVolumeEngine::incomplete_scan_status(VolumeState::SnapshotMode),
+            VolumeState::SnapshotMode
+        );
+        assert_eq!(
+            MultiVolumeEngine::incomplete_scan_status(VolumeState::Offline),
+            VolumeState::Offline
+        );
+    }
 
     #[test]
     fn usn_changes_select_source_refreshes_and_property_records() {

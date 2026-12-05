@@ -10,8 +10,8 @@ use crate::shell::accessibility::{self, ControlElement};
 use crate::shell::command_groups::GroupCommand;
 use crate::shell::commands::RESULTS_CONTEXT;
 use crate::shell::theme::{ShellTokens, overlay_scrollbar};
-use crate::table::model::ScrollbarSyncHandle;
 use crate::table::rows::{RowBand, rows_to_paint};
+use crate::table::scroll::ScrollbarSyncHandle;
 use crate::table::surface::{ResultSurface, ResultSurfaceInputs, result_surface};
 use crate::view::announce_shortcut;
 use gpui_kit::component::menu::ContextMenuExt;
@@ -507,7 +507,7 @@ mod tests {
             AppContext as _, Bounds, Size, WindowBounds, WindowOptions, point, px,
         };
 
-        gpui_kit::application().run(move |cx: &mut App| {
+        crate::app::test_support::with_test_app(move |cx: &mut App| {
             gpui_kit::init(cx);
             cairn_ui::locale::init_layout_direction(cx);
             cairn_ui::brand::init_fonts(cx);
@@ -515,10 +515,9 @@ mod tests {
             crate::shell::theme::apply_resolved(false, 1.0, cx);
             cx.set_reduce_motion(false);
 
-            let base = gpui_kit::component::TitleBar::window_options();
             let (handle, app) = gpui_kit::open_window(
                 WindowOptions {
-                    show: true,
+                    show: false,
                     focus: false,
                     window_bounds: Some(WindowBounds::Windowed(Bounds::new(
                         point(px(0.0), px(0.0)),
@@ -527,13 +526,12 @@ mod tests {
                             height: px(height),
                         },
                     ))),
-                    ..base
+                    ..WindowOptions::default()
                 },
                 cx,
                 |window, cx| cx.new(|cx| CairnApp::new(window, cx)),
             )
             .expect("test window opens");
-
             let notify_count = Rc::new(Cell::new(0usize));
             let notify_count_obs = notify_count.clone();
             cx.observe(&app, move |_, _| {
@@ -882,7 +880,8 @@ mod tests {
                         let rows_bounds = app_ref.results.rows_scroll.handle.bounds();
                         assert!(
                             app_ref.results.table_scroll.max_offset().x > px(0.0),
-                            "narrow window must overflow horizontally"
+                            "narrow window must overflow horizontally: table={table_bounds:?}, rows={rows_bounds:?}, max_offset={:?}",
+                            app_ref.results.table_scroll.max_offset()
                         );
                         let scroll_extent =
                             f32::from(table_bounds.size.width + app_ref.results.table_scroll.max_offset().x);

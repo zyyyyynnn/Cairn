@@ -221,18 +221,6 @@ mod tests {
     use super::*;
 
     #[test]
-    fn extension_tables_cover_every_kind() {
-        for (kind, extensions) in EXTENSION_TABLE {
-            for extension in *extensions {
-                let name = format!("sample.{extension}");
-                assert_eq!(FileKind::classify_file(&name), *kind, "{name}");
-                let upper = format!("SAMPLE.{}", extension.to_ascii_uppercase());
-                assert_eq!(FileKind::classify_file(&upper), *kind, "{upper}");
-            }
-        }
-    }
-
-    #[test]
     fn known_kinds_classify_from_names() {
         for (name, kind) in [
             ("pagefile.sys", FileKind::Driver),

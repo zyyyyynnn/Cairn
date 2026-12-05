@@ -74,7 +74,7 @@ pub const fn is_device_offline_win32_error(code: u32) -> bool {
 pub(super) trait JournalPort {
     fn query_usn_journal(
         &self,
-    ) -> Result<cairn_ntfs::usn::UsnJournalData, cairn_ntfs::usn::UsnError>;
+    ) -> Result<cairn_ntfs::usn::USN_JOURNAL_DATA_V0, cairn_ntfs::usn::UsnError>;
 
     fn read_usn_journal(
         &self,
@@ -88,7 +88,7 @@ pub(super) trait JournalPort {
 impl JournalPort for cairn_ntfs::RawVolumeHandle {
     fn query_usn_journal(
         &self,
-    ) -> Result<cairn_ntfs::usn::UsnJournalData, cairn_ntfs::usn::UsnError> {
+    ) -> Result<cairn_ntfs::usn::USN_JOURNAL_DATA_V0, cairn_ntfs::usn::UsnError> {
         Self::query_usn_journal(self)
     }
 
@@ -150,7 +150,10 @@ fn replay_usn_backlog_with(
 #[cfg(windows)]
 pub fn open_journal_at_scan_start(
     drive: char,
-) -> Option<(cairn_ntfs::RawVolumeHandle, cairn_ntfs::usn::UsnJournalData)> {
+) -> Option<(
+    cairn_ntfs::RawVolumeHandle,
+    cairn_ntfs::usn::USN_JOURNAL_DATA_V0,
+)> {
     let handle = match cairn_ntfs::RawVolumeHandle::open(drive) {
         Ok(handle) => handle,
         Err(e) => {
@@ -192,7 +195,10 @@ pub fn save_scanned_index(vol: &VolumeIndex, index_dir: &Path) {
 pub fn finalize_scanned_volume(
     vol: &mut VolumeIndex,
     index_dir: &Path,
-    scan_start: Option<(cairn_ntfs::RawVolumeHandle, cairn_ntfs::usn::UsnJournalData)>,
+    scan_start: Option<(
+        cairn_ntfs::RawVolumeHandle,
+        cairn_ntfs::usn::USN_JOURNAL_DATA_V0,
+    )>,
 ) -> Result<(), String> {
     let port = scan_start.map(|(handle, t0)| (Box::new(handle) as Box<dyn JournalPort>, t0));
     finalize_scanned_volume_with(vol, index_dir, port)
@@ -202,7 +208,7 @@ pub fn finalize_scanned_volume(
 pub(super) fn finalize_scanned_volume_with(
     vol: &mut VolumeIndex,
     index_dir: &Path,
-    scan_start: Option<(Box<dyn JournalPort>, cairn_ntfs::usn::UsnJournalData)>,
+    scan_start: Option<(Box<dyn JournalPort>, cairn_ntfs::usn::USN_JOURNAL_DATA_V0)>,
 ) -> Result<(), String> {
     let drive = vol.drive_letter;
     let Some((handle, t0)) = scan_start else {
@@ -212,13 +218,13 @@ pub(super) fn finalize_scanned_volume_with(
         return Ok(());
     };
 
-    vol.journal_id = t0.journal_id;
-    vol.last_usn = t0.next_usn;
+    vol.journal_id = t0.UsnJournalID;
+    vol.last_usn = t0.NextUsn;
     vol.usn_parse_failed = false;
 
     let t1 = handle.query_usn_journal().ok();
-    let journal_replaced = t1.is_some_and(|data| data.journal_id != t0.journal_id);
-    let mut replayed_to = Some(t0.next_usn);
+    let journal_replaced = t1.is_some_and(|data| data.UsnJournalID != t0.UsnJournalID);
+    let mut replayed_to = Some(t0.NextUsn);
 
     if journal_replaced {
         tracing::warn!(
@@ -227,7 +233,8 @@ pub(super) fn finalize_scanned_volume_with(
         );
     } else if let Some(t1) = t1 {
         let mut buf = vec![0u8; 65536];
-        if let Err(e) = replay_usn_backlog_with(&*handle, vol, &mut buf, t0.journal_id, t1.next_usn)
+        if let Err(e) =
+            replay_usn_backlog_with(&*handle, vol, &mut buf, t0.UsnJournalID, t1.NextUsn)
         {
             tracing::warn!(
                 "USN backlog replay for {} failed ({:?}): the snapshot is incomplete",
@@ -262,9 +269,9 @@ pub(super) fn finalize_scanned_volume_with(
 
     let decision = post_scan_decision(
         journal_replaced,
-        t0.next_usn,
+        t0.NextUsn,
         replayed_to,
-        t1.map(|data| data.next_usn),
+        t1.map(|data| data.NextUsn),
     );
     if apply_post_scan_decision(vol, decision) {
         save_scanned_index(vol, index_dir);
@@ -296,7 +303,7 @@ mod tests {
     #[cfg(windows)]
     struct StubJournalPort {
         query_error: Option<u32>,
-        query_ok: Option<cairn_ntfs::usn::UsnJournalData>,
+        query_ok: Option<cairn_ntfs::usn::USN_JOURNAL_DATA_V0>,
         next_usn_step: i64,
     }
 
@@ -304,7 +311,7 @@ mod tests {
     impl JournalPort for StubJournalPort {
         fn query_usn_journal(
             &self,
-        ) -> Result<cairn_ntfs::usn::UsnJournalData, cairn_ntfs::usn::UsnError> {
+        ) -> Result<cairn_ntfs::usn::USN_JOURNAL_DATA_V0, cairn_ntfs::usn::UsnError> {
             if let Some(code) = self.query_error {
                 return Err(cairn_ntfs::usn::UsnError::QueryFailed(code));
             }
@@ -325,11 +332,12 @@ mod tests {
     #[test]
     fn finalize_scanned_volume_uses_replayed_usn_and_handles_missing_t1_on_non_usn_volume() {
         let dir = tempfile::tempdir().unwrap();
-        let t0 = cairn_ntfs::usn::UsnJournalData {
-            journal_id: 7,
-            first_usn: 0,
-            next_usn: 100,
-            lowest_valid_usn: 0,
+        let t0 = cairn_ntfs::usn::USN_JOURNAL_DATA_V0 {
+            UsnJournalID: 7,
+            FirstUsn: 0,
+            NextUsn: 100,
+            LowestValidUsn: 0,
+            ..Default::default()
         };
 
         let mut non_usn_vol = VolumeIndex::new('C');
@@ -356,11 +364,12 @@ mod tests {
         assert_eq!(usn_vol.status.state(), VolumeState::CatchingUp(0));
 
         let mut replay_vol = VolumeIndex::new('D');
-        let t1 = cairn_ntfs::usn::UsnJournalData {
-            journal_id: 7,
-            first_usn: 0,
-            next_usn: 250,
-            lowest_valid_usn: 0,
+        let t1 = cairn_ntfs::usn::USN_JOURNAL_DATA_V0 {
+            UsnJournalID: 7,
+            FirstUsn: 0,
+            NextUsn: 250,
+            LowestValidUsn: 0,
+            ..Default::default()
         };
         let replay_port = Box::new(StubJournalPort {
             query_error: None,
@@ -379,11 +388,11 @@ mod tests {
     fn test_live_scan_reconciles_with_the_real_change_journal() {
         let temp_dir = tempfile::tempdir().expect("tempdir");
         let scan_start = open_journal_at_scan_start('C').expect("C: must expose a USN journal");
-        let t0 = scan_start.1.next_usn;
+        let t0 = scan_start.1.NextUsn;
 
         let mut vol = VolumeIndex::new('C');
         let items = cairn_ntfs::scan_live_volume_mft('C', 4096).expect("live $MFT scan");
-        vol.ingest_items(items);
+        vol.ingest_items(items.items);
 
         finalize_scanned_volume(&mut vol, temp_dir.path(), Some(scan_start)).expect("reconciled");
 

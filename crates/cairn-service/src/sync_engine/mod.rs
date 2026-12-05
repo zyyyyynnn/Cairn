@@ -61,6 +61,7 @@ pub mod index_journal;
 pub mod journal_reconciliation;
 pub(crate) mod path_exclusions;
 pub mod post_scan;
+mod property_collector;
 pub mod property_pipeline;
 mod property_refresh;
 mod search;
@@ -259,12 +260,7 @@ impl MultiVolumeEngine {
 
         let active_drives: Vec<char> = drives
             .into_iter()
-            .filter(|&d| {
-                !config
-                    .excluded_drives
-                    .iter()
-                    .any(|&ex| ex.eq_ignore_ascii_case(&d))
-            })
+            .filter(|&d| !config.is_drive_excluded(d))
             .collect();
         let identities_by_drive: HashMap<char, VolumeIdentity> = if active_drives.is_empty() {
             HashMap::new()
@@ -363,21 +359,21 @@ impl MultiVolumeEngine {
                                                     d,
                                                     vol.journal_id,
                                                     vol.last_usn,
-                                                    usn_data.journal_id,
-                                                    usn_data.first_usn,
-                                                    usn_data.next_usn
+                                                    usn_data.UsnJournalID,
+                                                    usn_data.FirstUsn,
+                                                    usn_data.NextUsn
                                                 );
                                                 vol.clear();
                                                 vol.status.set(VolumeState::Rebuilding);
                                                 loaded_ok = false;
                                             } else if Self::backlog_is_too_large(
                                                 vol.last_usn,
-                                                usn_data.next_usn,
+                                                usn_data.NextUsn,
                                             ) {
                                                 tracing::warn!(
                                                     "USN backlog for {} is {} bytes; rebuilding instead of replaying",
                                                     d,
-                                                    usn_data.next_usn.saturating_sub(vol.last_usn)
+                                                    usn_data.NextUsn.saturating_sub(vol.last_usn)
                                                 );
                                                 vol.clear();
                                                 vol.status.set(VolumeState::Rebuilding);
@@ -388,8 +384,8 @@ impl MultiVolumeEngine {
                                                     &handle,
                                                     &mut vol,
                                                     &mut buf,
-                                                    usn_data.journal_id,
-                                                    usn_data.next_usn,
+                                                    usn_data.UsnJournalID,
+                                                    usn_data.NextUsn,
                                                 ) {
                                                     Ok(()) => {
                                                         loaded_ok = true;
@@ -476,18 +472,27 @@ impl MultiVolumeEngine {
                     );
                     let scan_start = open_journal_at_scan_start(d);
                     match cairn_ntfs::scan_live_volume_mft(d, 4096) {
-                        Ok(items) if !items.is_empty() => {
+                        Ok(scan) if !scan.items.is_empty() && scan.stats.is_complete() => {
                             tracing::info!(
                                 "Scanned {} items from live MFT for {}:",
-                                items.len(),
+                                scan.items.len(),
                                 d
                             );
-                            vol.ingest_items(items);
+                            vol.ingest_items(scan.items);
                             scan_succeeded =
                                 finalize_scanned_volume(&mut vol, index_dir, scan_start).is_ok();
                         }
-                        Ok(_) => {
-                            tracing::debug!("Live MFT scan for {}: returned 0 items", d);
+                        Ok(scan) => {
+                            if !scan.stats.is_complete() {
+                                tracing::warn!(
+                                    drive = %d,
+                                    corrupt_records = scan.stats.corrupt_records,
+                                    truncated_records = scan.stats.truncated_records,
+                                    "Live MFT scan is incomplete; the partial index was not persisted"
+                                );
+                            } else {
+                                tracing::debug!("Live MFT scan for {}: returned 0 items", d);
+                            }
                         }
                         Err(err) => {
                             tracing::debug!("Live MFT scan for {}: not available ({})", d, err);
@@ -642,11 +647,7 @@ impl MultiVolumeEngine {
         let cfg = self.config.read().unwrap();
         summaries
             .into_iter()
-            .filter(|s| {
-                !cfg.excluded_drives
-                    .iter()
-                    .any(|&ex| ex.eq_ignore_ascii_case(&s.drive_letter))
-            })
+            .filter(|s| !cfg.is_drive_excluded(s.drive_letter))
             .collect()
     }
 
