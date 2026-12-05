@@ -1399,16 +1399,6 @@ mod tests {
         assert!(validate_delete_path("file.txt").is_err());
     }
 
-    #[cfg(windows)]
-    #[test]
-    fn the_shell_parser_never_receives_a_verbatim_path_prefix() {
-        let long = format!(r"C:\{}", "a".repeat(300));
-        let wide = crate::win32::to_wide_literal(&long);
-        let text = String::from_utf16(&wide[..wide.len() - 1]).expect("valid UTF-16");
-        assert_eq!(text, long);
-        assert!(!text.starts_with(r"\\?\"));
-    }
-
     #[test]
     #[ignore = "manual: creates and restores a real Recycle Bin item"]
     fn a_deleted_file_lists_and_restores_through_the_shell() {

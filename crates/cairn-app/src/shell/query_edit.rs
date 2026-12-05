@@ -226,7 +226,7 @@ mod query_edit_tests {
 
     #[test]
     fn selected_query_text_supports_both_forward_and_backward_selection() {
-        gpui_kit::application().run(|cx: &mut gpui_kit::gpui::App| {
+        crate::app::test_support::with_test_app(|cx: &mut gpui_kit::gpui::App| {
             gpui_kit::init(cx);
             let _ = gpui_kit::open_window(
                 gpui_kit::gpui::WindowOptions {
@@ -304,7 +304,7 @@ mod query_edit_tests {
 
     #[test]
     fn cursor_keys_move_the_caret_without_scheduling_a_query() {
-        gpui_kit::application().run(|cx: &mut gpui_kit::gpui::App| {
+        crate::app::test_support::with_test_app(|cx: &mut gpui_kit::gpui::App| {
             gpui_kit::init(cx);
             let _ = gpui_kit::open_window(
                 gpui_kit::gpui::WindowOptions {

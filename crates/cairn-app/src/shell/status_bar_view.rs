@@ -2,7 +2,7 @@
 // Copyright (c) 2026 Cairn Contributors
 // SPDX-License-Identifier: Apache-2.0
 
-//! The bottom status band: the number of objects the current query matched.
+//! The bottom status band: index status composed with the presented result summary.
 
 use crate::app::{CairnApp, layout};
 use crate::search::ResultSetChange;
@@ -64,20 +64,15 @@ impl CairnApp {
                         icon_loading = true;
                     }
                     LocalListingStage::Ready => {
-                        if let Some(items) = self.recycle_bin.rows() {
-                            let count_text = {
-                                let mut args = FluentArgs::new();
-                                args.set("count", items.len() as i64);
-                                args.set("count_text", format_count(items.len()));
-                                self.i18n.get_text_with_args("status_objects_count", &args)
-                            };
-                            summary_aria = Some(count_text.clone());
+                        if self.results.summary.is_known() {
+                            let text = self.results.summary.text(&self.i18n);
+                            summary_aria = Some(text.clone());
                             summary = Some(
                                 div()
                                     .min_w_0()
                                     .truncate()
                                     .font_features(theme::tabular_figures())
-                                    .child(count_text)
+                                    .child(text)
                                     .into_any_element(),
                             );
                         }
@@ -96,9 +91,9 @@ impl CairnApp {
                 icon_loading = summary_loading;
                 if !summary_loading
                     && self.service.connection.is_connected()
-                    && self.service.status.has_objects_summary()
+                    && self.results.summary.is_known()
                 {
-                    let text = self.service.status.objects_summary_text(&self.i18n);
+                    let text = self.results.summary.text(&self.i18n);
                     summary_aria = Some(text.clone());
                     summary = Some(
                         div()
@@ -189,7 +184,7 @@ impl CairnApp {
         if crate::shell::perf::enabled() {
             crate::shell::perf::mark(&format!(
                 "status frame summary={summary_aria:?} bytes={} summary_loading={summary_loading} icon_loading={icon_loading} view={view_name} qid={}",
-                self.service.status.objects_bytes(),
+                self.results.summary.bytes(),
                 self.query.query_id(),
             ));
         }

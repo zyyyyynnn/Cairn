@@ -518,6 +518,7 @@ impl CairnApp {
             .collect();
         let saved_scroll = self.results.table.scroll_top;
         self.results.table.set_rows(rows, total);
+        self.results.summary.set(total, 0);
         self.note_table_content(cx);
         if total == 0 {
             self.note_table_empty(cx);
@@ -646,6 +647,7 @@ impl CairnApp {
                 tracing::warn!("recycle bin load failed: {reason}");
                 self.recycle_bin.fail(reason);
                 self.results.table.set_rows(Vec::new(), 0);
+                self.results.summary.clear();
             }
         }
         cx.notify();

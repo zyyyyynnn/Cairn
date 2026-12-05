@@ -134,27 +134,14 @@ fn finish_subsystem_load<S>(
     extract: impl FnOnce(ResponsePayload) -> Result<S, String>,
 ) -> Option<bool> {
     match result {
-        Some(Ok(envelope)) => match envelope.payload {
-            ResponsePayload::Error { code, message } => {
-                tracing::warn!(
-                    task = task_label,
-                    code,
-                    error = %message,
-                    "service request failed"
-                );
-                state
-                    .fail_load_if_current(generation, message)
-                    .then_some(false)
+        Some(Ok(envelope)) => match extract(envelope.payload) {
+            Ok(value) => state
+                .finish_load_if_current(generation, value)
+                .then_some(true),
+            Err(msg) => {
+                tracing::warn!(task = task_label, error = %msg, "service request failed");
+                state.fail_load_if_current(generation, msg).then_some(false)
             }
-            payload => match extract(payload) {
-                Ok(value) => state
-                    .finish_load_if_current(generation, value)
-                    .then_some(true),
-                Err(msg) => {
-                    tracing::warn!(task = task_label, error = %msg, "service request failed");
-                    state.fail_load_if_current(generation, msg).then_some(false)
-                }
-            },
         },
         Some(Err(err)) => {
             tracing::warn!(task = task_label, error = %err, "service request failed");
@@ -778,7 +765,6 @@ impl CairnApp {
                             }
                             Ok(())
                         }
-                        ResponsePayload::Error { message, .. } => Err(message),
                         _ => Err("unexpected property index update response".to_string()),
                     },
                     Some(Err(err)) => Err(err.to_string()),
@@ -883,10 +869,6 @@ impl CairnApp {
                             }
                             applied
                         }
-                        ResponsePayload::Error { message, .. } => this
-                            .service
-                            .journal_entries
-                            .fail_load_if_current(entries_gen, message),
                         _ => this
                             .service
                             .journal_entries
@@ -938,7 +920,6 @@ impl CairnApp {
                             }
                             Ok(())
                         }
-                        ResponsePayload::Error { message, .. } => Err(message),
                         _ => Err("unexpected index journal update response".to_string()),
                     },
                     Some(Err(err)) => Err(err.to_string()),
@@ -1070,12 +1051,6 @@ impl CairnApp {
                         reconciled = true;
                     }
                 }
-                ResponsePayload::Error { code, message } => self.report_request_failure(
-                    copy.title,
-                    copy.body,
-                    format!("{code}: {message}"),
-                    cx,
-                ),
                 _ => self.report_request_failure(copy.title, copy.body, copy.unexpected, cx),
             },
             Some(Err(err)) => self.report_request_failure(copy.title, copy.body, err, cx),
@@ -1201,9 +1176,6 @@ impl CairnApp {
                             this.refresh_if_active(cx, Self::refresh_sources);
                             None
                         }
-                        ResponsePayload::Error { code, message } => {
-                            Some(format!("{code}: {message}"))
-                        }
                         ResponsePayload::RescanAck { success: false, .. } => {
                             Some("the service refused the rescan request".to_string())
                         }
@@ -1254,9 +1226,6 @@ impl CairnApp {
                             this.refresh_if_active(cx, Self::start_status_refresh);
                             this.refresh_if_active(cx, Self::refresh_sources);
                             None
-                        }
-                        ResponsePayload::Error { code, message } => {
-                            Some(format!("{code}: {message}"))
                         }
                         ResponsePayload::RescanSourceAck { success: false, .. } => {
                             Some("the service refused the source rescan".to_string())

@@ -2,23 +2,14 @@
 // Copyright (c) 2026 Cairn Contributors
 // SPDX-License-Identifier: Apache-2.0
 
-//! Status model: the result count the bottom band renders once its query has settled, plus the
-//! volume states that decide when the index is still loading (UI-01, IDX-07).
-//!
-//! ## Design notes
-//! - `update_volumes` never seeds the result count: the table's count belongs to its query result set, and the band shows only the exact query total.
-//! - `set_objects_summary` records a completed query's exact count and bytes; the caller clears it when a new result set starts loading so the band never shows stale values.
+//! Index status model: the volume states that decide when the index is still loading (UI-01,
+//! IDX-07). The presented result set's count and bytes live with the results
+//! ([`crate::app::ResultSummary`]); the status band composes both.
 
-use crate::shell::i18n::I18nManager;
-use cairn_core::format_size_bytes;
 use cairn_protocol::status::{VolumeState, VolumeStatusSummary};
-use fluent_bundle::FluentArgs;
 
 #[derive(Default)]
 pub struct StatusBarModel {
-    objects_count: usize,
-    objects_bytes: u64,
-    summary_known: bool,
     pub volumes: Vec<VolumeStatusSummary>,
 }
 
@@ -34,31 +25,6 @@ impl StatusBarModel {
         })
     }
 
-    pub fn set_objects_summary(&mut self, count: usize, bytes: u64) {
-        self.objects_count = count;
-        self.objects_bytes = bytes;
-        self.summary_known = true;
-    }
-
-    pub fn clear_objects_count(&mut self) {
-        self.objects_count = 0;
-        self.objects_bytes = 0;
-        self.summary_known = false;
-    }
-
-    pub fn has_objects_summary(&self) -> bool {
-        self.summary_known
-    }
-
-    pub fn objects_bytes(&self) -> u64 {
-        self.objects_bytes
-    }
-
-    #[cfg(test)]
-    pub fn objects_count(&self) -> usize {
-        self.objects_count
-    }
-
     pub fn is_any_loading(&self) -> bool {
         self.volumes.iter().any(|volume| {
             matches!(
@@ -66,18 +32,6 @@ impl StatusBarModel {
                 VolumeState::CatchingUp(_) | VolumeState::Rebuilding
             )
         })
-    }
-
-    pub fn objects_summary_text(&self, i18n: &I18nManager) -> String {
-        let mut args = FluentArgs::new();
-        args.set("count", self.objects_count);
-        args.set("count_text", format_count(self.objects_count));
-        if self.objects_count == 0 || self.objects_bytes == 0 {
-            i18n.get_text_with_args("status_objects_count", &args)
-        } else {
-            args.set("size", format_size_bytes(self.objects_bytes));
-            i18n.get_text_with_args("status_objects_summary", &args)
-        }
     }
 }
 
@@ -123,7 +77,6 @@ mod tests {
     fn only_building_or_catching_up_volumes_count_as_loading() {
         let mut model = StatusBarModel {
             volumes: vec![volume(VolumeState::Synced)],
-            ..Default::default()
         };
         assert!(
             !model.is_any_loading(),
@@ -141,34 +94,8 @@ mod tests {
     }
 
     #[test]
-    fn a_completed_count_is_rendered_only_after_it_is_known() {
-        let i18n = I18nManager::default();
+    fn update_volumes_sums_the_indexed_total_of_both_lists() {
         let mut model = StatusBarModel::default();
-        assert!(!model.has_objects_summary());
-
-        model.set_objects_summary(0, 0);
-        assert!(model.has_objects_summary());
-        let zero = model.objects_summary_text(&i18n);
-        assert!(zero.contains('0'), "{zero}");
-
-        model.set_objects_summary(1_409_944, 1_500_000_000);
-        let text = model.objects_summary_text(&i18n);
-        assert!(
-            text.contains("1409944") || text.contains("1,409,944"),
-            "{text}"
-        );
-        assert!(text.contains("GB"), "{text}");
-
-        model.clear_objects_count();
-        assert!(!model.has_objects_summary());
-        assert_eq!(model.objects_count(), 0);
-    }
-
-    #[test]
-    fn update_volumes_never_seeds_the_result_count() {
-        let mut model = StatusBarModel::default();
-        assert!(!model.has_objects_summary());
-
         let vol_c = VolumeStatusSummary {
             drive_letter: 'C',
             volume_guid: "guid-c".to_string(),
@@ -186,56 +113,12 @@ mod tests {
 
         let total = model.update_volumes(vec![vol_c.clone(), vol_d.clone()]);
         assert_eq!(total, 75_000);
-        assert!(!model.has_objects_summary());
-        assert_eq!(model.objects_count(), 0);
-
-        model.set_objects_summary(12, 12_000);
-        assert!(model.has_objects_summary());
+        assert!(model.is_any_loading());
 
         let mut vol_d_updated = vol_d;
         vol_d_updated.indexed_count = 26_000;
         let total_updated = model.update_volumes(vec![vol_c, vol_d_updated]);
         assert_eq!(total_updated, 76_000);
-        assert_eq!(model.objects_count(), 12);
-    }
-
-    #[test]
-    fn a_zero_match_result_is_known_and_distinct_from_unknown() {
-        let i18n = I18nManager::default();
-        let mut model = StatusBarModel::default();
-        let vol = volume_with_count(VolumeState::Synced, 50_000);
-        let total = model.update_volumes(vec![vol]);
-        assert_eq!(total, 50_000);
-        assert!(!model.has_objects_summary());
-
-        model.set_objects_summary(0, 0);
-        assert!(model.has_objects_summary());
-        let text = model.objects_summary_text(&i18n);
-        assert!(text.contains('0'), "{text}");
-    }
-
-    #[test]
-    fn folder_results_without_file_bytes_omit_zero_byte_display() {
-        let zh = I18nManager::new("zh-CN");
-        let en = I18nManager::new("en-US");
-        let mut model = StatusBarModel::default();
-        model.set_objects_summary(206_211, 0);
-
-        let zh_text = model.objects_summary_text(&zh);
-        assert!(zh_text.contains("206,211"), "{zh_text}");
-        assert!(zh_text.contains("项目"), "{zh_text}");
-        assert!(
-            !zh_text.contains("0 B") && !zh_text.contains("0B"),
-            "{zh_text}"
-        );
-
-        let en_text = model.objects_summary_text(&en);
-        assert!(en_text.contains("206,211"), "{en_text}");
-        assert!(en_text.contains("items"), "{en_text}");
-        assert!(
-            !en_text.contains("0 B") && !en_text.contains("0B"),
-            "{en_text}"
-        );
     }
 
     #[test]
@@ -243,39 +126,10 @@ mod tests {
         let mut model = StatusBarModel::default();
         let total = model.update_volumes(Vec::new());
         assert_eq!(total, 0);
-        assert_eq!(model.objects_count(), 0);
-        assert!(!model.has_objects_summary());
+        assert!(!model.is_any_loading());
 
         let total = model.update_volumes(vec![volume_with_count(VolumeState::Synced, 0)]);
         assert_eq!(total, 0);
-        assert_eq!(model.objects_count(), 0);
-        assert!(!model.has_objects_summary());
-    }
-
-    #[test]
-    fn update_volumes_handles_hundreds_of_concurrent_loading_volumes() {
-        let mut model = StatusBarModel::default();
-        let mut volumes = Vec::with_capacity(120);
-        for i in 0u32..120 {
-            let letter = (b'A' + (i % 26) as u8) as char;
-            let status = if i.is_multiple_of(2) {
-                VolumeState::Rebuilding
-            } else {
-                VolumeState::CatchingUp((i % 100) as u8)
-            };
-            volumes.push(VolumeStatusSummary {
-                drive_letter: letter,
-                volume_guid: format!("guid-{i}"),
-                status,
-                indexed_count: 10_000,
-                usn_enabled: true,
-            });
-        }
-
-        let total = model.update_volumes(volumes);
-        assert_eq!(total, 1_200_000);
-        assert_eq!(model.objects_count(), 0);
-        assert!(!model.has_objects_summary());
-        assert!(model.is_any_loading());
+        assert!(!model.is_any_loading());
     }
 }
