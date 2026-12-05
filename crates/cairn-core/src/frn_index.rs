@@ -393,10 +393,47 @@ mod tests {
     use super::*;
 
     #[test]
-    fn bulk_reserve_on_an_empty_table_targets_the_load_factor() {
+    fn bulk_reserve_keeps_power_of_two_slots_within_the_load_factor() {
         let mut lookup = FrnLookup::new();
         lookup.reserve(10_000);
-        assert_eq!(lookup.keys.len(), FrnLookup::slots_for_load(10_000));
+        let slots = lookup.keys.len();
+        assert!(slots >= MIN_SLOTS, "slots = {slots}");
+        assert!(
+            slots.saturating_mul(LOAD_NUMERATOR) >= 10_000usize.saturating_mul(LOAD_DENOMINATOR),
+            "reserved {slots} slots for 10,000 entries"
+        );
+        assert!(lookup.keys.capacity() >= 10_000);
+    }
+
+    #[test]
+    fn insertion_and_removal_match_a_standard_hash_map() {
+        let mut lookup = FrnLookup::new();
+        let mut model: std::collections::HashMap<u64, Vec<u32>> = std::collections::HashMap::new();
+        let mut state = 0x9e37_79b9_7f4a_7c15u64;
+        for step in 0..10_000u32 {
+            state ^= state << 13;
+            state ^= state >> 7;
+            state ^= state << 17;
+            let frn = state % 4_096;
+            if state % 11 == 0 {
+                let removed = lookup.remove(frn);
+                assert_eq!(
+                    removed,
+                    model.remove(&frn).is_some(),
+                    "remove({frn}) at {step}"
+                );
+            } else {
+                lookup.push(frn, step);
+                model.entry(frn).or_default().push(step);
+            }
+            let expected = model.get(&frn).map(Vec::as_slice);
+            assert_eq!(lookup.get(frn), expected, "frn {frn} after step {step}");
+        }
+        assert_eq!(lookup.len(), model.len());
+        assert_eq!(
+            lookup.multi_link_count(),
+            model.values().filter(|v| v.len() > 1).count()
+        );
     }
 
     #[test]

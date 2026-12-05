@@ -4,11 +4,8 @@
 
 //! Fast SIMD query execution engine with Rayon parallel scanning and cooperative cancellation.
 
-use crate::arena::NamePool;
 use crate::model::FileRecord;
-use crate::path_cache::{DirectoryPathCache, root_path_for_drive};
 use crate::pinyin::pinyin_matches_anchored;
-use crate::property_store::SourceId;
 use crate::syntax::{QueryExpr, SearchTerm};
 use crate::text_match::normalize_for_match;
 use memchr::memmem::Finder;
@@ -114,31 +111,6 @@ pub(crate) fn execute_query_with_context(
             scan_range(start..end)
         })
         .collect()
-}
-
-/// Evaluates a `QueryExpr` against indexed file records in parallel.
-pub fn execute_query(
-    records: &[FileRecord],
-    arena: &NamePool,
-    path_cache: &DirectoryPathCache,
-    drive_letter: char,
-    query: &QueryExpr,
-    cancel: &CancellationToken,
-) -> Vec<u32> {
-    let root = root_path_for_drive(drive_letter);
-    let ctx = EvalContext {
-        source_id: SourceId::for_drive(drive_letter).unwrap_or_default(),
-        records,
-        arena,
-        path_cache,
-        root: &root,
-        drive_letter: Some(drive_letter),
-        content_hit: None,
-        properties: None,
-        hierarchy: None,
-        dupes: None,
-    };
-    execute_query_with_context(&ctx, query, cancel)
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -961,6 +933,34 @@ fn run_glob_nfa(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::arena::NamePool;
+    use crate::path_cache::{DirectoryPathCache, root_path_for_drive};
+    use crate::property_store::{PropertySideTables, SourceId};
+    use crate::query::{QueryPolicy, SourceView};
+
+    fn matching_rows(
+        records: &[FileRecord],
+        arena: &NamePool,
+        path_cache: &DirectoryPathCache,
+        expr: &QueryExpr,
+        cancel: &CancellationToken,
+    ) -> Vec<u32> {
+        let root = root_path_for_drive('C');
+        let properties = PropertySideTables::disabled();
+        let view = SourceView {
+            source_id: SourceId::for_drive('C').expect("drive source id"),
+            root_prefix: &root,
+            records,
+            arena,
+            path_cache,
+            generation: 0,
+        };
+        let policy = QueryPolicy {
+            skip_sort: true,
+            ..Default::default()
+        };
+        crate::query::execute_query(&view, &properties, expr, &policy, cancel).rows
+    }
 
     #[test]
     fn test_glob_matching() {
@@ -1100,7 +1100,7 @@ mod tests {
         let cancel = CancellationToken::new();
 
         let q_content = parse_query("content:架构");
-        let matches = execute_query(&records, &pool, &path_cache, 'C', &q_content, &cancel);
+        let matches = matching_rows(&records, &pool, &path_cache, &q_content, &cancel);
         assert_eq!(
             matches.len(),
             0,
@@ -1108,8 +1108,7 @@ mod tests {
         );
 
         let q_combined = parse_query("ext:md content:架构");
-        let matches_combined =
-            execute_query(&records, &pool, &path_cache, 'C', &q_combined, &cancel);
+        let matches_combined = matching_rows(&records, &pool, &path_cache, &q_combined, &cancel);
         assert_eq!(
             matches_combined.len(),
             0,
@@ -1117,11 +1116,11 @@ mod tests {
         );
 
         let q_ext = parse_query("ext:md");
-        let matches_ext = execute_query(&records, &pool, &path_cache, 'C', &q_ext, &cancel);
+        let matches_ext = matching_rows(&records, &pool, &path_cache, &q_ext, &cancel);
         assert_eq!(matches_ext.len(), 1);
 
         let q_name = parse_query("readme");
-        let matches_name = execute_query(&records, &pool, &path_cache, 'C', &q_name, &cancel);
+        let matches_name = matching_rows(&records, &pool, &path_cache, &q_name, &cancel);
         assert_eq!(matches_name.len(), 1);
     }
 
@@ -1162,8 +1161,8 @@ mod tests {
         let path_cache = DirectoryPathCache::new();
         let cancel = CancellationToken::new();
         let root = root_path_for_drive('C');
-        let props = crate::property_store::PropertySideTables::disabled();
-        let view = crate::query::SourceView {
+        let props = PropertySideTables::disabled();
+        let view = SourceView {
             source_id: SourceId::for_drive('C').unwrap(),
             root_prefix: &root,
             records: &records,
@@ -1173,7 +1172,7 @@ mod tests {
         };
 
         let content_hits = |term: &str, idx| term == "needle" && idx == 0;
-        let policy = crate::query::QueryPolicy {
+        let policy = QueryPolicy {
             sort: crate::sort::SortSpec::default(),
             content_hit: Some(&content_hits),
             skip_sort: false,
@@ -1228,35 +1227,35 @@ mod tests {
         let cancel = CancellationToken::new();
 
         let q_pref1 = parse_query("prefix:cair");
-        let m1 = execute_query(&records, &pool, &path_cache, 'C', &q_pref1, &cancel);
+        let m1 = matching_rows(&records, &pool, &path_cache, &q_pref1, &cancel);
         assert_eq!(m1, vec![0]);
 
         let q_pref2 = parse_query("prefix:cor");
-        let m2 = execute_query(&records, &pool, &path_cache, 'C', &q_pref2, &cancel);
+        let m2 = matching_rows(&records, &pool, &path_cache, &q_pref2, &cancel);
         assert_eq!(m2, vec![0]);
 
         let q_pref_mid = parse_query("prefix:air");
-        let m_mid = execute_query(&records, &pool, &path_cache, 'C', &q_pref_mid, &cancel);
+        let m_mid = matching_rows(&records, &pool, &path_cache, &q_pref_mid, &cancel);
         assert_eq!(m_mid.len(), 0);
 
         let q_suff1 = parse_query("suffix:rn");
-        let s1 = execute_query(&records, &pool, &path_cache, 'C', &q_suff1, &cancel);
+        let s1 = matching_rows(&records, &pool, &path_cache, &q_suff1, &cancel);
         assert_eq!(s1, vec![0]);
 
         let q_suff2 = parse_query("suffix:ore");
-        let s2 = execute_query(&records, &pool, &path_cache, 'C', &q_suff2, &cancel);
+        let s2 = matching_rows(&records, &pool, &path_cache, &q_suff2, &cancel);
         assert_eq!(s2, vec![0]);
 
         let q_suff_mid = parse_query("suffix:ai");
-        let s_mid = execute_query(&records, &pool, &path_cache, 'C', &q_suff_mid, &cancel);
+        let s_mid = matching_rows(&records, &pool, &path_cache, &q_suff_mid, &cancel);
         assert_eq!(s_mid.len(), 0);
 
         let q_zh_pref = parse_query("prefix:测");
-        let m_zh = execute_query(&records, &pool, &path_cache, 'C', &q_zh_pref, &cancel);
+        let m_zh = matching_rows(&records, &pool, &path_cache, &q_zh_pref, &cancel);
         assert_eq!(m_zh, vec![1]);
 
         let q_zh_suff = parse_query("suffix:试");
-        let s_zh = execute_query(&records, &pool, &path_cache, 'C', &q_zh_suff, &cancel);
+        let s_zh = matching_rows(&records, &pool, &path_cache, &q_zh_suff, &cancel);
         assert_eq!(s_zh, vec![1]);
     }
 
@@ -1290,7 +1289,7 @@ mod tests {
         let cancel = CancellationToken::new();
 
         let query = parse_query("regex:[");
-        let hits = execute_query(&records, &pool, &path_cache, 'C', &query, &cancel);
+        let hits = matching_rows(&records, &pool, &path_cache, &query, &cancel);
         assert!(
             hits.is_empty(),
             "an invalid pattern must not match: {hits:?}"
@@ -1311,7 +1310,7 @@ mod tests {
 
         let run = |query: &str, defaults: &QueryDefaults| {
             let expr = parse_query_with(query, defaults);
-            execute_query(&records, &pool, &path_cache, 'C', &expr, &cancel)
+            matching_rows(&records, &pool, &path_cache, &expr, &cancel)
         };
 
         let off = QueryDefaults::default();
@@ -1386,7 +1385,7 @@ mod tests {
 
         let run = |q: &str| {
             let expr = parse_query(q);
-            execute_query(&records, &pool, &path_cache, 'C', &expr, &cancel)
+            matching_rows(&records, &pool, &path_cache, &expr, &cancel)
         };
 
         assert_eq!(run("*.rs"), vec![0, 1, 2, 4, 13]);
