@@ -631,6 +631,10 @@ pub(crate) struct PathNoticeColors {
     pub(crate) summary: Hsla,
 }
 
+fn notice_is_alert(state: Option<PathProblem>, absolute: bool) -> bool {
+    state.is_some() && !absolute
+}
+
 pub(crate) fn render_path_notice(
     motion: &SetupMotion,
     colors: PathNoticeColors,
@@ -657,12 +661,13 @@ pub(crate) fn render_path_notice(
             layer.relative()
         };
         let layer = layer.top(top);
-        match state {
-            Some(_) => layer
+        if notice_is_alert(state, absolute) {
+            layer
                 .id("setup-path-error")
                 .role(Role::Alert)
-                .into_any_element(),
-            None => layer.into_any_element(),
+                .into_any_element()
+        } else {
+            layer.into_any_element()
         }
     };
     if motion.path_notice_epoch == 0 || cx.reduce_motion() {
@@ -945,7 +950,7 @@ fn digit_str(digit: u8) -> &'static str {
 mod tests {
     use super::{
         PERCENT_DIGITS_MARKER, PercentReel, SetupMotion, caption_swap_frames, digit_roll_frame,
-        progress_percent, split_percent_pattern, visible_progress,
+        notice_is_alert, progress_percent, split_percent_pattern, visible_progress,
     };
     use gpui_kit::gpui::px;
 
@@ -1040,6 +1045,20 @@ mod tests {
         motion.set_path_error(None);
         assert_eq!(motion.path_error(), None);
         assert_eq!(motion.path_error_previous(), Some(PathProblem::Empty));
+    }
+
+    #[test]
+    fn outgoing_notice_layers_never_claim_alert() {
+        use crate::model::PathProblem;
+
+        assert!(notice_is_alert(Some(PathProblem::Empty), false));
+        assert!(!notice_is_alert(Some(PathProblem::Empty), true));
+        assert!(!notice_is_alert(
+            Some(PathProblem::OutsideProgramFiles),
+            true
+        ));
+        assert!(!notice_is_alert(None, false));
+        assert!(!notice_is_alert(None, true));
     }
 
     #[test]

@@ -1362,6 +1362,28 @@ mod tests {
                         );
                     });
                     window.draw(cx).clear(cx);
+
+                    app.update(cx, |this, cx| {
+                        cx.set_reduce_motion(false);
+                        this.request_screen(Screen::Location, cx);
+                        if let Some(transition) = this.screen_transition {
+                            this.enter_screen_transition(transition.token, cx);
+                            this.finish_screen_transition(transition.token, cx);
+                        }
+                        assert_eq!(this.screen, Screen::Location);
+                        this.motion
+                            .set_path_error(Some(crate::model::PathProblem::Empty));
+                    });
+                    window.draw(cx).clear(cx);
+
+                    app.update(cx, |this, _cx| {
+                        this.motion
+                            .set_path_error(Some(crate::model::PathProblem::OutsideProgramFiles));
+                    });
+                    window.draw(cx).clear(cx);
+
+                    app.update(cx, |this, _cx| this.motion.set_path_error(None));
+                    window.draw(cx).clear(cx);
                 })
                 .expect("window update succeeds");
             cx.quit();
