@@ -4,15 +4,16 @@
 
 //! Presentation-only motion state and element builders for the installer and uninstaller.
 
+use std::cell::Cell;
 use std::time::Duration;
 
 use cairn_ui::brand::tabular_figures;
-use gpui_kit::base::motion::{Presence, Transition};
+use gpui_kit::base::motion::{Presence, Transition, TransitionState};
 use gpui_kit::component::h_flex;
 use gpui_kit::gpui::{
-    AnyElement, App, ElementId, Hsla, InteractiveElement as _, IntoElement as _,
-    ParentElement as _, Pixels, Role, SharedString, StatefulInteractiveElement as _, Styled as _,
-    Window, div, px,
+    Animation, AnimationExt as _, AnyElement, App, ElementId, Hsla, InteractiveElement as _,
+    IntoElement, ParentElement, Pixels, Role, SharedString, StatefulInteractiveElement as _,
+    Styled as _, Window, div, px, relative,
 };
 
 use crate::model::PathProblem;
@@ -32,9 +33,14 @@ pub(crate) const CAPTION_SLIDE: Pixels = px(4.0);
 pub(crate) const DIGIT_ROLL: Duration = Duration::from_millis(140);
 pub(crate) const DIGIT_TRAVEL: f32 = 0.65;
 pub(crate) const INLINE_APPEAR: Duration = Duration::from_millis(120);
-pub(crate) const COMPLETION_FADE: Duration = Duration::from_millis(120);
 pub(crate) const COMPLETION_HOLD: Duration = Duration::from_millis(240);
 pub(crate) const PROGRESS_SWEEP: Duration = Duration::from_millis(1800);
+const PROGRESS_BAR_MS: u64 = 240;
+pub(crate) const PROGRESS_BAR: Duration = Duration::from_millis(PROGRESS_BAR_MS);
+const COMPLETION_SETTLE_MARGIN_MS: u64 = 40;
+pub(crate) const COMPLETION_SETTLE: Duration =
+    Duration::from_millis(PROGRESS_BAR_MS + COMPLETION_SETTLE_MARGIN_MS);
+pub(crate) const PROGRESS_MORPH: Duration = Duration::from_millis(200);
 
 pub(crate) fn progress_percent(previous: Option<f32>, current: u32, total: u32) -> Option<f32> {
     if total == 0 {
@@ -237,6 +243,13 @@ impl PercentReel {
         }
     }
 
+    fn morph_epoch(&self) -> Option<u64> {
+        match self.state {
+            ReelState::Visible { appear_epoch, .. } if appear_epoch > 0 => Some(appear_epoch),
+            _ => None,
+        }
+    }
+
     #[cfg(test)]
     pub(crate) fn value(&self) -> Option<u8> {
         match self.state {
@@ -266,15 +279,47 @@ pub(crate) enum PagePhase {
     Entering,
 }
 
-#[derive(Clone, Debug, PartialEq, Eq)]
+struct BarTransition {
+    state: TransitionState<f32>,
+    seeded: Cell<bool>,
+}
+
+impl BarTransition {
+    fn new(seeded: bool) -> Self {
+        Self {
+            state: TransitionState::default(),
+            seeded: Cell::new(seeded),
+        }
+    }
+
+    fn reset(&mut self) {
+        self.state = TransitionState::default();
+        self.seeded.set(false);
+    }
+
+    fn sample(&self, target_percent: f32, window: &mut Window, cx: &mut App) -> f32 {
+        let target = (target_percent / 100.0).clamp(0.0, 1.0);
+        if !self.seeded.get() {
+            self.state
+                .sample(0.0, Transition::new(PROGRESS_BAR), window, cx);
+            self.seeded.set(true);
+        }
+        self.state
+            .sample(target, Transition::new(PROGRESS_BAR), window, cx)
+            .value
+            .clamp(0.0, 1.0)
+    }
+}
+
 pub(crate) struct SetupMotion {
     transition_epoch: u64,
     page_phase: PagePhase,
-    completion_epoch: u64,
     path_error: Option<PathProblem>,
     path_notice_epoch: u64,
+    path_error_previous: Option<PathProblem>,
     caption: CaptionSwap,
     percent: PercentReel,
+    bar: BarTransition,
 }
 
 impl SetupMotion {
@@ -285,11 +330,12 @@ impl SetupMotion {
         Self {
             transition_epoch: 0,
             page_phase: PagePhase::Settled,
-            completion_epoch: 0,
             path_error: None,
             path_notice_epoch: 0,
+            path_error_previous: None,
             caption: CaptionSwap::new(initial_caption),
             percent: PercentReel::new(initial_progress),
+            bar: BarTransition::new(initial_progress.is_some()),
         }
     }
 
@@ -308,6 +354,7 @@ impl SetupMotion {
 
     pub(crate) fn set_path_error(&mut self, next: Option<PathProblem>) {
         if next != self.path_error {
+            self.path_error_previous = self.path_error;
             self.path_error = next;
             self.path_notice_epoch += 1;
         }
@@ -316,6 +363,7 @@ impl SetupMotion {
     pub(crate) fn reset_progress(&mut self, initial_caption: impl Into<SharedString>) {
         self.caption.reset(initial_caption);
         self.percent.reset();
+        self.bar.reset();
     }
 
     pub(crate) fn set_caption(&mut self, next: impl Into<SharedString>) {
@@ -324,6 +372,45 @@ impl SetupMotion {
 
     pub(crate) fn set_progress(&mut self, value: f32) {
         self.percent.update(value);
+    }
+
+    pub(crate) fn bar_fraction(
+        &self,
+        target_percent: f32,
+        window: &mut Window,
+        cx: &mut App,
+    ) -> f32 {
+        self.bar.sample(target_percent, window, cx)
+    }
+
+    pub(crate) fn progress_mode(
+        &self,
+        determinate: bool,
+        reduce_motion: bool,
+        fraction: f32,
+        window: &mut Window,
+        cx: &mut App,
+    ) -> ProgressMode {
+        if !determinate {
+            return ProgressMode::Indeterminate;
+        }
+        if reduce_motion {
+            return ProgressMode::Determinate { fraction };
+        }
+        match self.percent.morph_epoch() {
+            Some(epoch) if epoch > 0 => {
+                let morph = sample_fade("setup-progress-morph", epoch, PROGRESS_MORPH, window, cx);
+                if morph < 1.0 {
+                    ProgressMode::Morphing {
+                        sweep_opacity: 1.0 - morph,
+                        fraction,
+                    }
+                } else {
+                    ProgressMode::Determinate { fraction }
+                }
+            }
+            _ => ProgressMode::Determinate { fraction },
+        }
     }
 
     pub(crate) fn transition_epoch(&self) -> u64 {
@@ -342,14 +429,7 @@ impl SetupMotion {
         self.page_phase != PagePhase::Settled
     }
 
-    pub(crate) fn begin_completion(&mut self) {
-        self.completion_epoch += 1;
-    }
-
-    pub(crate) fn completion_epoch(&self) -> u64 {
-        self.completion_epoch
-    }
-
+    #[cfg(test)]
     pub(crate) fn path_notice_epoch(&self) -> u64 {
         self.path_notice_epoch
     }
@@ -360,6 +440,15 @@ impl SetupMotion {
 
     pub(crate) fn percent(&self) -> &PercentReel {
         &self.percent
+    }
+
+    pub(crate) fn path_error(&self) -> Option<PathProblem> {
+        self.path_error
+    }
+
+    #[cfg(test)]
+    pub(crate) fn path_error_previous(&self) -> Option<PathProblem> {
+        self.path_error_previous
     }
 }
 
@@ -442,6 +531,24 @@ pub(crate) fn sample_fade(
     sample_progress(prefix, epoch, fade_enter(duration), window, cx)
 }
 
+fn crossfade_stack<E>(
+    container: E,
+    frames: CaptionFrames,
+    outgoing: Option<AnyElement>,
+    incoming: AnyElement,
+) -> AnyElement
+where
+    E: ParentElement + IntoElement,
+{
+    let mut stack = container;
+    if frames.outgoing_opacity > 0.0
+        && let Some(outgoing) = outgoing
+    {
+        stack = stack.child(outgoing);
+    }
+    stack.child(incoming).into_any_element()
+}
+
 pub(crate) fn render_stage_caption(
     swap: &CaptionSwap,
     text_color: Hsla,
@@ -487,11 +594,8 @@ pub(crate) fn render_stage_caption(
     );
 
     let frames = caption_swap_frames(exit_p, enter_p);
-    let mut layer = container;
-    if exit_p < 1.0
-        && let Some(prev) = &swap.previous
-    {
-        layer = layer.child(
+    let outgoing = if exit_p < 1.0 {
+        swap.previous.as_ref().map(|prev| {
             div()
                 .absolute()
                 .left_0()
@@ -502,23 +606,206 @@ pub(crate) fn render_stage_caption(
                 .text_sm()
                 .line_height(line_height)
                 .text_color(text_color)
-                .child(prev.clone()),
+                .child(prev.clone())
+                .into_any_element()
+        })
+    } else {
+        None
+    };
+    let incoming = div()
+        .relative()
+        .h(line_height)
+        .top(frames.incoming_y)
+        .opacity(frames.incoming_opacity)
+        .text_sm()
+        .line_height(line_height)
+        .text_color(text_color)
+        .child(swap.current.clone())
+        .into_any_element();
+    crossfade_stack(container, frames, outgoing, incoming)
+}
+
+#[derive(Clone, Copy)]
+pub(crate) struct PathNoticeColors {
+    pub(crate) danger: Hsla,
+    pub(crate) summary: Hsla,
+}
+
+fn notice_is_alert(state: Option<PathProblem>, absolute: bool) -> bool {
+    state.is_some() && !absolute
+}
+
+pub(crate) fn render_path_notice(
+    motion: &SetupMotion,
+    colors: PathNoticeColors,
+    line_height: Pixels,
+    window: &mut Window,
+    cx: &mut App,
+    resolve: impl Fn(Option<PathProblem>) -> String,
+) -> AnyElement {
+    let layer = |state: Option<PathProblem>, opacity: f32, top: Pixels, absolute: bool| {
+        let color = if state.is_some() {
+            colors.danger
+        } else {
+            colors.summary
+        };
+        let layer = div()
+            .text_sm()
+            .line_height(line_height)
+            .text_color(color)
+            .opacity(opacity)
+            .child(resolve(state));
+        let layer = if absolute {
+            layer.absolute().left_0().right_0()
+        } else {
+            layer.relative()
+        };
+        let layer = layer.top(top);
+        if notice_is_alert(state, absolute) {
+            layer
+                .id("setup-path-error")
+                .role(Role::Alert)
+                .into_any_element()
+        } else {
+            layer.into_any_element()
+        }
+    };
+    if motion.path_notice_epoch == 0 || cx.reduce_motion() {
+        return layer(motion.path_error, 1.0, px(0.0), false);
+    }
+    let exit_p = sample_progress(
+        "setup-path-out",
+        motion.path_notice_epoch,
+        fade_exit(STAGE_EXIT),
+        window,
+        cx,
+    );
+    let enter_p = sample_progress(
+        "setup-path-in",
+        motion.path_notice_epoch,
+        fade_enter(NOTICE_ENTER),
+        window,
+        cx,
+    );
+    let frames = caption_swap_frames(exit_p, enter_p);
+    let outgoing = (exit_p < 1.0).then(|| {
+        layer(
+            motion.path_error_previous,
+            frames.outgoing_opacity,
+            frames.outgoing_y,
+            true,
+        )
+    });
+    let incoming = layer(
+        motion.path_error,
+        frames.incoming_opacity,
+        frames.incoming_y,
+        false,
+    );
+    crossfade_stack(div().relative(), frames, outgoing, incoming)
+}
+
+#[derive(Clone, Copy)]
+pub(crate) struct ProgressColors {
+    pub(crate) foreground: Hsla,
+    pub(crate) border: Hsla,
+    pub(crate) muted: Hsla,
+}
+
+pub(crate) const PROGRESS_INDETERMINATE_WIDTH: f32 = 0.28;
+const PROGRESS_TRACK_HEIGHT: Pixels = px(10.0);
+const PROGRESS_TRACK_RADIUS: Pixels = px(2.0);
+const PROGRESS_TRACK_BORDER: Pixels = px(0.5);
+
+pub(crate) fn indeterminate_left(phase: f32, reduce_motion: bool) -> f32 {
+    if reduce_motion {
+        (1.0 - PROGRESS_INDETERMINATE_WIDTH) / 2.0
+    } else {
+        phase * (1.0 + PROGRESS_INDETERMINATE_WIDTH) - PROGRESS_INDETERMINATE_WIDTH
+    }
+}
+
+fn sweep_segment(foreground: Hsla, id: &'static str, reduce_motion: bool) -> AnyElement {
+    let segment = div()
+        .absolute()
+        .top_0()
+        .bottom_0()
+        .w(relative(PROGRESS_INDETERMINATE_WIDTH))
+        .rounded(PROGRESS_TRACK_RADIUS)
+        .bg(foreground);
+    if reduce_motion {
+        segment
+            .left(relative(indeterminate_left(0.0, true)))
+            .into_any_element()
+    } else {
+        segment
+            .with_animation(
+                id,
+                Animation::new(PROGRESS_SWEEP).repeat(),
+                |element, phase| element.left(relative(indeterminate_left(phase, false))),
+            )
+            .into_any_element()
+    }
+}
+
+fn progress_fill(foreground: Hsla, fraction: f32) -> AnyElement {
+    div()
+        .absolute()
+        .top_0()
+        .bottom_0()
+        .left_0()
+        .w(relative(fraction.clamp(0.0, 1.0)))
+        .rounded(PROGRESS_TRACK_RADIUS)
+        .bg(foreground)
+        .into_any_element()
+}
+
+#[derive(Clone, Copy)]
+pub(crate) enum ProgressMode {
+    Indeterminate,
+    Determinate { fraction: f32 },
+    Morphing { sweep_opacity: f32, fraction: f32 },
+}
+
+pub(crate) fn render_progress_track(
+    colors: ProgressColors,
+    id: &'static str,
+    reduce_motion: bool,
+    mode: ProgressMode,
+) -> AnyElement {
+    let (sweep_opacity, fill_fraction) = match mode {
+        ProgressMode::Indeterminate => (Some(1.0), None),
+        ProgressMode::Determinate { fraction } => (None, Some(fraction)),
+        ProgressMode::Morphing {
+            sweep_opacity,
+            fraction,
+        } => (Some(sweep_opacity), Some(fraction)),
+    };
+    let mut track = div()
+        .relative()
+        .w_full()
+        .h(PROGRESS_TRACK_HEIGHT)
+        .rounded(PROGRESS_TRACK_RADIUS)
+        .border(PROGRESS_TRACK_BORDER)
+        .border_color(colors.border)
+        .bg(colors.muted)
+        .overflow_hidden();
+    if let Some(opacity) = sweep_opacity {
+        track = track.child(
+            div()
+                .absolute()
+                .top_0()
+                .bottom_0()
+                .left_0()
+                .right_0()
+                .opacity(opacity)
+                .child(sweep_segment(colors.foreground, id, reduce_motion)),
         );
     }
-
-    layer
-        .child(
-            div()
-                .relative()
-                .h(line_height)
-                .top(frames.incoming_y)
-                .opacity(frames.incoming_opacity)
-                .text_sm()
-                .line_height(line_height)
-                .text_color(text_color)
-                .child(swap.current.clone()),
-        )
-        .into_any_element()
+    if let Some(fraction) = fill_fraction {
+        track = track.child(progress_fill(colors.foreground, fraction));
+    }
+    track.into_any_element()
 }
 
 pub(crate) fn render_percent_reel(
@@ -663,7 +950,7 @@ fn digit_str(digit: u8) -> &'static str {
 mod tests {
     use super::{
         PERCENT_DIGITS_MARKER, PercentReel, SetupMotion, caption_swap_frames, digit_roll_frame,
-        progress_percent, split_percent_pattern, visible_progress,
+        notice_is_alert, progress_percent, split_percent_pattern, visible_progress,
     };
     use gpui_kit::gpui::px;
 
@@ -703,6 +990,75 @@ mod tests {
         motion.set_caption("Finishing");
         assert_eq!(motion.caption().previous.as_deref(), Some("Preparing"));
         assert_eq!(motion.caption().current().as_ref(), "Finishing");
+    }
+
+    #[test]
+    fn morph_epoch_marks_each_determinate_stretch() {
+        let mut motion = SetupMotion::new("Preparing", None);
+        assert_eq!(motion.percent.morph_epoch(), None);
+
+        motion.set_progress(0.0);
+        assert_eq!(motion.percent.morph_epoch(), Some(1));
+        motion.set_progress(42.0);
+        assert_eq!(motion.percent.morph_epoch(), Some(1));
+
+        motion.reset_progress("Preparing");
+        assert_eq!(motion.percent.morph_epoch(), None);
+
+        motion.set_progress(0.0);
+        assert_eq!(motion.percent.morph_epoch(), Some(2));
+
+        let preset = SetupMotion::new("Copying files", Some(42.0));
+        assert_eq!(preset.percent.morph_epoch(), None);
+    }
+
+    #[test]
+    fn bar_seed_starts_set_only_for_preset_progress() {
+        let mut motion = SetupMotion::new("Preparing", None);
+        assert!(!motion.bar.seeded.get());
+
+        motion.reset_progress("Preparing");
+        assert!(!motion.bar.seeded.get());
+
+        let preset = SetupMotion::new("Copying files", Some(42.0));
+        assert!(preset.bar.seeded.get());
+    }
+
+    #[test]
+    fn path_notice_keeps_the_outgoing_state() {
+        use crate::model::PathProblem;
+
+        let mut motion = SetupMotion::new("Preparing", None);
+        assert_eq!(motion.path_error(), None);
+        assert_eq!(motion.path_error_previous(), None);
+        let epoch = motion.path_notice_epoch();
+
+        motion.set_path_error(Some(PathProblem::Empty));
+        assert_eq!(motion.path_error(), Some(PathProblem::Empty));
+        assert_eq!(motion.path_error_previous(), None);
+        assert_eq!(motion.path_notice_epoch(), epoch + 1);
+
+        motion.set_path_error(Some(PathProblem::Empty));
+        assert_eq!(motion.path_error_previous(), None);
+        assert_eq!(motion.path_notice_epoch(), epoch + 1);
+
+        motion.set_path_error(None);
+        assert_eq!(motion.path_error(), None);
+        assert_eq!(motion.path_error_previous(), Some(PathProblem::Empty));
+    }
+
+    #[test]
+    fn outgoing_notice_layers_never_claim_alert() {
+        use crate::model::PathProblem;
+
+        assert!(notice_is_alert(Some(PathProblem::Empty), false));
+        assert!(!notice_is_alert(Some(PathProblem::Empty), true));
+        assert!(!notice_is_alert(
+            Some(PathProblem::OutsideProgramFiles),
+            true
+        ));
+        assert!(!notice_is_alert(None, false));
+        assert!(!notice_is_alert(None, true));
     }
 
     #[test]

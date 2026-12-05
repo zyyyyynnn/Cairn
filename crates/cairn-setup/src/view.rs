@@ -10,7 +10,6 @@ use cairn_ui::brand::{
     app_icon, cjk_heading_font, has_cjk, heading_text, serif_font,
 };
 use gpui_kit::base::{Disableable as _, Progress as BaseProgress};
-use gpui_kit::component::animation::cubic_bezier;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::input::Input;
 use gpui_kit::component::{ActiveTheme, Icon, IconName, Sizable as _, h_flex, v_flex};
@@ -25,10 +24,6 @@ const TITLE_BAR_HEIGHT: Pixels = px(34.0);
 const PAGE_INSET: Pixels = px(12.0);
 const MAIN_GAP: Pixels = px(16.0);
 const GROUP_GAP: Pixels = px(8.0);
-const PROGRESS_TRACK_HEIGHT: Pixels = px(10.0);
-const PROGRESS_TRACK_RADIUS: Pixels = px(2.0);
-const PROGRESS_TRACK_BORDER: Pixels = px(0.5);
-const PROGRESS_INDETERMINATE_WIDTH: f32 = 0.28;
 const FOOTER_HEIGHT: Pixels = px(40.0);
 const TITLE_BAR_ICON: Pixels = cairn_ui::brand::APP_ICON_SIZE;
 
@@ -120,131 +115,6 @@ impl Tokens {
             ring: theme.ring,
         }
     }
-}
-
-fn indeterminate_left(phase: f32, reduce_motion: bool) -> f32 {
-    if reduce_motion {
-        (1.0 - PROGRESS_INDETERMINATE_WIDTH) / 2.0
-    } else {
-        phase * (1.0 + PROGRESS_INDETERMINATE_WIDTH) - PROGRESS_INDETERMINATE_WIDTH
-    }
-}
-
-fn progress_fraction(progress: f32) -> f32 {
-    (progress / 100.0).clamp(0.0, 1.0)
-}
-
-fn progress_segment(tokens: &Tokens, phase: f32, reduce_motion: bool) -> AnyElement {
-    let left = indeterminate_left(phase, reduce_motion);
-    div()
-        .absolute()
-        .top_0()
-        .bottom_0()
-        .left(relative(left))
-        .w(relative(PROGRESS_INDETERMINATE_WIDTH))
-        .rounded(PROGRESS_TRACK_RADIUS)
-        .bg(tokens.foreground)
-        .into_any_element()
-}
-
-fn progress_fill(tokens: &Tokens, progress: f32) -> AnyElement {
-    div()
-        .absolute()
-        .top_0()
-        .bottom_0()
-        .left_0()
-        .w(relative(progress_fraction(progress)))
-        .rounded(PROGRESS_TRACK_RADIUS)
-        .bg(tokens.foreground)
-        .into_any_element()
-}
-
-fn progress_bar(
-    tokens: &Tokens,
-    progress: Option<f32>,
-    phase: f32,
-    reduce_motion: bool,
-    completion: Option<f32>,
-) -> AnyElement {
-    let track = div()
-        .relative()
-        .w_full()
-        .h(PROGRESS_TRACK_HEIGHT)
-        .rounded(PROGRESS_TRACK_RADIUS)
-        .border(PROGRESS_TRACK_BORDER)
-        .border_color(tokens.border)
-        .bg(tokens.muted)
-        .overflow_hidden();
-    let running = match progress {
-        Some(value) => progress_fill(tokens, value),
-        None => progress_segment(tokens, phase, reduce_motion),
-    };
-    if let Some(opacity) = completion {
-        track
-            .child(
-                div()
-                    .absolute()
-                    .top_0()
-                    .bottom_0()
-                    .left_0()
-                    .right_0()
-                    .opacity(1.0 - opacity)
-                    .child(running),
-            )
-            .child(
-                div()
-                    .absolute()
-                    .top_0()
-                    .bottom_0()
-                    .left_0()
-                    .right_0()
-                    .opacity(opacity)
-                    .child(
-                        div()
-                            .w_full()
-                            .h_full()
-                            .rounded(PROGRESS_TRACK_RADIUS)
-                            .bg(tokens.foreground),
-                    ),
-            )
-            .into_any_element()
-    } else {
-        track.child(running).into_any_element()
-    }
-}
-
-fn progress_element(
-    tokens: &Tokens,
-    id: &'static str,
-    progress: Option<f32>,
-    reduce_motion: bool,
-    completion: Option<f32>,
-) -> AnyElement {
-    let tokens = *tokens;
-    if completion.is_some() || progress.is_some() || reduce_motion {
-        return div()
-            .w_full()
-            .child(progress_bar(
-                &tokens,
-                progress,
-                0.0,
-                reduce_motion,
-                completion,
-            ))
-            .into_any_element();
-    }
-    div()
-        .w_full()
-        .with_animation(
-            id,
-            Animation::new(crate::motion::PROGRESS_SWEEP)
-                .with_easing(cubic_bezier(0.4, 0.0, 0.6, 1.0))
-                .repeat(),
-            move |track, phase| {
-                track.child(progress_bar(&tokens, progress, phase, reduce_motion, None))
-            },
-        )
-        .into_any_element()
 }
 
 #[derive(Clone, Copy)]
@@ -543,18 +413,27 @@ impl SetupApp {
             return div().into_any_element();
         };
         let path_error = self
-            .path_error
+            .motion
+            .path_error()
             .map(|problem| self.i18n.get(problem.message_key()));
         let accessible_label =
             path_accessible_label(&self.i18n.get("location_title"), path_error.as_deref());
         let path_focus = path_input.read(cx).focus_handle(cx);
         let path_focused = path_focus.is_focused(window);
-        let notice_opacity = crate::motion::sample_fade(
-            "setup-path-notice",
-            self.motion.path_notice_epoch(),
-            crate::motion::NOTICE_ENTER,
+        let line_height = (window.rem_size() * SMALL_TEXT_SIZE * BODY_LINE_HEIGHT).ceil();
+        let notice = crate::motion::render_path_notice(
+            &self.motion,
+            crate::motion::PathNoticeColors {
+                danger: tokens.danger,
+                summary: tokens.muted_foreground,
+            },
+            line_height,
             window,
             cx,
+            |state| match state {
+                Some(problem) => self.i18n.get(problem.message_key()),
+                None => self.i18n.get("install_summary"),
+            },
         );
         v_flex()
             .gap(MAIN_GAP)
@@ -572,7 +451,7 @@ impl SetupApp {
                                         .disabled(!self.motion.is_settled())
                                         .aria_label(accessible_label)
                                         .focus_bordered(false)
-                                        .border_color(if self.path_error.is_some() {
+                                        .border_color(if self.motion.path_error().is_some() {
                                             tokens.danger
                                         } else if path_focused {
                                             tokens.ring
@@ -593,28 +472,7 @@ impl SetupApp {
                                     })),
                             ),
                     )
-                    .when_some(path_error, |this, message| {
-                        this.child(
-                            div()
-                                .id("setup-path-error")
-                                .role(Role::Alert)
-                                .text_sm()
-                                .line_height(relative(BODY_LINE_HEIGHT))
-                                .text_color(tokens.danger)
-                                .opacity(notice_opacity)
-                                .child(message),
-                        )
-                    })
-                    .when(self.path_error.is_none(), |this| {
-                        this.child(
-                            div()
-                                .text_sm()
-                                .line_height(relative(BODY_LINE_HEIGHT))
-                                .text_color(tokens.muted_foreground)
-                                .opacity(notice_opacity)
-                                .child(self.i18n.get("install_summary")),
-                        )
-                    }),
+                    .child(notice),
             )
             .into_any_element()
     }
@@ -628,20 +486,16 @@ impl SetupApp {
         cx: &mut Context<'_, Self>,
     ) -> AnyElement {
         let completing = self.is_completing();
-        let progress = if completing {
+        let target_percent = if completing {
             100.0
         } else {
             visible_progress(self.progress)
         };
-        let completion = completing.then(|| {
-            crate::motion::sample_fade(
-                "setup-progress-complete",
-                self.motion.completion_epoch(),
-                crate::motion::COMPLETION_FADE,
-                window,
-                cx,
-            )
-        });
+        let displayed_fraction = self.motion.bar_fraction(target_percent, window, cx);
+        let determinate = self.progress.is_some() || completing;
+        let mode =
+            self.motion
+                .progress_mode(determinate, reduce_motion, displayed_fraction, window, cx);
         let line_height = (window.rem_size() * SMALL_TEXT_SIZE * BODY_LINE_HEIGHT).ceil();
         let percent_pattern = self.i18n.format(
             "progress_percent",
@@ -673,16 +527,19 @@ impl SetupApp {
             )
             .child(
                 BaseProgress::new(id)
-                    .value(progress)
+                    .value(target_percent)
                     .indeterminate(self.progress.is_none() && !completing)
                     .accessibility_label(self.motion.caption().current().to_string())
                     .w_full()
-                    .child(progress_element(
-                        tokens,
+                    .child(crate::motion::render_progress_track(
+                        crate::motion::ProgressColors {
+                            foreground: tokens.foreground,
+                            border: tokens.border,
+                            muted: tokens.muted,
+                        },
                         id,
-                        self.progress,
                         reduce_motion,
-                        completion,
+                        mode,
                     )),
             )
             .into_any_element()
@@ -1272,10 +1129,8 @@ impl SetupApp {
 
 #[cfg(test)]
 mod tests {
-    use super::{
-        PROGRESS_INDETERMINATE_WIDTH, failure_offers_retry, indeterminate_left,
-        path_accessible_label,
-    };
+    use super::{failure_offers_retry, path_accessible_label};
+    use crate::motion::{PROGRESS_INDETERMINATE_WIDTH, indeterminate_left};
 
     #[test]
     fn indeterminate_progress_stays_visible_and_opaque_under_reduced_motion() {
