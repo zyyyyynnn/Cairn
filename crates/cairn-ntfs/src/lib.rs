@@ -15,11 +15,18 @@ pub mod usn;
 pub mod volume;
 pub mod volume_identity;
 
-pub use attribute::{NonResidentAttrSpan, ParsedAttributes, ParsedFileName, parse_attributes};
+pub use attribute::{
+    ATTR_ATTRIBUTE_LIST, AttributeListEntry, AttributeListSource, NonResidentAttrExtent,
+    ParsedAttributes, ParsedControlAttributes, ParsedFileName, parse_attribute_list,
+    parse_attributes, parse_mft_control_attributes,
+};
 pub use boot_sector::NtfsBootSector;
 pub use file_id::directory_file_id;
 pub use fixup::{RECORD_FLAG_IN_USE, RECORD_FLAG_IS_DIR, apply_fixup};
-pub use mft::{ExtractedItem, FRN_RECORD_NUMBER_MASK, MftError, parse_mft_record};
+pub use mft::{
+    ExtensionRecordAttrs, ExtractedItem, FRN_RECORD_NUMBER_MASK, MftError, ParsedMftRecord,
+    PendingBaseRecord, build_extracted_items, parse_mft_record, parse_mft_record_raw,
+};
 pub use mft_reader::{
     BlockReader, FileBlockReader, MftScanOptions, MftScanResult, MftScanStats, SliceBlockReader,
     scan_mft_from_file, scan_mft_from_reader,

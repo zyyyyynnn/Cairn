@@ -10,13 +10,17 @@ use crate::model::FileRecord;
 use thiserror::Error;
 
 pub const INDEX_MAGIC: &[u8; 8] = b"CAIRNIDX";
-pub const INDEX_VERSION: u32 = 1;
+pub const INDEX_VERSION: u32 = 2;
 pub const HEADER_SIZE: usize = 64;
 
 /// Header byte 13 says whether the saved records already carry correct recursive directory sizes.
 /// Zero means the writer could not prove them, so a loader must aggregate once instead of trusting
 /// the stored zeroes; the reserved bytes around it stay zero.
 pub const HEADER_DIRECTORY_SIZES_VALID: usize = 13;
+
+/// Header byte 14 marks whether the persisted snapshot originated from a complete MFT baseline
+/// scan rather than partial or rebuilding state.
+pub const HEADER_BASELINE_COMPLETE: usize = 14;
 
 /// A record's encoded size. `FileRecord` is `#[repr(C)]` with 8-byte alignment and fields that sum
 /// to this size without padding, so the encoded form is field-for-field identical to the in-memory
@@ -39,6 +43,7 @@ pub enum IndexFileError {
 pub struct IndexHeader {
     pub drive_letter: char,
     pub directory_sizes_valid: bool,
+    pub baseline_complete: bool,
     pub volume_serial: u64,
     pub journal_id: u64,
     pub last_usn: i64,
@@ -55,6 +60,7 @@ impl IndexHeader {
         header[8..12].copy_from_slice(&INDEX_VERSION.to_le_bytes());
         header[12] = self.drive_letter as u8;
         header[HEADER_DIRECTORY_SIZES_VALID] = u8::from(self.directory_sizes_valid);
+        header[HEADER_BASELINE_COMPLETE] = u8::from(self.baseline_complete);
         header[16..24].copy_from_slice(&self.volume_serial.to_le_bytes());
         header[24..32].copy_from_slice(&self.journal_id.to_le_bytes());
         header[32..40].copy_from_slice(&self.last_usn.to_le_bytes());
@@ -76,6 +82,7 @@ impl IndexHeader {
         Ok(Self {
             drive_letter: bytes[12] as char,
             directory_sizes_valid: bytes[HEADER_DIRECTORY_SIZES_VALID] != 0,
+            baseline_complete: bytes[HEADER_BASELINE_COMPLETE] != 0,
             volume_serial: u64::from_le_bytes(bytes[16..24].try_into().expect("eight bytes")),
             journal_id: u64::from_le_bytes(bytes[24..32].try_into().expect("eight bytes")),
             last_usn: i64::from_le_bytes(bytes[32..40].try_into().expect("eight bytes")),
@@ -164,10 +171,11 @@ mod tests {
     }
 
     #[test]
-    fn the_header_round_trips_and_keeps_the_validity_byte_at_thirteen() {
+    fn the_header_round_trips_and_keeps_flag_bytes_in_place() {
         let header = IndexHeader {
             drive_letter: 'C',
             directory_sizes_valid: true,
+            baseline_complete: true,
             volume_serial: 0x0102_0304_0506_0708,
             journal_id: 42,
             last_usn: -7,
@@ -178,14 +186,16 @@ mod tests {
         };
         let bytes = header.encode();
         assert_eq!(bytes[HEADER_DIRECTORY_SIZES_VALID], 1);
-        assert!(bytes[14..16].iter().all(|byte| *byte == 0));
+        assert_eq!(bytes[HEADER_BASELINE_COMPLETE], 1);
+        assert_eq!(bytes[15], 0);
         assert!(bytes[56..64].iter().all(|byte| *byte == 0));
         assert_eq!(IndexHeader::decode(&bytes), Ok(header));
 
         let mut cleared = bytes;
         cleared[HEADER_DIRECTORY_SIZES_VALID] = 0;
-        let decoded = IndexHeader::decode(&cleared).expect("legacy byte still decodes");
+        let decoded = IndexHeader::decode(&cleared).expect("validity byte decodes");
         assert!(!decoded.directory_sizes_valid);
+        assert!(decoded.baseline_complete);
     }
 
     #[test]
@@ -193,6 +203,7 @@ mod tests {
         let header = IndexHeader {
             drive_letter: 'D',
             directory_sizes_valid: false,
+            baseline_complete: true,
             volume_serial: 0,
             journal_id: 0,
             last_usn: 0,
@@ -207,6 +218,13 @@ mod tests {
         assert_eq!(
             IndexHeader::decode(&bad_magic),
             Err(IndexFileError::InvalidMagic)
+        );
+
+        let mut old_version = header.encode();
+        old_version[8..12].copy_from_slice(&1u32.to_le_bytes());
+        assert_eq!(
+            IndexHeader::decode(&old_version),
+            Err(IndexFileError::UnsupportedVersion(1))
         );
 
         let mut newer_version = header.encode();

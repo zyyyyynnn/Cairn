@@ -135,18 +135,60 @@ impl ServiceRuntime {
         engine.ensure_folder_sources_loaded();
         engine.spawn_property_extraction();
 
-        let engine_snapshot = engine.clone();
-        let snapshot_task = tokio::spawn(async move {
-            let period = Duration::from_secs(300);
-            let mut interval =
-                tokio::time::interval_at(tokio::time::Instant::now() + period, period);
+        let engine_recovery = engine.clone();
+        let recovery_task = tokio::spawn(async move {
+            const MIN_REBUILD_BACKOFF_SECS: u64 = 15;
+            const MAX_REBUILD_BACKOFF_SECS: u64 = 300;
+            const SNAPSHOT_RESCAN_PERIOD_SECS: u64 = 300;
+
+            let mut rebuild_backoff_secs = MIN_REBUILD_BACKOFF_SECS;
+            let mut next_rebuild_retry =
+                tokio::time::Instant::now() + Duration::from_secs(MIN_REBUILD_BACKOFF_SECS);
+            let mut next_snapshot_rescan =
+                tokio::time::Instant::now() + Duration::from_secs(SNAPSHOT_RESCAN_PERIOD_SECS);
+
             loop {
-                interval.tick().await;
-                let engine = engine_snapshot.clone();
-                if let Err(e) =
-                    tokio::task::spawn_blocking(move || engine.rescan_snapshot_volumes()).await
-                {
-                    error!("Snapshot volume rescan task panicked: {}", e);
+                tokio::time::sleep(Duration::from_secs(5)).await;
+                let now = tokio::time::Instant::now();
+
+                if now >= next_rebuild_retry {
+                    let engine = engine_recovery.clone();
+                    match tokio::task::spawn_blocking(move || {
+                        let any_pending = engine.has_rebuilding_volumes();
+                        if any_pending {
+                            let _ = engine.rescan_rebuilding_volumes();
+                        }
+                        (any_pending, engine.has_rebuilding_volumes())
+                    })
+                    .await
+                    {
+                        Ok((attempted, still_rebuilding)) => {
+                            if still_rebuilding && attempted {
+                                rebuild_backoff_secs =
+                                    (rebuild_backoff_secs * 2).min(MAX_REBUILD_BACKOFF_SECS);
+                            } else {
+                                rebuild_backoff_secs = MIN_REBUILD_BACKOFF_SECS;
+                            }
+                            next_rebuild_retry = tokio::time::Instant::now()
+                                + Duration::from_secs(rebuild_backoff_secs);
+                        }
+                        Err(e) => {
+                            error!("Rebuilding volume retry task panicked: {}", e);
+                            next_rebuild_retry = tokio::time::Instant::now()
+                                + Duration::from_secs(rebuild_backoff_secs);
+                        }
+                    }
+                }
+
+                if tokio::time::Instant::now() >= next_snapshot_rescan {
+                    let engine = engine_recovery.clone();
+                    if let Err(e) =
+                        tokio::task::spawn_blocking(move || engine.rescan_snapshot_volumes()).await
+                    {
+                        error!("Snapshot volume rescan task panicked: {}", e);
+                    }
+                    next_snapshot_rescan = tokio::time::Instant::now()
+                        + Duration::from_secs(SNAPSHOT_RESCAN_PERIOD_SECS);
                 }
             }
         });
@@ -197,7 +239,7 @@ impl ServiceRuntime {
 
         usn_task.abort();
         persist_task.abort();
-        snapshot_task.abort();
+        recovery_task.abort();
         folder_rescan_task.abort();
         engine.stop_content_worker();
         engine.stop_property_extraction();

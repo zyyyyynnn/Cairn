@@ -30,7 +30,7 @@ use crate::shell::theme::{self, ShellTokens};
 use crate::shell::window_resize::{SETTLE_POLL, WindowResizeTracker};
 use gpui_kit::assets::IconName as AssetIconName;
 use gpui_kit::base::Disableable;
-use gpui_kit::base::motion::transition_with_status;
+use gpui_kit::base::motion::{Presence, transition_with_status};
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::menu::{PopupMenu, PopupMenuItem};
 use gpui_kit::component::spinner::Spinner;
@@ -69,6 +69,7 @@ pub enum MenuTrailing {
     None,
     Loading,
     Download,
+    Restart,
 }
 
 pub fn build_menu(
@@ -85,31 +86,76 @@ pub fn build_menu(
         let label = entry.label.clone();
         menu = if entry.trailing != MenuTrailing::None {
             let row_label = label.clone();
+            let a11y_label = label.clone();
             let entity = view.clone();
             let trailing = entry.trailing;
+            let disabled = entry.disabled;
             let command = entry.command.expect("a trailing row owns a command");
             menu.item(
-                PopupMenuItem::element(move |_, _| {
-                    let indicator = match trailing {
-                        MenuTrailing::Loading => Spinner::new()
-                            .icon(IconName::LoaderCircle)
-                            .xsmall()
-                            .into_any_element(),
-                        MenuTrailing::Download => Icon::new(AssetIconName::Download)
-                            .xsmall()
-                            .into_any_element(),
+                PopupMenuItem::element(move |window, cx| {
+                    let tokens = ShellTokens::current(cx);
+                    let (badge_bg, badge_fg) = if disabled {
+                        (tokens.badge_muted, tokens.badge_muted_foreground)
+                    } else {
+                        (tokens.badge, tokens.badge_foreground)
+                    };
+                    let (badge_id, indicator): (SharedString, AnyElement) = match trailing {
+                        MenuTrailing::Loading => (
+                            SharedString::new_static("help-update-badge-loading"),
+                            Spinner::new()
+                                .icon(IconName::LoaderCircle)
+                                .xsmall()
+                                .color(badge_fg)
+                                .into_any_element(),
+                        ),
+                        MenuTrailing::Download => (
+                            SharedString::new_static("help-update-badge-download"),
+                            Icon::new(AssetIconName::Download)
+                                .xsmall()
+                                .text_color(badge_fg)
+                                .into_any_element(),
+                        ),
+                        MenuTrailing::Restart => (
+                            SharedString::new_static("help-update-badge-restart"),
+                            Icon::new(AssetIconName::RotateCcw)
+                                .xsmall()
+                                .text_color(badge_fg)
+                                .into_any_element(),
+                        ),
                         MenuTrailing::None => unreachable!(),
                     };
+                    let presence = Presence::new(ElementId::Name(badge_id), true)
+                        .transition(crate::motion::menu_badge_enter(cx))
+                        .sample(window, cx);
+                    let badge = div()
+                        .size(rems(layout::MENU_BADGE_SIZE))
+                        .rounded_full()
+                        .flex()
+                        .items_center()
+                        .justify_center()
+                        .flex_shrink_0()
+                        .bg(badge_bg)
+                        .opacity(presence.progress)
+                        .child(indicator);
                     h_flex()
-                        .w_full()
                         .flex_1()
+                        .min_w(px(0.))
+                        .gap_3()
                         .items_center()
                         .justify_between()
-                        .gap_2()
-                        .child(row_label.clone())
-                        .child(indicator)
+                        .child(
+                            div()
+                                .flex_1()
+                                .min_w(px(0.))
+                                .overflow_hidden()
+                                .whitespace_nowrap()
+                                .text_ellipsis()
+                                .child(row_label.clone()),
+                        )
+                        .child(badge)
                 })
-                .disabled(entry.disabled)
+                .accessibility_label(a11y_label)
+                .disabled(disabled)
                 .on_click(move |_, window, cx| {
                     entity.update(cx, |this, cx| this.run_group_command(command, window, cx));
                 }),

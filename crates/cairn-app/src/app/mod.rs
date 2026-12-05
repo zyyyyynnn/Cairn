@@ -121,6 +121,8 @@ pub mod layout {
     pub const DIALOG_WIDE_WIDTH: f32 = 220.0 * STEP;
     pub const DIALOG_LIST_MAX_HEIGHT: f32 = 64.0 * STEP;
     pub const DIALOG_SEAT_HEIGHT: f32 = 32.0 * STEP;
+    pub const HELP_MENU_MIN_WIDTH: f32 = 50.0 * STEP;
+    pub const MENU_BADGE_SIZE: f32 = 5.0 * STEP;
 
     pub const SIDEBAR_WIDTH: f32 = 52.0 * STEP;
     pub const SIDEBAR_ICON: f32 = theme::UI_ICON_SIZE;
@@ -524,6 +526,7 @@ pub struct CairnApp {
     pub(crate) tooltip_suppression: TooltipSuppression,
     pub(crate) first_rows_frame: FirstRowsFrame,
     pub(crate) next_toast_id: u64,
+    pub(crate) volume_alerts: crate::shell::volume_alerts::VolumeAlertMonitor,
     pub table_reveal: TableRevealState,
     pub(crate) update_state: crate::shell::update::UpdateState,
     pub(crate) window_resize: crate::shell::window_resize::WindowResizeTracker,
@@ -733,6 +736,7 @@ impl CairnApp {
             tooltip_suppression: TooltipSuppression::default(),
             first_rows_frame: FirstRowsFrame::default(),
             next_toast_id: 0,
+            volume_alerts: crate::shell::volume_alerts::VolumeAlertMonitor::default(),
             table_reveal: TableRevealState::new(),
             update_state: crate::shell::update::UpdateState::Idle,
             window_resize: Default::default(),

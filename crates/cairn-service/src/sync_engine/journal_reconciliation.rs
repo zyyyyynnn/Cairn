@@ -29,6 +29,15 @@ pub fn catch_up_state(start_usn: i64, applied_usn: i64, tail_usn: i64) -> Volume
     VolumeState::CatchingUp(((done * 100 / total).min(99)) as u8)
 }
 
+pub(super) fn live_scan_is_usable(scan: &cairn_ntfs::MftScanResult) -> bool {
+    const MAX_LIVE_TRANSIENT_CORRUPT: u64 = 64;
+    if scan.items.is_empty() || scan.stats.truncated_records != 0 {
+        return false;
+    }
+    scan.stats.corrupt_records <= MAX_LIVE_TRANSIENT_CORRUPT
+        && scan.stats.corrupt_records.saturating_mul(1_000) <= scan.items.len() as u64
+}
+
 /// Whether a volume in `state` should update its live synchronization state when a USN poll
 /// succeeds. Including [`VolumeState::Offline`] allows an ejected or temporarily disconnected
 /// volume to recover automatically to a live state once it reconnects and its USN journal
@@ -189,33 +198,23 @@ pub fn save_scanned_index(vol: &VolumeIndex, index_dir: &Path) {
     }
 }
 
-/// Reconciles a volume whose records were just ingested from a full scan with the journal window
-/// around that scan, then persists it when the result may be served.
 #[cfg(windows)]
-pub fn finalize_scanned_volume(
-    vol: &mut VolumeIndex,
-    index_dir: &Path,
-    scan_start: Option<(
-        cairn_ntfs::RawVolumeHandle,
-        cairn_ntfs::usn::USN_JOURNAL_DATA_V0,
-    )>,
-) -> Result<(), String> {
-    let port = scan_start.map(|(handle, t0)| (Box::new(handle) as Box<dyn JournalPort>, t0));
-    finalize_scanned_volume_with(vol, index_dir, port)
+pub(super) enum ScannedVolumeOutcome {
+    Persistable,
+    Invalidated,
 }
 
 #[cfg(windows)]
-pub(super) fn finalize_scanned_volume_with(
+pub(super) fn reconcile_scanned_volume_with(
     vol: &mut VolumeIndex,
-    index_dir: &Path,
     scan_start: Option<(Box<dyn JournalPort>, cairn_ntfs::usn::USN_JOURNAL_DATA_V0)>,
-) -> Result<(), String> {
+) -> Result<ScannedVolumeOutcome, String> {
     let drive = vol.drive_letter;
     let Some((handle, t0)) = scan_start else {
         vol.usn_enabled = false;
+        vol.mark_baseline_ready();
         vol.status.set(VolumeState::SnapshotMode);
-        save_scanned_index(vol, index_dir);
-        return Ok(());
+        return Ok(ScannedVolumeOutcome::Persistable);
     };
 
     vol.journal_id = t0.UsnJournalID;
@@ -246,10 +245,10 @@ pub(super) fn finalize_scanned_volume_with(
                 cairn_ntfs::usn::UsnError::UnsupportedRecordVersion(_)
                     | cairn_ntfs::usn::UsnError::MalformedRecord(_)
             ) {
+                vol.mark_baseline_ready();
                 vol.status.set(VolumeState::Offline);
                 vol.usn_parse_failed = true;
-                save_scanned_index(vol, index_dir);
-                return Ok(());
+                return Ok(ScannedVolumeOutcome::Persistable);
             }
             replayed_to = None;
         } else {
@@ -261,9 +260,9 @@ pub(super) fn finalize_scanned_volume_with(
             drive
         );
         if !vol.usn_enabled {
+            vol.mark_baseline_ready();
             vol.status.set(VolumeState::SnapshotMode);
-            save_scanned_index(vol, index_dir);
-            return Ok(());
+            return Ok(ScannedVolumeOutcome::Persistable);
         }
     }
 
@@ -274,12 +273,57 @@ pub(super) fn finalize_scanned_volume_with(
         t1.map(|data| data.NextUsn),
     );
     if apply_post_scan_decision(vol, decision) {
-        save_scanned_index(vol, index_dir);
-        Ok(())
+        Ok(ScannedVolumeOutcome::Persistable)
     } else {
-        Err(format!(
-            "volume {drive}: full scan could not be reconciled with its USN journal"
-        ))
+        Ok(ScannedVolumeOutcome::Invalidated)
+    }
+}
+
+#[cfg(windows)]
+pub(super) fn reconcile_scanned_volume(
+    vol: &mut VolumeIndex,
+    scan_start: Option<(
+        cairn_ntfs::RawVolumeHandle,
+        cairn_ntfs::usn::USN_JOURNAL_DATA_V0,
+    )>,
+) -> Result<ScannedVolumeOutcome, String> {
+    let port = scan_start.map(|(handle, t0)| (Box::new(handle) as Box<dyn JournalPort>, t0));
+    reconcile_scanned_volume_with(vol, port)
+}
+
+/// Reconciles a volume whose records were just ingested from a full scan with the journal window
+/// around that scan, then persists it when the result may be served.
+#[cfg(windows)]
+pub fn finalize_scanned_volume(
+    vol: &mut VolumeIndex,
+    index_dir: &Path,
+    scan_start: Option<(
+        cairn_ntfs::RawVolumeHandle,
+        cairn_ntfs::usn::USN_JOURNAL_DATA_V0,
+    )>,
+) -> Result<(), String> {
+    let port = scan_start.map(|(handle, t0)| (Box::new(handle) as Box<dyn JournalPort>, t0));
+    finalize_scanned_volume_with(vol, index_dir, port)
+}
+
+#[cfg(windows)]
+pub(super) fn finalize_scanned_volume_with(
+    vol: &mut VolumeIndex,
+    index_dir: &Path,
+    scan_start: Option<(Box<dyn JournalPort>, cairn_ntfs::usn::USN_JOURNAL_DATA_V0)>,
+) -> Result<(), String> {
+    let drive = vol.drive_letter;
+    match reconcile_scanned_volume_with(vol, scan_start)? {
+        ScannedVolumeOutcome::Persistable => {
+            save_scanned_index(vol, index_dir);
+            Ok(())
+        }
+        ScannedVolumeOutcome::Invalidated => {
+            crate::persistence::remove_volume_index(index_dir, drive);
+            Err(format!(
+                "volume {drive}: full scan could not be reconciled with its USN journal"
+            ))
+        }
     }
 }
 

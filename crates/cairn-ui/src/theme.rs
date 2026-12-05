@@ -1281,6 +1281,14 @@ mod tests {
                     rgb_bytes(color)
                 );
             }
+            assert!(
+                contrast_ratio(theme.secondary_foreground, theme.secondary) >= INK_CONTRAST_FLOOR,
+                "secondary badge foreground must meet ink contrast in dark={dark}"
+            );
+            assert!(
+                contrast_ratio(theme.muted_foreground, theme.muted) >= INK_CONTRAST_FLOOR,
+                "muted badge foreground must meet ink contrast in dark={dark}"
+            );
         }
     }
 }

@@ -9,20 +9,31 @@
 //! alone. The records such a padded bitmap covers beyond the end of the stream are padding, not
 //! truncation, so only a short read inside a record proves the stream was cut.
 
-use crate::attribute::{NonResidentAttrSpan, parse_attributes};
+use crate::attribute::{
+    ATTR_BITMAP, ATTR_DATA, AttributeListSource, NonResidentAttrExtent, parse_attribute_list,
+    parse_mft_control_attributes,
+};
 use crate::boot_sector::{BootSectorError, NtfsBootSector};
-use crate::fixup::apply_fixup;
-use crate::mft::{ExtractedItem, MftError, parse_mft_record};
+use crate::fixup::{RECORD_FLAG_IN_USE, apply_fixup};
+use crate::mft::{
+    ExtensionRecordAttrs, ExtractedItem, FRN_RECORD_NUMBER_MASK, MftError, ParsedMftRecord,
+    PendingBaseRecord, build_extracted_items, parse_mft_record_raw,
+};
 use crate::runlist::{DataRun, RunlistError, parse_runlist};
 use crate::volume::VolumeError;
 use rayon::prelude::*;
+use std::collections::{BTreeSet, HashMap};
 use std::fs::File;
 use std::io::{Read, Seek, SeekFrom};
 use std::path::Path;
 
 const MAX_BITMAP_BYTES: usize = 256 * 1024 * 1024;
+const MAX_ATTRIBUTE_LIST_BYTES: usize = 16 * 1024 * 1024;
 const STANDALONE_DEFAULT_RECORD_SIZE: usize = 1024;
 const STANDALONE_DEFAULT_SECTOR_SIZE: usize = 512;
+const LIVE_RECORD_RETRY_ATTEMPTS: usize = 2;
+/// Maximum number of corrupt records per scan allowed to trigger single-record retry reads.
+pub const MAX_SCAN_RECORD_RETRIES: usize = 64;
 
 /// Random-access block reader abstraction used across live volumes, offline images, and tests.
 pub trait BlockReader {
@@ -186,26 +197,74 @@ fn should_parse_record(rec_num: u64, bitmap: Option<&[u8]>, skip_system_records:
     bitmap.is_none_or(|bits| bitmap_has_bit(bits, rec_num))
 }
 
-fn read_non_resident_bitmap<R: BlockReader + ?Sized>(
+struct ResolvedExtent {
+    lowest_vcn: u64,
+    cluster_count: u64,
+    real_size: u64,
+    runs: Vec<DataRun>,
+}
+
+fn parse_extents(extents: Vec<NonResidentAttrExtent>) -> Result<Vec<ResolvedExtent>, VolumeError> {
+    let mut resolved = Vec::with_capacity(extents.len());
+    for extent in extents {
+        let runs = parse_runlist(&extent.runlist_bytes, 0)?;
+        let cluster_count = runs
+            .iter()
+            .try_fold(0u64, |acc, run| acc.checked_add(run.cluster_count))
+            .ok_or(VolumeError::Runlist(RunlistError::InvalidOffset))?;
+        resolved.push(ResolvedExtent {
+            lowest_vcn: extent.lowest_vcn,
+            cluster_count,
+            real_size: extent.real_size,
+            runs,
+        });
+    }
+    resolved.sort_by_key(|extent| extent.lowest_vcn);
+    Ok(resolved)
+}
+
+fn resolve_extent_runs(
+    extents: &[ResolvedExtent],
+    stop_on_gap: bool,
+) -> Result<(Vec<DataRun>, u64, Option<u64>), VolumeError> {
+    let mut merged = Vec::new();
+    let mut expected_vcn = 0u64;
+    let mut real_size = None;
+
+    for extent in extents {
+        if extent.lowest_vcn < expected_vcn {
+            return Err(VolumeError::Runlist(RunlistError::InvalidOffset));
+        }
+        if extent.lowest_vcn > expected_vcn {
+            if stop_on_gap {
+                break;
+            }
+            return Err(VolumeError::Runlist(RunlistError::InvalidOffset));
+        }
+        if extent.lowest_vcn == 0 {
+            real_size = Some(extent.real_size);
+        }
+        expected_vcn = expected_vcn
+            .checked_add(extent.cluster_count)
+            .ok_or(VolumeError::Runlist(RunlistError::InvalidOffset))?;
+        merged.extend_from_slice(&extent.runs);
+    }
+
+    Ok((merged, expected_vcn, real_size))
+}
+
+fn read_non_resident_runs<R: BlockReader + ?Sized>(
     reader: &mut R,
     bytes_per_cluster: u64,
-    record_buf: &[u8],
-    span: &NonResidentAttrSpan,
+    runs: &[DataRun],
+    declared_size: u64,
+    max_bytes: usize,
+    stream_name: &str,
 ) -> Result<Vec<u8>, VolumeError> {
-    let Some(runlist_start) = span.attr_offset.checked_add(span.runlist_offset) else {
-        return Err(VolumeError::Runlist(RunlistError::UnexpectedEnd(0)));
-    };
-    let Some(attr_end) = span.attr_offset.checked_add(span.attr_len) else {
-        return Err(VolumeError::Runlist(RunlistError::UnexpectedEnd(0)));
-    };
-    if span.runlist_offset > span.attr_len || attr_end > record_buf.len() {
-        return Err(VolumeError::Runlist(RunlistError::UnexpectedEnd(0)));
-    }
-    let runlist_bytes = &record_buf[runlist_start..attr_end];
-    let runs = parse_runlist(runlist_bytes, 0)?;
-    let target_len = usize::try_from(span.real_size)
-        .unwrap_or(MAX_BITMAP_BYTES)
-        .min(MAX_BITMAP_BYTES);
+    let target_len = usize::try_from(declared_size)
+        .ok()
+        .filter(|&len| len <= max_bytes)
+        .ok_or(VolumeError::Runlist(RunlistError::InvalidOffset))?;
     let mut out = vec![0u8; target_len];
 
     let cluster_len = usize::try_from(bytes_per_cluster).unwrap_or(4096).max(512);
@@ -251,7 +310,7 @@ fn read_non_resident_bitmap<R: BlockReader + ?Sized>(
     if written < target_len {
         return Err(std::io::Error::new(
             std::io::ErrorKind::UnexpectedEof,
-            format!("non-resident $BITMAP read {written} of {target_len} bytes"),
+            format!("non-resident {stream_name} read {written} of {target_len} bytes"),
         )
         .into());
     }
@@ -259,41 +318,52 @@ fn read_non_resident_bitmap<R: BlockReader + ?Sized>(
     Ok(out)
 }
 
-fn parse_record0_data_runs(
-    record0_buf: &[u8],
-    data_offset: usize,
+fn read_aligned_mft_record<R: BlockReader + ?Sized>(
+    reader: &mut R,
+    offset: u64,
     rec_size: usize,
-) -> Result<Vec<DataRun>, VolumeError> {
-    if data_offset
-        .checked_add(34)
-        .is_none_or(|end| end > record0_buf.len())
-    {
-        return Err(VolumeError::Runlist(RunlistError::UnexpectedEnd(0)));
+    sector_size: usize,
+) -> Result<Vec<u8>, VolumeError> {
+    let sector = sector_size.max(512) as u64;
+    let aligned_offset = offset - (offset % sector);
+    let delta = (offset - aligned_offset) as usize;
+    let aligned_len = (delta + rec_size).next_multiple_of(sector as usize);
+    let mut aligned_buf = vec![0u8; aligned_len];
+    let read_n = read_at_exact_or_eof(reader, aligned_offset, &mut aligned_buf)?;
+    if read_n < delta + rec_size {
+        return Err(VolumeError::TruncatedMftRecord {
+            read: read_n.saturating_sub(delta),
+            expected: rec_size,
+        });
     }
-    let runlist_offset =
-        u16::from_le_bytes([record0_buf[data_offset + 32], record0_buf[data_offset + 33]]) as usize;
-    let attr_len = u32::from_le_bytes(
-        record0_buf[data_offset + 4..data_offset + 8]
-            .try_into()
-            .unwrap(),
-    ) as usize;
+    Ok(aligned_buf[delta..delta + rec_size].to_vec())
+}
 
-    let Some(runlist_start) = data_offset.checked_add(runlist_offset) else {
-        return Err(VolumeError::Runlist(RunlistError::UnexpectedEnd(0)));
-    };
-    let Some(attr_end) = data_offset.checked_add(attr_len) else {
-        return Err(VolumeError::Runlist(RunlistError::UnexpectedEnd(0)));
-    };
-    if runlist_start >= rec_size
-        || attr_end > rec_size
-        || attr_end > record0_buf.len()
-        || runlist_offset >= attr_len
-    {
-        return Err(VolumeError::Runlist(RunlistError::UnexpectedEnd(0)));
+fn locate_physical_record_offset(
+    runs: &[DataRun],
+    bytes_per_cluster: u64,
+    rec_num: u64,
+    rec_size: usize,
+) -> Option<u64> {
+    let target_byte = rec_num.checked_mul(rec_size as u64)?;
+    let rec_bytes = rec_size as u64;
+    let mut vcn_byte = 0u64;
+
+    for run in runs {
+        let span = run.cluster_count.checked_mul(bytes_per_cluster)?;
+        let run_end = vcn_byte.checked_add(span)?;
+        if target_byte >= vcn_byte && target_byte.checked_add(rec_bytes)? <= run_end {
+            let lcn = run.lcn?;
+            if lcn < 0 {
+                return None;
+            }
+            let physical_base = (lcn as u64).checked_mul(bytes_per_cluster)?;
+            return physical_base.checked_add(target_byte - vcn_byte);
+        }
+        vcn_byte = run_end;
     }
 
-    let runlist_bytes = &record0_buf[runlist_start..attr_end];
-    Ok(parse_runlist(runlist_bytes, 0)?)
+    None
 }
 
 struct VolumeRuns {
@@ -323,37 +393,110 @@ fn locate_volume_runs<R: BlockReader + ?Sized>(
     }
 
     let mft_start_offset = (boot_sector.mft_start_lcn as u64).saturating_mul(bytes_per_cluster);
-    let read_size = rec_size.max(sector_size);
-    let mut record0_buf = vec![0u8; read_size];
-    let read_n = read_at_exact_or_eof(reader, mft_start_offset, &mut record0_buf)?;
-    if read_n < rec_size {
-        return Err(VolumeError::TruncatedMftRecord {
-            read: read_n,
-            expected: rec_size,
-        });
+    let mut record0_buf = read_aligned_mft_record(reader, mft_start_offset, rec_size, sector_size)?;
+    apply_fixup(&mut record0_buf, sector_size)?;
+    let record0_seq = u16::from_le_bytes([record0_buf[0x10], record0_buf[0x11]]);
+    let first_attr_offset = u16::from_le_bytes([record0_buf[0x14], record0_buf[0x15]]) as usize;
+    let attrs0 = parse_mft_control_attributes(&record0_buf, first_attr_offset)?;
+
+    let mut data_extents = attrs0.data_extents;
+    let mut bitmap_resident = attrs0.bitmap_resident;
+    let mut bitmap_extents = attrs0.bitmap_extents;
+
+    if let Some(attr_list_src) = attrs0.attribute_list {
+        let attr_list_bytes = match attr_list_src {
+            AttributeListSource::Resident(bytes) => bytes,
+            AttributeListSource::NonResident(extent) => {
+                let runs = parse_runlist(&extent.runlist_bytes, 0)?;
+                read_non_resident_runs(
+                    reader,
+                    bytes_per_cluster,
+                    &runs,
+                    extent.real_size,
+                    MAX_ATTRIBUTE_LIST_BYTES,
+                    "$ATTRIBUTE_LIST",
+                )?
+            }
+        };
+        let entries = parse_attribute_list(&attr_list_bytes)?;
+        let mut pending_ext_recs: BTreeSet<u64> = entries
+            .into_iter()
+            .filter(|entry| {
+                entry.mft_record_num != 0
+                    && entry.name_len == 0
+                    && matches!(entry.attr_type, ATTR_DATA | ATTR_BITMAP)
+            })
+            .map(|entry| entry.mft_record_num)
+            .collect();
+
+        while !pending_ext_recs.is_empty() {
+            let resolved = parse_extents(data_extents.clone())?;
+            let (frontier_runs, _, _) = resolve_extent_runs(&resolved, true)?;
+            let resolvable: Vec<(u64, u64)> = pending_ext_recs
+                .iter()
+                .filter_map(|&rec_num| {
+                    locate_physical_record_offset(
+                        &frontier_runs,
+                        bytes_per_cluster,
+                        rec_num,
+                        rec_size,
+                    )
+                    .map(|offset| (rec_num, offset))
+                })
+                .collect();
+            if resolvable.is_empty() {
+                return Err(VolumeError::MissingMftDataAttribute);
+            }
+
+            for (ext_rec_num, offset) in resolvable {
+                pending_ext_recs.remove(&ext_rec_num);
+                let mut ext_buf = read_aligned_mft_record(reader, offset, rec_size, sector_size)?;
+                apply_fixup(&mut ext_buf, sector_size)?;
+                let flags = u16::from_le_bytes([ext_buf[0x16], ext_buf[0x17]]);
+                let base_file_record = u64::from_le_bytes(ext_buf[0x20..0x28].try_into().unwrap());
+                let base_seq = (base_file_record >> 48) as u16;
+                if (flags & RECORD_FLAG_IN_USE) == 0
+                    || base_file_record == 0
+                    || (base_file_record & FRN_RECORD_NUMBER_MASK) != 0
+                    || (record0_seq != 0 && base_seq != 0 && base_seq != record0_seq)
+                {
+                    return Err(VolumeError::MissingMftDataAttribute);
+                }
+                let ext_first_attr = u16::from_le_bytes([ext_buf[0x14], ext_buf[0x15]]) as usize;
+                let ext_attrs = parse_mft_control_attributes(&ext_buf, ext_first_attr)?;
+                if ext_attrs.attribute_list.is_some() {
+                    return Err(VolumeError::MissingMftDataAttribute);
+                }
+                data_extents.extend(ext_attrs.data_extents);
+                if bitmap_resident.is_none() {
+                    bitmap_resident = ext_attrs.bitmap_resident;
+                }
+                bitmap_extents.extend(ext_attrs.bitmap_extents);
+            }
+        }
     }
 
-    apply_fixup(&mut record0_buf[..rec_size], sector_size)?;
-    let first_attr_offset = u16::from_le_bytes([record0_buf[0x14], record0_buf[0x15]]) as usize;
-    let attrs = parse_attributes(&record0_buf[..rec_size], first_attr_offset)?;
+    let resolved_data = parse_extents(data_extents)?;
+    let (runs, _, real_size) = resolve_extent_runs(&resolved_data, false)?;
+    if runs.is_empty() {
+        return Err(VolumeError::MissingMftDataAttribute);
+    }
+    let total_records_cap = real_size.map(|sz| sz / rec_size as u64).filter(|&n| n > 0);
 
-    let data_offset = attrs
-        .data_runlist_offset
-        .ok_or(VolumeError::MissingMftDataAttribute)?;
-    let runs = parse_record0_data_runs(&record0_buf, data_offset, rec_size)?;
-    let total_records_cap = attrs
-        .default_data_size
-        .map(|sz| sz / rec_size as u64)
-        .filter(|&n| n > 0);
-
-    let bitmap = if let Some(res) = attrs.bitmap_resident {
+    let bitmap = if let Some(res) = bitmap_resident {
         Some(res)
-    } else if let Some(span) = attrs.bitmap_non_resident.as_ref() {
-        Some(read_non_resident_bitmap(
+    } else if !bitmap_extents.is_empty() {
+        let resolved_bitmap = parse_extents(bitmap_extents)?;
+        let (bitmap_runs, _, bitmap_real_size) = resolve_extent_runs(&resolved_bitmap, false)?;
+        let target_size =
+            bitmap_real_size.ok_or(VolumeError::Runlist(RunlistError::InvalidOffset))?;
+        Some(read_non_resident_runs(
             reader,
             bytes_per_cluster,
-            &record0_buf[..rec_size],
-            span,
+            &bitmap_runs,
+            target_size,
+            MAX_BITMAP_BYTES,
+            "$BITMAP",
         )?)
     } else {
         None
@@ -433,7 +576,7 @@ fn detect_mft_layout<R: BlockReader + ?Sized>(reader: &mut R) -> Result<MftLayou
         }
         apply_fixup(&mut rec0, sector_size)?;
         let first_attr_offset = u16::from_le_bytes([rec0[0x14], rec0[0x15]]) as usize;
-        let attrs = parse_attributes(&rec0, first_attr_offset)?;
+        let attrs = parse_mft_control_attributes(&rec0, first_attr_offset)?;
         let byte_len = reader.byte_len();
         let known_records = byte_len.map(|len| len / record_size as u64);
         let truncated_tail = byte_len.is_some_and(|len| len % record_size as u64 != 0);
@@ -473,11 +616,90 @@ struct ContiguousRange<'a> {
     allow_eof: bool,
 }
 
+struct MultiRecordAssembly {
+    skip_system_records: bool,
+    pending_bases: HashMap<u64, PendingBaseRecord>,
+    extensions: HashMap<u64, Vec<ExtensionRecordAttrs>>,
+}
+
+impl MultiRecordAssembly {
+    fn new(skip_system_records: bool) -> Self {
+        Self {
+            skip_system_records,
+            pending_bases: HashMap::new(),
+            extensions: HashMap::new(),
+        }
+    }
+
+    fn apply_record(&mut self, record: ParsedMftRecord, result: &mut MftScanResult) {
+        match record {
+            ParsedMftRecord::Unused => {}
+            ParsedMftRecord::BaseComplete(items) => result.items.extend(items),
+            ParsedMftRecord::BasePending(base) => {
+                self.pending_bases.insert(base.record_num, base);
+            }
+            ParsedMftRecord::Extension(ext) => {
+                let base_rec_num = ext.base_file_record & FRN_RECORD_NUMBER_MASK;
+                if !(self.skip_system_records && base_rec_num < 24) {
+                    self.extensions.entry(base_rec_num).or_default().push(ext);
+                }
+            }
+        }
+    }
+
+    fn finalize(mut self, result: &mut MftScanResult) {
+        let mut rec_nums: Vec<u64> = self.pending_bases.keys().copied().collect();
+        rec_nums.sort_unstable();
+        for rec_num in rec_nums {
+            let Some(mut base) = self.pending_bases.remove(&rec_num) else {
+                continue;
+            };
+            if let Some(exts) = self.extensions.remove(&rec_num) {
+                for ext in exts {
+                    let seq_matches =
+                        (ext.base_file_record >> 48) == 0 || ext.base_file_record == base.frn;
+                    if seq_matches {
+                        base.attrs.merge_extension(ext.attrs);
+                    }
+                }
+            }
+            match build_extracted_items(base.frn, base.is_dir, base.attrs) {
+                Ok(items) => result.items.extend(items),
+                Err(_) => result.stats.corrupt_records += 1,
+            }
+        }
+    }
+}
+
+fn retry_corrupt_record<R: BlockReader + ?Sized>(
+    reader: &mut R,
+    offset: u64,
+    record_size: usize,
+    sector_size: usize,
+    rec_num: u64,
+    remaining_retries: &mut usize,
+) -> Option<ParsedMftRecord> {
+    let next_remaining = remaining_retries.checked_sub(1)?;
+    *remaining_retries = next_remaining;
+    for _ in 0..LIVE_RECORD_RETRY_ATTEMPTS {
+        let Ok(mut single_buf) = read_aligned_mft_record(reader, offset, record_size, sector_size)
+        else {
+            return None;
+        };
+        if let Ok(parsed) = parse_mft_record_raw(&mut single_buf, sector_size, rec_num) {
+            return Some(parsed);
+        }
+    }
+    None
+}
+
 fn scan_contiguous_range<R: BlockReader + ?Sized>(
     reader: &mut R,
     range: ContiguousRange<'_>,
     buffer: &mut Vec<u8>,
+    assembly: &mut MultiRecordAssembly,
     result: &mut MftScanResult,
+    remaining_retries: &mut usize,
 ) -> Result<bool, VolumeError> {
     let record_size = range.record_size;
     if record_size == 0 {
@@ -540,21 +762,41 @@ fn scan_contiguous_range<R: BlockReader + ?Sized>(
             result.stats.bitmap_skipped_records += unallocated;
         }
 
-        let parsed: Vec<Result<Vec<ExtractedItem>, MftError>> = buffer
+        let parsed: Vec<(u64, usize, Result<ParsedMftRecord, MftError>)> = buffer
             [..records_in_buf * record_size]
             .par_chunks_exact_mut(record_size)
             .enumerate()
-            .map(|(i, rec_buf)| (rec_cursor + i as u64, rec_buf))
-            .filter(|(rec_num, _)| {
-                should_parse_record(*rec_num, bitmap, options.skip_system_records)
+            .filter(|(i, _)| {
+                should_parse_record(rec_cursor + *i as u64, bitmap, options.skip_system_records)
             })
-            .map(|(rec_num, rec_buf)| parse_mft_record(rec_buf, sector_size, rec_num))
+            .map(|(i, rec_buf)| {
+                let rec_num = rec_cursor + i as u64;
+                (
+                    rec_num,
+                    i,
+                    parse_mft_record_raw(rec_buf, sector_size, rec_num),
+                )
+            })
             .collect();
 
-        for parsed_record in parsed {
+        for (rec_num, chunk_idx, parsed_record) in parsed {
             match parsed_record {
-                Ok(items) => result.items.extend(items),
-                Err(_) => result.stats.corrupt_records += 1,
+                Ok(record) => assembly.apply_record(record, result),
+                Err(_) => {
+                    let rec_offset = offset_cursor.saturating_add((chunk_idx * record_size) as u64);
+                    if let Some(recovered) = retry_corrupt_record(
+                        reader,
+                        rec_offset,
+                        record_size,
+                        sector_size,
+                        rec_num,
+                        remaining_retries,
+                    ) {
+                        assembly.apply_record(recovered, result);
+                    } else {
+                        result.stats.corrupt_records += 1;
+                    }
+                }
             }
         }
 
@@ -589,6 +831,8 @@ pub fn scan_mft_from_reader<R: BlockReader + ?Sized>(
     let chunk_records = options.chunk_records.max(1);
     let mut buffer = vec![0u8; chunk_records * layout.record_size];
     let mut result = MftScanResult::default();
+    let mut assembly = MultiRecordAssembly::new(options.skip_system_records);
+    let mut remaining_retries = MAX_SCAN_RECORD_RETRIES;
     let bitmap = layout.bitmap.as_deref();
 
     match layout.source {
@@ -641,7 +885,9 @@ pub fn scan_mft_from_reader<R: BlockReader + ?Sized>(
                         allow_eof: false,
                     },
                     &mut buffer,
+                    &mut assembly,
                     &mut result,
+                    &mut remaining_retries,
                 )?;
                 current_record_num += run_records;
             }
@@ -675,7 +921,9 @@ pub fn scan_mft_from_reader<R: BlockReader + ?Sized>(
                         allow_eof: known_records.is_none(),
                     },
                     &mut buffer,
+                    &mut assembly,
                     &mut result,
+                    &mut remaining_retries,
                 )?;
             } else {
                 let mut rec_cursor = 0u64;
@@ -695,7 +943,9 @@ pub fn scan_mft_from_reader<R: BlockReader + ?Sized>(
                             allow_eof: true,
                         },
                         &mut buffer,
+                        &mut assembly,
                         &mut result,
+                        &mut remaining_retries,
                     )?;
                     if hit_eof {
                         break;
@@ -708,6 +958,7 @@ pub fn scan_mft_from_reader<R: BlockReader + ?Sized>(
         }
     }
 
+    assembly.finalize(&mut result);
     Ok(result)
 }
 
@@ -726,33 +977,34 @@ mod tests {
 
     #[test]
     fn corrupt_record0_runlist_and_non_resident_bitmap_fail_without_panicking() {
-        let bad_span = NonResidentAttrSpan {
-            attr_offset: 1000,
-            runlist_offset: 16,
-            attr_len: 100,
-            real_size: 64,
-        };
         let mut reader = SliceBlockReader::new(&[]);
-        assert!(read_non_resident_bitmap(&mut reader, 4096, &[0u8; 512], &bad_span).is_err());
+        read_non_resident_runs(
+            &mut reader,
+            4096,
+            &[DataRun {
+                lcn: Some(2),
+                cluster_count: 1,
+            }],
+            8,
+            MAX_BITMAP_BYTES,
+            "$BITMAP",
+        )
+        .expect_err("a short non-resident bitmap read must fail");
 
-        let mut bitmap_record = [0u8; 256];
-        bitmap_record[64..68].copy_from_slice(&1u32.to_le_bytes());
-        bitmap_record[68..72].copy_from_slice(&72u32.to_le_bytes());
-        bitmap_record[72] = 1;
-        bitmap_record[96..98].copy_from_slice(&64u16.to_le_bytes());
-        bitmap_record[104..112].copy_from_slice(&8u64.to_le_bytes());
-        bitmap_record[112..120].copy_from_slice(&8u64.to_le_bytes());
-        bitmap_record[128..132].copy_from_slice(&[0x11, 0x01, 0x02, 0x00]);
-        let span = NonResidentAttrSpan {
-            attr_offset: 64,
-            runlist_offset: 64,
-            attr_len: 72,
-            real_size: 8,
-        };
-        read_non_resident_bitmap(&mut reader, 4096, &bitmap_record, &span)
-            .expect_err("a short non-resident bitmap read must fail");
+        read_non_resident_runs(
+            &mut reader,
+            4096,
+            &[DataRun {
+                lcn: Some(2),
+                cluster_count: 1,
+            }],
+            (MAX_BITMAP_BYTES + 1) as u64,
+            MAX_BITMAP_BYTES,
+            "$BITMAP",
+        )
+        .expect_err("oversized non-resident streams must error rather than truncate");
 
-        assert!(parse_record0_data_runs(&[0u8; 64], 40, 64).is_err());
+        assert!(parse_runlist(&[0x11, 0x01], 0).is_err());
 
         let mut malformed_file = vec![0u8; 1024];
         malformed_file[0..4].copy_from_slice(b"FILE");
