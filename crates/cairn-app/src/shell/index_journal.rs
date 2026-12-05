@@ -595,7 +595,7 @@ mod tests {
 
     #[test]
     fn journal_rows_keep_a_uniform_height_without_overlapping() {
-        gpui_kit::application().run(|cx: &mut gpui_kit::gpui::App| {
+        crate::app::test_support::with_test_app(|cx: &mut gpui_kit::gpui::App| {
             gpui_kit::init(cx);
             let entries: Vec<IndexJournalEntry> = (0..20)
                 .map(|ix| IndexJournalEntry {
@@ -678,8 +678,7 @@ mod tests {
                     let subpixel_epsilon = px(0.01);
                     for (ix, bounds) in row_bounds.iter().enumerate() {
                         assert!(
-                            (bounds.size.height - expected_row_height).abs()
-                                <= subpixel_epsilon,
+                            (bounds.size.height - expected_row_height).abs() <= subpixel_epsilon,
                             "row {ix} height ({:?}) must equal the uniform row height ({:?})",
                             bounds.size.height,
                             expected_row_height
@@ -734,7 +733,7 @@ mod tests {
 
     #[test]
     fn journal_header_keeps_title_switch_refresh_and_close_on_one_center_line() {
-        gpui_kit::application().run(|cx: &mut gpui_kit::gpui::App| {
+        crate::app::test_support::with_test_app(|cx: &mut gpui_kit::gpui::App| {
             gpui_kit::init(cx);
             let entries = vec![IndexJournalEntry {
                 seq: 1,

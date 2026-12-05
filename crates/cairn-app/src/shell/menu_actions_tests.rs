@@ -144,7 +144,20 @@ mod visibility_tests {
     use super::{CairnApp, ContentIndexState, EscapeQuery, GroupCommand, SelectNextRow};
     use crate::search::ResultSetChange;
     use crate::shell::menu_popup::menu_entries;
-    use gpui_kit::gpui::AppContext as _;
+    use gpui_kit::gpui::{AnyWindowHandle, AppContext as _, Entity, WindowOptions};
+
+    fn open_test_app(cx: &mut gpui_kit::gpui::App) -> (AnyWindowHandle, Entity<CairnApp>) {
+        gpui_kit::open_window(
+            WindowOptions {
+                show: false,
+                focus: false,
+                ..WindowOptions::default()
+            },
+            cx,
+            |window, cx| cx.new(|cx| CairnApp::new(window, cx)),
+        )
+        .expect("test window opens")
+    }
 
     fn bin_item(name: &str) -> crate::shell::os::RecycleBinItem {
         crate::shell::os::RecycleBinItem {
@@ -162,7 +175,7 @@ mod visibility_tests {
 
     #[test]
     fn clear_content_follows_content_or_failure_not_only_state() {
-        gpui_kit::application().run(|cx: &mut gpui_kit::gpui::App| {
+        crate::app::test_support::with_test_app(|cx: &mut gpui_kit::gpui::App| {
             gpui_kit::init(cx);
             let _ = gpui_kit::open_window(
                 gpui_kit::gpui::WindowOptions {
@@ -217,7 +230,7 @@ mod visibility_tests {
     fn local_listing_replaces_hidden_created_sort() {
         use crate::table::columns::{SortColumn, SortDirection, SortSpec};
 
-        gpui_kit::application().run(|cx: &mut gpui_kit::gpui::App| {
+        crate::app::test_support::with_test_app(|cx: &mut gpui_kit::gpui::App| {
             gpui_kit::init(cx);
             let _ = gpui_kit::open_window(
                 gpui_kit::gpui::WindowOptions {
@@ -250,7 +263,7 @@ mod visibility_tests {
         use crate::shell::update::{ReleaseInfo, UpdateState};
         use crate::view::MenuTrailing;
 
-        gpui_kit::application().run(|cx: &mut gpui_kit::gpui::App| {
+        crate::app::test_support::with_test_app(|cx: &mut gpui_kit::gpui::App| {
             gpui_kit::init(cx);
             let _ = gpui_kit::open_window(
                 gpui_kit::gpui::WindowOptions {
@@ -318,7 +331,7 @@ mod visibility_tests {
 
     #[test]
     fn escape_cancels_queries_and_hides_to_tray() {
-        gpui_kit::application().run(|cx: &mut gpui_kit::gpui::App| {
+        crate::app::test_support::with_test_app(|cx: &mut gpui_kit::gpui::App| {
             gpui_kit::init(cx);
             let _ = gpui_kit::open_window(
                 gpui_kit::gpui::WindowOptions {
@@ -357,17 +370,11 @@ mod visibility_tests {
 
     #[test]
     fn closing_to_tray_releases_rows_and_keeps_the_query_text() {
-        gpui_kit::application().run(|cx: &mut gpui_kit::gpui::App| {
+        crate::app::test_support::with_test_app(|cx: &mut gpui_kit::gpui::App| {
             gpui_kit::init(cx);
-            let _ = gpui_kit::open_window(
-                gpui_kit::gpui::WindowOptions {
-                    show: false,
-                    focus: false,
-                    ..gpui_kit::gpui::WindowOptions::default()
-                },
-                cx,
-                |window, cx| {
-                    let app = cx.new(|cx| CairnApp::new(window, cx));
+            let (handle, app) = open_test_app(cx);
+            handle
+                .update(cx, |_, window, cx| {
                     app.update(cx, |this, cx| {
                         this.query.search_input.set_text("report");
                         this.results
@@ -391,26 +398,19 @@ mod visibility_tests {
                         this.show_from_tray(window, cx);
                         assert_eq!(this.lifecycle, crate::app::WindowLifecycle::Visible);
                     });
-                    cx.quit();
-                    app
-                },
-            );
+                })
+                .expect("window update succeeds");
+            cx.quit();
         });
     }
 
     #[test]
     fn closing_to_tray_restores_the_recycle_bin_listing() {
-        gpui_kit::application().run(|cx: &mut gpui_kit::gpui::App| {
+        crate::app::test_support::with_test_app(|cx: &mut gpui_kit::gpui::App| {
             gpui_kit::init(cx);
-            let _ = gpui_kit::open_window(
-                gpui_kit::gpui::WindowOptions {
-                    show: false,
-                    focus: false,
-                    ..gpui_kit::gpui::WindowOptions::default()
-                },
-                cx,
-                |window, cx| {
-                    let app = cx.new(|cx| CairnApp::new(window, cx));
+            let (handle, app) = open_test_app(cx);
+            handle
+                .update(cx, |_, window, cx| {
                     app.update(cx, |this, cx| {
                         this.recycle_bin
                             .install_listing(vec![std::sync::Arc::new(bin_item("report.txt"))]);
@@ -427,16 +427,15 @@ mod visibility_tests {
                         assert_eq!(this.lifecycle, crate::app::WindowLifecycle::Visible);
                         assert_eq!(this.results.table.total_rows(), 1);
                     });
-                    cx.quit();
-                    app
-                },
-            );
+                })
+                .expect("window update succeeds");
+            cx.quit();
         });
     }
 
     #[test]
     fn tray_commands_are_ignored_while_exiting() {
-        gpui_kit::application().run(|cx: &mut gpui_kit::gpui::App| {
+        crate::app::test_support::with_test_app(|cx: &mut gpui_kit::gpui::App| {
             gpui_kit::init(cx);
             let _ = gpui_kit::open_window(
                 gpui_kit::gpui::WindowOptions {
@@ -466,17 +465,11 @@ mod visibility_tests {
 
     #[test]
     fn a_hidden_recycle_bin_load_does_not_install_rows() {
-        gpui_kit::application().run(|cx: &mut gpui_kit::gpui::App| {
+        crate::app::test_support::with_test_app(|cx: &mut gpui_kit::gpui::App| {
             gpui_kit::init(cx);
-            let _ = gpui_kit::open_window(
-                gpui_kit::gpui::WindowOptions {
-                    show: false,
-                    focus: false,
-                    ..gpui_kit::gpui::WindowOptions::default()
-                },
-                cx,
-                |window, cx| {
-                    let app = cx.new(|cx| CairnApp::new(window, cx));
+            let (handle, app) = open_test_app(cx);
+            handle
+                .update(cx, |_, window, cx| {
                     app.update(cx, |this, cx| {
                         this.lifecycle = crate::app::WindowLifecycle::Hidden;
                         let generation = this.recycle_bin.begin_load();
@@ -494,16 +487,15 @@ mod visibility_tests {
 
                         assert_eq!(this.results.table.total_rows(), 1);
                     });
-                    cx.quit();
-                    app
-                },
-            );
+                })
+                .expect("window update succeeds");
+            cx.quit();
         });
     }
 
     #[test]
     fn arrow_selection_moves_the_keyboard_into_the_table() {
-        gpui_kit::application().run(|cx: &mut gpui_kit::gpui::App| {
+        crate::app::test_support::with_test_app(|cx: &mut gpui_kit::gpui::App| {
             gpui_kit::init(cx);
             let _ = gpui_kit::open_window(
                 gpui_kit::gpui::WindowOptions {
@@ -548,7 +540,7 @@ mod visibility_tests {
 
     #[test]
     fn service_menu_commands_reflect_property_and_journal_state() {
-        gpui_kit::application().run(|cx: &mut gpui_kit::gpui::App| {
+        crate::app::test_support::with_test_app(|cx: &mut gpui_kit::gpui::App| {
             gpui_kit::init(cx);
             let _ = gpui_kit::open_window(
                 gpui_kit::gpui::WindowOptions {

@@ -508,7 +508,7 @@ mod tests {
             &mut gpui_kit::gpui::App,
         ) + 'static,
     ) {
-        gpui_kit::application().run(|cx: &mut gpui_kit::gpui::App| {
+        crate::app::test_support::with_test_app(|cx: &mut gpui_kit::gpui::App| {
             gpui_kit::init(cx);
             let _ = gpui_kit::open_window(
                 gpui_kit::gpui::WindowOptions {
@@ -536,7 +536,7 @@ mod tests {
 
     #[test]
     fn opening_folder_sources_dialog_inside_app_update_renders_without_reentrant_borrow() {
-        gpui_kit::application().run(|cx: &mut gpui_kit::gpui::App| {
+        crate::app::test_support::with_test_app(|cx: &mut gpui_kit::gpui::App| {
             gpui_kit::init(cx);
             let (handle, app) = gpui_kit::open_window(
                 gpui_kit::gpui::WindowOptions {
@@ -599,7 +599,7 @@ mod tests {
 
     #[test]
     fn folder_source_rows_keep_the_uniform_row_height() {
-        gpui_kit::application().run(|cx: &mut gpui_kit::gpui::App| {
+        crate::app::test_support::with_test_app(|cx: &mut gpui_kit::gpui::App| {
             gpui_kit::init(cx);
             let sources = vec![
                 source(1000, SourceKind::Folder, VolumeState::Synced, r"D:\Work"),

@@ -629,8 +629,7 @@ mod tests {
         NEUTRAL_RAMP, RING_CONTRAST_FLOOR, SURFACE_CONTRAST_FLOOR, apply_danger_button_palette,
         apply_unified_interaction_fill, clamp_zoom, contrast_ratio, dialog_surface,
         enforce_contrast_floor, gray, is_neutral_ramp_step, lightness_step, mode_palette, oklch,
-        overlay_color, overlay_scrollbar, perceptual_distance, relative_luminance,
-        repair_ink_contrast,
+        overlay_color, perceptual_distance, relative_luminance, repair_ink_contrast,
     };
     use gpui_kit::component::{Theme, ThemeMode};
     use gpui_kit::gpui::Hsla;
@@ -1294,14 +1293,5 @@ mod tests {
                 );
             }
         }
-    }
-
-    #[test]
-    fn overlay_scrollbar_builds_both_axes() {
-        let handle = gpui_kit::gpui::ScrollHandle::new();
-        let vertical = gpui_kit::component::scroll::Scrollbar::vertical(&handle);
-        let horizontal = gpui_kit::component::scroll::Scrollbar::horizontal(&handle);
-        let _ = overlay_scrollbar(vertical).viewport_from_layout();
-        let _ = overlay_scrollbar(horizontal).viewport_from_layout();
     }
 }

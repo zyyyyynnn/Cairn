@@ -2,16 +2,20 @@
 // Copyright (c) 2026 Cairn Contributors
 // SPDX-License-Identifier: Apache-2.0
 
-//! Shared surface for every modal alert: one fixed size, one scrollable body.
+//! Shared surface for every modal alert: one fixed size, product footer and the optical footer
+//! inset.
+//!
+//! Confirmation alerts hand their title and description to [`AlertDialog::title`] and
+//! [`AlertDialog::description`], which own the dialog's accessible name and description. The
+//! custom footer stays because it carries the product-specific optical inset: the lighter
+//! neutral action sits behind a hairline of the surface color so its neutral fill reads flush
+//! with the footer edge.
 
 use crate::app::layout;
 use crate::shell::accessibility;
 use cairn_ui::brand::HAIRLINE;
 use gpui_kit::component::button::{Button, ButtonVariant, ButtonVariants as _};
-use gpui_kit::component::dialog::{
-    AlertDialog, Cancel, Confirm, DialogDescription, DialogEntrance, DialogFooter,
-};
-use gpui_kit::component::v_flex;
+use gpui_kit::component::dialog::{AlertDialog, Cancel, Confirm, DialogEntrance, DialogFooter};
 use gpui_kit::component::{ActiveTheme as _, Theme};
 use gpui_kit::gpui::*;
 
@@ -68,34 +72,39 @@ pub(crate) fn alert_surface(
         .footer(footer)
 }
 
+#[derive(Clone, Debug)]
+pub(crate) struct ConfirmationText {
+    pub title: String,
+    pub description: String,
+    pub ok: String,
+    pub cancel: String,
+}
+
 pub(crate) fn confirmation_alert(
     alert: AlertDialog,
     window: &mut Window,
     cx: &mut App,
-    ok_text: impl Into<SharedString>,
-    cancel_text: impl Into<SharedString>,
+    text: ConfirmationText,
 ) -> AlertDialog {
-    confirmation_alert_with_variant(
-        alert,
-        window,
-        cx,
-        ok_text,
-        cancel_text,
-        ButtonVariant::Danger,
-    )
+    confirmation_alert_with_variant(alert, window, cx, text, ButtonVariant::Danger)
 }
 
 pub(crate) fn confirmation_alert_with_variant(
     alert: AlertDialog,
     window: &mut Window,
     cx: &mut App,
-    ok_text: impl Into<SharedString>,
-    cancel_text: impl Into<SharedString>,
+    text: ConfirmationText,
     variant: ButtonVariant,
 ) -> AlertDialog {
     let surface = cairn_ui::theme::dialog_surface(cx.theme());
-    let actions = DialogActions::new(ok_text, variant).with_cancel(cancel_text);
-    alert_surface(alert, window, cx, surface, actions)
+    let actions = DialogActions::new(text.ok, variant).with_cancel(text.cancel);
+    alert_surface(
+        alert.title(text.title).description(text.description),
+        window,
+        cx,
+        surface,
+        actions,
+    )
 }
 
 fn dialog_footer(
@@ -155,7 +164,7 @@ fn action_button(
     Button::new(id)
         .label(label)
         .with_variant(variant)
-        .child(div().absolute().size_0().track_focus(&anchor))
+        .track_focus(&anchor)
         .on_click(move |_, window, cx| {
             if confirm {
                 dispatch.dispatch_action(&Confirm { secondary: false }, window, cx);
@@ -224,19 +233,18 @@ pub(crate) fn title(title: String, window: &Window) -> AnyElement {
         .into_any_element()
 }
 
-pub(crate) fn body(title: String, description: String, window: &Window) -> AnyElement {
-    v_flex()
-        .w_full()
-        .gap(rems(layout::SPACE_4))
-        .child(self::title(title, window))
-        .child(DialogDescription::new().child(description))
-        .into_any_element()
-}
-
 #[cfg(test)]
 mod tests {
-    use super::{InsetTarget, inset_target, top_offset_for_height};
+    use super::{InsetTarget, confirmation_alert, inset_target, top_offset_for_height};
+    use crate::app::CairnApp;
+    use gpui_kit::component::WindowExt as _;
+    use gpui_kit::gpui::{
+        AnyWindowHandle, App, AppContext as _, Entity, KeyDownEvent, KeyUpEvent, Keystroke,
+        PlatformInput, Window, WindowOptions,
+    };
     use gpui_kit::gpui::{Hsla, px};
+    use std::cell::Cell;
+    use std::rc::Rc;
 
     fn gray(l: f32) -> Hsla {
         Hsla {
@@ -280,5 +288,238 @@ mod tests {
         );
         assert_eq!(inset_target(Some(gray(0.5)), gray(0.5)), None);
         assert_eq!(inset_target(None, gray(0.5)), None);
+    }
+
+    fn press(window: &mut Window, cx: &mut App, stroke: &'static str) {
+        let keystroke = Keystroke::parse(stroke).expect("keystroke");
+        window.dispatch_event(
+            PlatformInput::KeyDown(KeyDownEvent {
+                keystroke: keystroke.clone(),
+                is_held: false,
+                prefer_character_input: false,
+            }),
+            cx,
+        );
+        window.dispatch_event(PlatformInput::KeyUp(KeyUpEvent { keystroke }), cx);
+    }
+
+    fn open_confirmation(
+        window: &mut Window,
+        cx: &mut App,
+        ok_hits: Rc<Cell<usize>>,
+        cancel_hits: Rc<Cell<usize>>,
+    ) {
+        window.open_alert_dialog(cx, move |alert, window, app| {
+            confirmation_alert(
+                alert,
+                window,
+                app,
+                super::ConfirmationText {
+                    title: "Delete report.txt".to_string(),
+                    description: "This item will be removed permanently.".to_string(),
+                    ok: "Delete".to_string(),
+                    cancel: "Keep".to_string(),
+                },
+            )
+            .confirm()
+            .on_ok({
+                let ok_hits = ok_hits.clone();
+                move |_, _, _| {
+                    ok_hits.set(ok_hits.get() + 1);
+                    true
+                }
+            })
+            .on_cancel({
+                let cancel_hits = cancel_hits.clone();
+                move |_, _, _| {
+                    cancel_hits.set(cancel_hits.get() + 1);
+                    true
+                }
+            })
+        });
+    }
+
+    fn with_dialog_app(test: impl FnOnce(&mut App, AnyWindowHandle, Entity<CairnApp>) + 'static) {
+        crate::app::test_support::with_test_app(move |cx: &mut App| {
+            gpui_kit::init(cx);
+            cx.set_reduce_motion(true);
+            let (handle, app) = gpui_kit::open_window(
+                WindowOptions {
+                    show: false,
+                    focus: false,
+                    ..WindowOptions::default()
+                },
+                cx,
+                |window, cx| cx.new(|cx| CairnApp::new(window, cx)),
+            )
+            .expect("test window opens");
+            handle
+                .update(cx, |_, window, cx| {
+                    window.draw(cx).clear(cx);
+                })
+                .expect("initial frame draws");
+            test(cx, handle, app);
+            cx.quit();
+        });
+    }
+
+    #[test]
+    fn space_activates_the_first_dialog_control_and_focus_returns() {
+        with_dialog_app(|cx, handle, app| {
+            let ok_hits = Rc::new(Cell::new(0));
+            let cancel_hits = Rc::new(Cell::new(0));
+            handle
+                .update(cx, |_, window, cx| {
+                    open_confirmation(window, cx, ok_hits.clone(), cancel_hits.clone());
+                    window.draw(cx).clear(cx);
+                })
+                .expect("dialog opens and draws");
+
+            handle
+                .update(cx, |_, window, cx| {
+                    assert!(
+                        !app.read(cx).query.search_focus.is_focused(window),
+                        "opening a dialog moves focus into it"
+                    );
+                    press(window, cx, "space");
+                    window.draw(cx).clear(cx);
+                })
+                .expect("space reaches the dialog");
+
+            handle
+                .update(cx, |_, window, cx| {
+                    assert_eq!(
+                        cancel_hits.get(),
+                        1,
+                        "Space activates the first control in the tab order, the Cancel button"
+                    );
+                    assert_eq!(ok_hits.get(), 0);
+                    assert!(!window.has_active_dialog(cx), "cancel closes the dialog");
+                    assert!(
+                        app.read(cx).query.search_focus.is_focused(window),
+                        "closing a dialog returns focus to what had it before"
+                    );
+                })
+                .expect("focus assertions run");
+        });
+    }
+
+    #[test]
+    fn tab_moves_to_the_confirm_action_and_enter_confirms() {
+        with_dialog_app(|cx, handle, app| {
+            let ok_hits = Rc::new(Cell::new(0));
+            let cancel_hits = Rc::new(Cell::new(0));
+            handle
+                .update(cx, |_, window, cx| {
+                    open_confirmation(window, cx, ok_hits.clone(), cancel_hits.clone());
+                    window.draw(cx).clear(cx);
+                })
+                .expect("dialog opens and draws");
+
+            handle
+                .update(cx, |_, window, cx| {
+                    press(window, cx, "tab");
+                    press(window, cx, "enter");
+                    window.draw(cx).clear(cx);
+                })
+                .expect("tab and enter reach the dialog");
+
+            handle
+                .update(cx, |_, window, cx| {
+                    assert_eq!(ok_hits.get(), 1, "Tab moves focus to the confirm action");
+                    assert_eq!(cancel_hits.get(), 0);
+                    assert!(!window.has_active_dialog(cx));
+                    assert!(
+                        app.read(cx).query.search_focus.is_focused(window),
+                        "focus returns after confirming"
+                    );
+                })
+                .expect("focus assertions run");
+        });
+    }
+
+    #[test]
+    fn shift_tab_wraps_to_the_confirm_action_inside_the_dialog() {
+        with_dialog_app(|cx, handle, _app| {
+            let ok_hits = Rc::new(Cell::new(0));
+            let cancel_hits = Rc::new(Cell::new(0));
+            handle
+                .update(cx, |_, window, cx| {
+                    open_confirmation(window, cx, ok_hits.clone(), cancel_hits.clone());
+                    window.draw(cx).clear(cx);
+                })
+                .expect("dialog opens and draws");
+
+            handle
+                .update(cx, |_, window, cx| {
+                    press(window, cx, "shift-tab");
+                    press(window, cx, "enter");
+                    window.draw(cx).clear(cx);
+                })
+                .expect("shift-tab and enter reach the dialog");
+
+            handle
+                .update(cx, |_, window, cx| {
+                    assert_eq!(
+                        ok_hits.get(),
+                        1,
+                        "Shift-Tab wraps backwards inside the dialog to the confirm action"
+                    );
+                    assert_eq!(cancel_hits.get(), 0);
+                    assert!(!window.has_active_dialog(cx));
+                })
+                .expect("assertions run");
+        });
+    }
+
+    #[test]
+    fn escape_closes_only_the_topmost_stacked_dialog() {
+        with_dialog_app(|cx, handle, app| {
+            let first_ok = Rc::new(Cell::new(0));
+            let first_cancel = Rc::new(Cell::new(0));
+            let second_ok = Rc::new(Cell::new(0));
+            let second_cancel = Rc::new(Cell::new(0));
+            handle
+                .update(cx, |_, window, cx| {
+                    open_confirmation(window, cx, first_ok.clone(), first_cancel.clone());
+                    open_confirmation(window, cx, second_ok.clone(), second_cancel.clone());
+                    window.draw(cx).clear(cx);
+                })
+                .expect("both dialogs open and draw");
+
+            handle
+                .update(cx, |_, window, cx| {
+                    press(window, cx, "escape");
+                    window.draw(cx).clear(cx);
+                })
+                .expect("escape reaches the top dialog");
+
+            handle
+                .update(cx, |_, window, cx| {
+                    assert_eq!(second_cancel.get(), 1, "Escape cancels the top dialog");
+                    assert_eq!(first_cancel.get(), 0, "the dialog below stays open");
+                    assert_eq!(first_ok.get() + second_ok.get(), 0);
+                    assert!(window.has_active_dialog(cx));
+                })
+                .expect("stacked assertions run");
+
+            handle
+                .update(cx, |_, window, cx| {
+                    press(window, cx, "escape");
+                    window.draw(cx).clear(cx);
+                })
+                .expect("escape reaches the remaining dialog");
+
+            handle
+                .update(cx, |_, window, cx| {
+                    assert_eq!(first_cancel.get(), 1);
+                    assert!(!window.has_active_dialog(cx));
+                    assert!(
+                        app.read(cx).query.search_focus.is_focused(window),
+                        "closing the last dialog returns focus to the search box"
+                    );
+                })
+                .expect("final assertions run");
+        });
     }
 }

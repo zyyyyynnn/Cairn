@@ -11,6 +11,7 @@ pub(crate) mod model;
 pub(crate) mod presentation;
 pub(crate) mod results_view;
 pub(crate) mod rows;
+pub(crate) mod scroll;
 pub(crate) mod snippets;
 pub(crate) mod states;
 pub(crate) mod surface;

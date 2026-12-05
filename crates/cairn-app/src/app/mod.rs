@@ -28,6 +28,8 @@
 //! - `QueryDomain::search_focus` receives focus when the window opens so the first frame is already typeable for keyboard-first users (UI-03).
 //! - `QueryDomain::rejection` is cleared when a new query starts and when a result set arrives, so the rejection band never outlives its query.
 //! - `ResultsDomain::results_focus` is the only region that answers Left/Right/Home/End; the bindings live in `RESULTS_CONTEXT` because those keys stay the query caret's while the query box holds focus. Tab hands it focus.
+//! - `FirstRowsFrame` records the first painted result rows per window, so performance marks stay per-window and an empty frame does not consume the marker.
+//! - `ResultsDomain::summary` describes the result set the table presents — a completed index query or a local listing such as the Recycle Bin — and the status band composes it with `ServiceDomain::status`; a replacement clears it so the band never shows stale counts.
 //! - `ResultsDomain::table_scroll` carries the horizontal axis: its `x` is where the columns stand inside the frame, and it is the single value both the visible scrollbar and the keyboard path write.
 //! - `ServiceDomain::session` is one persistent named-pipe session reused by status, query, page and config RPCs rather than a connection per call.
 //! - `root_focus`: every dropdown menu dispatches its Actions here, so a menu item and its keystroke reach one owner method.
@@ -41,14 +43,17 @@ use crate::service::{ServiceConnection, SubsystemState};
 use crate::shell::command_groups::MenuGroup;
 use crate::shell::i18n::I18nManager;
 use crate::shell::settings::AppSettings;
-use crate::shell::status_bar::StatusBarModel;
+use crate::shell::status_bar::{StatusBarModel, format_count};
 use crate::shell::window_resize::Observed;
 use crate::table::columns::{ColumnBoundary, ColumnWidths};
-use crate::table::model::{ScrollSync, TableState};
+use crate::table::model::TableState;
+use crate::table::scroll::ScrollSync;
+use cairn_core::format_size_bytes;
 use cairn_protocol::status::{
     ContentIndexStatus, IndexJournalEntry, IndexJournalStatus, PropertyIndexStatus,
     SourceStatusSummary,
 };
+use fluent_bundle::FluentArgs;
 use gpui_kit::component::input::{InputEvent, InputState};
 use gpui_kit::component::menu::PopupMenu;
 use gpui_kit::gpui::*;
@@ -57,7 +62,11 @@ use std::ops::Range;
 use std::rc::Rc;
 use std::sync::Arc;
 use std::time::Instant;
+use window_activation::{SharedWindowActivation, SystemWindowActivation};
 
+#[cfg(test)]
+pub(crate) mod test_support;
+pub(crate) mod window_activation;
 mod window_lifecycle;
 
 /// Every repeated distance and size in the shell, as a multiple of the window's `rem` — which is
@@ -295,15 +304,80 @@ impl TooltipSuppression {
     }
 }
 
+#[derive(Default)]
+pub(crate) struct FirstRowsFrame {
+    recorded: bool,
+}
+
+impl FirstRowsFrame {
+    pub(crate) fn record(&mut self, has_rows: bool) -> bool {
+        if self.recorded || !has_rows {
+            return false;
+        }
+        self.recorded = true;
+        true
+    }
+
+    #[cfg(test)]
+    pub(crate) fn is_recording(&self) -> bool {
+        self.recorded
+    }
+}
+
 pub struct ResultsDomain {
     pub results_focus: FocusHandle,
     pub rows_scroll: ScrollSync,
     pub table_scroll: ScrollHandle,
     pub table: TableState,
+    pub summary: ResultSummary,
     pub column_widths: ColumnWidths,
     pub(crate) column_drag: Option<ColumnDrag>,
     pub(crate) snippet_preview: Option<crate::table::snippets::SnippetPreviewState>,
     pub(crate) has_presented_results: bool,
+}
+
+#[derive(Default)]
+pub struct ResultSummary {
+    count: usize,
+    bytes: u64,
+    known: bool,
+}
+
+impl ResultSummary {
+    pub fn set(&mut self, count: usize, bytes: u64) {
+        self.count = count;
+        self.bytes = bytes;
+        self.known = true;
+    }
+
+    pub fn clear(&mut self) {
+        *self = Self::default();
+    }
+
+    pub fn is_known(&self) -> bool {
+        self.known
+    }
+
+    pub fn bytes(&self) -> u64 {
+        self.bytes
+    }
+
+    #[cfg(test)]
+    pub fn count(&self) -> usize {
+        self.count
+    }
+
+    pub fn text(&self, i18n: &I18nManager) -> String {
+        let mut args = FluentArgs::new();
+        args.set("count", self.count);
+        args.set("count_text", format_count(self.count));
+        if self.count == 0 || self.bytes == 0 {
+            i18n.get_text_with_args("status_objects_count", &args)
+        } else {
+            args.set("size", format_size_bytes(self.bytes));
+            i18n.get_text_with_args("status_objects_summary", &args)
+        }
+    }
 }
 
 pub struct ServiceDomain {
@@ -458,12 +532,14 @@ pub struct CairnApp {
     pub(crate) delete_in_flight: bool,
     pub(crate) toast: crate::shell::toast::ToastState,
     pub(crate) tooltip_suppression: TooltipSuppression,
+    pub(crate) first_rows_frame: FirstRowsFrame,
     pub(crate) next_toast_id: u64,
     pub table_reveal: TableRevealState,
     pub(crate) update_state: crate::shell::update::UpdateState,
     pub(crate) window_resize: crate::shell::window_resize::WindowResizeTracker,
     window_resize_subscription: Option<Subscription>,
     pub(crate) runtime_ports: Arc<dyn crate::startup::AppRuntimePorts>,
+    pub(crate) window_activation: SharedWindowActivation,
     pub(crate) lifecycle: WindowLifecycle,
     tray_disconnect: Option<tokio::sync::oneshot::Receiver<()>>,
     pub(crate) tray_disconnect_generation: u64,
@@ -474,11 +550,41 @@ impl CairnApp {
     pub fn new(window: &mut Window, cx: &mut Context<'_, Self>) -> Self {
         let bundle =
             crate::startup::StartupCoordinator::prepare(&[], &crate::startup::TestBootstrapPorts);
-        Self::new_with_startup(bundle, window, cx)
+        Self::new_with_activation(
+            bundle,
+            Rc::new(window_activation::TestWindowActivation::new()),
+            window,
+            cx,
+        )
+    }
+
+    #[cfg(test)]
+    pub fn new_with_test_activation(
+        window: &mut Window,
+        cx: &mut Context<'_, Self>,
+        activation: Rc<window_activation::TestWindowActivation>,
+    ) -> Self {
+        let bundle =
+            crate::startup::StartupCoordinator::prepare(&[], &crate::startup::TestBootstrapPorts);
+        Self::new_with_activation(bundle, activation, window, cx)
     }
 
     pub(crate) fn new_with_startup(
         startup: crate::startup::StartupBundle,
+        window: &mut Window,
+        cx: &mut Context<'_, Self>,
+    ) -> Self {
+        Self::new_with_activation(
+            startup,
+            Rc::new(SystemWindowActivation::from_window(window)),
+            window,
+            cx,
+        )
+    }
+
+    fn new_with_activation(
+        startup: crate::startup::StartupBundle,
+        window_activation: SharedWindowActivation,
         window: &mut Window,
         cx: &mut Context<'_, Self>,
     ) -> Self {
@@ -521,11 +627,12 @@ impl CairnApp {
             target.focus(window, cx);
         });
         let keyboard_modality = cairn_ui::focus::observe_keyboard(cx);
-        let window_activation = cx.observe_window_activation(window, |this, window, cx| {
-            if this.lifecycle == WindowLifecycle::Hidden && window.is_window_active() {
-                this.show_from_tray(window, cx);
-            }
-        });
+        let window_activation_subscription =
+            cx.observe_window_activation(window, |this, window, cx| {
+                if this.lifecycle == WindowLifecycle::Hidden && window.is_window_active() {
+                    this.show_from_tray(window, cx);
+                }
+            });
 
         let rename_input =
             cx.new(|cx| InputState::new(window, cx).placeholder(i18n.get_text("rename_label")));
@@ -583,6 +690,7 @@ impl CairnApp {
                 rows_scroll: ScrollSync::new(rows_scroll),
                 table_scroll,
                 table,
+                summary: ResultSummary::default(),
                 column_widths,
                 column_drag: None,
                 snippet_preview: None,
@@ -612,7 +720,7 @@ impl CairnApp {
             result_menu_dismiss: None,
             _focus_lost: vec![focus_lost],
             _keyboard_modality: keyboard_modality,
-            _window_activation: window_activation,
+            _window_activation: window_activation_subscription,
             sidebar_collapsed: false,
             sidebar_focus,
             nav_history: NavHistory::new(NavState {
@@ -633,12 +741,14 @@ impl CairnApp {
             delete_in_flight: false,
             toast: crate::shell::toast::ToastState::Hidden,
             tooltip_suppression: TooltipSuppression::default(),
+            first_rows_frame: FirstRowsFrame::default(),
             next_toast_id: 0,
             table_reveal: TableRevealState::new(),
             update_state: crate::shell::update::UpdateState::Idle,
             window_resize: Default::default(),
             window_resize_subscription: None,
             runtime_ports,
+            window_activation,
             lifecycle: if start_hidden {
                 WindowLifecycle::Hidden
             } else {
@@ -706,7 +816,7 @@ impl CairnApp {
         self.results.table.scroll_top = 0.0;
         self.results.table.set_rows(Vec::new(), 0);
         self.query.active_session_id = None;
-        self.service.status.clear_objects_count();
+        self.results.summary.clear();
     }
 
     pub(crate) fn bump_table_reveal(&mut self, cx: &mut Context<'_, Self>) {
@@ -791,22 +901,6 @@ pub fn trim_working_set() {
 
 #[cfg(not(windows))]
 pub fn trim_working_set() {}
-
-#[cfg(windows)]
-pub fn hide_main_window() {
-    use windows::Win32::UI::WindowsAndMessaging::{SW_HIDE, ShowWindow};
-
-    if let Some(hwnd) = crate::shell::tray::find_main_window() {
-        // SAFETY: `hwnd` was found by `find_main_window` for the current process window.
-        unsafe {
-            let _ = ShowWindow(hwnd, SW_HIDE);
-        }
-        trim_working_set();
-    }
-}
-
-#[cfg(not(windows))]
-pub fn hide_main_window() {}
 
 impl EntityInputHandler for CairnApp {
     fn text_for_range(
@@ -931,13 +1025,14 @@ pub(crate) use tests::test_row;
 
 #[cfg(test)]
 mod tests {
-    use super::{CairnApp, TableRevealState, join_row_path};
+    use super::{CairnApp, FirstRowsFrame, ResultSummary, TableRevealState, join_row_path};
     use crate::search::ResultSetChange;
     use cairn_protocol::message::{FileRowData, SourceId};
     use cairn_protocol::status::{
         SourceKind, SourceStatusSummary, VolumeState, VolumeStatusSummary,
     };
     use gpui_kit::AppContext;
+    use std::sync::Arc;
     pub(crate) fn test_row(name: &str) -> FileRowData {
         FileRowData {
             frn: 1,
@@ -958,7 +1053,7 @@ mod tests {
     fn with_app(
         test: impl FnOnce(&mut CairnApp, &mut gpui_kit::gpui::Context<'_, CairnApp>) + 'static,
     ) {
-        gpui_kit::application().run(|cx: &mut gpui_kit::gpui::App| {
+        crate::app::test_support::with_test_app(|cx: &mut gpui_kit::gpui::App| {
             gpui_kit::init(cx);
             cx.set_reduce_motion(false);
             let _ = gpui_kit::open_window(
@@ -971,10 +1066,10 @@ mod tests {
                 |window, cx| {
                     let app = cx.new(|cx| CairnApp::new(window, cx));
                     app.update(cx, test);
-                    cx.quit();
                     app
                 },
             );
+            cx.quit();
         });
     }
 
@@ -1381,5 +1476,183 @@ mod tests {
                     && !defaults.ignore_diacritics
             );
         });
+    }
+
+    fn bin_item(name: &str) -> crate::shell::os::RecycleBinItem {
+        crate::shell::os::RecycleBinItem {
+            name: name.to_string(),
+            name_lower: name.to_lowercase(),
+            extension_lower: String::new(),
+            original_dir: r"C:\work".to_string(),
+            original_dir_lower: r"c:\work".to_string(),
+            fs_path: String::new(),
+            deleted_ts: 1_760_000_000,
+            size: 1,
+            is_dir: false,
+        }
+    }
+
+    fn query_result(
+        total_matches: usize,
+        total_bytes: u64,
+    ) -> cairn_protocol::message::ResponsePayload {
+        cairn_protocol::message::ResponsePayload::QueryResult {
+            query_id: 1,
+            session_id: 1,
+            total_matches,
+            total_bytes,
+            first_page: Vec::new(),
+            applied_sort: Default::default(),
+            degraded: None,
+        }
+    }
+
+    #[test]
+    fn a_result_summary_is_unknown_until_a_result_set_completes() {
+        let i18n = crate::shell::i18n::I18nManager::default();
+        let mut summary = ResultSummary::default();
+        assert!(!summary.is_known());
+
+        summary.set(0, 0);
+        assert!(summary.is_known());
+        let zero = summary.text(&i18n);
+        assert!(zero.contains('0'), "{zero}");
+
+        summary.set(1_409_944, 1_500_000_000);
+        assert_eq!(summary.count(), 1_409_944);
+        assert_eq!(summary.bytes(), 1_500_000_000);
+        let text = summary.text(&i18n);
+        assert!(
+            text.contains("1409944") || text.contains("1,409,944"),
+            "{text}"
+        );
+        assert!(text.contains("GB"), "{text}");
+
+        summary.clear();
+        assert!(!summary.is_known());
+        assert_eq!(summary.count(), 0);
+        assert_eq!(summary.bytes(), 0);
+    }
+
+    #[test]
+    fn zero_byte_results_omit_the_size_while_known() {
+        let zh = crate::shell::i18n::I18nManager::new("zh-CN");
+        let en = crate::shell::i18n::I18nManager::new("en-US");
+        let mut summary = ResultSummary::default();
+        summary.set(206_211, 0);
+
+        let zh_text = summary.text(&zh);
+        assert!(zh_text.contains("206,211"), "{zh_text}");
+        assert!(zh_text.contains("项目"), "{zh_text}");
+        assert!(
+            !zh_text.contains("0 B") && !zh_text.contains("0B"),
+            "{zh_text}"
+        );
+
+        let en_text = summary.text(&en);
+        assert!(en_text.contains("206,211"), "{en_text}");
+        assert!(en_text.contains("items"), "{en_text}");
+        assert!(
+            !en_text.contains("0 B") && !en_text.contains("0B"),
+            "{en_text}"
+        );
+    }
+
+    #[test]
+    fn a_background_refresh_updates_the_summary_with_its_rows() {
+        with_app(|this, cx| {
+            this.apply_query_payload(true, query_result(3, 1_500_000_000), cx);
+            assert!(this.results.summary.is_known());
+            assert_eq!(this.results.summary.count(), 3);
+            assert_eq!(this.results.summary.bytes(), 1_500_000_000);
+            let text = this.results.summary.text(&this.i18n);
+            assert!(text.contains("GB"), "{text}");
+
+            this.apply_query_payload(false, query_result(5, 0), cx);
+            assert_eq!(this.results.summary.count(), 5);
+            assert_eq!(this.results.summary.bytes(), 0);
+            assert!(
+                this.results.table.total_rows() == 5,
+                "the background answer keeps its row count with the summary"
+            );
+        });
+    }
+
+    #[test]
+    fn starting_a_new_result_set_clears_the_previous_summary() {
+        with_app(|this, cx| {
+            this.apply_query_payload(true, query_result(3, 300), cx);
+            assert!(this.results.summary.is_known());
+
+            this.begin_table_replacement();
+            assert!(
+                !this.results.summary.is_known(),
+                "the band must not show the previous result set while the new one loads"
+            );
+            assert!(this.results.table.total_rows() == 0);
+        });
+    }
+
+    #[test]
+    fn a_recycle_bin_listing_feeds_the_result_summary() {
+        with_app(|this, cx| {
+            this.apply_query_payload(true, query_result(3, 300), cx);
+
+            this.recycle_bin.begin_load();
+            this.recycle_bin.install_listing(vec![
+                Arc::new(bin_item("alpha.txt")),
+                Arc::new(bin_item("beta.txt")),
+            ]);
+            this.apply_recycle_bin_filter(true, cx);
+
+            assert!(this.results.summary.is_known());
+            assert_eq!(this.results.summary.count(), 2);
+            assert_eq!(
+                this.results.summary.bytes(),
+                0,
+                "a shell listing reports items, not file bytes"
+            );
+            let text = this.results.summary.text(&this.i18n);
+            assert!(text.contains('2'), "{text}");
+
+            this.recycle_bin.begin_load();
+            this.recycle_bin.install_listing(Vec::new());
+            this.apply_recycle_bin_filter(true, cx);
+            assert!(this.results.summary.is_known());
+            assert_eq!(
+                this.results.summary.count(),
+                0,
+                "an empty bin is a known zero-item result"
+            );
+        });
+    }
+
+    #[test]
+    fn first_rows_frame_is_recorded_once_per_instance() {
+        let mut first = FirstRowsFrame::default();
+        let mut second = FirstRowsFrame::default();
+
+        assert!(first.record(true));
+        assert!(
+            !first.record(true),
+            "one window reports its first row frame once"
+        );
+        assert!(
+            second.record(true),
+            "another window keeps its own first-frame marker"
+        );
+        assert!(first.is_recording() && second.is_recording());
+    }
+
+    #[test]
+    fn empty_rows_do_not_consume_the_first_frame_marker() {
+        let mut frame = FirstRowsFrame::default();
+
+        assert!(!frame.record(false));
+        assert!(!frame.is_recording());
+        assert!(
+            frame.record(true),
+            "the first frame that actually paints rows still records"
+        );
     }
 }

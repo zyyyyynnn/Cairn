@@ -66,6 +66,7 @@ lopdf = { version = "0.47", default-features = false }
 # gpui-kit owns the matching gpui-base/gpui-component versions; the application does not list
 # them directly.
 gpui-kit = { version = "0.12.0", default-features = false, features = ["assets", "component", "gpui-pre"] }
+raw-window-handle = "0.6"
 tray-icon = { version = "0.28.0", default-features = false }
 global-hotkey = "0.11"
 fluent-bundle = "0.16"
