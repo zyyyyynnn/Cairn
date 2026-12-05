@@ -111,6 +111,18 @@ impl MftScanOptions {
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct MftScanStats {
     pub bitmap_skipped_records: u64,
+    /// In-use records whose fixup or attribute data failed to parse. Their valid neighbours are
+    /// still extracted; a non-zero count makes the scan incomplete.
+    pub corrupt_records: u64,
+    /// Expected records missing because the reader ended early, including a partial trailing record.
+    pub truncated_records: u64,
+}
+
+impl MftScanStats {
+    /// True when every in-use record in scope parsed without corruption or truncation.
+    pub fn is_complete(&self) -> bool {
+        self.corrupt_records == 0 && self.truncated_records == 0
+    }
 }
 
 /// Extracted `$MFT` records together with scan statistics.
@@ -135,6 +147,7 @@ enum MftSourceLayout {
     },
     StandaloneLinear {
         known_records: Option<u64>,
+        truncated_tail: bool,
     },
 }
 
@@ -229,6 +242,14 @@ fn read_non_resident_bitmap<R: BlockReader + ?Sized>(
                 }
             }
         }
+    }
+
+    if written < target_len {
+        return Err(std::io::Error::new(
+            std::io::ErrorKind::UnexpectedEof,
+            format!("non-resident $BITMAP read {written} of {target_len} bytes"),
+        )
+        .into());
     }
 
     Ok(out)
@@ -343,21 +364,6 @@ fn locate_volume_runs<R: BlockReader + ?Sized>(
     })
 }
 
-#[cfg(test)]
-pub(crate) fn locate_mft_clusters_from_reader<R: BlockReader + ?Sized>(
-    reader: &mut R,
-) -> Result<(NtfsBootSector, Vec<DataRun>), VolumeError> {
-    let mut boot_sector_buf = [0u8; 4096];
-    let head_len = read_at_exact_or_eof(reader, 0, &mut boot_sector_buf)?;
-    if head_len < 512 {
-        return Err(VolumeError::BootSector(BootSectorError::SectorTooSmall(
-            head_len,
-        )));
-    }
-    let found = locate_volume_runs(reader, &boot_sector_buf[..512])?;
-    Ok((found.boot_sector, found.runs))
-}
-
 fn infer_standalone_geometry(header: &[u8]) -> (usize, usize) {
     let raw_rec = if header.len() >= 0x20 {
         u32::from_le_bytes(header[0x1C..0x20].try_into().unwrap()) as usize
@@ -424,13 +430,18 @@ fn detect_mft_layout<R: BlockReader + ?Sized>(reader: &mut R) -> Result<MftLayou
         apply_fixup(&mut rec0, sector_size)?;
         let first_attr_offset = u16::from_le_bytes([rec0[0x14], rec0[0x15]]) as usize;
         let attrs = parse_attributes(&rec0, first_attr_offset)?;
-        let known_records = reader.byte_len().map(|len| len / record_size as u64);
+        let byte_len = reader.byte_len();
+        let known_records = byte_len.map(|len| len / record_size as u64);
+        let truncated_tail = byte_len.is_some_and(|len| len % record_size as u64 != 0);
 
         return Ok(MftLayout {
             record_size,
             sector_size,
             bitmap: attrs.bitmap_resident,
-            source: MftSourceLayout::StandaloneLinear { known_records },
+            source: MftSourceLayout::StandaloneLinear {
+                known_records,
+                truncated_tail,
+            },
         });
     }
 
@@ -455,6 +466,7 @@ struct ContiguousRange<'a> {
     sector_size: usize,
     options: MftScanOptions,
     bitmap: Option<&'a [u8]>,
+    allow_eof: bool,
 }
 
 fn scan_contiguous_range<R: BlockReader + ?Sized>(
@@ -506,8 +518,13 @@ fn scan_contiguous_range<R: BlockReader + ?Sized>(
         let to_read = win_recs * record_size;
         let read_bytes = read_at_exact_or_eof(reader, offset_cursor, &mut buffer[..to_read])?;
         let records_in_buf = read_bytes / record_size;
+        let partial_record = read_bytes % record_size != 0;
 
-        if records_in_buf == 0 {
+        if records_in_buf == 0 && !partial_record {
+            if !range.allow_eof {
+                result.stats.truncated_records =
+                    result.stats.truncated_records.saturating_add(remaining);
+            }
             return Ok(true);
         }
 
@@ -519,26 +536,38 @@ fn scan_contiguous_range<R: BlockReader + ?Sized>(
             result.stats.bitmap_skipped_records += unallocated;
         }
 
-        let parsed_items: Vec<ExtractedItem> = buffer[..records_in_buf * record_size]
+        let parsed: Vec<Result<Vec<ExtractedItem>, MftError>> = buffer
+            [..records_in_buf * record_size]
             .par_chunks_exact_mut(record_size)
             .enumerate()
-            .filter_map(|(i, rec_buf)| {
-                let rec_num = rec_cursor + i as u64;
-                if !should_parse_record(rec_num, bitmap, options.skip_system_records) {
-                    return None;
-                }
-                parse_mft_record(rec_buf, sector_size, rec_num).ok()
+            .map(|(i, rec_buf)| (rec_cursor + i as u64, rec_buf))
+            .filter(|(rec_num, _)| {
+                should_parse_record(*rec_num, bitmap, options.skip_system_records)
             })
-            .flatten()
+            .map(|(rec_num, rec_buf)| parse_mft_record(rec_buf, sector_size, rec_num))
             .collect();
 
-        result.items.extend(parsed_items);
+        for parsed_record in parsed {
+            match parsed_record {
+                Ok(items) => result.items.extend(items),
+                Err(_) => result.stats.corrupt_records += 1,
+            }
+        }
 
         rec_cursor = actual_end;
         remaining -= records_in_buf as u64;
         offset_cursor = offset_cursor.saturating_add((records_in_buf * record_size) as u64);
 
         if records_in_buf < win_recs {
+            if range.allow_eof {
+                if partial_record {
+                    result.stats.truncated_records =
+                        result.stats.truncated_records.saturating_add(1);
+                }
+            } else {
+                result.stats.truncated_records =
+                    result.stats.truncated_records.saturating_add(remaining);
+            }
             return Ok(true);
         }
     }
@@ -605,14 +634,27 @@ pub fn scan_mft_from_reader<R: BlockReader + ?Sized>(
                         sector_size: layout.sector_size,
                         options,
                         bitmap,
+                        allow_eof: false,
                     },
                     &mut buffer,
                     &mut result,
                 )?;
                 current_record_num += run_records;
             }
+            if let Some(cap) = total_records_cap {
+                result.stats.truncated_records = result
+                    .stats
+                    .truncated_records
+                    .saturating_add(cap.saturating_sub(current_record_num));
+            }
         }
-        MftSourceLayout::StandaloneLinear { known_records } => {
+        MftSourceLayout::StandaloneLinear {
+            known_records,
+            truncated_tail,
+        } => {
+            if truncated_tail {
+                result.stats.truncated_records = result.stats.truncated_records.saturating_add(1);
+            }
             let max_records =
                 known_records.or_else(|| bitmap.map(|bits| (bits.len() as u64).saturating_mul(8)));
             if let Some(total) = max_records {
@@ -626,6 +668,7 @@ pub fn scan_mft_from_reader<R: BlockReader + ?Sized>(
                         sector_size: layout.sector_size,
                         options,
                         bitmap,
+                        allow_eof: false,
                     },
                     &mut buffer,
                     &mut result,
@@ -645,6 +688,7 @@ pub fn scan_mft_from_reader<R: BlockReader + ?Sized>(
                             sector_size: layout.sector_size,
                             options,
                             bitmap,
+                            allow_eof: true,
                         },
                         &mut buffer,
                         &mut result,
@@ -686,6 +730,23 @@ mod tests {
         };
         let mut reader = SliceBlockReader::new(&[]);
         assert!(read_non_resident_bitmap(&mut reader, 4096, &[0u8; 512], &bad_span).is_err());
+
+        let mut bitmap_record = [0u8; 256];
+        bitmap_record[64..68].copy_from_slice(&1u32.to_le_bytes());
+        bitmap_record[68..72].copy_from_slice(&72u32.to_le_bytes());
+        bitmap_record[72] = 1;
+        bitmap_record[96..98].copy_from_slice(&64u16.to_le_bytes());
+        bitmap_record[104..112].copy_from_slice(&8u64.to_le_bytes());
+        bitmap_record[112..120].copy_from_slice(&8u64.to_le_bytes());
+        bitmap_record[128..132].copy_from_slice(&[0x11, 0x01, 0x02, 0x00]);
+        let span = NonResidentAttrSpan {
+            attr_offset: 64,
+            runlist_offset: 64,
+            attr_len: 72,
+            real_size: 8,
+        };
+        read_non_resident_bitmap(&mut reader, 4096, &bitmap_record, &span)
+            .expect_err("a short non-resident bitmap read must fail");
 
         assert!(parse_record0_data_runs(&[0u8; 64], 40, 64).is_err());
 
