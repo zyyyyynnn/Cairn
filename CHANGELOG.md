@@ -4,6 +4,8 @@ All notable user-facing changes to Cairn are documented in this file.
 
 ## Unreleased
 
+## [0.1.1] - 2026-12-05
+
 ### Bug fixes
 
 - Cleanly close the tray icon when launching an in-app update and remove downloaded update installers after completion or cancellation.
