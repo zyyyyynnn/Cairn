@@ -43,13 +43,33 @@ cargo run -p xtask -- package
 
 ## 5. 发布状态
 
-- 代码签名（REL-02）尚未完成。未签名产物不得描述为已签名发布；当前 `xtask package` 只生成 MSI、`CairnSetup.exe` 载荷与校验和，不执行签名。
-- 版本取自 workspace `Cargo.toml`；升级码由 `cairn-setup` 持有，由 `xtask` 注入打包产物。
-- 发布前通过全部测试、`cargo fmt --all --check`、clippy `-D warnings`、`cargo doc`、`cargo xtask check`（详见 [testing.md](testing.md)）、`xtask bench-query --check` 与 `cargo deny check`。
-- 自动化发布由 [.github/workflows/release-pr.yml](../../.github/workflows/release-pr.yml) 与 [.github/workflows/release.yml](../../.github/workflows/release.yml) 协同驱动：
-  - 主分支合入携带 `CHANGELOG.md` `## Unreleased` 条目的变更后，`release-pr.yml` 在 `release/prepare` 分支递增补丁位并维护 `chore(release): prepare vX.Y.Z` PR；未新增用户可见条目时不触发发版。
-  - 因为 `release/prepare` PR 由 `GITHUB_TOKEN` 创建与更新，若受保护分支的必需检查停留在等待上报状态，维护者在 GitHub PR 页面执行一次关闭后重开即可触发必需检查，通过后再合并发版。
-  - `release/prepare` PR 合并或推送 `v*.*.*` Tag 后，`release.yml` 创建并校验 Tag，再执行 `xtask check`、`xtask package` 与 GitHub Release 发布。包含 `chore(release): prepare v` 的 `push` 提交会跳过 [.github/workflows/ci.yml](../../.github/workflows/ci.yml)，避免与发布流水线重复构建打包。
+- 代码签名（REL-02）尚未完成；当前 `xtask package` 仅生成未签名 MSI、`CairnSetup.exe` 与 `SHA256SUMS.txt`。
+- 产品版本取自根 `Cargo.toml`；升级码由 `cairn-setup` 持有并由 `xtask` 注入打包产物。
+- 发布门禁要求全量测试、`cargo fmt --all --check`、`clippy -D warnings`、`cargo doc`、`cargo xtask check`（见 [testing.md](testing.md)）、`xtask bench-query --check` 与 `cargo deny check` 全部通过。
+
+### 5.1 自动化工作流
+
+| 工作流 | 触发事件 | 职责 |
+| --- | --- | --- |
+| [ci.yml](../../.github/workflows/ci.yml) | `pull_request`、`merge_group`、`workflow_dispatch` | 仓库门禁、静态检查、全套测试、回归基准与安装包预检。 |
+| [pr-title.yml](../../.github/workflows/pr-title.yml) | `pull_request`（含标题编辑） | 校验 Conventional Commits 标题格式。 |
+| [release-coordinator.yml](../../.github/workflows/release-coordinator.yml) | `push`（`main` 触及 `CHANGELOG.md` 或 `Cargo.toml`）、`workflow_dispatch` | 基于 `RELEASE_BOT_TOKEN` 协调发版 PR 维护与版本 Tag 推送。 |
+| [release.yml](../../.github/workflows/release.yml) | `push`（`v*.*.*` Tag）、`workflow_dispatch`（指定已有 Tag） | 校验 Tag 一致性、构建发布二进制并上传 GitHub Release 产物。 |
+| [cache-gc.yml](../../.github/workflows/cache-gc.yml) | 每周定时 `schedule`、`workflow_dispatch` | 清理已关闭/合并 PR 的 Actions 缓存，保留开放 PR 缓存。 |
+| [mutants.yml](../../.github/workflows/mutants.yml) | `workflow_dispatch` | 按需执行 `cargo mutants` 变异测试。 |
+
+### 5.2 发布协调状态机与令牌
+
+`release-coordinator.yml` 启动后先 fail-closed 校验仓库 Secret `RELEASE_BOT_TOKEN` 非空（不回退 `GITHUB_TOKEN`），随后按单一状态机分流：
+
+| 条件 | 执行动作 |
+| --- | --- |
+| `## Unreleased` 含非空条目 | 递增根 `Cargo.toml` 补丁位、更新 `Cargo.lock` 工作区版本、切分当日发布节并恢复空 `## Unreleased`，在发布准备分支维护发版 PR（CI 自动触发）。 |
+| `## Unreleased` 为空且当前 Tag 尚不存在 | 校验 `CHANGELOG.md` 存在对应非空发布节后，创建并推送注解 Tag，触发 `release.yml` 打包发布。 |
+| `## Unreleased` 为空且当前 Tag 已存在 | 输出日志并直接返回成功，不触发下游作业。 |
+
+- **发布准备分支**：固定维护 `release/prepare`，合入后自动清理。
+- **`RELEASE_BOT_TOKEN` 最小权限**：单仓库 Fine-grained PAT 或 GitHub App，仅授权 `zyyyyynnn/Cairn`，授予 `Contents: Read and write` 与 `Pull requests: Read and write`（`Metadata: Read-only` 自动附带），用于避开 `GITHUB_TOKEN` 防递归限制。
 
 ## 6. 版本与兼容性
 

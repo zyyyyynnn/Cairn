@@ -1,16 +1,20 @@
 name: Release
 
 on:
-  pull_request:
-    branches: ["main"]
-    types: [closed]
   push:
-    tags: ["v*.*.*"]
+    tags:
+      - "v*.*.*"
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: Existing release tag (vX.Y.Z) to rebuild and publish
+        required: true
+        type: string
 
 permissions: {}
 
 concurrency:
-  group: ${{ github.workflow }}-${{ github.event_name == 'push' && github.ref_name || format('pr-{0}', github.event.pull_request.number) }}
+  group: ${{ github.workflow }}-${{ github.event_name == 'push' && github.ref_name || inputs.tag }}
   cancel-in-progress: false
 
 env:
@@ -20,119 +24,60 @@ env:
 
 jobs:
   tag:
-    name: Resolve and Tag Release
-    if: >-
-      github.event_name == 'push' ||
-      (github.event_name == 'pull_request' &&
-       github.event.pull_request.merged == true &&
-       github.event.pull_request.head.ref == 'release/prepare' &&
-       github.event.pull_request.head.repo.full_name == github.repository)
+    name: Verify Release Tag
     runs-on: ubuntu-latest
     timeout-minutes: 10
     permissions:
-      contents: write
+      contents: read
     outputs:
       tag: ${{ steps.resolve.outputs.tag }}
       version: ${{ steps.resolve.outputs.version }}
     steps:
-      - name: Checkout target commit
+      - name: Checkout target tag
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
-          ref: ${{ github.event_name == 'push' && github.sha || github.event.pull_request.merge_commit_sha }}
+          ref: ${{ github.event_name == 'push' && github.ref_name || inputs.tag }}
           persist-credentials: false
 
-      - name: Validate version and ensure release tag
+      - name: Validate release tag, version, and changelog
         id: resolve
         env:
           EVENT_NAME: ${{ github.event_name }}
           REF_NAME: ${{ github.ref_name }}
-          PR_TITLE: ${{ github.event.pull_request.title }}
-          TARGET_SHA: ${{ github.event_name == 'push' && github.sha || github.event.pull_request.merge_commit_sha }}
-          GH_TOKEN: ${{ github.token }}
-          GH_REPO: ${{ github.repository }}
+          INPUT_TAG: ${{ inputs.tag }}
         run: |
           set -euo pipefail
           python3 - <<'PY'
-          import json
           import os
-          import subprocess
+          import re
           import sys
           import tomllib
-          from datetime import datetime, timezone
           from pathlib import Path
 
           manifest = tomllib.loads(Path("Cargo.toml").read_text(encoding="utf-8"))
           version = manifest["workspace"]["package"]["version"]
-          tag = f"v{version}"
+          expected_tag = f"v{version}"
 
           event_name = os.environ["EVENT_NAME"]
-          if event_name == "pull_request":
-              expected_title = f"chore(release): prepare {tag}"
-              actual_title = os.environ["PR_TITLE"]
-              if actual_title != expected_title:
-                  sys.exit(f"Release PR title `{actual_title}` does not match `{expected_title}`")
-          else:
-              actual_ref = os.environ["REF_NAME"]
-              if actual_ref != tag:
-                  sys.exit(f"Pushed tag `{actual_ref}` does not match Cargo.toml `{tag}`")
+          actual_tag = os.environ["REF_NAME"] if event_name == "push" else os.environ["INPUT_TAG"].strip()
+          if not re.fullmatch(r"v\d+\.\d+\.\d+", actual_tag):
+              sys.exit(f"Invalid release tag format `{actual_tag}` (expected `vX.Y.Z`)")
+          if actual_tag != expected_tag:
+              sys.exit(f"Target tag `{actual_tag}` does not match Cargo.toml `{expected_tag}`")
 
-          target_sha = os.environ["TARGET_SHA"]
-          repo = os.environ["GH_REPO"]
-
-          if event_name == "pull_request":
-              probe = subprocess.run(
-                  ["gh", "api", f"repos/{repo}/git/ref/tags/{tag}"],
-                  capture_output=True,
-                  text=True,
-              )
-              if probe.returncode == 0:
-                  ref_data = json.loads(probe.stdout)
-                  existing_sha = ref_data["object"]["sha"]
-                  if ref_data["object"]["type"] == "tag":
-                      tag_obj = json.loads(
-                          subprocess.check_output(
-                              ["gh", "api", f"repos/{repo}/git/tags/{existing_sha}"],
-                              text=True,
-                          )
-                      )
-                      existing_sha = tag_obj["object"]["sha"]
-                  if existing_sha != target_sha:
-                      sys.exit(f"Tag `{tag}` already exists at `{existing_sha}`, expected `{target_sha}`")
-                  print(f"Tag `{tag}` already points to `{target_sha}`.")
-              else:
-                  now = datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
-                  tag_payload = json.dumps({
-                      "tag": tag,
-                      "message": f"Cairn {tag}",
-                      "object": target_sha,
-                      "type": "commit",
-                      "tagger": {
-                          "name": "github-actions[bot]",
-                          "email": "41898282+github-actions[bot]@users.noreply.github.com",
-                          "date": now,
-                      },
-                  })
-                  created_tag = json.loads(
-                      subprocess.check_output(
-                          ["gh", "api", "--method", "POST", f"repos/{repo}/git/tags", "--input", "-"],
-                          input=tag_payload,
-                          text=True,
-                      )
-                  )
-                  ref_payload = json.dumps({
-                      "ref": f"refs/tags/{tag}",
-                      "sha": created_tag["sha"],
-                  })
-                  subprocess.run(
-                      ["gh", "api", "--method", "POST", f"repos/{repo}/git/refs", "--input", "-"],
-                      input=ref_payload,
-                      text=True,
-                      check=True,
-                  )
-                  print(f"Created annotated tag `{tag}` at `{target_sha}`.")
+          changelog = Path("CHANGELOG.md").read_text(encoding="utf-8")
+          sec_pattern = re.compile(rf"^## \[{re.escape(version)}\] - \d{{4}}-\d{{2}}-\d{{2}}\r?$", re.MULTILINE)
+          sec_match = sec_pattern.search(changelog)
+          if not sec_match:
+              sys.exit(f"Missing `## [{version}] - YYYY-MM-DD` section in CHANGELOG.md")
+          sec_rest = changelog[sec_match.end():]
+          sec_next = re.search(r"^## ", sec_rest, re.MULTILINE)
+          sec_body = (sec_rest[:sec_next.start()] if sec_next else sec_rest).strip()
+          if not sec_body:
+              sys.exit(f"Empty CHANGELOG.md section for `{version}`")
 
           with Path(os.environ["GITHUB_OUTPUT"]).open("a", encoding="utf-8") as fh:
-              fh.write(f"tag={tag}\n")
+              fh.write(f"tag={actual_tag}\n")
               fh.write(f"version={version}\n")
           PY
 
