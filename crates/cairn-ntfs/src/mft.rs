@@ -52,6 +52,12 @@ pub fn parse_mft_record(
     }
 
     let is_dir = (flags & RECORD_FLAG_IS_DIR) != 0;
+    let base_file_record = record_buf
+        .get(0x20..0x28)
+        .map(|bytes| u64::from_le_bytes(bytes.try_into().expect("eight-byte base record")));
+    if base_file_record.is_some_and(|base| base != 0) {
+        return Ok(Vec::new());
+    }
 
     let record_num = if record_buf.len() >= 48 {
         let rec_num_32 = u32::from_le_bytes([
@@ -73,8 +79,13 @@ pub fn parse_mft_record(
     let frn = (sequence_number << 48) | (record_num & FRN_RECORD_NUMBER_MASK);
 
     let first_attr_offset = u16::from_le_bytes([record_buf[0x14], record_buf[0x15]]) as usize;
-    let attrs: ParsedAttributes = parse_attributes(record_buf, first_attr_offset)?;
-    if attrs.file_names.is_empty() {
+    let mut attrs: ParsedAttributes = parse_attributes(record_buf, first_attr_offset)?;
+    let file_names = if attrs.file_names.is_empty() {
+        std::mem::take(&mut attrs.dos_file_names)
+    } else {
+        std::mem::take(&mut attrs.file_names)
+    };
+    if file_names.is_empty() {
         return Err(MftError::MissingFileName);
     }
 
@@ -84,9 +95,9 @@ pub fn parse_mft_record(
         attrs.default_data_size.unwrap_or(0)
     };
 
-    let mut items = Vec::with_capacity(attrs.file_names.len());
+    let mut items = Vec::with_capacity(file_names.len());
 
-    for fn_attr in attrs.file_names {
+    for fn_attr in file_names {
         let win32_attrs = attrs.dos_flags.unwrap_or(fn_attr.flags);
         let mut core_flags = cairn_core::flags_from_win32_attributes(win32_attrs);
         if is_dir {

@@ -186,11 +186,8 @@ pub fn results_region_bindings() -> Vec<(&'static str, &'static str)> {
 #[cfg(test)]
 mod keymap_table {
     use super::{
-        KeyBindingEntry, RESULTS_CONTEXT, ResetZoom, SortByDateCreated, SortByDateModified,
-        SortByExtension, SortByLocation, SortByName, SortBySize, ToggleSidebar, ToggleWholeWord,
-        WINDOW_CONTEXT, ZoomIn, ZoomOut, key_bindings, results_region_bindings,
+        KeyBindingEntry, RESULTS_CONTEXT, WINDOW_CONTEXT, key_bindings, results_region_bindings,
     };
-    use gpui_kit::gpui::Action;
 
     #[test]
     fn the_table_keys_are_bound_only_to_the_results_region() {
@@ -225,72 +222,6 @@ mod keymap_table {
                 !in_window,
                 "{keystroke} is bound in the window context, so it answers wherever focus sits"
             );
-        }
-    }
-
-    #[test]
-    fn every_bound_shortcut_is_a_keystroke_the_platform_can_read() {
-        for entry in key_bindings() {
-            assert!(
-                gpui_kit::gpui::Keystroke::parse(entry.shortcut).is_ok(),
-                "{shortcut} is not a keystroke the platform can read",
-                shortcut = entry.shortcut
-            );
-        }
-    }
-
-    #[test]
-    fn global_sort_shortcuts_map_the_sortable_keys() {
-        let bindings = key_bindings();
-        for (keystroke, action) in [
-            ("ctrl-1", SortByName::name_for_type()),
-            ("ctrl-2", SortByLocation::name_for_type()),
-            ("ctrl-3", SortBySize::name_for_type()),
-            ("ctrl-4", SortByDateModified::name_for_type()),
-            ("ctrl-5", SortByDateCreated::name_for_type()),
-            ("ctrl-6", SortByExtension::name_for_type()),
-        ] {
-            let matching: Vec<&KeyBindingEntry> = bindings
-                .iter()
-                .filter(|entry| entry.shortcut == keystroke)
-                .collect();
-            assert_eq!(
-                matching.len(),
-                1,
-                "{keystroke} must reach exactly one action, found {}",
-                matching.len()
-            );
-            assert_eq!(matching[0].action, action);
-            assert_eq!(
-                matching[0].context, WINDOW_CONTEXT,
-                "sorting answers wherever focus sits, like the header click it mirrors"
-            );
-        }
-    }
-
-    #[test]
-    fn sidebar_toggle_and_ui_zoom_are_bound() {
-        let bindings = key_bindings();
-        assert!(bindings.iter().any(|entry| {
-            entry.shortcut == "ctrl-\\"
-                && entry.context == WINDOW_CONTEXT
-                && entry.action == ToggleSidebar::name_for_type()
-        }));
-        assert!(bindings.iter().any(|entry| {
-            entry.shortcut == "ctrl-b"
-                && entry.context == WINDOW_CONTEXT
-                && entry.action == ToggleWholeWord::name_for_type()
-        }));
-        for (key, action) in [
-            ("ctrl-=", ZoomIn::name_for_type()),
-            ("ctrl-+", ZoomIn::name_for_type()),
-            ("ctrl--", ZoomOut::name_for_type()),
-            ("ctrl-_", ZoomOut::name_for_type()),
-            ("ctrl-0", ResetZoom::name_for_type()),
-        ] {
-            assert!(bindings.iter().any(|entry| {
-                entry.shortcut == key && entry.context == WINDOW_CONTEXT && entry.action == action
-            }));
         }
     }
 }

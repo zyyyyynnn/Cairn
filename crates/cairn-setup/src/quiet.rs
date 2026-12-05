@@ -42,7 +42,7 @@ pub fn quiet_setup(restart_app: bool, expected_sha256: Option<String>) -> i32 {
         expected_sha256,
         installed::installed_product,
         installed::legacy_burn_uninstallers,
-        msi_for_this_build,
+        payload::msi_for_this_build,
     )
 }
 
@@ -180,16 +180,7 @@ fn finish_with_cleanup(
     expected: &[String],
     log: &std::path::Path,
 ) -> i32 {
-    let cleaned = (|| {
-        let _lock = platform::acquire_msi_execution(30_000)
-            .ok_or_else(|| "another Windows Installer operation is running".to_string())?;
-        let current = installed::find_product_codes_checked()
-            .map_err(|error| format!("MSI product enumeration failed: {error}"))?;
-        if !installed::all_products_are_expected(&current, expected) {
-            return Err("Cairn was installed while the uninstaller was running.".to_string());
-        }
-        platform::remove_orphan_registration(install_dir)
-    })();
+    let cleaned = installed::remove_registration_if_unexpected(expected, install_dir);
     match cleaned {
         Ok(warnings) => {
             if warnings.is_empty() {
@@ -204,35 +195,6 @@ fn finish_with_cleanup(
             EXIT_ERROR
         }
     }
-}
-
-pub(crate) fn msi_for_this_build(
-    expected_sha256: Option<&str>,
-) -> Result<(PathBuf, PathBuf), payload::PayloadError> {
-    let payload_dir = platform::create_payload_dir().map_err(payload::PayloadError::Io)?;
-    let msi = payload_dir.join("cairn.msi");
-
-    let prepared = (|| -> Result<(), payload::PayloadError> {
-        #[cfg(debug_assertions)]
-        if expected_sha256.is_none()
-            && let Some(path) = std::env::var_os("CAIRN_SETUP_MSI_PATH")
-        {
-            let path = PathBuf::from(path);
-            if path.is_file() {
-                std::fs::copy(&path, &msi).map_err(payload::PayloadError::Io)?;
-                return Ok(());
-            }
-        }
-
-        payload::extract_payload_locked(expected_sha256, &msi)?;
-        Ok(())
-    })();
-
-    if let Err(error) = prepared {
-        let _ = std::fs::remove_dir_all(&payload_dir);
-        return Err(error);
-    }
-    Ok((msi, payload_dir))
 }
 
 fn exit_code(

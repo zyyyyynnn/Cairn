@@ -248,7 +248,7 @@ impl TableState {
     }
 
     pub fn page_request(&self, visible: Range<usize>, page_size: usize) -> Option<(usize, usize)> {
-        if self.total_rows == 0 || visible.is_empty() {
+        if self.total_rows == 0 || page_size == 0 || visible.is_empty() {
             return None;
         }
         if self.revalidate && (self.rows_offset != 0 || visible.end > self.fresh_page_end) {
@@ -407,23 +407,25 @@ impl TableState {
     }
 
     pub fn move_selection_up(&mut self, extend: bool) {
+        let loaded = self.loaded_range();
         if let Some(curr) = self.focused_idx {
-            if curr > 0 {
+            if !loaded.is_empty() && curr > loaded.start {
                 self.select_row(curr - 1, extend);
             }
-        } else if !self.loaded_range().is_empty() {
-            self.select_row(self.loaded_range().start, false);
+        } else if !loaded.is_empty() {
+            self.select_row(loaded.start, false);
         }
     }
 
     pub fn move_selection_down(&mut self, extend: bool) {
-        let last = self.loaded_range().end.saturating_sub(1);
+        let loaded = self.loaded_range();
+        let last = loaded.end.saturating_sub(1);
         if let Some(curr) = self.focused_idx {
             if curr < last {
                 self.select_row(curr + 1, extend);
             }
-        } else if !self.loaded_range().is_empty() {
-            self.select_row(self.loaded_range().start, false);
+        } else if !loaded.is_empty() {
+            self.select_row(loaded.start, false);
         }
     }
 

@@ -56,7 +56,7 @@ impl CairnApp {
         cx.notify();
     }
 
-    pub(crate) fn restore_from_tray_state(&mut self, cx: &mut Context<'_, Self>) {
+    pub(crate) fn show_from_tray(&mut self, window: &mut Window, cx: &mut Context<'_, Self>) {
         if self.lifecycle == WindowLifecycle::Exiting {
             return;
         }
@@ -65,10 +65,6 @@ impl CairnApp {
         if was_hidden {
             self.refresh_after_background_release(cx);
         }
-    }
-
-    pub(crate) fn show_from_tray(&mut self, window: &mut Window, cx: &mut Context<'_, Self>) {
-        self.restore_from_tray_state(cx);
         let window_activation = self.window_activation.clone();
         window_activation.show();
         window.activate_window();

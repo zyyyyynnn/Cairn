@@ -91,6 +91,38 @@ fn worker_partial_failure_reports_its_counts_instead_of_a_bare_success() {
 
 #[cfg(windows)]
 #[test]
+fn worker_all_skipped_tasks_complete_with_exact_counts() {
+    let temp = tempfile::tempdir().expect("tempdir");
+    let worker = fake_worker(
+        &temp,
+        "all-skipped.cmd",
+        "echo {\"processed\":0,\"failed\":2}",
+    );
+    let engine = engine_around(&worker, &temp);
+    let tasks: Vec<_> = (0..2)
+        .map(|index| ContentIndexTask {
+            volume_id: 2,
+            frn: 100 + index,
+            size: 1,
+            modified_ts: 1,
+            path: format!(r"C:\docs\locked-{index}.txt"),
+        })
+        .collect();
+
+    match engine.run_worker_batch(&tasks, &[], false) {
+        BatchOutcome::Completed(summary) => assert_eq!(
+            summary,
+            WorkerBatchSummary {
+                processed: 0,
+                failed: 2,
+            }
+        ),
+        other => panic!("all skipped tasks are a completed batch, got {other:?}"),
+    }
+}
+
+#[cfg(windows)]
+#[test]
 fn worker_summary_must_account_for_every_input_task() {
     let temp = tempfile::tempdir().expect("tempdir");
     let task = ContentIndexTask {

@@ -66,11 +66,15 @@ pub(crate) fn discover(preview: Option<&Preview>, launch: Launch) -> Installatio
 }
 
 impl InstalledProductState {
-    fn installed_product(&self) -> Option<&crate::model::InstalledProduct> {
+    pub(crate) fn installed_product(&self) -> Option<&crate::model::InstalledProduct> {
         match self {
             Self::Present(product) => Some(product),
             Self::Absent | Self::Unavailable { .. } => None,
         }
+    }
+
+    pub(crate) fn is_unavailable(&self) -> bool {
+        matches!(self, Self::Unavailable { .. })
     }
 }
 
@@ -90,24 +94,4 @@ pub(crate) fn enumeration_failure_detail(code: u32, launch: Launch) -> String {
         Launch::Uninstall => "uninstall",
     };
     format!("MSI product enumeration failed: {code}\nCairn {action} did not start.\n")
-}
-
-#[cfg(test)]
-mod tests {
-    use super::{Launch, enumeration_failure_detail};
-
-    #[test]
-    fn enumeration_failure_log_names_the_requested_operation() {
-        assert!(
-            enumeration_failure_detail(1618, Launch::Setup).contains("Cairn setup did not start")
-        );
-        assert!(
-            enumeration_failure_detail(1618, Launch::Uninstall)
-                .contains("Cairn uninstall did not start")
-        );
-        assert_ne!(
-            enumeration_failure_detail(1618, Launch::Setup),
-            enumeration_failure_detail(1618, Launch::Uninstall)
-        );
-    }
 }

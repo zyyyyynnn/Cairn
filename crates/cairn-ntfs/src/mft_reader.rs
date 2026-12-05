@@ -4,8 +4,12 @@
 
 //! Block-reader MFT scanner supporting full NTFS volumes, `$BITMAP` zero-window skipping, and
 //! standalone offline `$MFT` images.
+//!
+//! A standalone stream without a `byte_len()` bounds its record count from the bitmap byte length
+//! alone. The records such a padded bitmap covers beyond the end of the stream are padding, not
+//! truncation, so only a short read inside a record proves the stream was cut.
 
-use crate::attribute::{AttributeParseError, NonResidentAttrSpan, parse_attributes};
+use crate::attribute::{NonResidentAttrSpan, parse_attributes};
 use crate::boot_sector::{BootSectorError, NtfsBootSector};
 use crate::fixup::apply_fixup;
 use crate::mft::{ExtractedItem, MftError, parse_mft_record};
@@ -323,9 +327,10 @@ fn locate_volume_runs<R: BlockReader + ?Sized>(
     let mut record0_buf = vec![0u8; read_size];
     let read_n = read_at_exact_or_eof(reader, mft_start_offset, &mut record0_buf)?;
     if read_n < rec_size {
-        return Err(VolumeError::Mft(MftError::Attribute(
-            AttributeParseError::BufferTooSmall(read_n),
-        )));
+        return Err(VolumeError::TruncatedMftRecord {
+            read: read_n,
+            expected: rec_size,
+        });
     }
 
     apply_fixup(&mut record0_buf[..rec_size], sector_size)?;
@@ -334,9 +339,7 @@ fn locate_volume_runs<R: BlockReader + ?Sized>(
 
     let data_offset = attrs
         .data_runlist_offset
-        .ok_or(VolumeError::Mft(MftError::Attribute(
-            AttributeParseError::BufferTooSmall(0),
-        )))?;
+        .ok_or(VolumeError::MissingMftDataAttribute)?;
     let runs = parse_record0_data_runs(&record0_buf, data_offset, rec_size)?;
     let total_records_cap = attrs
         .default_data_size
@@ -422,9 +425,10 @@ fn detect_mft_layout<R: BlockReader + ?Sized>(reader: &mut R) -> Result<MftLayou
         } else {
             let n = read_at_exact_or_eof(reader, 0, &mut rec0)?;
             if n < record_size {
-                return Err(VolumeError::Mft(MftError::Attribute(
-                    AttributeParseError::BufferTooSmall(n),
-                )));
+                return Err(VolumeError::TruncatedMftRecord {
+                    read: n,
+                    expected: record_size,
+                });
             }
         }
         apply_fixup(&mut rec0, sector_size)?;
@@ -668,7 +672,7 @@ pub fn scan_mft_from_reader<R: BlockReader + ?Sized>(
                         sector_size: layout.sector_size,
                         options,
                         bitmap,
-                        allow_eof: false,
+                        allow_eof: known_records.is_none(),
                     },
                     &mut buffer,
                     &mut result,

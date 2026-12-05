@@ -155,12 +155,7 @@ impl CairnApp {
         let description = self.i18n.get_text(description_key);
         let ok = self.i18n.get_text("recycle_bin_delete_confirm_action");
         let cancel = self.i18n.get_text("delete_confirm_cancel");
-        let text = ConfirmationText {
-            title,
-            description,
-            ok,
-            cancel,
-        };
+        let text = ConfirmationText::new(title, description, ok, cancel);
         let view = cx.entity();
         window.open_alert_dialog(cx, move |alert, window, app| {
             confirmation_alert(alert, window, app, text.clone())
@@ -237,12 +232,7 @@ impl CairnApp {
         let description = self.i18n.get_text(description_key);
         let ok = self.i18n.get_text("delete_confirm_action");
         let cancel = self.i18n.get_text("delete_confirm_cancel");
-        let text = ConfirmationText {
-            title,
-            description,
-            ok,
-            cancel,
-        };
+        let text = ConfirmationText::new(title, description, ok, cancel);
         let view = cx.entity();
         window.open_alert_dialog(cx, move |alert, window, app| {
             confirmation_alert(alert, window, app, text.clone())
@@ -370,12 +360,7 @@ impl CairnApp {
             .get_text("recycle_bin_restore_all_confirm_description");
         let ok = self.i18n.get_text("recycle_bin_restore_all_confirm_action");
         let cancel = self.i18n.get_text("delete_confirm_cancel");
-        let text = ConfirmationText {
-            title,
-            description,
-            ok,
-            cancel,
-        };
+        let text = ConfirmationText::new(title, description, ok, cancel);
         let view = cx.entity();
         window.open_alert_dialog(cx, move |alert, window, app| {
             confirmation_alert_with_variant(
@@ -416,12 +401,7 @@ impl CairnApp {
         let description = self.i18n.get_text("recycle_bin_empty_confirm_description");
         let ok = self.i18n.get_text("recycle_bin_empty_confirm_action");
         let cancel = self.i18n.get_text("delete_confirm_cancel");
-        let text = ConfirmationText {
-            title,
-            description,
-            ok,
-            cancel,
-        };
+        let text = ConfirmationText::new(title, description, ok, cancel);
         let view = cx.entity();
         window.open_alert_dialog(cx, move |alert, window, app| {
             confirmation_alert(alert, window, app, text.clone())

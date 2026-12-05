@@ -10,7 +10,9 @@ use crate::engine::{
 };
 use crate::filter::DupeMode;
 use crate::model::FileRecord;
-use crate::path_cache::DirectoryPathCache;
+use crate::path_cache::{
+    DirectoryPathCache, MAX_PATH_DEPTH, drive_letter_prefix, strip_device_prefix,
+};
 use crate::property_store::{PropertyKind, PropertySideTables, SourceId};
 use crate::sort::{SortColumn, SortContext, SortDirection, SortSpec, sort_indices_with_spec};
 use crate::syntax::{QueryExpr, SearchTerm};
@@ -32,7 +34,7 @@ pub struct SourceView<'a> {
 
 impl<'a> SourceView<'a> {
     pub fn drive_letter(&self) -> Option<char> {
-        drive_letter_from_root(self.root_prefix)
+        drive_letter_prefix(strip_device_prefix(self.root_prefix))
     }
 
     pub fn sort_context(&self, properties: Option<&'a PropertySideTables>) -> SortContext<'a> {
@@ -204,16 +206,6 @@ fn order_matched_by_presorted(order: &[u32], matched: &[u32], total: usize) -> O
         }
     }
     (ordered.len() == matched.len()).then_some(ordered)
-}
-
-fn drive_letter_from_root(root: &str) -> Option<char> {
-    let root = root
-        .strip_prefix(r"\\?\")
-        .or_else(|| root.strip_prefix(r"\\.\"))
-        .unwrap_or(root);
-    let bytes = root.as_bytes();
-    (bytes.len() >= 2 && bytes[0].is_ascii_alphabetic() && bytes[1] == b':')
-        .then(|| (bytes[0] as char).to_ascii_uppercase())
 }
 
 pub fn detect_degraded_properties(
@@ -516,8 +508,6 @@ fn collect_hierarchy_needs(
     }
 }
 
-const MAX_PARENT_CHAIN: usize = 256;
-
 fn compute_depths(records: &[FileRecord], root: &str, cancel: &CancellationToken) -> Vec<u16> {
     let base_depth = root
         .trim_start_matches('\\')
@@ -538,7 +528,7 @@ fn compute_depths(records: &[FileRecord], root: &str, cancel: &CancellationToken
         let mut curr = idx as u32;
         let mut resolved = base_depth;
 
-        while (curr as usize) < records.len() && stack.len() < MAX_PARENT_CHAIN {
+        while (curr as usize) < records.len() && stack.len() < MAX_PATH_DEPTH {
             let cur_usize = curr as usize;
             if depths[cur_usize] != 0 {
                 resolved = depths[cur_usize].saturating_add(1);

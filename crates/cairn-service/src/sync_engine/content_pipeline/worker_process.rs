@@ -188,11 +188,6 @@ impl MultiVolumeEngine {
                                 summary.processed.saturating_add(summary.failed)
                             ));
                         }
-                        if expected > 0 && summary.processed == 0 {
-                            return BatchOutcome::failed(format!(
-                                "CairnWorker completed no content tasks out of {expected}"
-                            ));
-                        }
                         if summary.is_partial() {
                             tracing::warn!(
                                 processed = summary.processed,

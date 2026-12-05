@@ -102,44 +102,7 @@ impl ContentSearcher {
 
     /// Bytes occupied by the index directory on disk.
     pub fn index_size_bytes(&self) -> u64 {
-        fn is_reparse_or_symlink(meta: &fs::Metadata) -> bool {
-            if meta.file_type().is_symlink() {
-                return true;
-            }
-            #[cfg(windows)]
-            {
-                use std::os::windows::fs::MetadataExt;
-                const FILE_ATTRIBUTE_REPARSE_POINT: u32 = 0x400;
-                if (meta.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT) != 0 {
-                    return true;
-                }
-            }
-            false
-        }
-
-        fn dir_size(path: &Path) -> u64 {
-            let Ok(entries) = fs::read_dir(path) else {
-                return 0;
-            };
-            entries
-                .flatten()
-                .map(|entry| {
-                    let entry_path = entry.path();
-                    let Ok(meta) = fs::symlink_metadata(&entry_path) else {
-                        return 0;
-                    };
-                    if is_reparse_or_symlink(&meta) {
-                        return 0;
-                    }
-                    if meta.is_dir() {
-                        dir_size(&entry_path)
-                    } else {
-                        meta.len()
-                    }
-                })
-                .sum()
-        }
-        dir_size(&self.index_dir)
+        crate::fs_size::directory_size_bytes(&self.index_dir)
     }
 
     /// Returns every `(volume_id, frn)` the query matches, without snippets or scores. Negation,

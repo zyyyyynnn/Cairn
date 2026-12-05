@@ -2,7 +2,7 @@
 // Copyright (c) 2026 Cairn Contributors
 // SPDX-License-Identifier: Apache-2.0
 
-use super::journal_reconciliation::catch_up_state;
+use super::journal_reconciliation::{catch_up_state, is_live_poll_trackable};
 use cairn_protocol::status::VolumeState;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -51,7 +51,9 @@ impl VolumeStatus {
         applied_usn: i64,
         tail_usn: Option<i64>,
     ) {
-        if let Some(tail_usn) = tail_usn {
+        if is_live_poll_trackable(self.0)
+            && let Some(tail_usn) = tail_usn
+        {
             self.0 = catch_up_state(start_usn, applied_usn, tail_usn);
         }
     }
@@ -114,18 +116,20 @@ mod tests {
     }
 
     #[test]
+    fn non_live_states_are_never_promoted_by_a_poll() {
+        for state in [VolumeState::SnapshotMode, VolumeState::Rebuilding] {
+            let mut status = VolumeStatus(state);
+            status.reconcile_poll(100, 200, Some(200));
+            assert_eq!(status.state(), state, "{state:?} must not become Synced");
+        }
+    }
+
+    #[test]
     fn a_poll_without_a_tail_sample_keeps_the_state() {
         let mut status = VolumeStatus(VolumeState::CatchingUp(10));
         status.reconcile_poll(100, 130, None);
         assert_eq!(status.state(), VolumeState::CatchingUp(10));
         status.reconcile_poll(100, 200, Some(200));
         assert_eq!(status.state(), VolumeState::Synced);
-    }
-
-    #[test]
-    #[should_panic(expected = "Synced is produced only by journal reconciliation")]
-    fn a_direct_synced_state_is_rejected() {
-        let mut status = VolumeStatus::rebuilding();
-        status.set(VolumeState::Synced);
     }
 }

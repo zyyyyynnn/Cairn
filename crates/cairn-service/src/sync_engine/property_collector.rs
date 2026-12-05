@@ -5,7 +5,7 @@
 //! Selects eligible files for extended-property extraction.
 
 use crate::config::ServiceConfig;
-use crate::exclusion::{ExclusionPath, ExclusionRules};
+use crate::exclusion::{ExcludedRoots, ExclusionPath, ExclusionRules};
 use cairn_core::SourceView;
 use cairn_core::model::FileRecord;
 use cairn_core::property_store::{PROPERTY_INDEX_EXTENSIONS, SourceId};
@@ -28,15 +28,13 @@ pub(super) struct PlannedPropertyRefresh {
 }
 
 pub(super) fn drive_is_indexed(cfg: &ServiceConfig, drive: char) -> bool {
-    !cfg.excluded_drives
-        .iter()
-        .any(|excluded| excluded.eq_ignore_ascii_case(&drive))
+    !cfg.is_drive_excluded(drive)
 }
 
 pub(super) struct PropertyCollector {
     path_rules: ExclusionRules,
     content_rules: ExclusionRules,
-    self_dirs: Vec<String>,
+    self_roots: ExcludedRoots,
 }
 
 impl PropertyCollector {
@@ -44,17 +42,7 @@ impl PropertyCollector {
         Self {
             path_rules: ExclusionRules::parse(&cfg.excluded_paths),
             content_rules: ExclusionRules::parse(&cfg.content_excluded_paths),
-            self_dirs: self_data_dirs
-                .iter()
-                .map(|dir| {
-                    let lower = dir.to_string_lossy().to_ascii_lowercase();
-                    if lower.ends_with('\\') {
-                        lower
-                    } else {
-                        format!("{lower}\\")
-                    }
-                })
-                .collect(),
+            self_roots: ExcludedRoots::new(self_data_dirs),
         }
     }
 
@@ -131,13 +119,9 @@ impl PropertyCollector {
 
     fn is_excluded(&self, path: &str) -> bool {
         let prepared = ExclusionPath::new(path);
-        let lower = path.to_ascii_lowercase();
         self.path_rules.excludes(&prepared)
             || self.content_rules.excludes(&prepared)
-            || self.self_dirs.iter().any(|dir| {
-                let root = dir.trim_end_matches('\\');
-                lower == root || lower.starts_with(dir)
-            })
+            || self.self_roots.excludes(path)
     }
 }
 

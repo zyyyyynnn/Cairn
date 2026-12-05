@@ -569,6 +569,7 @@ fn a_query_for_an_inactive_source_scope_is_rejected() {
     assert!(message.contains("source_scope"), "{message}");
 }
 
+#[cfg(windows)]
 #[test]
 fn pipe_server_with_pipe_name_sets_custom_name() {
     use crate::session::{DEFAULT_SESSION_TTL, SystemClock};
@@ -580,27 +581,23 @@ fn pipe_server_with_pipe_name_sets_custom_name() {
     ));
     let custom_pipe = format!(r"\\.\pipe\Cairn.TestSeam.{}", std::process::id());
     let server = PipeServer::with_pipe_name(engine, sessions, &custom_pipe);
-    assert_eq!(server.pipe_name, custom_pipe);
-    #[cfg(windows)]
-    {
-        let rt = tokio::runtime::Builder::new_current_thread()
-            .enable_all()
-            .build()
-            .unwrap();
-        let instance = rt
-            .block_on(async {
-                tokio::time::timeout(std::time::Duration::from_secs(30), async {
-                    server.create_pipe_instance(true)
-                })
-                .await
+    let rt = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .unwrap();
+    let instance = rt
+        .block_on(async {
+            tokio::time::timeout(std::time::Duration::from_secs(30), async {
+                server.create_pipe_instance(true)
             })
-            .expect("pipe instance creation timed out");
-        assert!(
-            instance.is_ok(),
-            "pipe instance should be created on custom name: {:?}",
-            instance.err()
-        );
-    }
+            .await
+        })
+        .expect("pipe instance creation timed out");
+    assert!(
+        instance.is_ok(),
+        "pipe instance should be created on custom name: {:?}",
+        instance.err()
+    );
 }
 
 #[cfg(windows)]

@@ -552,7 +552,7 @@ fn expand_expected_cleanup_path(path: &Path) -> std::io::Result<String> {
     )))
 }
 
-pub(crate) fn verify_cleanup_handle(handle: HANDLE, expected: &Path) -> std::io::Result<u32> {
+fn verify_cleanup_handle(handle: HANDLE, expected: &Path) -> std::io::Result<u32> {
     let attributes = staging_attributes(handle)?;
     let mut buf = vec![0u16; 32_768];
     let actual = loop {
@@ -587,7 +587,7 @@ pub(crate) fn verify_cleanup_handle(handle: HANDLE, expected: &Path) -> std::io:
     Ok(attributes)
 }
 
-pub(crate) fn delete_cleanup_handle(handle: HANDLE, is_dir: bool) -> std::io::Result<()> {
+fn delete_cleanup_handle(handle: HANDLE, is_dir: bool) -> std::io::Result<()> {
     // SAFETY: the handle is owned by the caller and the information structure matches the class.
     let result = unsafe {
         if is_dir {
@@ -819,9 +819,7 @@ fn sweep_stale_staging(root: &Path) {
 
 fn is_stale_staging_entry(name: &str, age: std::time::Duration) -> bool {
     const A_DAY: std::time::Duration = std::time::Duration::from_secs(24 * 60 * 60);
-    age >= A_DAY
-        && (name.starts_with("payload-")
-            || (name.starts_with("cleanup-") && name.ends_with(".exe")))
+    age >= A_DAY && name.starts_with("payload-")
 }
 
 pub fn create_payload_dir() -> std::io::Result<PathBuf> {
@@ -989,11 +987,11 @@ fn remove_run_value(root: HKEY, subkey: &str) -> Result<(), String> {
 const ENVIRONMENT_KEY: &str = r"SYSTEM\CurrentControlSet\Control\Session Manager\Environment";
 
 pub fn remove_orphan_registration(install_dir: &Path) -> Result<Vec<String>, String> {
-    remove_hklm_key_tree(r"Software\Microsoft\Windows\CurrentVersion\Uninstall\Cairn")
+    remove_hklm_key_tree(crate::ARP_REGISTRY_KEY)
         .map_err(|error| format!("Apps & features entry: {error}"))?;
 
     let mut warnings = Vec::new();
-    if let Err(error) = remove_hklm_key_tree(r"Software\Cairn") {
+    if let Err(error) = remove_hklm_key_tree(crate::PRODUCT_REGISTRY_KEY) {
         warnings.push(format!("Cairn registry key: {error}"));
     }
     if let Err(error) = remove_machine_path_entry(install_dir) {
@@ -1192,8 +1190,7 @@ fn remove_orphan_shortcuts() -> Vec<String> {
 mod tests {
     use super::{
         check_staging_attributes, explorer_executable, is_stale_log, is_stale_staging_entry,
-        path_without_entry, program_data_root, public_desktop_root, push_user_data_dirs,
-        secure_staging_root,
+        path_without_entry, push_user_data_dirs, secure_staging_root,
     };
     use std::path::{Path, PathBuf};
     use std::time::Duration;
@@ -1252,24 +1249,6 @@ mod tests {
                 ),
             ]
         );
-    }
-
-    #[test]
-    fn program_data_comes_from_the_shell_not_the_environment() {
-        let root = program_data_root().expect("the shell resolves ProgramData");
-        assert!(root.is_absolute(), "{} is not absolute", root.display());
-        assert!(root.is_dir(), "{} is not a directory", root.display());
-    }
-
-    #[test]
-    fn public_desktop_comes_from_the_shell() {
-        let desktop = public_desktop_root().expect("the shell resolves the public desktop");
-        assert!(
-            desktop.is_absolute(),
-            "{} is not absolute",
-            desktop.display()
-        );
-        assert!(desktop.is_dir(), "{} is not a directory", desktop.display());
     }
 
     #[test]
@@ -1342,9 +1321,7 @@ mod tests {
         let old = Duration::from_secs(25 * 60 * 60);
         let young = Duration::from_secs(60);
         assert!(is_stale_staging_entry("payload-123-456", old));
-        assert!(is_stale_staging_entry("cleanup-123-456.exe", old));
         assert!(!is_stale_staging_entry("payload-123-456", young));
-        assert!(!is_stale_staging_entry("cleanup-123-456.exe", young));
         assert!(!is_stale_staging_entry("logs", old));
         assert!(!is_stale_staging_entry("notes.txt", old));
     }

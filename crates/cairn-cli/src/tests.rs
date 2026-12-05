@@ -398,7 +398,7 @@ fn execute_cli_returns_exit_code_2_on_connect_failure() {
 fn execute_cli_returns_exit_code_1_on_request_error() {
     let args = CliArgs::try_parse_from(["CairnCli", "hello"]).unwrap();
     let transport_err = StubTransport {
-        query_error: Some("timeout".to_string()),
+        query_error: Some("timeout\u{1b}[2J".to_string()),
         ..Default::default()
     };
     let mut out = Vec::new();
@@ -407,10 +407,11 @@ fn execute_cli_returns_exit_code_1_on_request_error() {
         execute_cli(args, &transport_err, &mut out, &mut err),
         ExitCode::from(1)
     );
+    let stderr = String::from_utf8(err).unwrap();
+    assert!(stderr.contains("Query failed: timeout [2J"), "{stderr}");
     assert!(
-        String::from_utf8(err)
-            .unwrap()
-            .contains("Query failed: timeout")
+        !stderr.contains('\u{1b}'),
+        "a service message must not pass control characters to the terminal: {stderr}"
     );
 }
 

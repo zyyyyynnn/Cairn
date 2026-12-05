@@ -152,6 +152,10 @@ pub struct PropertyExtractTask {
 }
 
 /// Outcome of reading one file for extended properties (`IDX-12`).
+///
+/// The internal `outcome` tag and the snake-case variant names belong to the JSON stdio channel
+/// between the service and `CairnWorker.exe`. Postcard frames carry no field or variant names, so
+/// this type must stay out of them; its wire shape is pinned by the stdio assertions below.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "outcome", rename_all = "snake_case")]
 pub enum PropertyExtraction {
@@ -297,9 +301,10 @@ pub struct IndexJournalStatus {
 #[cfg(test)]
 mod tests {
     use super::{
-        PropertyExtractResult, PropertyExtractTask, PropertyExtraction, SourceId, VolumeState,
-        WorkerBatchSummary,
+        PropertyExtractFailure, PropertyExtractFailureKind, PropertyExtractResult,
+        PropertyExtractTask, PropertyExtraction, SourceId, VolumeState, WorkerBatchSummary,
     };
+    use cairn_core::property_store::RecordPropertyData;
 
     #[test]
     fn worker_batch_summary_keeps_the_worker_stdout_wire_shape() {
@@ -328,6 +333,38 @@ mod tests {
         );
         let decoded: PropertyExtractResult = serde_json::from_str(&json).expect("deserialize");
         assert_eq!(decoded, result);
+
+        let found = PropertyExtraction::Found {
+            properties: RecordPropertyData {
+                length_ms: Some(5),
+                author: Some("Cairn".to_string()),
+                tags: None,
+                dimensions: Some((320, 240)),
+                framerate_mfps: None,
+            },
+        };
+        assert_eq!(
+            serde_json::to_string(&found).expect("serialize"),
+            r#"{"outcome":"found","properties":{"length_ms":5,"author":"Cairn","tags":null,"dimensions":[320,240],"framerate_mfps":null}}"#
+        );
+
+        let failed = PropertyExtraction::Failed {
+            error: PropertyExtractFailure::new(
+                PropertyExtractFailureKind::AccessDenied,
+                "access is denied",
+            ),
+        };
+        assert_eq!(
+            serde_json::to_string(&failed).expect("serialize"),
+            r#"{"outcome":"failed","error":{"kind":"access_denied","message":"access is denied"}}"#
+        );
+        assert_eq!(
+            serde_json::from_str::<PropertyExtraction>(
+                &serde_json::to_string(&failed).expect("serialize")
+            )
+            .expect("deserialize"),
+            failed
+        );
 
         let task = PropertyExtractTask {
             source_id: SourceId(1),

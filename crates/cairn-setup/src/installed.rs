@@ -20,15 +20,16 @@ use windows::Win32::System::ApplicationInstallationAndServicing::{
     INSTALLPROPERTY_INSTALLLOCATION, INSTALLPROPERTY_VERSIONSTRING, MsiEnumRelatedProductsW,
     MsiGetProductInfoW,
 };
-use windows::Win32::System::Registry::{KEY_WOW64_32KEY, KEY_WOW64_64KEY, RRF_RT_REG_SZ};
+use windows::Win32::System::Registry::{
+    KEY_WOW64_32KEY, KEY_WOW64_64KEY, RRF_RT_REG_EXPAND_SZ, RRF_RT_REG_SZ,
+};
 use windows::core::PCWSTR;
 
 use crate::model::{InstalledProduct, default_install_dir};
 use crate::msi::LegacyUninstall;
-use crate::registry::{read_hklm_string, subkeys, wide};
+use crate::registry::{optional_subkey_value, read_hklm_string, subkeys, wide};
+use crate::{ARP_REGISTRY_KEY, PRODUCT_REGISTRY_KEY};
 
-const PRODUCT_KEY: &str = r"Software\Cairn";
-const ARP_KEY: &str = r"Software\Microsoft\Windows\CurrentVersion\Uninstall\Cairn";
 const UNINSTALL_KEYS: [&str; 2] = [
     r"SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall",
     r"SOFTWARE\WOW6432Node\Microsoft\Windows\CurrentVersion\Uninstall",
@@ -77,11 +78,31 @@ pub fn installed_product() -> InstalledProductState {
 
 fn registry_signals() -> Result<RegistrySignals, u32> {
     Ok(RegistrySignals {
-        product_version: read_hklm_string(PRODUCT_KEY, "Version", RRF_RT_REG_SZ)?,
-        product_install_folder: read_hklm_string(PRODUCT_KEY, "InstallFolder", RRF_RT_REG_SZ)?,
-        arp_display_version: read_hklm_string(ARP_KEY, "DisplayVersion", RRF_RT_REG_SZ)?,
-        arp_install_location: read_hklm_string(ARP_KEY, "InstallLocation", RRF_RT_REG_SZ)?,
-        arp_display_name: read_hklm_string(ARP_KEY, "DisplayName", RRF_RT_REG_SZ)?,
+        product_version: read_hklm_string(
+            PRODUCT_REGISTRY_KEY,
+            "Version",
+            RRF_RT_REG_SZ | RRF_RT_REG_EXPAND_SZ,
+        )?,
+        product_install_folder: read_hklm_string(
+            PRODUCT_REGISTRY_KEY,
+            "InstallFolder",
+            RRF_RT_REG_SZ | RRF_RT_REG_EXPAND_SZ,
+        )?,
+        arp_display_version: read_hklm_string(
+            ARP_REGISTRY_KEY,
+            "DisplayVersion",
+            RRF_RT_REG_SZ | RRF_RT_REG_EXPAND_SZ,
+        )?,
+        arp_install_location: read_hklm_string(
+            ARP_REGISTRY_KEY,
+            "InstallLocation",
+            RRF_RT_REG_SZ | RRF_RT_REG_EXPAND_SZ,
+        )?,
+        arp_display_name: read_hklm_string(
+            ARP_REGISTRY_KEY,
+            "DisplayName",
+            RRF_RT_REG_SZ | RRF_RT_REG_EXPAND_SZ,
+        )?,
     })
 }
 
@@ -150,6 +171,24 @@ pub(crate) fn all_products_are_expected(current: &[String], expected: &[String])
     current.iter().all(|code| expected.contains(code))
 }
 
+pub(crate) fn remove_registration_if_unexpected(
+    expected: &[String],
+    install_dir: &std::path::Path,
+) -> Result<Vec<String>, String> {
+    let Some(_lock) = crate::platform::acquire_msi_execution(30_000) else {
+        return Err("another Windows Installer operation is running".to_string());
+    };
+    let current = find_product_codes_checked()
+        .map_err(|error| format!("MSI product enumeration failed: {error}"))?;
+    if !all_products_are_expected(&current, expected) {
+        return Err(
+            "Cairn was installed while the uninstaller was running; close it and try again."
+                .to_string(),
+        );
+    }
+    crate::platform::remove_orphan_registration(install_dir)
+}
+
 pub fn find_product_codes_checked() -> Result<Vec<String>, u32> {
     let upgrade = wide(std::ffi::OsStr::new(&upgrade_code_guid()));
     let mut codes = Vec::new();
@@ -187,16 +226,37 @@ pub fn legacy_burn_uninstallers() -> Result<Vec<LegacyUninstall>, u32> {
     {
         for subkey in subkeys(base, view)? {
             let path = format!(r"{base}\{subkey}");
-            let display =
-                read_hklm_string(&path, "DisplayName", RRF_RT_REG_SZ)?.unwrap_or_default();
+            let Some(display) = optional_subkey_value(
+                &path,
+                "DisplayName",
+                read_hklm_string(&path, "DisplayName", RRF_RT_REG_SZ | RRF_RT_REG_EXPAND_SZ),
+            ) else {
+                continue;
+            };
             if !display.eq_ignore_ascii_case("Cairn") {
                 continue;
             }
-            let command = match read_hklm_string(&path, "QuietUninstallString", RRF_RT_REG_SZ)? {
+            let quiet = optional_subkey_value(
+                &path,
+                "QuietUninstallString",
+                read_hklm_string(
+                    &path,
+                    "QuietUninstallString",
+                    RRF_RT_REG_SZ | RRF_RT_REG_EXPAND_SZ,
+                ),
+            );
+            let command = match quiet {
                 Some(command) => command,
                 None => {
-                    let Some(command) = read_hklm_string(&path, "UninstallString", RRF_RT_REG_SZ)?
-                    else {
+                    let Some(command) = optional_subkey_value(
+                        &path,
+                        "UninstallString",
+                        read_hklm_string(
+                            &path,
+                            "UninstallString",
+                            RRF_RT_REG_SZ | RRF_RT_REG_EXPAND_SZ,
+                        ),
+                    ) else {
                         continue;
                     };
                     command
