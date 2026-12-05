@@ -27,7 +27,7 @@ const PROD_BASELINE: &[(&str, usize)] = &[
     ("crates/cairn-core/src/syntax.rs", 1130),
     ("crates/cairn-service/src/sync_engine/search.rs", 1258),
     ("crates/cairn-setup/src/platform.rs", 1188),
-    ("crates/cairn-setup/src/view.rs", 1272),
+    ("crates/cairn-setup/src/view.rs", 1129),
 ];
 
 pub fn check_size(workspace: &Path) -> Result<(), String> {
