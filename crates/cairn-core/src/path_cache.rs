@@ -347,30 +347,73 @@ mod tests {
     }
 
     #[test]
-    fn test_cache_eviction_preserves_most_entries() {
+    fn cache_eviction_preserves_most_entries_through_path_lookups() {
         let cache = DirectoryPathCache::new();
-        let records = vec![FileRecord {
+        let mut arena = NamePool::default();
+        let mut records = Vec::with_capacity(MAX_DIRECTORY_CACHE_ENTRIES * 2 + 2);
+        let (root_off, root_len, root_ext) = arena.insert("");
+        records.push(FileRecord {
             frn: 1,
-            parent_idx: 999_999,
-            name_offset: 0,
-            name_len: 0,
-            ext_offset: u16::MAX,
+            parent_idx: FileRecord::ROOT_PARENT,
+            name_offset: root_off,
+            name_len: root_len,
+            ext_offset: root_ext,
             volume_id: 0,
-            flags: 0,
+            flags: crate::model::FLAG_DIRECTORY,
             size: 0,
             modified_ts: 0,
             created_ts: 0,
-        }];
-        let arena = NamePool::default();
+        });
 
-        if let Ok(mut write) = cache.cache.write() {
-            for i in 0..MAX_DIRECTORY_CACHE_ENTRIES as u32 {
-                write.insert(i, format!("C:\\dir_{i}\\").into());
-            }
+        for i in 0..=MAX_DIRECTORY_CACHE_ENTRIES {
+            let (off, len, ext) = arena.insert(&format!("dir_{i}"));
+            records.push(FileRecord {
+                frn: 10 + i as u64,
+                parent_idx: 0,
+                name_offset: off,
+                name_len: len,
+                ext_offset: ext,
+                volume_id: 0,
+                flags: crate::model::FLAG_DIRECTORY,
+                size: 0,
+                modified_ts: 0,
+                created_ts: 0,
+            });
+        }
+        for i in 0..=MAX_DIRECTORY_CACHE_ENTRIES {
+            let (off, len, ext) = arena.insert("file.txt");
+            records.push(FileRecord {
+                frn: 20_000 + i as u64,
+                parent_idx: 1 + i as u32,
+                name_offset: off,
+                name_len: len,
+                ext_offset: ext,
+                volume_id: 0,
+                flags: 0,
+                size: 0,
+                modified_ts: 0,
+                created_ts: 0,
+            });
         }
 
         let root = root_path_for_drive('C');
-        let _ = cache.get_parent_path_with_root(&records, &arena, &root, 0);
+        for i in 0..MAX_DIRECTORY_CACHE_ENTRIES {
+            let path = cache.get_parent_path_with_root(
+                &records,
+                &arena,
+                &root,
+                (MAX_DIRECTORY_CACHE_ENTRIES + 2 + i) as u32,
+            );
+            assert_eq!(&*path, format!("C:\\dir_{i}\\"));
+        }
+
+        let path = cache.get_parent_path_with_root(
+            &records,
+            &arena,
+            &root,
+            (MAX_DIRECTORY_CACHE_ENTRIES * 2 + 2) as u32,
+        );
+        assert_eq!(&*path, format!("C:\\dir_{MAX_DIRECTORY_CACHE_ENTRIES}\\"));
         let len = cache.cache.read().unwrap().len();
         assert!(len > (MAX_DIRECTORY_CACHE_ENTRIES * 7 / 10));
         assert!(len <= MAX_DIRECTORY_CACHE_ENTRIES);

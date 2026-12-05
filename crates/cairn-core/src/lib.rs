@@ -28,9 +28,9 @@ pub mod syntax;
 pub mod text_match;
 pub mod time;
 
-pub use arena::NamePool;
+pub use arena::{NamePool, NamePoolPartsError};
 pub use dir_size::DirectorySizeIndex;
-pub use engine::{CancellationToken, execute_query, glob_match};
+pub use engine::{CancellationToken, glob_match};
 pub use file_kind::FileKind;
 pub use filter::{
     AttribFilter, DateFilter, DateOp, DimensionsFilter, DupeMode, SizeFilter, SizeOp,

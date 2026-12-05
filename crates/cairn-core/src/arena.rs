@@ -6,6 +6,15 @@
 
 use serde::{Deserialize, Serialize};
 use std::fmt;
+use thiserror::Error;
+
+/// Error returned when raw arena parts violate the byte-aligned dual-arena invariant.
+#[derive(Error, Debug, PartialEq, Eq)]
+#[error("name arena and folded arena must stay byte-aligned: {arena_len} vs {folded_len} bytes")]
+pub struct NamePoolPartsError {
+    pub arena_len: usize,
+    pub folded_len: usize,
+}
 
 /// Continuous byte pool storing UTF-8 file names alongside a case-folded lowercase copy.
 /// Ensures maximum CPU cache locality and zero individual heap allocations per file.
@@ -23,17 +32,22 @@ impl NamePool {
         (&self.arena, &self.folded_arena)
     }
 
-    /// Reconstructs a `NamePool` directly from raw byte vectors.
-    pub fn from_raw_parts(arena: Vec<u8>, folded_arena: Vec<u8>) -> Self {
-        debug_assert_eq!(
-            arena.len(),
-            folded_arena.len(),
-            "name arena and folded arena must stay byte-aligned"
-        );
-        Self {
+    /// Reconstructs a `NamePool` from persisted raw byte vectors, rejecting parts that
+    /// violate the byte-aligned dual-arena invariant.
+    pub fn try_from_raw_parts(
+        arena: Vec<u8>,
+        folded_arena: Vec<u8>,
+    ) -> Result<Self, NamePoolPartsError> {
+        if arena.len() != folded_arena.len() {
+            return Err(NamePoolPartsError {
+                arena_len: arena.len(),
+                folded_len: folded_arena.len(),
+            });
+        }
+        Ok(Self {
             arena,
             folded_arena,
-        }
+        })
     }
 
     /// Creates a new empty `NamePool` with pre-allocated capacity.
@@ -130,19 +144,16 @@ impl NamePool {
         }
     }
 
-    /// Total number of bytes stored in the arena.
     #[inline(always)]
     pub fn len(&self) -> usize {
         self.arena.len()
     }
 
-    /// Checks if the arena is empty.
     #[inline(always)]
     pub fn is_empty(&self) -> bool {
         self.arena.is_empty()
     }
 
-    /// Clears the arena.
     pub fn clear(&mut self) {
         self.arena.clear();
         self.folded_arena.clear();
@@ -173,10 +184,21 @@ mod tests {
     use super::*;
 
     #[test]
-    #[cfg(debug_assertions)]
-    #[should_panic(expected = "byte-aligned")]
-    fn raw_parts_must_stay_byte_aligned() {
-        let _ = NamePool::from_raw_parts(vec![1], Vec::new());
+    fn try_from_raw_parts_rejects_unaligned_arenas() {
+        let err = NamePool::try_from_raw_parts(vec![1], Vec::new())
+            .expect_err("unequal arena lengths must fail construction");
+        assert_eq!(
+            err,
+            NamePoolPartsError {
+                arena_len: 1,
+                folded_len: 0,
+            }
+        );
+
+        let pool = NamePool::try_from_raw_parts(vec![b'a'], vec![b'a'])
+            .expect("byte-aligned parts must construct");
+        assert_eq!(pool.get_name(0, 1), "a");
+        assert_eq!(pool.len(), 1);
     }
 
     #[test]

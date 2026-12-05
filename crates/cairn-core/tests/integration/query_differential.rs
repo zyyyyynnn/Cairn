@@ -9,9 +9,11 @@
 //! exact-hit cases in `tests/integration/query_filters.rs`.
 
 use cairn_core::arena::NamePool;
-use cairn_core::engine::{CancellationToken, execute_query};
+use cairn_core::engine::CancellationToken;
 use cairn_core::model::{FLAG_DIRECTORY, FileRecord};
 use cairn_core::path_cache::DirectoryPathCache;
+use cairn_core::property_store::{PropertySideTables, SourceId};
+use cairn_core::query::{QueryPolicy, SourceView, execute_query};
 use cairn_core::syntax::parse_query;
 
 const FILES: &[(&str, bool)] = &[
@@ -63,17 +65,25 @@ impl Index {
 
     fn matched_names(&self, query: &str) -> Vec<String> {
         let expr = parse_query(query);
-        execute_query(
-            &self.records,
-            &self.pool,
-            &self.path_cache,
-            'C',
-            &expr,
-            &self.cancel,
-        )
-        .into_iter()
-        .map(|idx| FILES[idx as usize].0.to_string())
-        .collect()
+        let root = cairn_core::normalize_root("C:\\");
+        let properties = PropertySideTables::disabled();
+        let view = SourceView {
+            source_id: SourceId::for_drive('C').expect("drive source id"),
+            root_prefix: &root,
+            records: &self.records,
+            arena: &self.pool,
+            path_cache: &self.path_cache,
+            generation: 0,
+        };
+        let policy = QueryPolicy {
+            skip_sort: true,
+            ..Default::default()
+        };
+        execute_query(&view, &properties, &expr, &policy, &self.cancel)
+            .rows
+            .into_iter()
+            .map(|idx| FILES[idx as usize].0.to_string())
+            .collect()
     }
 }
 

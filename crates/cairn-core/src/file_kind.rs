@@ -221,7 +221,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn extension_tables_cover_every_kind() {
+    fn every_listed_extension_classifies_through_the_public_name_api() {
         for (kind, extensions) in EXTENSION_TABLE {
             for extension in *extensions {
                 let name = format!("sample.{extension}");
