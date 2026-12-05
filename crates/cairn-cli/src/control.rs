@@ -158,14 +158,6 @@ pub(super) fn expect_control_payload(
         Ok(env) => env,
         Err(error) => return Err(write_transport_error(err, context, error)),
     };
-    if let ResponsePayload::Error { code, message } = &env.payload {
-        let _ = writeln!(
-            err,
-            "{context} error {code}: {}",
-            sanitize_terminal(message)
-        );
-        return Err(ExitCode::from(1));
-    }
     Ok(env)
 }
 
