@@ -32,6 +32,8 @@ fn test_multi_volume_engine_save_load_lifecycle() {
         flags: 0,
         is_reparse_point: false,
     }]);
+    vol_x.mark_baseline_ready();
+    vol_x.status.reconcile(5000, 5000, 5000);
 
     let mut vol_y = VolumeIndex::new('Y');
     vol_y.volume_serial = 0x2222;
@@ -48,6 +50,8 @@ fn test_multi_volume_engine_save_load_lifecycle() {
         flags: 0,
         is_reparse_point: false,
     }]);
+    vol_y.mark_baseline_ready();
+    vol_y.status.reconcile(6000, 6000, 6000);
 
     engine.add_volume(vol_x);
     engine.add_volume(vol_y);
@@ -306,6 +310,8 @@ fn test_volume_cache_invalidation_does_not_silently_return_stale_data() {
         flags: 0,
         is_reparse_point: false,
     }]);
+    vol_z.mark_baseline_ready();
+    vol_z.status.reconcile(1000, 1000, 1000);
 
     persistence::save_volume_index_atomic(temp_dir.path(), &vol_z.snapshot())
         .expect("save_volume_index_atomic");
@@ -765,7 +771,7 @@ fn a_rebuild_is_visible_in_the_cached_summary() {
     engine.add_volume(volume);
     assert_eq!(engine.get_volume_summaries()[0].status, VolumeState::Synced);
 
-    let previous = engine
+    let (previous, _had_baseline) = engine
         .mark_volume_rebuilding('C')
         .expect("the tracked volume is marked rebuilding");
     assert_eq!(
@@ -988,4 +994,148 @@ fn multi_source_unfiltered_query_sorts_merged_results() {
         names,
         vec!["alpha.txt", "bravo.txt", "charlie.txt", "delta.txt"]
     );
+}
+
+#[test]
+fn rebuilding_and_unbaselined_volumes_cannot_be_persisted_or_accept_live_usn() {
+    let temp = tempfile::tempdir().expect("tempdir");
+    let engine = MultiVolumeEngine::with_index_dir_and_drives(temp.path(), vec![]);
+
+    let mut partial = VolumeIndex::new('W');
+    partial.ingest_items(vec![index_item(10, 5, "partial.txt", false)]);
+    assert_eq!(partial.status.state(), VolumeState::Rebuilding);
+    assert!(!partial.has_baseline());
+    assert!(!partial.can_persist());
+    assert!(!partial.can_accept_live_usn());
+    assert!(matches!(
+        partial.save_to_dir(temp.path()),
+        Err(persistence::PersistenceError::IncompleteBaseline)
+    ));
+
+    engine.add_volume(partial);
+    engine
+        .save_all_indexes()
+        .expect("save_all_indexes succeeds by skipping");
+    assert!(
+        !temp.path().join("vol_W.idx").exists(),
+        "Rebuilding volumes must never be persisted to disk"
+    );
+
+    let mut offline_unbaselined = VolumeIndex::new('V');
+    offline_unbaselined.status.set(VolumeState::Offline);
+    assert!(!offline_unbaselined.has_baseline());
+    assert!(!offline_unbaselined.can_accept_live_usn());
+}
+
+#[test]
+fn live_scan_usability_enforces_zero_truncation_and_bounded_transient_noise() {
+    let item = index_item(1, 5, "a.txt", false);
+
+    let truncated = cairn_ntfs::MftScanResult {
+        items: vec![item.clone(); 5000],
+        stats: cairn_ntfs::MftScanStats {
+            bitmap_skipped_records: 0,
+            corrupt_records: 0,
+            truncated_records: 1,
+        },
+    };
+    assert!(!crate::sync_engine::journal_reconciliation::live_scan_is_usable(&truncated));
+
+    let empty = cairn_ntfs::MftScanResult::default();
+    assert!(!crate::sync_engine::journal_reconciliation::live_scan_is_usable(&empty));
+
+    let excessive_corrupt = cairn_ntfs::MftScanResult {
+        items: vec![item.clone(); 100_000],
+        stats: cairn_ntfs::MftScanStats {
+            bitmap_skipped_records: 0,
+            corrupt_records: 65,
+            truncated_records: 0,
+        },
+    };
+    assert!(!crate::sync_engine::journal_reconciliation::live_scan_is_usable(&excessive_corrupt));
+
+    let small_with_corrupt = cairn_ntfs::MftScanResult {
+        items: vec![item.clone(); 500],
+        stats: cairn_ntfs::MftScanStats {
+            bitmap_skipped_records: 0,
+            corrupt_records: 1,
+            truncated_records: 0,
+        },
+    };
+    assert!(!crate::sync_engine::journal_reconciliation::live_scan_is_usable(&small_with_corrupt));
+
+    let transient_live = cairn_ntfs::MftScanResult {
+        items: vec![item; 20_000],
+        stats: cairn_ntfs::MftScanStats {
+            bitmap_skipped_records: 0,
+            corrupt_records: 5,
+            truncated_records: 0,
+        },
+    };
+    assert!(crate::sync_engine::journal_reconciliation::live_scan_is_usable(&transient_live));
+}
+
+#[test]
+fn incomplete_scan_on_unbaselined_volume_stays_rebuilding_not_snapshot_mode() {
+    assert_eq!(
+        MultiVolumeEngine::incomplete_scan_status(VolumeState::Rebuilding, false),
+        VolumeState::Rebuilding
+    );
+    assert_eq!(
+        MultiVolumeEngine::incomplete_scan_status(VolumeState::Synced, false),
+        VolumeState::Rebuilding
+    );
+    assert_eq!(
+        MultiVolumeEngine::incomplete_scan_status(VolumeState::Offline, false),
+        VolumeState::Offline
+    );
+    assert_eq!(
+        MultiVolumeEngine::incomplete_scan_status(VolumeState::Synced, true),
+        VolumeState::SnapshotMode
+    );
+}
+
+#[test]
+fn is_catching_up_ignores_rebuilding_volumes_to_avoid_fast_usn_polling() {
+    let temp = tempfile::tempdir().expect("tempdir");
+    let engine = MultiVolumeEngine::with_index_dir_and_drives(temp.path(), vec![]);
+
+    let rebuilding = VolumeIndex::new('W');
+    assert_eq!(rebuilding.status.state(), VolumeState::Rebuilding);
+    engine.add_volume(rebuilding);
+    assert!(!engine.is_catching_up());
+
+    let mut catching = VolumeIndex::new('X');
+    catching.status.set(VolumeState::CatchingUp(25));
+    engine.add_volume(catching);
+    assert!(engine.is_catching_up());
+}
+
+#[cfg(windows)]
+#[test]
+fn finish_failed_rescan_preserves_offline_and_never_restores_synced() {
+    let temp = tempfile::tempdir().expect("tempdir");
+    let engine = MultiVolumeEngine::with_index_dir_and_drives(temp.path(), vec![]);
+
+    let mut offline = VolumeIndex::new('O');
+    offline.status.set(VolumeState::Rebuilding);
+    engine.add_volume(offline);
+    engine.finish_failed_rescan('O', VolumeState::Offline, false);
+    assert_eq!(
+        engine.get_volume_summaries()[0].status,
+        VolumeState::Offline
+    );
+
+    let mut baselined = VolumeIndex::new('S');
+    baselined.mark_baseline_ready();
+    baselined.status.set(VolumeState::Rebuilding);
+    engine.add_volume(baselined);
+    engine.finish_failed_rescan('S', VolumeState::Synced, true);
+    let summaries = engine.get_volume_summaries();
+    let s_status = summaries
+        .into_iter()
+        .find(|s| s.drive_letter == 'S')
+        .expect("S summary")
+        .status;
+    assert_eq!(s_status, VolumeState::SnapshotMode);
 }

@@ -207,6 +207,7 @@ pub struct VolumeIndex {
     live_count: u64,
     live_file_bytes: u64,
     directory_sizes_valid: bool,
+    has_baseline: bool,
     exclusion_epoch: u64,
     full_path_exclusion_rules: bool,
     exclusion_cache: Mutex<Option<ExclusionStatesCache>>,
@@ -238,6 +239,7 @@ impl VolumeIndex {
             live_count: 0,
             live_file_bytes: 0,
             directory_sizes_valid: true,
+            has_baseline: false,
             exclusion_epoch: 0,
             full_path_exclusion_rules: false,
             exclusion_cache: Mutex::new(None),
@@ -263,6 +265,7 @@ impl VolumeIndex {
         self.usn_parse_failed = false;
         self.generation = self.generation.wrapping_add(1);
         self.directory_sizes_valid = true;
+        self.has_baseline = false;
         self.exclusion_epoch = self.exclusion_epoch.wrapping_add(1);
         self.exclusion_cache = Mutex::new(None);
     }
@@ -282,6 +285,7 @@ impl VolumeIndex {
         self.journal_id = loaded.journal_id;
         self.volume_serial = loaded.volume_serial;
         self.directory_sizes_valid = loaded.directory_sizes_valid;
+        self.has_baseline = loaded.baseline_complete;
 
         let mut live_count = 0u64;
         let mut live_file_bytes = 0u64;
@@ -332,7 +336,32 @@ impl VolumeIndex {
             records: &self.records,
             arena: &self.arena,
             directory_sizes_valid: self.directory_sizes_valid,
+            baseline_complete: self.can_persist(),
         }
+    }
+
+    pub(crate) fn mark_baseline_ready(&mut self) {
+        self.has_baseline = true;
+    }
+
+    pub(crate) fn has_baseline(&self) -> bool {
+        self.has_baseline
+    }
+
+    pub(crate) fn can_persist(&self) -> bool {
+        self.has_baseline && self.status.state() != VolumeState::Rebuilding
+    }
+
+    pub(crate) fn can_accept_live_usn(&self) -> bool {
+        self.has_baseline
+            && self.status.state() != VolumeState::Rebuilding
+            && self.usn_enabled
+            && !self.usn_parse_failed
+    }
+
+    pub(crate) fn needs_baseline_recovery(&self) -> bool {
+        self.status.state() == VolumeState::Rebuilding
+            || (self.status.state() == VolumeState::Offline && !self.has_baseline)
     }
 
     /// Atomically persists volume records and name pool to the specified directory.
@@ -340,6 +369,9 @@ impl VolumeIndex {
         &self,
         dir: &std::path::Path,
     ) -> Result<std::path::PathBuf, crate::persistence::PersistenceError> {
+        if !self.can_persist() {
+            return Err(crate::persistence::PersistenceError::IncompleteBaseline);
+        }
         let saved = crate::persistence::save_volume_index_atomic(dir, &self.snapshot())?;
         if !self.volume_guid.is_empty() && !self.volume_guid.starts_with("VOL_") {
             crate::persistence::save_volume_guid_sidecar(
