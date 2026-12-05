@@ -50,7 +50,7 @@ persist_lock
 - **文件夹源不变量**：
   - 路径 canonicalize 后大小写不敏感去重并作为身份；拒绝 UNC、设备路径、相对路径、reparse point 根、不存在目录及与未排除 NTFS 卷重叠的路径。
   - 扫描期间先挂 watcher 缓冲事件再回放，监控就绪前维持 `SnapshotMode`，就绪后切 `Synced`；watcher 失败或反复溢出保持 `SnapshotMode` 并按重试预算抑制无限重扫（默认每日重扫 `86400s`，`folder_rescan_interval_secs = 0` 关闭）；离线来源保留快照并标注 `Offline`。
-  - 文件夹源无 NTFS FRN，使用源内稳定 ID（硬链接不适用），各自维护 generation、排除 epoch 与预排序快照；侧栏点击源行可限定作用域，文本查询跨来源合并。
+  - 文件夹源无 NTFS FRN，使用源内稳定 ID（硬链接不适用），各自维护 generation、排除 epoch 与预排序快照；盘符作用域（如 `c:`）仅适用于 NTFS 卷；侧栏点击源行限定文件夹源作用域，再次点击该行、切换文件类型、进入回收站或清空查询时释放，无作用域时文本查询跨来源合并。
 
 ## 5. 内容索引与扩展属性
 
