@@ -43,6 +43,22 @@ impl CairnApp {
         cx.notify();
     }
 
+    pub(crate) fn rebuild_open_group(
+        &mut self,
+        group: MenuGroup,
+        window: &mut Window,
+        cx: &mut Context<'_, Self>,
+    ) {
+        if self
+            .open_group_menu
+            .as_ref()
+            .is_some_and(|menu| menu.group == group)
+        {
+            self.build_group_menu(group, window, cx);
+            cx.notify();
+        }
+    }
+
     pub fn toggle_group(
         &mut self,
         group: MenuGroup,
@@ -143,8 +159,13 @@ impl CairnApp {
         let view = cx.entity();
         let items = menu_entries_from_sections(self, &view, group_spec(group).sections, window, cx);
         let action_context = self.root_focus.clone();
-        let menu = PopupMenu::build(window, cx, move |menu, _window, _cx| {
-            view::build_menu(menu, &items, action_context.clone(), view.clone())
+        let menu = PopupMenu::build(window, cx, move |menu, window, _cx| {
+            let menu = view::build_menu(menu, &items, action_context.clone(), view.clone());
+            if group == MenuGroup::Help {
+                menu.min_w(window.rem_size() * crate::app::layout::HELP_MENU_MIN_WIDTH)
+            } else {
+                menu
+            }
         });
         let subscription = cx.subscribe_in(
             &menu,
@@ -538,8 +559,7 @@ impl CairnApp {
                 });
             }
             GroupCommand::CheckForUpdates => {
-                self.close_group();
-                self.start_update_check(window, cx);
+                self.activate_update_command(window, cx);
             }
             GroupCommand::About => {
                 self.close_group();

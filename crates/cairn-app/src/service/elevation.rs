@@ -124,11 +124,21 @@ pub fn run_elevated_self(_parameters: &str) -> Result<u32, ElevationError> {
     })
 }
 
+#[derive(Clone, Debug, PartialEq, Eq, thiserror::Error)]
+pub enum InstallerLockError {
+    #[error("the downloaded installer could not be found")]
+    NotFound,
+    #[error("the downloaded installer could not be read: {0}")]
+    Unreadable(String),
+    #[error("the installer changed after verification")]
+    HashMismatch,
+}
+
 #[cfg(windows)]
 pub fn lock_verified_installer(
     installer: &Path,
     expected_sha256: &str,
-) -> Result<std::fs::File, String> {
+) -> Result<std::fs::File, InstallerLockError> {
     use sha2::{Digest, Sha256};
     use std::io::Read;
     use std::os::windows::fs::OpenOptionsExt;
@@ -138,11 +148,19 @@ pub fn lock_verified_installer(
         .read(true)
         .share_mode(FILE_SHARE_READ.0)
         .open(installer)
-        .map_err(|error| error.to_string())?;
+        .map_err(|error| {
+            if error.kind() == std::io::ErrorKind::NotFound {
+                InstallerLockError::NotFound
+            } else {
+                InstallerLockError::Unreadable(error.to_string())
+            }
+        })?;
     let mut hasher = Sha256::new();
     let mut buffer = [0u8; 64 * 1024];
     loop {
-        let read = file.read(&mut buffer).map_err(|error| error.to_string())?;
+        let read = file
+            .read(&mut buffer)
+            .map_err(|error| InstallerLockError::Unreadable(error.to_string()))?;
         if read == 0 {
             break;
         }
@@ -150,7 +168,7 @@ pub fn lock_verified_installer(
     }
     let actual = cairn_protocol::encode_lower_hex(&hasher.finalize());
     if !actual.eq_ignore_ascii_case(expected_sha256) {
-        return Err("the installer changed after verification".to_string());
+        return Err(InstallerLockError::HashMismatch);
     }
     Ok(file)
 }
@@ -159,8 +177,10 @@ pub fn lock_verified_installer(
 pub fn lock_verified_installer(
     _installer: &Path,
     _expected_sha256: &str,
-) -> Result<std::fs::File, String> {
-    Err("locking an installer is only available on Windows".to_string())
+) -> Result<std::fs::File, InstallerLockError> {
+    Err(InstallerLockError::Unreadable(
+        "locking an installer is only available on Windows".to_string(),
+    ))
 }
 
 fn installer_parameters(expected_sha256: &str) -> String {
@@ -246,6 +266,13 @@ mod tests {
         let known = "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad";
         let file = lock_verified_installer(&installer, known).expect("matching hash");
         drop(file);
-        assert!(lock_verified_installer(&installer, &"0".repeat(64)).is_err());
+        assert!(matches!(
+            lock_verified_installer(&installer, &"0".repeat(64)),
+            Err(InstallerLockError::HashMismatch)
+        ));
+        assert!(matches!(
+            lock_verified_installer(&temp.path().join("missing.exe"), known),
+            Err(InstallerLockError::NotFound)
+        ));
     }
 }

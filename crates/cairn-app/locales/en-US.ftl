@@ -20,16 +20,12 @@ source_state_offline = offline
 source_state_snapshot = snapshot
 folder_source_row_label = { $path }, { $state }
 drive_label = Drive { $drive }
-volume_state_catching_up = syncing
-volume_state_rebuilding = rebuilding
-volume_state_snapshot_mode = snapshot mode
-volume_state_offline = offline
-sidebar_index_state = Index status: { $volume } { $state }
-sidebar_index_state_more =
-    { $count ->
-        [one] Index status: { $volume } { $state }, plus one more volume
-       *[other] Index status: { $volume } { $state }, plus { $count } more volumes
-    }
+volume_offline_title = Drive { $drive } is offline
+volume_offline_body = This drive is unavailable and will resync once reconnected.
+volume_snapshot_title = Drive { $drive } is in snapshot mode
+volume_snapshot_body = Change journal is unavailable; Cairn will rescan periodically.
+volume_rebuilding_title = Drive { $drive } index rebuild stalled
+volume_rebuilding_body = Unable to complete the scan yet; the service will retry automatically.
 
 # The title-bar menu bar: seven top-level menus on the same row as the brand.
 menu_file = File
@@ -184,18 +180,16 @@ exit_stop_failed_title = Could not exit Cairn
 exit_stop_failed_body = The service did not stop. Try again.
 menu_sort = Sort
 menu_check_updates = Check for updates
-menu_download_and_install = Download and install
+menu_download_update = Download update
+menu_updating = Updating
+menu_restart_to_install = Restart to install
 update_up_to_date_title = Cairn is up to date
 update_up_to_date_body = Version { $version } is the latest available.
 update_no_releases_body = No published updates are available yet.
-update_available_title = A Cairn update is available
-update_available_body = Version { $version } is available in Help > Download and install.
 update_check_failed_title = Could not check for updates
 update_check_failed_body = Check your connection, then try again.
 update_incomplete_title = The update package is incomplete
 update_incomplete_body = The release does not include the installer and checksum. Try again later.
-update_installing_title = Updating Cairn
-update_installing_body = Downloading, verifying, and installing the update. Cairn restarts when it finishes.
 update_verify_failed_title = Could not verify the update
 update_verify_failed_body = The downloaded package did not match its checksum. Try again.
 update_download_failed_title = Could not download the update

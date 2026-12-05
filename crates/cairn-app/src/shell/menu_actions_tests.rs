@@ -307,25 +307,176 @@ mod visibility_tests {
                             menu_entries(this, &view, &[GroupCommand::CheckForUpdates], window, cx);
                         assert_eq!(
                             entries[0].label.as_ref(),
-                            this.i18n.get_text("menu_download_and_install")
+                            this.i18n.get_text("menu_download_update")
                         );
                         assert_eq!(entries[0].trailing, MenuTrailing::Download);
                         assert!(!entries[0].disabled);
 
-                        this.update_state = UpdateState::Downloading(release);
+                        this.update_state = UpdateState::Downloading(release.clone());
                         let entries =
                             menu_entries(this, &view, &[GroupCommand::CheckForUpdates], window, cx);
                         assert_eq!(
                             entries[0].label.as_ref(),
-                            this.i18n.get_text("menu_download_and_install")
+                            this.i18n.get_text("menu_updating")
                         );
                         assert_eq!(entries[0].trailing, MenuTrailing::Loading);
                         assert!(entries[0].disabled);
+
+                        this.update_state = UpdateState::Installing(release.clone());
+                        let entries =
+                            menu_entries(this, &view, &[GroupCommand::CheckForUpdates], window, cx);
+                        assert_eq!(
+                            entries[0].label.as_ref(),
+                            this.i18n.get_text("menu_updating")
+                        );
+                        assert_eq!(entries[0].trailing, MenuTrailing::Loading);
+                        assert!(entries[0].disabled);
+
+                        this.update_state = UpdateState::ReadyToInstall {
+                            release,
+                            path: std::path::PathBuf::from("CairnSetup.exe"),
+                            expected_sha256: "abc".to_string(),
+                        };
+                        let entries =
+                            menu_entries(this, &view, &[GroupCommand::CheckForUpdates], window, cx);
+                        assert_eq!(
+                            entries[0].label.as_ref(),
+                            this.i18n.get_text("menu_restart_to_install")
+                        );
+                        assert_eq!(entries[0].trailing, MenuTrailing::Restart);
+                        assert!(!entries[0].disabled);
                     });
                     cx.quit();
                     app
                 },
             );
+        });
+    }
+
+    #[test]
+    fn help_menu_draws_all_update_states_with_steady_width() {
+        use crate::shell::command_groups::MenuGroup;
+        use crate::shell::update::{ReleaseInfo, UpdateState};
+        use gpui_kit::gpui::{
+            App, Context, Entity, IntoElement, ParentElement as _, Pixels, Render, Window, div, px,
+        };
+        use std::cell::RefCell;
+
+        struct PopupBoundsProbe {
+            popup: Entity<gpui_kit::component::menu::PopupMenu>,
+            recorded: std::rc::Rc<RefCell<Vec<gpui_kit::gpui::Bounds<Pixels>>>>,
+        }
+
+        impl Render for PopupBoundsProbe {
+            fn render(&mut self, _: &mut Window, _: &mut Context<'_, Self>) -> impl IntoElement {
+                let recorded = self.recorded.clone();
+                div()
+                    .child(self.popup.clone())
+                    .on_children_prepainted(move |bounds, _, _| {
+                        *recorded.borrow_mut() = bounds;
+                    })
+            }
+        }
+
+        let release = ReleaseInfo {
+            version: "9.9.9".to_string(),
+            setup_url: "https://example.invalid/CairnSetup.exe".to_string(),
+            sums_url: "https://example.invalid/SHA256SUMS.txt".to_string(),
+        };
+
+        crate::app::test_support::with_test_app(|cx: &mut App| {
+            gpui_kit::init(cx);
+            let (handle, app) = gpui_kit::open_window(
+                gpui_kit::gpui::WindowOptions {
+                    show: false,
+                    focus: false,
+                    ..gpui_kit::gpui::WindowOptions::default()
+                },
+                cx,
+                |window, cx| cx.new(|cx| CairnApp::new(window, cx)),
+            )
+            .expect("help draw window opens");
+
+            let recorded = std::rc::Rc::new(RefCell::new(Vec::new()));
+            let mut widths = Vec::new();
+            let mut heights = Vec::new();
+            for state in [
+                UpdateState::Idle,
+                UpdateState::Checking,
+                UpdateState::Available(release.clone()),
+                UpdateState::Downloading(release.clone()),
+                UpdateState::ReadyToInstall {
+                    release: release.clone(),
+                    path: std::path::PathBuf::from("CairnSetup.exe"),
+                    expected_sha256: "abc".into(),
+                },
+                UpdateState::Installing(release.clone()),
+            ] {
+                let popup = handle
+                    .update(cx, |_, window, cx| {
+                        app.update(cx, |this, cx| {
+                            this.update_state = state;
+                            this.close_group();
+                            this.show_group(MenuGroup::Help, window, cx);
+                        });
+                        window.draw(cx).clear(cx);
+                        app.read(cx)
+                            .open_group_menu
+                            .as_ref()
+                            .map(|menu| menu.popup.clone())
+                            .expect("help popup opens")
+                    })
+                    .expect("help menu builds");
+
+                let recorded_clone = recorded.clone();
+                let (probe_handle, _) = gpui_kit::open_window(
+                    gpui_kit::gpui::WindowOptions {
+                        show: false,
+                        focus: false,
+                        ..gpui_kit::gpui::WindowOptions::default()
+                    },
+                    cx,
+                    |_, cx| {
+                        cx.new(|_| PopupBoundsProbe {
+                            popup,
+                            recorded: recorded_clone,
+                        })
+                    },
+                )
+                .expect("probe window opens");
+                let (popup_width, popup_height, min_expected) = probe_handle
+                    .update(cx, |_, window, cx| {
+                        window.draw(cx).clear(cx);
+                        let bounds = recorded.borrow();
+                        assert!(!bounds.is_empty(), "PopupMenu must record rendered bounds");
+                        (
+                            bounds[0].size.width,
+                            bounds[0].size.height,
+                            window.rem_size() * crate::app::layout::HELP_MENU_MIN_WIDTH,
+                        )
+                    })
+                    .expect("probe draw succeeds");
+                assert!(
+                    popup_width >= min_expected - px(1.0),
+                    "Help popup width {popup_width:?} must respect steady minimum {min_expected:?}"
+                );
+                widths.push(popup_width);
+                heights.push(popup_height);
+            }
+
+            let min_w = widths.iter().copied().fold(px(f32::MAX), Pixels::min);
+            let max_w = widths.iter().copied().fold(Pixels::ZERO, Pixels::max);
+            assert!(
+                max_w - min_w <= px(1.0),
+                "Help popup width drifted across states: {widths:?}"
+            );
+            let min_h = heights.iter().copied().fold(px(f32::MAX), Pixels::min);
+            let max_h = heights.iter().copied().fold(Pixels::ZERO, Pixels::max);
+            assert!(
+                max_h - min_h <= px(1.0),
+                "Help popup height drifted across states: {heights:?}"
+            );
+            cx.quit();
         });
     }
 
