@@ -8,6 +8,7 @@ use crate::syntax::{QueryExpr, SearchTerm};
 use crate::text_match::{TextMatchOptions, normalize_for_match};
 use memchr::memmem::Finder;
 use regex::{Regex, RegexBuilder};
+use std::collections::HashMap;
 
 #[derive(Clone, Debug)]
 pub(super) struct CompiledTermPlan {
@@ -95,34 +96,97 @@ pub(super) struct CompiledQuery {
 
 impl CompiledExpr {
     pub(super) fn compile(query: &QueryExpr) -> CompiledQuery {
-        let mut path_terms = Vec::new();
-        let expr = Self::compile_with(query, &mut path_terms);
-        CompiledQuery { expr, path_terms }
+        let mut collector = PathTermCollector::default();
+        let expr = Self::compile_with(query, &mut collector);
+        CompiledQuery {
+            expr,
+            path_terms: collector.terms,
+        }
     }
 
-    fn compile_with(query: &QueryExpr, path_terms: &mut Vec<PathTermPlan>) -> Self {
+    fn compile_with(query: &QueryExpr, collector: &mut PathTermCollector) -> Self {
         match query {
             QueryExpr::Term(term) => {
                 let mut plan = CompiledTermPlan::compile(term);
                 if let Some(path_plan) = PathTermPlan::classify(&plan) {
-                    plan.path_term_index = Some(path_terms.len());
-                    path_terms.push(path_plan);
+                    plan.path_term_index = Some(collector.index_for(path_plan));
                 }
                 Self::Term(Box::new(plan))
             }
             QueryExpr::And(terms) => Self::And(
                 terms
                     .iter()
-                    .map(|sub| Self::compile_with(sub, path_terms))
+                    .map(|sub| Self::compile_with(sub, collector))
                     .collect(),
             ),
             QueryExpr::Or(terms) => Self::Or(
                 terms
                     .iter()
-                    .map(|sub| Self::compile_with(sub, path_terms))
+                    .map(|sub| Self::compile_with(sub, collector))
                     .collect(),
             ),
-            QueryExpr::Not(inner) => Self::Not(Box::new(Self::compile_with(inner, path_terms))),
+            QueryExpr::Not(inner) => Self::Not(Box::new(Self::compile_with(inner, collector))),
         }
+    }
+}
+
+#[derive(Default)]
+struct PathTermCollector {
+    terms: Vec<PathTermPlan>,
+    indices: HashMap<PathTermPlan, usize>,
+}
+
+impl PathTermCollector {
+    fn index_for(&mut self, plan: PathTermPlan) -> usize {
+        if let Some(index) = self.indices.get(&plan) {
+            return *index;
+        }
+        let index = self.terms.len();
+        self.indices.insert(plan.clone(), index);
+        self.terms.push(plan);
+        index
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::syntax::{SearchTerm, parse_query};
+
+    #[test]
+    fn duplicate_path_terms_share_one_precomputation() {
+        let query = parse_query("path:foo path:foo");
+        let compiled = CompiledExpr::compile(&query);
+        assert_eq!(compiled.path_terms.len(), 1);
+
+        let CompiledExpr::And(terms) = compiled.expr else {
+            panic!("expected two path terms");
+        };
+        for term in terms {
+            let CompiledExpr::Term(plan) = term else {
+                panic!("expected a compiled term");
+            };
+            assert_eq!(plan.path_term_index, Some(0));
+        }
+    }
+
+    #[test]
+    fn path_term_identity_includes_case_sensitivity() {
+        let query = QueryExpr::And(vec![
+            QueryExpr::term(SearchTerm {
+                text: "Foo".to_string(),
+                match_path: true,
+                case_sensitive: false,
+                ..SearchTerm::default()
+            }),
+            QueryExpr::term(SearchTerm {
+                text: "Foo".to_string(),
+                match_path: true,
+                case_sensitive: true,
+                ..SearchTerm::default()
+            }),
+        ]);
+        let compiled = CompiledExpr::compile(&query);
+        assert_eq!(compiled.path_terms.len(), 2);
     }
 }

@@ -14,6 +14,7 @@ thread_local! {
 }
 
 const MAX_PATH_DEPTH: usize = 256;
+const MAX_PATH_PRECOMPUTE_BYTES: usize = 64 * 1024 * 1024;
 const MAX_BOUNDARY_QUERY_BYTES: usize = 128;
 const BOUNDARY_BUFFER_BYTES: usize = MAX_BOUNDARY_QUERY_BYTES * 2;
 const DIR_UNKNOWN: u8 = 0;
@@ -24,14 +25,14 @@ const ASCII_UNKNOWN: u8 = 0;
 const ASCII_FALSE: u8 = 1;
 const ASCII_TRUE: u8 = 2;
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 enum PathShape {
     NoSeparator,
     Relative,
     AbsolutePrefix,
 }
 
-#[derive(Clone)]
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub(super) struct PathTermPlan {
     query: String,
     case_sensitive: bool,
@@ -83,16 +84,51 @@ impl PathPrecomputation {
         ctx: &EvalContext<'_>,
         cancel: &CancellationToken,
     ) -> Self {
+        Self::prepare_with_budget(path_terms, ctx, cancel, MAX_PATH_PRECOMPUTE_BYTES)
+    }
+
+    fn prepare_with_budget(
+        path_terms: &[PathTermPlan],
+        ctx: &EvalContext<'_>,
+        cancel: &CancellationToken,
+        budget: usize,
+    ) -> Self {
+        let mut remaining = budget;
         let terms = if path_terms.is_empty() || !ctx.root.is_ascii() {
             (0..path_terms.len()).map(|_| None).collect()
         } else {
             path_terms
                 .iter()
-                .map(|plan| prepare_term(plan, ctx, cancel))
+                .map(|plan| {
+                    let estimated = estimate_term_bytes(plan, ctx.records.len());
+                    if estimated > remaining {
+                        return None;
+                    }
+                    let prepared = prepare_term(plan, ctx, cancel);
+                    if prepared.is_some() {
+                        remaining = remaining.saturating_sub(estimated);
+                    }
+                    prepared
+                })
                 .collect()
         };
         Self { terms }
     }
+}
+
+fn estimate_term_bytes(plan: &PathTermPlan, record_count: usize) -> usize {
+    let words = record_count.div_ceil(64);
+    let bitsets = words.saturating_mul(8).saturating_mul(3);
+    let scratch = record_count.saturating_mul(2);
+    let mut estimate = bitsets.saturating_add(scratch).saturating_add(4096);
+    if plan.shape != PathShape::NoSeparator {
+        estimate = estimate.saturating_add(record_count.saturating_mul(64));
+        if plan.shape == PathShape::AbsolutePrefix {
+            estimate =
+                estimate.saturating_add(plan.query.len().saturating_mul(record_count.div_ceil(16)));
+        }
+    }
+    estimate
 }
 
 struct PathMatches {
@@ -609,5 +645,66 @@ fn boundary_contains_ascii(parent: &str, name: &str, needle: &str, case_sensitiv
         haystack
             .windows(needle.len())
             .any(|window| window.eq_ignore_ascii_case(needle.as_bytes()))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::arena::NamePool;
+    use crate::model::FileRecord;
+    use crate::path_cache::DirectoryPathCache;
+    use crate::property_store::SourceId;
+
+    #[test]
+    fn precomputation_budget_falls_back_without_allocating_term_matches() {
+        let arena = NamePool::default();
+        let records = [FileRecord {
+            frn: 1,
+            parent_idx: FileRecord::ROOT_PARENT,
+            name_offset: 0,
+            name_len: 0,
+            ext_offset: u16::MAX,
+            volume_id: 0,
+            flags: 0,
+            size: 0,
+            modified_ts: 0,
+            created_ts: 0,
+        }];
+        let cache = DirectoryPathCache::new();
+        let root = Arc::from("C:\\");
+        let ctx = EvalContext {
+            source_id: SourceId(0),
+            records: &records,
+            arena: &arena,
+            path_cache: &cache,
+            root: &root,
+            drive_letter: Some('C'),
+            content_hit: None,
+            properties: None,
+            hierarchy: None,
+            dupes: None,
+        };
+        let plan = PathTermPlan {
+            query: "foo".to_string(),
+            case_sensitive: false,
+            shape: PathShape::NoSeparator,
+        };
+
+        let disabled = PathPrecomputation::prepare_with_budget(
+            std::slice::from_ref(&plan),
+            &ctx,
+            &CancellationToken::new(),
+            0,
+        );
+        assert!(disabled.terms[0].is_none());
+
+        let enabled = PathPrecomputation::prepare_with_budget(
+            std::slice::from_ref(&plan),
+            &ctx,
+            &CancellationToken::new(),
+            MAX_PATH_PRECOMPUTE_BYTES,
+        );
+        assert!(enabled.terms[0].is_some());
     }
 }
