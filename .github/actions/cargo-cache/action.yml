@@ -4,10 +4,7 @@ description: Restore Cargo cache and sparse registry index, and enable offline b
 
 inputs:
   shared-key:
-    description: Shared key passed to Swatinem/rust-cache
-    required: true
-  index-key:
-    description: Cache key for Cargo sparse registry index
+    description: Shared key passed to Swatinem/rust-cache and sparse index prefix
     required: true
   cache-workspace-crates:
     description: Pass through cache-workspace-crates to Swatinem/rust-cache
@@ -36,14 +33,18 @@ runs:
       uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
       with:
         path: ${{ env.CARGO_HOME }}/registry/index
-        key: ${{ inputs.index-key }}
+        key: cargo-index-${{ runner.os }}-${{ inputs.shared-key }}-${{ hashFiles('Cargo.lock') }}
+        restore-keys: |
+          cargo-index-${{ runner.os }}-${{ inputs.shared-key }}-
     - name: Restore Cargo registry index
       id: cargo-index-restore
       if: inputs.save-cache != 'true'
       uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
       with:
         path: ${{ env.CARGO_HOME }}/registry/index
-        key: ${{ inputs.index-key }}
+        key: cargo-index-${{ runner.os }}-${{ inputs.shared-key }}-${{ hashFiles('Cargo.lock') }}
+        restore-keys: |
+          cargo-index-${{ runner.os }}-${{ inputs.shared-key }}-
     - name: Enable offline Cargo
       if: steps.rust-cache.outputs.cache-hit == 'true' && (steps.cargo-index-save.outputs.cache-hit == 'true' || steps.cargo-index-restore.outputs.cache-hit == 'true')
       shell: bash

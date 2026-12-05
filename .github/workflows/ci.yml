@@ -20,7 +20,7 @@ env:
   CARGO_INCREMENTAL: "0"
   CARGO_HTTP_MULTIPLEXING: "false"
 
-# Rust caches hash root Cargo.toml explicitly because virtual workspace root manifests are omitted.
+# Rust caches exclude root Cargo.toml from shared-key so version bumps keep external dependency caches hot.
 # Each build job configures rust-cache, its sparse index cache, and optional CARGO_NET_OFFLINE via
 # cargo-cache; Windows jobs use setup-windows-rust for toolchain checks, lld-link, and optional NASM.
 # PR release builds use lto=off while main/merge_group and Benchmark / Query use ThinLTO.
@@ -150,8 +150,7 @@ jobs:
       - name: Setup Cargo cache
         uses: ./.github/actions/cargo-cache # zizmor: ignore[self-repository]
         with:
-          shared-key: ubuntu-xtask-${{ hashFiles('Cargo.toml', 'xtask/Cargo.toml') }}
-          index-key: cargo-index-${{ runner.os }}-ubuntu-xtask-${{ hashFiles('Cargo.lock') }}
+          shared-key: ubuntu-xtask
           cache-workspace-crates: "true"
       - name: Run repository gates
         env:
@@ -183,8 +182,7 @@ jobs:
       - name: Setup Cargo cache
         uses: ./.github/actions/cargo-cache # zizmor: ignore[self-repository]
         with:
-          shared-key: windows-lint-${{ hashFiles('Cargo.toml', 'clippy.toml') }}
-          index-key: cargo-index-${{ runner.os }}-windows-lint-${{ hashFiles('Cargo.lock') }}
+          shared-key: windows-lint-${{ hashFiles('clippy.toml') }}
       - name: Clippy lint
         run: cargo clippy --workspace --all-targets -- -D warnings
       - name: Rust documentation
@@ -286,8 +284,7 @@ jobs:
       - name: Setup Cargo cache
         uses: ./.github/actions/cargo-cache # zizmor: ignore[self-repository]
         with:
-          shared-key: windows-test-engine-${{ hashFiles('Cargo.toml') }}
-          index-key: cargo-index-${{ runner.os }}-windows-test-engine-${{ hashFiles('Cargo.lock') }}
+          shared-key: windows-test-engine
       - name: Run engine tests
         shell: pwsh
         run: |
@@ -353,8 +350,7 @@ jobs:
       - name: Setup Cargo cache
         uses: ./.github/actions/cargo-cache # zizmor: ignore[self-repository]
         with:
-          shared-key: windows-test-service-worker-${{ hashFiles('Cargo.toml') }}
-          index-key: cargo-index-${{ runner.os }}-windows-test-service-worker-${{ hashFiles('Cargo.lock') }}
+          shared-key: windows-test-service-worker
       - name: Run service and tooling tests
         shell: pwsh
         run: |
@@ -453,8 +449,7 @@ jobs:
       - name: Setup Cargo cache
         uses: ./.github/actions/cargo-cache # zizmor: ignore[self-repository]
         with:
-          shared-key: windows-test-desktop-${{ hashFiles('Cargo.toml') }}
-          index-key: cargo-index-${{ runner.os }}-windows-test-desktop-${{ hashFiles('Cargo.lock') }}
+          shared-key: windows-test-desktop
       - name: Run desktop and setup tests
         run: cargo test -p cairn-ui -p cairn-app -p cairn-setup -p cairn-setup-bin
 
@@ -474,8 +469,7 @@ jobs:
       - name: Setup Cargo cache
         uses: ./.github/actions/cargo-cache # zizmor: ignore[self-repository]
         with:
-          shared-key: windows-bench-query-${{ hashFiles('Cargo.toml') }}
-          index-key: cargo-index-${{ runner.os }}-windows-bench-query-${{ hashFiles('Cargo.lock') }}
+          shared-key: windows-bench-query
       - name: Build and run query regression benchmark
         shell: pwsh
         run: |
@@ -554,8 +548,7 @@ jobs:
       - name: Setup Cargo cache
         uses: ./.github/actions/cargo-cache # zizmor: ignore[self-repository]
         with:
-          shared-key: windows-release-engine-${{ github.event_name == 'pull_request' && 'pr' || 'main' }}-${{ hashFiles('Cargo.toml') }}
-          index-key: cargo-index-${{ runner.os }}-windows-release-engine-${{ github.event_name == 'pull_request' && 'pr' || 'main' }}-${{ hashFiles('Cargo.lock') }}
+          shared-key: windows-release-engine-${{ github.event_name == 'pull_request' && 'pr' || 'main' }}
       - name: Build engine release binaries
         run: cargo build --release -p cairn-service -p cairn-cli -p cairn-worker
       - name: Upload engine binaries
@@ -590,8 +583,7 @@ jobs:
       - name: Setup Cargo cache
         uses: ./.github/actions/cargo-cache # zizmor: ignore[self-repository]
         with:
-          shared-key: windows-release-app-${{ github.event_name == 'pull_request' && 'pr' || 'main' }}-${{ hashFiles('Cargo.toml') }}
-          index-key: cargo-index-${{ runner.os }}-windows-release-app-${{ github.event_name == 'pull_request' && 'pr' || 'main' }}-${{ hashFiles('Cargo.lock') }}
+          shared-key: windows-release-app-${{ github.event_name == 'pull_request' && 'pr' || 'main' }}
       - name: Build desktop application binary
         run: cargo build --release -p cairn-app
       - name: Upload desktop application binary
@@ -620,8 +612,7 @@ jobs:
       - name: Setup Cargo cache
         uses: ./.github/actions/cargo-cache # zizmor: ignore[self-repository]
         with:
-          shared-key: windows-release-setup-${{ github.event_name == 'pull_request' && 'pr' || 'main' }}-${{ hashFiles('Cargo.toml') }}
-          index-key: cargo-index-${{ runner.os }}-windows-release-setup-${{ github.event_name == 'pull_request' && 'pr' || 'main' }}-${{ hashFiles('Cargo.lock') }}
+          shared-key: windows-release-setup-${{ github.event_name == 'pull_request' && 'pr' || 'main' }}
       - name: Build setup and installer test binaries
         shell: pwsh
         run: |
@@ -674,8 +665,7 @@ jobs:
       - name: Setup Cargo cache
         uses: ./.github/actions/cargo-cache # zizmor: ignore[self-repository]
         with:
-          shared-key: windows-release-setup-${{ github.event_name == 'pull_request' && 'pr' || 'main' }}-${{ hashFiles('Cargo.toml') }}
-          index-key: cargo-index-${{ runner.os }}-windows-release-setup-${{ github.event_name == 'pull_request' && 'pr' || 'main' }}-${{ hashFiles('Cargo.lock') }}
+          shared-key: windows-release-setup-${{ github.event_name == 'pull_request' && 'pr' || 'main' }}
           save-cache: "false"
       - name: Build uninstaller and install guard binaries
         run: cargo build --release -p cairn-setup-bin --bin CairnUninstall --bin CairnInstallGuard

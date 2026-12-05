@@ -13,6 +13,11 @@ concurrency:
   group: ${{ github.workflow }}-${{ github.event_name == 'push' && github.ref_name || format('pr-{0}', github.event.pull_request.number) }}
   cancel-in-progress: false
 
+env:
+  CARGO_TERM_COLOR: always
+  CARGO_INCREMENTAL: "0"
+  CARGO_HTTP_MULTIPLEXING: "false"
+
 jobs:
   tag:
     name: Resolve and Tag Release
@@ -131,11 +136,159 @@ jobs:
               fh.write(f"version={version}\n")
           PY
 
-  package-and-publish:
-    name: Package and Publish Release
+  repo_gates:
+    name: Repository Gates
+    needs: tag
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: read
+    steps:
+      - name: Checkout release tag
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          ref: ${{ needs.tag.outputs.tag }}
+          persist-credentials: false
+      - name: Resolve Rust toolchain
+        id: rust-toolchain
+        run: |
+          set -euo pipefail
+          channel="$(python3 -c "import tomllib; f=open('rust-toolchain.toml','rb'); print(tomllib.load(f)['toolchain']['channel']); f.close()")"
+          printf 'channel=%s\n' "$channel" >> "$GITHUB_OUTPUT"
+      - name: Install Rust toolchain
+        uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca # rust-toolchain.toml
+        with:
+          toolchain: ${{ steps.rust-toolchain.outputs.channel }}
+      - name: Resolve Cargo home
+        run: |
+          set -euo pipefail
+          cargo_home="${CARGO_HOME:-$HOME/.cargo}"
+          echo "CARGO_HOME=${cargo_home}" >> "$GITHUB_ENV"
+      - name: Setup Cargo cache
+        uses: ./.github/actions/cargo-cache # zizmor: ignore[self-repository]
+        with:
+          shared-key: ubuntu-xtask
+          cache-workspace-crates: "true"
+          save-cache: "false"
+      - name: Run repository gates
+        run: cargo run -p xtask --no-default-features -- check
+
+  release_engine:
+    name: Release / Engine
     needs: tag
     runs-on: windows-latest
-    timeout-minutes: 45
+    timeout-minutes: 30
+    permissions:
+      contents: read
+    steps:
+      - name: Checkout release tag
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          ref: ${{ needs.tag.outputs.tag }}
+          persist-credentials: false
+      - name: Setup Windows Rust environment
+        uses: ./.github/actions/setup-windows-rust # zizmor: ignore[self-repository]
+      - name: Setup Cargo cache
+        uses: ./.github/actions/cargo-cache # zizmor: ignore[self-repository]
+        with:
+          shared-key: windows-release-engine-main
+          save-cache: "false"
+      - name: Build engine release binaries
+        run: cargo build --release -p cairn-service -p cairn-cli -p cairn-worker
+      - name: Upload engine binaries
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        with:
+          name: release-engine-binaries
+          path: |
+            target/release/CairnService.exe
+            target/release/CairnCli.exe
+            target/release/CairnWorker.exe
+          if-no-files-found: error
+          retention-days: 1
+
+  release_app:
+    name: Release / App
+    needs: tag
+    runs-on: windows-latest
+    timeout-minutes: 30
+    permissions:
+      contents: read
+    steps:
+      - name: Checkout release tag
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          ref: ${{ needs.tag.outputs.tag }}
+          persist-credentials: false
+      - name: Setup Windows Rust environment
+        uses: ./.github/actions/setup-windows-rust # zizmor: ignore[self-repository]
+        with:
+          install-nasm: "true"
+      - name: Setup Cargo cache
+        uses: ./.github/actions/cargo-cache # zizmor: ignore[self-repository]
+        with:
+          shared-key: windows-release-app-main
+          save-cache: "false"
+      - name: Build desktop application binary
+        run: cargo build --release -p cairn-app
+      - name: Upload desktop application binary
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        with:
+          name: release-app-binary
+          path: target/release/Cairn.exe
+          if-no-files-found: error
+          retention-days: 1
+
+  release_setup:
+    name: Release / Setup & Packager
+    needs: tag
+    runs-on: windows-latest
+    timeout-minutes: 30
+    permissions:
+      contents: read
+    steps:
+      - name: Checkout release tag
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          ref: ${{ needs.tag.outputs.tag }}
+          persist-credentials: false
+      - name: Setup Windows Rust environment
+        uses: ./.github/actions/setup-windows-rust # zizmor: ignore[self-repository]
+      - name: Setup Cargo cache
+        uses: ./.github/actions/cargo-cache # zizmor: ignore[self-repository]
+        with:
+          shared-key: windows-release-setup-main
+          save-cache: "false"
+      - name: Build setup and packager binaries
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          cargo build --release -p cairn-setup-bin
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          cargo build --release -p xtask --no-default-features --features package
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+      - name: Upload setup binaries
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        with:
+          name: release-setup-binaries
+          path: |
+            target/release/CairnSetup.exe
+            target/release/CairnUninstall.exe
+            target/release/CairnInstallGuard.exe
+          if-no-files-found: error
+          retention-days: 1
+      - name: Upload packager binary
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        with:
+          name: release-packager-binary
+          path: target/release/CairnXtask.exe
+          if-no-files-found: error
+          retention-days: 1
+
+  package-and-publish:
+    name: Package and Publish Release
+    needs: [tag, repo_gates, release_engine, release_app, release_setup]
+    runs-on: windows-latest
+    timeout-minutes: 20
     permissions:
       contents: write
     steps:
@@ -144,25 +297,46 @@ jobs:
         with:
           ref: ${{ needs.tag.outputs.tag }}
           persist-credentials: false
+          sparse-checkout: |
+            assets/icons
+            crates/cairn-setup-bin
+            CHANGELOG.md
 
-      - name: Setup Windows Rust environment
-        uses: ./.github/actions/setup-windows-rust # zizmor: ignore[self-repository]
+      - name: Download engine binaries
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
         with:
-          install-nasm: "true"
+          name: release-engine-binaries
+          path: release-bin
 
-      - name: Setup Cargo cache
-        uses: ./.github/actions/cargo-cache # zizmor: ignore[self-repository]
+      - name: Download desktop application binary
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
         with:
-          shared-key: windows-release-publish-${{ hashFiles('Cargo.toml') }}
-          index-key: cargo-index-${{ runner.os }}-windows-release-publish-${{ hashFiles('Cargo.lock') }}
+          name: release-app-binary
+          path: release-bin
 
-      - name: Run repository gates
-        run: cargo xtask check
+      - name: Download setup binaries
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
+        with:
+          name: release-setup-binaries
+          path: release-bin
 
-      - name: Build release binaries
-        run: cargo build --release -p cairn-service -p cairn-cli -p cairn-worker -p cairn-app -p cairn-setup-bin
+      - name: Download packager binary
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
+        with:
+          name: release-packager-binary
+          path: packager-bin
+
+      - name: Cache WiX Toolset
+        id: wix-cache
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            ~/.dotnet/tools
+            ~/.wix
+          key: wix-5.0.2-win-x64
 
       - name: Install WiX
+        if: steps.wix-cache.outputs.cache-hit != 'true'
         shell: pwsh
         run: |
           $ErrorActionPreference = 'Stop'
@@ -186,11 +360,12 @@ jobs:
       - name: Package Windows installer
         shell: pwsh
         env:
+          CAIRN_BIN_DIR: ${{ github.workspace }}/release-bin
           GITHUB_REF_TYPE: tag
           GITHUB_REF_NAME: ${{ needs.tag.outputs.tag }}
         run: |
           $ErrorActionPreference = 'Stop'
-          cargo run -p xtask -- package
+          & "$env:GITHUB_WORKSPACE\packager-bin\CairnXtask.exe" package
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
       - name: Extract release notes
