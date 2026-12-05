@@ -45,15 +45,15 @@ cargo run -p xtask -- package
 
 - 代码签名（REL-02）尚未完成。未签名产物不得描述为已签名发布；当前 `xtask package` 只生成 MSI、`CairnSetup.exe` 载荷与校验和，不执行签名。
 - 版本取自 workspace `Cargo.toml`；升级码由 `cairn-setup` 持有，由 `xtask` 注入打包产物。
-- 发布前通过全部测试、`cargo fmt --all --check`、clippy `-D warnings`、`cargo doc`、`cargo xtask check`（详见 [quality.md](quality.md)）、`xtask bench-query --check` 与 `cargo deny check`。
+- 发布前通过全部测试、`cargo fmt --all --check`、clippy `-D warnings`、`cargo doc`、`cargo xtask check`（详见 [testing.md](testing.md)）、`xtask bench-query --check` 与 `cargo deny check`。
 - 自动化发布由 [.github/workflows/release-pr.yml](../../.github/workflows/release-pr.yml) 与 [.github/workflows/release.yml](../../.github/workflows/release.yml) 协同驱动：
-  - 主分支合入携带 `CHANGELOG.md` `## Unreleased` 条目的变更后，`release-pr.yml` 自动维护 `release/prepare` 分支的 `chore(release): prepare vX.Y.Z` PR；未新增用户可见条目时不触发发版。
+  - 主分支合入携带 `CHANGELOG.md` `## Unreleased` 条目的变更后，`release-pr.yml` 在 `release/prepare` 分支递增补丁位并维护 `chore(release): prepare vX.Y.Z` PR；未新增用户可见条目时不触发发版。
   - 因为 `release/prepare` PR 由 `GITHUB_TOKEN` 创建与更新，若受保护分支的必需检查停留在等待上报状态，维护者在 GitHub PR 页面执行一次关闭后重开即可触发必需检查，通过后再合并发版。
   - `release/prepare` PR 合并或推送 `v*.*.*` Tag 后，`release.yml` 创建并校验 Tag，再执行 `xtask check`、`xtask package` 与 GitHub Release 发布。包含 `chore(release): prepare v` 的 `push` 提交会跳过 [.github/workflows/ci.yml](../../.github/workflows/ci.yml)，避免与发布流水线重复构建打包。
 
 ## 6. 版本与兼容性
 
-- 产品版本由 `release-pr.yml` 在 `release/prepare` 分支中按补丁位递增（`CHANGELOG.md` 的 `## Unreleased` 有实质条目时触发），合并后由 `release.yml` 打 `vX.Y.Z` Tag；版本号不得回退，发布有缺陷时以新的补丁版本继续前进。
+- 产品版本不得回退；发布有缺陷时以新的补丁版本继续前进。
 - 发布 tag 必须为 `vMAJOR.MINOR.PATCH`，并与工作区 `Cargo.toml` 版本一致。应用更新器按 semver 解析 tag，非 semver tag 不会被提供。构建环境声明 `GITHUB_REF_TYPE=tag` 时，`xtask package` 校验 tag 与 workspace 版本一致。
 - 各存储格式独立演进，由读取方校验。版本标记的单一来源与递增规则见 §6.1。
 - MSI `ProductVersion` 只接受数字三段式。`xtask check` 与 `xtask package` 同时校验数字格式、前导零与字段上限（上限以 `xtask::versioning` 为准）。升级码固定，产品码每构建生成；预发布标签不得直接进入 MSI。

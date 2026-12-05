@@ -85,11 +85,11 @@ cargo run -p xtask -- package
 | `cargo fmt --all --check` | 格式规则 |
 | `cargo clippy --workspace --all-targets -- -D warnings` | 静态检查，零警告 |
 | `$env:RUSTDOCFLAGS="-D warnings"; cargo doc --workspace --no-deps` | 文档链接与警告 |
-| `cargo test --workspace` | 单元、集成与属性测试 |
 | `cargo deny check` | 许可证、漏洞与 yanked 依赖 |
-| `cargo run -p xtask -- check` | 全部仓库门禁（详见 [quality.md](docs/engineering/quality.md)） |
+| `cargo xtask check` | 全部仓库门禁（详见 [testing.md](docs/engineering/testing.md)） |
+| `cargo xtask verify` | 一次执行 fmt、仓库门禁、clippy 与 workspace 测试 |
 
-需要外部二进制、独立网络或提权前置条件的 `#[ignore]` 用例，由 [testing.md](docs/engineering/testing.md) 统一登记，并由 `xtask check-hygiene` 校验同步。内容回填与扩展属性 Worker 端到端用例按该文档的本地入口执行。
+`#[ignore]` 用例及 Worker 端到端测试入口见 [testing.md](docs/engineering/testing.md)。
 
 ## 仓库结构
 
@@ -122,20 +122,17 @@ cargo run -p xtask -- package
 | [界面与交互](docs/product/ui.md) | 窗口布局、设计令牌、键盘导航与无障碍规范 |
 | [查询语法](docs/product/search-syntax.md) | 布尔表达式、宏、属性过滤与全文检索语法 |
 | [品牌资产](docs/product/brand.md) | 图标母版、光栅尺寸阶梯与使用位置 |
-| [系统架构](docs/engineering/architecture.md) | Crate 边界、进程拓扑与模块职责 |
-| [索引与同步](docs/engineering/indexing.md) | `$MFT` 扫描、USN 对齐、缓存持久化与内容索引流水线 |
-| [索引平台设计](docs/engineering/index-platform.md) | 文件夹索引源、属性索引与只读索引日志的范围、接口与风险 |
-| [前端与 GPUI](docs/engineering/frontend.md) | 布局、焦点、IME 与窗口行为 |
+| [系统架构](docs/engineering/architecture.md) | Crate 边界、进程拓扑与物理存储布局 |
+| [索引与同步](docs/engineering/indexing.md) | `$MFT` / USN、文件夹源、内容索引、扩展属性与只读日志 |
+| [前端与 GPUI](docs/engineering/frontend.md) | GPUI 布局、窗口生命周期与 IME 工程约束 |
 | [IPC 与安全](docs/engineering/ipc-security.md) | 协议帧限制、管道 ACL、调用方令牌鉴权与配置保护 |
-| [性能](docs/engineering/performance.md) | 性能目标、内存预算与查询延迟 |
-| [性能基准方法与门槛](docs/engineering/performance-benchmarks.md) | 基准门槛、测量方法与回退条件 |
-| [质量](docs/engineering/quality.md) | 测试分层与本地质量命令 |
-| [测试与验证](docs/engineering/testing.md) | 分层测试规则、`#[ignore]` 台账与人工验证方法 |
-| [打包与发布](docs/engineering/release.md) | GPUI Setup、WiX MSI、校验清单与发布门禁 |
+| [性能与基准](docs/engineering/performance.md) | 非功能指标、内存与流式设计约束、基准方法与实测数据 |
+| [测试与门禁](docs/engineering/testing.md) | 仓库门禁、测试分层、`#[ignore]` 台账与人工验证清单 |
+| [打包与发布](docs/engineering/release.md) | GPUI Setup、WiX MSI、自动发版与版本登记 |
 | [第三方补丁](docs/engineering/third-party-patches.md) | 受补丁第三方依赖的固定、差异审计与升级流程 |
 | [研究与竞品](docs/research/README.md) | 外部产品调研与证据索引 |
 | [变更日志](CHANGELOG.md) | 用户可见版本变更记录 |
-| [贡献指南](CONTRIBUTING.md) | 开发环境、工程规范与 PR 流程 |
+| [贡献指南（English）](CONTRIBUTING.md) | 开发环境、工程规范与 PR 流程 |
 
 ## 许可证
 

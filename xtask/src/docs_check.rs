@@ -10,20 +10,23 @@ use std::path::{Path, PathBuf};
 
 const REQUIRED: &[&str] = &[
     "README.md",
+    "README.en.md",
+    "CONTRIBUTING.md",
+    "SECURITY.md",
+    "CODE_OF_CONDUCT.md",
+    "CHANGELOG.md",
     "docs/SPEC.md",
     "docs/product/ui.md",
     "docs/product/search-syntax.md",
     "docs/product/brand.md",
     "docs/engineering/architecture.md",
     "docs/engineering/indexing.md",
-    "docs/engineering/index-platform.md",
     "docs/engineering/ipc-security.md",
     "docs/engineering/frontend.md",
     "docs/engineering/performance.md",
-    "docs/engineering/performance-benchmarks.md",
-    "docs/engineering/quality.md",
     "docs/engineering/release.md",
     "docs/engineering/testing.md",
+    "docs/engineering/third-party-patches.md",
 ];
 
 pub fn check_docs(workspace: &Path) -> Result<(), String> {

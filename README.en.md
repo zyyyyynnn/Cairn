@@ -96,14 +96,11 @@ Artifacts are written to `dist/`, including `CairnSetup.exe`, `cairn.msi`, and `
 | `cargo fmt --all --check` | Formatting rules |
 | `cargo clippy --workspace --all-targets -- -D warnings` | Static checks with zero warnings |
 | `$env:RUSTDOCFLAGS="-D warnings"; cargo doc --workspace --no-deps` | Documentation links and warnings |
-| `cargo test --workspace` | Unit, integration, and property tests |
 | `cargo deny check` | Licenses, advisories, and yanked dependencies |
-| `cargo run -p xtask -- check` | All repository gates (see [quality.md](docs/engineering/quality.md)) |
+| `cargo xtask check` | All repository gates (see [testing.md](docs/engineering/testing.md)) |
+| `cargo xtask verify` | One-stop fmt, repository gates, clippy, and workspace tests |
 
-The `#[ignore]` cases that require external binaries, network access, or elevation prerequisites
-are registered in [testing.md](docs/engineering/testing.md) and checked by `xtask check-hygiene`.
-Run the content backfill and extended-property Worker end-to-end cases through the local entry
-points in that document.
+See [testing.md](docs/engineering/testing.md) for `#[ignore]` cases and Worker end-to-end test entry points.
 
 ## Repository Layout
 
@@ -136,16 +133,13 @@ points in that document.
 | [UI and Interaction](docs/product/ui.md) | Window layout, design tokens, keyboard navigation, and accessibility |
 | [Query Syntax](docs/product/search-syntax.md) | Boolean expressions, macros, property filters, and full-text search syntax |
 | [Brand Assets](docs/product/brand.md) | Icon master, raster size ladder, and usage placement |
-| [Architecture](docs/engineering/architecture.md) | Crate boundaries, process topology, and module responsibilities |
-| [Indexing and Synchronization](docs/engineering/indexing.md) | `$MFT` scanning, USN alignment, cache persistence, and the content-index pipeline |
-| [Index Platform Design](docs/engineering/index-platform.md) | Folder sources, property indexes, and the read-only index journal: scope, interfaces, and risks |
-| [Frontend and GPUI](docs/engineering/frontend.md) | Layout, focus, IME, and window behavior |
+| [Architecture](docs/engineering/architecture.md) | Crate boundaries, process topology, and storage layout |
+| [Indexing and Synchronization](docs/engineering/indexing.md) | `$MFT` / USN, folder sources, content index, properties, and journal |
+| [Frontend and GPUI](docs/engineering/frontend.md) | GPUI layout, window lifecycle, and IME engineering constraints |
 | [IPC and Security](docs/engineering/ipc-security.md) | Frame limits, pipe ACLs, caller-token authentication, and configuration protection |
-| [Performance](docs/engineering/performance.md) | Performance targets, memory budgets, and query latency |
-| [Performance Benchmarks and Gates](docs/engineering/performance-benchmarks.md) | Gate thresholds, measurement protocol, and rollback conditions |
-| [Quality](docs/engineering/quality.md) | Test layers and local quality commands |
-| [Testing and Verification](docs/engineering/testing.md) | Layered test rules, the `#[ignore]` ledger, and manual verification methods |
-| [Build and Release](docs/engineering/release.md) | GPUI Setup, WiX MSI, checksums, and release gates |
+| [Performance and Benchmarks](docs/engineering/performance.md) | NFRs, memory and streaming design constraints, benchmark protocol, and baseline measurements |
+| [Testing and Gates](docs/engineering/testing.md) | Repository gates, test layering, the `#[ignore]` ledger, and manual verification |
+| [Build and Release](docs/engineering/release.md) | GPUI Setup, WiX MSI, automated releases, and version registry |
 | [Third-Party Patches](docs/engineering/third-party-patches.md) | Patched dependency pinning, diff audit, and upgrade workflow |
 | [Research and Competitors](docs/research/README.md) | External product research and evidence index |
 | [Changelog](CHANGELOG.md) | User-facing release changelog |
