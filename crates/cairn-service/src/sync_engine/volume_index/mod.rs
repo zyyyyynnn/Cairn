@@ -246,6 +246,17 @@ impl VolumeIndex {
         }
     }
 
+    /// Constructs a snapshot-mode in-memory volume index whose initial records form a complete
+    /// baseline eligible for persistence without a live USN journal reconciliation pass.
+    pub fn from_complete_baseline(drive_letter: char, items: Vec<ExtractedItem>) -> Self {
+        let mut vol = Self::new(drive_letter);
+        vol.ingest_items(items);
+        vol.usn_enabled = false;
+        vol.status.set(VolumeState::SnapshotMode);
+        vol.has_baseline = true;
+        vol
+    }
+
     /// Clears all records and indexes for this volume. The excluded service data roots survive:
     /// they are configuration derived from the data layout, not index data, so a rebuild must keep
     /// filtering the same subtree.

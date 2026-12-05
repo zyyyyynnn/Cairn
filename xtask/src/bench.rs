@@ -221,8 +221,7 @@ fn build_fixture_items(
 
 fn build_benchmark_engine(items: Vec<ExtractedItem>, index_dir: &Path) -> MultiVolumeEngine {
     let engine = MultiVolumeEngine::with_index_dir_and_drives(index_dir, Vec::new());
-    let mut vol = VolumeIndex::new('C');
-    vol.ingest_items(items);
+    let vol = VolumeIndex::from_complete_baseline('C', items);
     engine.add_volume(vol);
     engine
 }
@@ -655,8 +654,7 @@ mod property_bench_tests {
     #[test]
     fn property_slots_record_the_record_version_they_were_built_from() {
         let items = build_fixture_items(None, 200).expect("fixture");
-        let mut vol = VolumeIndex::new('C');
-        vol.ingest_items(items);
+        let vol = VolumeIndex::from_complete_baseline('C', items);
         let tables = build_property_tables(&vol, 8, false);
         let source = SourceId::for_drive('C').expect("drive letter maps to a SourceId");
         let sampled = vol
@@ -676,6 +674,22 @@ mod property_bench_tests {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn benchmark_cache_round_trip_persists_complete_baseline() {
+        let items = build_fixture_items(None, 200).expect("fixture");
+        let temp_dir = tempfile::tempdir().expect("tempdir");
+        let engine = build_benchmark_engine(items, temp_dir.path());
+        measure_cache_load(&engine, temp_dir.path())
+            .expect("synthetic benchmark baseline must persist and reload");
+        assert!(
+            temp_dir
+                .path()
+                .join("cache-load")
+                .join("vol_C.idx")
+                .is_file()
+        );
+    }
 
     #[test]
     fn synthetic_fixture_builds_multi_level_directory_paths_without_flattening() {
