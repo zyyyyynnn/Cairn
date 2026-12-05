@@ -11,7 +11,9 @@
 //! `LocalSystem` service's address space, so a malformed document cannot take the service down.
 
 use cairn_content::ContentSearcher;
-use cairn_protocol::status::{ContentIndexState, ContentIndexStatus, ContentIndexTask};
+use cairn_protocol::status::{
+    ContentIndexState, ContentIndexStatus, ContentIndexTask, WorkerBatchSummary,
+};
 use serde::{Deserialize, Serialize};
 use std::path::{Path, PathBuf};
 #[cfg(test)]
@@ -124,12 +126,14 @@ impl crate::sync_engine::MultiVolumeEngine {
     }
 }
 
+#[derive(Debug)]
 enum BatchOutcome {
-    Completed,
+    Completed(WorkerBatchSummary),
     Cancelled,
     Failed(WorkerFailure),
 }
 
+#[derive(Debug)]
 struct WorkerFailure {
     message: String,
     transient: bool,

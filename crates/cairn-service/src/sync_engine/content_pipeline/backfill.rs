@@ -369,9 +369,9 @@ impl MultiVolumeEngine {
                 }
                 let clear = !cleared;
                 match self.run_worker_batch_with(port, &tasks, &[], clear) {
-                    BatchOutcome::Completed => {
+                    BatchOutcome::Completed(summary) => {
                         cleared = true;
-                        processed += tasks.len() as u64;
+                        processed += summary.processed;
                         self.set_content_progress(processed, total);
                     }
                     BatchOutcome::Cancelled => {
@@ -389,7 +389,7 @@ impl MultiVolumeEngine {
 
         if !cleared {
             match self.run_worker_batch_with(port, &[], &[], true) {
-                BatchOutcome::Completed => {}
+                BatchOutcome::Completed(_) => {}
                 BatchOutcome::Cancelled => {
                     self.set_content_disabled();
                     return;
@@ -439,7 +439,7 @@ impl MultiVolumeEngine {
 
         if tasks.is_empty() {
             match run_batch(&[], deletions, false) {
-                BatchOutcome::Completed => {}
+                BatchOutcome::Completed(_) => {}
                 BatchOutcome::Cancelled => {
                     self.drop_content_searcher();
                     self.set_content_disabled();
@@ -464,7 +464,7 @@ impl MultiVolumeEngine {
                     &[]
                 };
                 match run_batch(chunk, chunk_deletions, false) {
-                    BatchOutcome::Completed => {}
+                    BatchOutcome::Completed(_) => {}
                     BatchOutcome::Cancelled => {
                         self.drop_content_searcher();
                         self.set_content_disabled();
@@ -489,8 +489,8 @@ fn directory_and_reparse(metadata: &std::fs::Metadata) -> (bool, bool) {
         use std::os::windows::fs::MetadataExt;
         let attributes = metadata.file_attributes();
         (
-            attributes & FILE_ATTRIBUTE_DIRECTORY != 0,
-            attributes & FILE_ATTRIBUTE_REPARSE_POINT != 0,
+            attributes & FILE_ATTRIBUTE_DIRECTORY.0 != 0,
+            attributes & FILE_ATTRIBUTE_REPARSE_POINT.0 != 0,
         )
     }
     #[cfg(not(windows))]
