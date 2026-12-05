@@ -4,6 +4,10 @@ All notable user-facing changes to Cairn are documented in this file.
 
 ## Unreleased
 
+### Bug fixes
+
+- Smooth the installer and uninstaller progress bar: it now follows MSI progress ticks without jumping, the indeterminate sweep moves at a constant speed and morphs into the determinate fill, completion glides to 100%, and the install-folder notice crossfades instead of swapping abruptly.
+
 ## [0.1.1] - 2026-12-05
 
 ### Bug fixes

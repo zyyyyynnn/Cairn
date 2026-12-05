@@ -20,11 +20,10 @@ use crate::install_dir;
 use crate::installed;
 use crate::log_dialog::show_log_dialog;
 use crate::model::{
-    InstalledProduct, Launch, PathProblem, Screen, Stage, default_install_dir,
-    validate_install_path,
+    InstalledProduct, Launch, Screen, Stage, default_install_dir, validate_install_path,
 };
 use crate::motion::{
-    COMPLETION_FADE, COMPLETION_HOLD, PAGE_ENTER, PAGE_EXIT, SetupMotion, progress_percent,
+    COMPLETION_HOLD, COMPLETION_SETTLE, PAGE_ENTER, PAGE_EXIT, SetupMotion, progress_percent,
     visible_progress,
 };
 use crate::msi::{self, MsiEvent};
@@ -64,7 +63,7 @@ fn retry_route(discovery_failed: bool, uninstall_flow: bool) -> RetryRoute {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum CompletionPhase {
     WaitingForScreen,
-    Fading,
+    Settling,
     Holding,
     Ready,
 }
@@ -97,7 +96,6 @@ pub struct SetupApp {
     pub(crate) motion: SetupMotion,
     pub(crate) dark: bool,
     pub(crate) path_input: Option<Entity<InputState>>,
-    pub(crate) path_error: Option<PathProblem>,
     pub(crate) installing: Rc<Cell<bool>>,
     pub(crate) progress: Option<f32>,
     pub(crate) stage: Stage,
@@ -164,11 +162,12 @@ impl SetupApp {
                 window,
                 |this, _input, event: &InputEvent, _window, cx| {
                     if matches!(event, InputEvent::Change)
-                        && this.path_error.is_some()
+                        && this.motion.path_error().is_some()
                         && let Some(input) = &this.path_input
                     {
                         let raw = input.read(cx).value().to_string();
-                        this.set_path_error(validate_install_path(&raw).err());
+                        this.motion
+                            .set_path_error(validate_install_path(&raw).err());
                         cx.notify();
                     }
                 },
@@ -235,7 +234,6 @@ impl SetupApp {
             motion,
             dark,
             path_input,
-            path_error: None,
             installing,
             progress,
             stage,
@@ -382,20 +380,15 @@ impl SetupApp {
                     return;
                 }
                 CompletionPhase::WaitingForScreen => {
-                    self.start_completion_fade(pending.token, cx);
+                    self.start_completion_settle(pending.token, cx);
                     return;
                 }
-                CompletionPhase::Fading | CompletionPhase::Holding => {}
+                CompletionPhase::Settling | CompletionPhase::Holding => {}
             }
         }
         if target != self.screen {
             self.request_screen(target, cx);
         }
-    }
-
-    fn set_path_error(&mut self, next: Option<PathProblem>) {
-        self.path_error = next;
-        self.motion.set_path_error(next);
     }
 
     fn begin_progress_screen(&mut self, screen: Screen, stage: Stage, cx: &mut Context<'_, Self>) {
@@ -415,7 +408,6 @@ impl SetupApp {
             self.i18n.get(Stage::Finishing.message_key())
         });
         self.motion.set_progress(100.0);
-        self.motion.begin_completion();
         self.completion_counter += 1;
         let token = self.completion_counter;
         self.completion = Some(PendingCompletion {
@@ -431,11 +423,11 @@ impl SetupApp {
             cx.notify();
             return;
         }
-        self.start_completion_fade(token, cx);
+        self.start_completion_settle(token, cx);
         cx.notify();
     }
 
-    fn start_completion_fade(&mut self, token: u64, cx: &mut Context<'_, Self>) {
+    fn start_completion_settle(&mut self, token: u64, cx: &mut Context<'_, Self>) {
         let Some(pending) = self.completion else {
             return;
         };
@@ -447,12 +439,12 @@ impl SetupApp {
             return;
         }
         self.completion = Some(PendingCompletion {
-            phase: CompletionPhase::Fading,
+            phase: CompletionPhase::Settling,
             ..pending
         });
         let weak = cx.entity().downgrade();
         cx.spawn(async move |_, cx| {
-            cx.background_executor().timer(COMPLETION_FADE).await;
+            cx.background_executor().timer(COMPLETION_SETTLE).await;
             let _ = weak.update(cx, |this, cx| this.hold_completion(token, cx));
         })
         .detach();
@@ -462,7 +454,7 @@ impl SetupApp {
         let Some(pending) = self.completion else {
             return;
         };
-        if pending.token != token || pending.phase != CompletionPhase::Fading {
+        if pending.token != token || pending.phase != CompletionPhase::Settling {
             return;
         }
         self.completion = Some(PendingCompletion {
@@ -510,7 +502,7 @@ impl SetupApp {
         let Some(path) = platform::browse_for_folder(&title) else {
             return;
         };
-        self.set_path_error(None);
+        self.motion.set_path_error(None);
         input.update(cx, |state, cx| {
             state.set_value(path.to_string_lossy().to_string(), window, cx);
         });
@@ -544,7 +536,7 @@ impl SetupApp {
         let install_dir = match validate_install_path(&raw) {
             Ok(path) => path,
             Err(problem) => {
-                self.set_path_error(Some(problem));
+                self.motion.set_path_error(Some(problem));
                 self.request_screen(Screen::Location, cx);
                 self.focused_screen = Some(Screen::Location);
                 input.read(cx).focus_handle(cx).focus(window, cx);
@@ -595,7 +587,7 @@ impl SetupApp {
         self.log = Some(log);
         self.error = None;
         self.notice = None;
-        self.set_path_error(None);
+        self.motion.set_path_error(None);
         self.restart_required = false;
         self.cleanup_incomplete = false;
         self.record_remaining = false;
@@ -930,7 +922,7 @@ impl SetupApp {
         self.install_dir = product.as_ref().map(|product| product.install_dir.clone());
         self.installed = product;
         self.notice = None;
-        self.set_path_error(None);
+        self.motion.set_path_error(None);
         self.request_screen(discovery.screen, cx);
         cx.notify();
     }
