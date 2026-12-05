@@ -13,7 +13,8 @@ use cairn_ntfs::attribute::{
     NAMESPACE_DOS,
 };
 use cairn_ntfs::mft_reader::{
-    BlockReader, MftScanOptions, SliceBlockReader, scan_mft_from_file, scan_mft_from_reader,
+    BlockReader, MAX_SCAN_RECORD_RETRIES, MftScanOptions, SliceBlockReader, scan_mft_from_file,
+    scan_mft_from_reader,
 };
 use cairn_ntfs::volume::VolumeError;
 use cairn_ntfs::volume_identity::{enumerate_volumes, parse_volume_path_names};
@@ -1140,4 +1141,97 @@ fn record0_extension_with_zero_base_file_record_is_rejected() {
     let err = scan_mft_from_reader(&mut reader, MftScanOptions::default())
         .expect_err("stray base record referencing record 0 slot must be rejected");
     assert!(matches!(err, VolumeError::MissingMftDataAttribute));
+}
+
+struct CountingSingleReadReader {
+    data: Vec<u8>,
+    corrupt_start_offset: u64,
+    corrupt_end_offset: u64,
+    single_record_reads: usize,
+}
+
+impl BlockReader for CountingSingleReadReader {
+    fn read_at(&mut self, offset: u64, buf: &mut [u8]) -> Result<usize, std::io::Error> {
+        if buf.len() == RECORD_SIZE
+            && offset >= self.corrupt_start_offset
+            && offset < self.corrupt_end_offset
+        {
+            self.single_record_reads += 1;
+        }
+        let start = offset as usize;
+        if start >= self.data.len() {
+            return Ok(0);
+        }
+        let n = buf.len().min(self.data.len() - start);
+        buf[..n].copy_from_slice(&self.data[start..start + n]);
+        Ok(n)
+    }
+
+    fn byte_len(&self) -> Option<u64> {
+        Some(self.data.len() as u64)
+    }
+}
+
+#[test]
+fn scan_caps_total_corrupt_record_retries_at_scan_budget() {
+    let corrupt_count = MAX_SCAN_RECORD_RETRIES + 10;
+    let first_corrupt = 24usize;
+    let healthy_rec = first_corrupt + corrupt_count;
+    let total_records = healthy_rec + 1;
+    let mut mft_bytes = vec![0u8; total_records * RECORD_SIZE];
+
+    let bitmap_bytes = total_records.div_ceil(8);
+    let mut bitmap = vec![0u8; bitmap_bytes];
+    bitmap[0] |= 0b0000_0001;
+    for rec_num in first_corrupt..total_records {
+        bitmap[rec_num / 8] |= 1u8 << (rec_num % 8);
+    }
+
+    let mut rec0 = vec![0u8; RECORD_SIZE];
+    let mut cursor0 = init_mft_base_header(&mut rec0, 1, 0, false);
+    push_resident_attr(&mut rec0, &mut cursor0, ATTR_BITMAP, &bitmap);
+    rec0[cursor0..cursor0 + 4].copy_from_slice(&0xFFFF_FFFFu32.to_le_bytes());
+    seal_record_usa(&mut rec0, 0x0046);
+    mft_bytes[0..RECORD_SIZE].copy_from_slice(&rec0);
+
+    for rec_num in first_corrupt..healthy_rec {
+        let mut corrupt = vec![0u8; RECORD_SIZE];
+        let _ = init_mft_base_header(&mut corrupt, 1, 0, false);
+        seal_record_usa(&mut corrupt, 0x0047);
+        corrupt[510] ^= 0xFF;
+        mft_bytes[rec_num * RECORD_SIZE..(rec_num + 1) * RECORD_SIZE].copy_from_slice(&corrupt);
+    }
+
+    let clean_rec = build_file_record(FileRecordSpec {
+        rec_num: healthy_rec as u32,
+        seq: 1,
+        is_dir: false,
+        si_dos_flags: 0,
+        fn_flags: 0,
+        parent_frn: 5,
+        name: "beyond-budget.txt",
+        size: 128,
+    });
+    mft_bytes[healthy_rec * RECORD_SIZE..(healthy_rec + 1) * RECORD_SIZE]
+        .copy_from_slice(&clean_rec);
+
+    let mut reader = CountingSingleReadReader {
+        data: mft_bytes,
+        corrupt_start_offset: (first_corrupt * RECORD_SIZE) as u64,
+        corrupt_end_offset: (healthy_rec * RECORD_SIZE) as u64,
+        single_record_reads: 0,
+    };
+    let result = scan_mft_from_reader(
+        &mut reader,
+        MftScanOptions {
+            chunk_records: 32,
+            skip_system_records: true,
+        },
+    )
+    .expect("scan must complete once single-record retry budget is exhausted");
+
+    assert_eq!(result.stats.corrupt_records, corrupt_count as u64);
+    assert_eq!(reader.single_record_reads, MAX_SCAN_RECORD_RETRIES * 2);
+    assert_eq!(result.items.len(), 1);
+    assert_eq!(result.items[0].name, "beyond-budget.txt");
 }
