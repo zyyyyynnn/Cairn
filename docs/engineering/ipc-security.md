@@ -83,7 +83,7 @@
 | 命名管道访问控制 | 创建时指定 `PIPE_REJECT_REMOTE_CLIENTS`，并注入 SDDL `D:(A;;GA;;;SY)(A;;GA;;;BA)(A;;GRGW;;;IU)`，仅允许本地交互式登录用户连接。 |
 | 管道配置权限 | 未认证连接禁止修改服务端配置；本地已认证用户可提交索引配置，由 LocalSystem 校验并原子落盘，GUI 无需提权（SVC-05）；`admin_only_query` 仅管理员可改。 |
 | 索引文件存储权限 | `%ProgramData%\Cairn\` 仅 SYSTEM 与管理员组可读写。 |
-| Unsafe 收敛：安全入口 | 15 处纯安全入口声明 `#![forbid(unsafe_code)]`，覆盖 `cairn-core`、`cairn-protocol`、`cairn-content`、`cairn-client`、`cairn-cli`、`cairn-service` 二进制入口、`cairn-worker` 二进制与解析模块、`cairn-setup-bin` 全部入口及 `xtask`。 |
+| Unsafe 收敛：安全入口 | 所有纯安全 crate 入口强制 `#![forbid(unsafe_code)]`（受 `xtask/src/hygiene_check.rs` 门禁约束），覆盖 `cairn-core`、`cairn-protocol`、`cairn-content`、`cairn-client`、`cairn-cli`、`cairn-service` 二进制入口、`cairn-worker` 二进制与解析模块、`cairn-setup-bin` 全部入口及 `xtask`。 |
 | Unsafe 收敛：FFI 边界 | Win32 FFI 与裸扇区 `unsafe` 收敛于 6 个 crate（`cairn-ntfs`、`cairn-service` 库、`cairn-app`、`cairn-setup`、`cairn-ui`、`cairn-worker` 库）；所有 `unsafe` 块配 `// SAFETY:` 说明，所有 `unsafe fn` 配 `# Safety` 文档。 |
 | 第三方抽取隔离 | 富文档与外部文件的内容/属性抽取在 `CairnWorker.exe` 中执行；`cairn-service` 与 `cairn-content` 对工作进程及外部解析依赖（`lopdf`、`zip`、`quick-xml`、`chardetng`、`encoding_rs`）零直接与传递依赖。 |
 | 隐私第一 | 零遥测、零后台回传。除用户主动触发的更新检查（强制 HTTPS、GitHub 主机白名单、下载体积上限、SHA-256 校验与 `MoveFileExW` 原子替换）外不发起网络请求；内容索引默认关闭。 |
