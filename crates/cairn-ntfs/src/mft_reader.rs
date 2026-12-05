@@ -679,9 +679,7 @@ fn retry_corrupt_record<R: BlockReader + ?Sized>(
     rec_num: u64,
     remaining_retries: &mut usize,
 ) -> Option<ParsedMftRecord> {
-    let Some(next_remaining) = remaining_retries.checked_sub(1) else {
-        return None;
-    };
+    let next_remaining = remaining_retries.checked_sub(1)?;
     *remaining_retries = next_remaining;
     for _ in 0..LIVE_RECORD_RETRY_ATTEMPTS {
         let Ok(mut single_buf) = read_aligned_mft_record(reader, offset, record_size, sector_size)
