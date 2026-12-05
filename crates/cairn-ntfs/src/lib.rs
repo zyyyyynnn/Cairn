@@ -25,7 +25,10 @@ pub use mft_reader::{
     scan_mft_from_file, scan_mft_from_reader,
 };
 pub use runlist::{DataRun, parse_runlist};
-pub use usn::{ReadUsnJournalDataV0, UsnChange, UsnJournalData, parse_usn_records};
+pub use usn::{
+    FILE_ATTRIBUTE_DIRECTORY, FILE_ATTRIBUTE_REPARSE_POINT, READ_USN_JOURNAL_DATA_V0,
+    USN_JOURNAL_DATA_V0, UsnChange, parse_journal_data, parse_usn_records,
+};
 #[cfg(windows)]
 pub use volume::RawVolumeHandle;
 pub use volume::{VolumeError, enumerate_fixed_drives, scan_live_volume_mft};
