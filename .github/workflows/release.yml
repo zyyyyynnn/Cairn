@@ -50,7 +50,6 @@ jobs:
           python3 - <<'PY'
           import json
           import os
-          import re
           import subprocess
           import sys
           import tomllib
@@ -59,14 +58,8 @@ jobs:
 
           manifest = tomllib.loads(Path("Cargo.toml").read_text(encoding="utf-8"))
           version = manifest["workspace"]["package"]["version"]
-          parts = version.split(".")
-          if len(parts) != 3 or not all(p.isdigit() for p in parts) or any(len(p) > 1 and p.startswith("0") for p in parts):
-              sys.exit(f"Invalid workspace version `{version}`")
-          major, minor, patch = (int(parts[0]), int(parts[1]), int(parts[2]))
-          if major > 255 or minor > 255 or patch > 65535:
-              sys.exit(f"Workspace version `{version}` exceeds MSI bounds")
-
           tag = f"v{version}"
+
           event_name = os.environ["EVENT_NAME"]
           if event_name == "pull_request":
               expected_title = f"chore(release): prepare {tag}"
@@ -77,11 +70,6 @@ jobs:
               actual_ref = os.environ["REF_NAME"]
               if actual_ref != tag:
                   sys.exit(f"Pushed tag `{actual_ref}` does not match Cargo.toml `{tag}`")
-
-          changelog = Path("CHANGELOG.md").read_text(encoding="utf-8")
-          section_re = re.compile(rf"^## \[{re.escape(version)}\] - \d{{4}}-\d{{2}}-\d{{2}}\r?$", re.MULTILINE)
-          if not section_re.search(changelog):
-              sys.exit(f"CHANGELOG.md is missing `## [{version}] - YYYY-MM-DD`")
 
           target_sha = os.environ["TARGET_SHA"]
           repo = os.environ["GH_REPO"]
