@@ -61,7 +61,7 @@ cargo xtask verify
 
 局部快检可使用 `cargo xtask verify -p cairn-app`；`--keep-going` 继续执行后续顶层命令，`--skip-tests` 跳过测试。测试分层、价值判定与需要提权的人工验证见 [testing.md](docs/engineering/testing.md)。
 
-3. **提交 PR**：仓库内置 PR 模板，按以下字段填写：
+3. **提交 PR**：PR 标题、PR 正文与 `CHANGELOG.md` 统一使用英文撰写；仓库内置 PR 模板，按以下字段填写：
 
 | 字段 | 内容 |
 | --- | --- |

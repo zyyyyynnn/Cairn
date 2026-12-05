@@ -1,44 +1,46 @@
 <!--
-PR 标题规范 (Conventional Commits):
+PR Title Convention (Conventional Commits, written in English):
   <type>[optional scope]: <short description>
-  示例:
+  Examples:
     feat(core): support USN journal fast forward recovery
     fix(app): prevent virtual table blank page on rapid scrolling
     perf(ntfs): optimize MFT record parsing throughput
     refactor(service): isolate debounce accumulator state
     docs(spec): update IPC protocol timing requirements
+
+Write PR titles and descriptions in English.
 -->
 
 ## Summary
 
-<!-- 简要概括变更动机与核心逻辑。推荐附上结构图、diff-sketch 或调用树/组件树 -->
+<!-- Summarize the motivation and key logic. Diagrams, diff sketches, or call/component trees are welcome. -->
 
 ```text
-<!-- 示例: 调用树、组件树或算法伪代码 -->
+<!-- Example: call tree, component tree, or pseudocode -->
 ```
 
 ## Evidence
 
-- **Before:** <!-- 变更前：错误截图、失败的测试输出或复现日志 -->
-- **After:** <!-- 变更后：正常截图、通过的有效测试运行或性能基准输出 -->
+- **Before:** <!-- Prior behavior: failure output, reproduction log, or screenshot -->
+- **After:** <!-- Updated behavior: passing test output, benchmark result, or screenshot -->
 
 ## Merge Danger
 
-- **Door:** <!-- two-way (低风险、易回退) 或 one-way (含破坏性操作、不可逆状态变更) -->
-- **Blast Radius:** <!-- 影响面评估，如：isolated, core-engine, ipc-protocol, ui-layout -->
-- **Ramifications:** <!-- 潜在外部影响、降级方案或回退策略 -->
+- **Door:** <!-- two-way (low risk, easily reversible) or one-way (destructive or irreversible state change) -->
+- **Blast Radius:** <!-- Affected scope, e.g., isolated, core-engine, ipc-protocol, ui-layout -->
+- **Ramifications:** <!-- External impact, fallback options, or rollback plan -->
 
 ## Related Issues
 
-<!-- 关联的 Issue，例如: Closes #12, Fixes #34 -->
+<!-- Linked issues, e.g., Closes #12, Fixes #34 -->
 
 ## Changelog
 
 <!--
-- 用户可观测的行为变更（功能、改进、性能、修复、破坏性变更）请用纯英文同步更新根目录 `CHANGELOG.md` 的 `## Unreleased` 节。
-- 严格按顺序仅保留有条目的分类：Breaking changes / Notable changes / New features / Improvements / Performance improvements / Bug fixes。
-- 严禁写入 PR 号、Issue 号（`#<num>`）、内部文件路径或内部实现细节。
-- 纯依赖升级、文档、CI、测试与内部重构请勿添加条目。
+- Add user-facing changes (features, improvements, performance, bug fixes, breaking changes) in English under `## Unreleased` in root `CHANGELOG.md`.
+- Keep only populated categories in this exact order: Breaking changes / Notable changes / New features / Improvements / Performance improvements / Bug fixes.
+- Do not include PR numbers, issue numbers (`#<num>`), internal file paths, or internal implementation details.
+- Do not add entries for pure dependency bumps, docs, CI, tests, or internal refactoring.
 -->
 
-- [ ] 已更新 `CHANGELOG.md`（`## Unreleased`），或本 PR 属于不触发发版的纯依赖 / 文档 / CI / 内部重构变更
+- [ ] Updated `CHANGELOG.md` (`## Unreleased`), or this PR is a non-user-facing change (dependencies, docs, CI, tests, or internal refactor).
