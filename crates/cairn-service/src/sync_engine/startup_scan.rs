@@ -12,37 +12,83 @@ use std::collections::HashSet;
 
 #[cfg(windows)]
 use super::journal_reconciliation::{
-    finalize_scanned_volume, is_device_offline_win32_error, is_live_poll_trackable,
-    open_journal_at_scan_start,
+    ScannedVolumeOutcome, is_device_offline_win32_error, is_live_poll_trackable,
+    live_scan_is_usable, open_journal_at_scan_start, reconcile_scanned_volume, save_scanned_index,
 };
 use crate::persistence;
 
 const MAX_USN_REPLAY_BACKLOG_BYTES: i64 = 64 * 1024 * 1024;
 
+#[cfg(windows)]
+struct RescanGuard<'a> {
+    active: &'a std::sync::Mutex<HashSet<char>>,
+    drive: char,
+}
+
+#[cfg(windows)]
+impl<'a> RescanGuard<'a> {
+    fn acquire(active: &'a std::sync::Mutex<HashSet<char>>, drive: char) -> Result<Self, String> {
+        let normalized = drive.to_ascii_uppercase();
+        let mut guard = active.lock().unwrap();
+        if !guard.insert(normalized) {
+            return Err(format!("volume {drive}: rescan is already in progress"));
+        }
+        Ok(Self {
+            active,
+            drive: normalized,
+        })
+    }
+}
+
+#[cfg(windows)]
+impl Drop for RescanGuard<'_> {
+    fn drop(&mut self) {
+        self.active.lock().unwrap().remove(&self.drive);
+    }
+}
+
 impl MultiVolumeEngine {
-    pub fn rescan_snapshot_volumes(&self) -> usize {
-        let snapshot_drives: Vec<char> = {
+    fn rescan_volumes_matching<F>(&self, predicate: F) -> usize
+    where
+        F: Fn(&VolumeIndex) -> bool,
+    {
+        let target_drives: Vec<char> = {
             let vols = self.volumes.read().unwrap();
             let cfg = self.config.read().unwrap();
             vols.values()
-                .filter(|v| v.status.state() == VolumeState::SnapshotMode)
+                .filter(|v| predicate(v))
                 .map(|v| v.drive_letter)
                 .filter(|&d| !cfg.is_drive_excluded(d))
                 .collect()
         };
 
-        snapshot_drives
+        target_drives
             .into_iter()
             .filter(|drive| self.rescan_volume(*drive).is_ok())
             .count()
     }
 
+    pub fn rescan_snapshot_volumes(&self) -> usize {
+        self.rescan_volumes_matching(|v| v.status.state() == VolumeState::SnapshotMode)
+    }
+
+    pub fn rescan_rebuilding_volumes(&self) -> usize {
+        self.rescan_volumes_matching(VolumeIndex::needs_baseline_recovery)
+    }
+
+    pub fn has_rebuilding_volumes(&self) -> bool {
+        let vols = self.volumes.read().unwrap();
+        let cfg = self.config.read().unwrap();
+        vols.values()
+            .any(|v| !cfg.is_drive_excluded(v.drive_letter) && v.needs_baseline_recovery())
+    }
+
     #[cfg(windows)]
-    pub(super) fn mark_volume_rebuilding(&self, drive: char) -> Option<VolumeState> {
+    pub(super) fn mark_volume_rebuilding(&self, drive: char) -> Option<(VolumeState, bool)> {
         let previous = {
             let mut volumes = self.volumes.write().unwrap();
             let volume = volumes.get_mut(&drive)?;
-            let previous = volume.status.state();
+            let previous = (volume.status.state(), volume.has_baseline());
             volume.status.set(VolumeState::Rebuilding);
             previous
         };
@@ -71,11 +117,28 @@ impl MultiVolumeEngine {
         }
     }
 
-    fn incomplete_scan_status(previous: VolumeState) -> VolumeState {
+    pub(super) fn incomplete_scan_status(previous: VolumeState, had_baseline: bool) -> VolumeState {
         match previous {
             VolumeState::Offline => VolumeState::Offline,
-            _ => VolumeState::SnapshotMode,
+            VolumeState::Rebuilding => VolumeState::Rebuilding,
+            _ if had_baseline => VolumeState::SnapshotMode,
+            _ => VolumeState::Rebuilding,
         }
+    }
+
+    #[cfg(windows)]
+    pub(super) fn finish_failed_rescan(
+        &self,
+        drive: char,
+        previous_status: VolumeState,
+        had_baseline: bool,
+    ) {
+        let _persist = self.persist_lock.lock().unwrap();
+        if !had_baseline {
+            persistence::remove_volume_index(&self.index_dir, drive);
+        }
+        let fallback = Self::incomplete_scan_status(previous_status, had_baseline);
+        self.restore_volume_status(drive, fallback);
     }
 
     pub fn rescan_volume(&self, drive: char) -> Result<usize, String> {
@@ -84,13 +147,22 @@ impl MultiVolumeEngine {
             if !self.volumes.read().unwrap().contains_key(&drive) {
                 return Err(format!("volume {drive}: is not indexed"));
             }
+            let _rescan_guard = RescanGuard::acquire(&self.rescan_in_flight, drive)?;
 
-            let previous_status = self
+            let (previous_status, had_baseline) = self
                 .mark_volume_rebuilding(drive)
                 .ok_or_else(|| format!("volume {drive}: is not indexed"))?;
             let scan_start = open_journal_at_scan_start(drive);
             let result = match cairn_ntfs::scan_live_volume_mft(drive, 4096) {
-                Ok(scan) if !scan.items.is_empty() && scan.stats.is_complete() => {
+                Ok(scan) if live_scan_is_usable(&scan) => {
+                    if scan.stats.corrupt_records > 0 {
+                        tracing::warn!(
+                            drive = %drive,
+                            corrupt_records = scan.stats.corrupt_records,
+                            items = scan.items.len(),
+                            "Live MFT rescan tolerated bounded transient corrupt records"
+                        );
+                    }
                     let count = scan.items.len();
                     let live_identity = cairn_ntfs::volume_identity::enumerate_volumes()
                         .into_iter()
@@ -98,39 +170,58 @@ impl MultiVolumeEngine {
                             id.drive_letter
                                 .is_some_and(|ch| ch.eq_ignore_ascii_case(&drive))
                         });
-                    let mut lock = self.volumes.write().unwrap();
-                    let Some(vol) = lock.get_mut(&drive) else {
-                        return Err(format!("volume {drive}: is not indexed"));
+                    let _persist = self.persist_lock.lock().unwrap();
+                    let reconcile = {
+                        let mut lock = self.volumes.write().unwrap();
+                        let Some(vol) = lock.get_mut(&drive) else {
+                            return Err(format!("volume {drive}: is not indexed"));
+                        };
+                        if let Some(identity) = live_identity {
+                            vol.set_identity(identity);
+                        }
+                        vol.ingest_items(scan.items);
+                        reconcile_scanned_volume(&mut *vol, scan_start)
                     };
-                    if let Some(identity) = live_identity {
-                        vol.set_identity(identity);
+                    match reconcile {
+                        Ok(ScannedVolumeOutcome::Persistable) => {
+                            let lock = self.volumes.read().unwrap();
+                            if let Some(vol) = lock.get(&drive) {
+                                save_scanned_index(vol, &self.index_dir);
+                                tracing::info!(
+                                    "Volume {drive}: rescanned {} records, state {:?}",
+                                    vol.records().len(),
+                                    vol.status
+                                );
+                            }
+                            Ok(count)
+                        }
+                        Ok(ScannedVolumeOutcome::Invalidated) => {
+                            persistence::remove_volume_index(&self.index_dir, drive);
+                            Err(format!(
+                                "volume {drive}: full scan could not be reconciled with its USN journal"
+                            ))
+                        }
+                        Err(err) => {
+                            if !had_baseline {
+                                persistence::remove_volume_index(&self.index_dir, drive);
+                            }
+                            Err(err)
+                        }
                     }
-                    vol.ingest_items(scan.items);
-                    finalize_scanned_volume(&mut *vol, &self.index_dir, scan_start)?;
-                    tracing::info!(
-                        "Volume {drive}: rescanned {} records, state {:?}",
-                        vol.records().len(),
-                        vol.status
-                    );
-                    Ok(count)
                 }
                 Ok(scan) => {
+                    self.finish_failed_rescan(drive, previous_status, had_baseline);
                     if !scan.stats.is_complete() {
-                        self.restore_volume_status(
-                            drive,
-                            Self::incomplete_scan_status(previous_status),
-                        );
                         Err(format!(
                             "live MFT scan for {drive}: incomplete ({} corrupt, {} truncated)",
                             scan.stats.corrupt_records, scan.stats.truncated_records
                         ))
                     } else {
-                        self.restore_volume_status(drive, previous_status);
                         Err(format!("live MFT scan for {drive}: returned no records"))
                     }
                 }
                 Err(e) => {
-                    self.restore_volume_status(drive, previous_status);
+                    self.finish_failed_rescan(drive, previous_status, had_baseline);
                     Err(format!("live MFT scan for {drive}: failed: {e}"))
                 }
             };
@@ -189,7 +280,7 @@ impl MultiVolumeEngine {
         let _persist = self.persist_lock.lock().unwrap();
         let vols = self.volumes.read().unwrap();
         for vol in vols.values() {
-            if !vol.records().is_empty() {
+            if vol.can_persist() && !vol.records().is_empty() {
                 vol.save_to_dir(&self.index_dir)?;
                 tracing::info!(
                     "Atomically saved volume index for {}: ({} records, last_usn: {})",
@@ -217,12 +308,11 @@ impl MultiVolumeEngine {
     }
 
     pub fn is_catching_up(&self) -> bool {
-        self.volumes.read().unwrap().values().any(|volume| {
-            matches!(
-                volume.status.state(),
-                VolumeState::CatchingUp(_) | VolumeState::Rebuilding
-            )
-        })
+        self.volumes
+            .read()
+            .unwrap()
+            .values()
+            .any(|volume| matches!(volume.status.state(), VolumeState::CatchingUp(_)))
     }
 
     pub fn poll_usn_changes(self: &std::sync::Arc<Self>) {
@@ -260,21 +350,16 @@ impl MultiVolumeEngine {
                     continue;
                 }
 
-                let (journal_id, last_usn, usn_enabled, usn_parse_failed) = {
+                let (journal_id, last_usn, live_usn_eligible) = {
                     let lock = self.volumes.read().unwrap();
                     if let Some(vol) = lock.get(&drive) {
-                        (
-                            vol.journal_id,
-                            vol.last_usn,
-                            vol.usn_enabled,
-                            vol.usn_parse_failed,
-                        )
+                        (vol.journal_id, vol.last_usn, vol.can_accept_live_usn())
                     } else {
                         continue;
                     }
                 };
 
-                if !usn_enabled || usn_parse_failed {
+                if !live_usn_eligible {
                     continue;
                 }
 
@@ -321,7 +406,9 @@ impl MultiVolumeEngine {
                     Ok((next_usn, changes)) => {
                         let tail_usn = handle.query_usn_journal().ok().map(|data| data.NextUsn);
                         let mut lock = self.volumes.write().unwrap();
-                        if let Some(vol) = lock.get_mut(&drive) {
+                        if let Some(vol) = lock.get_mut(&drive)
+                            && vol.can_accept_live_usn()
+                        {
                             let previous_usn = vol.last_usn;
                             vol.journal_id = active_jid;
                             vol.last_usn = next_usn;
@@ -436,20 +523,24 @@ mod tests {
     #[test]
     fn an_incomplete_rescan_never_preserves_a_synced_claim() {
         assert_eq!(
-            MultiVolumeEngine::incomplete_scan_status(VolumeState::Synced),
+            MultiVolumeEngine::incomplete_scan_status(VolumeState::Synced, true),
             VolumeState::SnapshotMode
         );
         assert_eq!(
-            MultiVolumeEngine::incomplete_scan_status(VolumeState::CatchingUp(80)),
+            MultiVolumeEngine::incomplete_scan_status(VolumeState::CatchingUp(80), true),
             VolumeState::SnapshotMode
         );
         assert_eq!(
-            MultiVolumeEngine::incomplete_scan_status(VolumeState::SnapshotMode),
+            MultiVolumeEngine::incomplete_scan_status(VolumeState::SnapshotMode, true),
             VolumeState::SnapshotMode
         );
         assert_eq!(
-            MultiVolumeEngine::incomplete_scan_status(VolumeState::Offline),
+            MultiVolumeEngine::incomplete_scan_status(VolumeState::Offline, true),
             VolumeState::Offline
+        );
+        assert_eq!(
+            MultiVolumeEngine::incomplete_scan_status(VolumeState::Rebuilding, false),
+            VolumeState::Rebuilding
         );
     }
 

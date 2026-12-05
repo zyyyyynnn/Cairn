@@ -33,6 +33,12 @@ pub struct FolderPropertyRefresh {
     pub epoch: u64,
 }
 
+fn invalidate_cached_volume(vol: &mut VolumeIndex, index_dir: &Path, drive: char) {
+    vol.clear();
+    vol.status.set(VolumeState::Rebuilding);
+    persistence::remove_volume_index(index_dir, drive);
+}
+
 #[derive(Default)]
 pub(super) struct FolderStatusState {
     pub generation: u64,
@@ -134,6 +140,7 @@ pub struct MultiVolumeEngine {
     // See docs/engineering/indexing.md#3-并发内存与流式查询.
     persist_lock: Mutex<()>,
     volumes: RwLock<HashMap<char, VolumeIndex>>,
+    rescan_in_flight: Mutex<HashSet<char>>,
     folder_sources: Arc<RwLock<HashMap<SourceId, folder_source::FolderSource>>>,
     folder_watchers: Mutex<HashMap<SourceId, folder_source::FolderWatcherHandle>>,
     folder_scanning: Arc<Mutex<HashSet<SourceId>>>,
@@ -308,8 +315,7 @@ impl MultiVolumeEngine {
                                 "Volume {} identity changed since cached index was written: rebuilding",
                                 d
                             );
-                            vol.clear();
-                            vol.status.set(VolumeState::Rebuilding);
+                            invalidate_cached_volume(&mut vol, index_dir, d);
                             loaded_ok = false;
                         } else {
                             if let Some(identity) = live_identity {
@@ -329,19 +335,9 @@ impl MultiVolumeEngine {
                                 }
                             }
 
-                            if !vol.directory_sizes_valid() {
+                            let needs_size_migration = !vol.directory_sizes_valid();
+                            if needs_size_migration {
                                 vol.recompute_directory_sizes();
-                                match vol.save_to_dir(index_dir) {
-                                    Ok(_) => tracing::info!(
-                                        "Migrated cached index for {}: computed directory sizes",
-                                        d
-                                    ),
-                                    Err(error) => tracing::warn!(
-                                        "Cached index for {} has computed directory sizes that could not be persisted: {}",
-                                        d,
-                                        error
-                                    ),
-                                }
                             }
 
                             #[cfg(windows)]
@@ -363,8 +359,7 @@ impl MultiVolumeEngine {
                                                     usn_data.FirstUsn,
                                                     usn_data.NextUsn
                                                 );
-                                                vol.clear();
-                                                vol.status.set(VolumeState::Rebuilding);
+                                                invalidate_cached_volume(&mut vol, index_dir, d);
                                                 loaded_ok = false;
                                             } else if Self::backlog_is_too_large(
                                                 vol.last_usn,
@@ -375,8 +370,7 @@ impl MultiVolumeEngine {
                                                     d,
                                                     usn_data.NextUsn.saturating_sub(vol.last_usn)
                                                 );
-                                                vol.clear();
-                                                vol.status.set(VolumeState::Rebuilding);
+                                                invalidate_cached_volume(&mut vol, index_dir, d);
                                                 loaded_ok = false;
                                             } else {
                                                 let mut buf = vec![0u8; 512 * 1024];
@@ -402,8 +396,9 @@ impl MultiVolumeEngine {
                                                             d,
                                                             e
                                                         );
-                                                        vol.clear();
-                                                        vol.status.set(VolumeState::Rebuilding);
+                                                        invalidate_cached_volume(
+                                                            &mut vol, index_dir, d,
+                                                        );
                                                         loaded_ok = false;
                                                     }
                                                 }
@@ -444,6 +439,20 @@ impl MultiVolumeEngine {
                                 vol.usn_enabled = false;
                                 loaded_ok = true;
                             }
+
+                            if loaded_ok && needs_size_migration {
+                                match vol.save_to_dir(index_dir) {
+                                    Ok(_) => tracing::info!(
+                                        "Migrated cached index for {}: computed directory sizes",
+                                        d
+                                    ),
+                                    Err(error) => tracing::warn!(
+                                        "Cached index for {} has computed directory sizes that could not be persisted: {}",
+                                        d,
+                                        error
+                                    ),
+                                }
+                            }
                         }
                     }
                     Err(e) => {
@@ -452,8 +461,7 @@ impl MultiVolumeEngine {
                             d,
                             e
                         );
-                        vol.clear();
-                        vol.status.set(VolumeState::Rebuilding);
+                        invalidate_cached_volume(&mut vol, index_dir, d);
                         loaded_ok = false;
                     }
                 }
@@ -472,7 +480,15 @@ impl MultiVolumeEngine {
                     );
                     let scan_start = open_journal_at_scan_start(d);
                     match cairn_ntfs::scan_live_volume_mft(d, 4096) {
-                        Ok(scan) if !scan.items.is_empty() && scan.stats.is_complete() => {
+                        Ok(scan) if journal_reconciliation::live_scan_is_usable(&scan) => {
+                            if scan.stats.corrupt_records > 0 {
+                                tracing::warn!(
+                                    drive = %d,
+                                    corrupt_records = scan.stats.corrupt_records,
+                                    items = scan.items.len(),
+                                    "Live MFT scan tolerated bounded transient corrupt records"
+                                );
+                            }
                             tracing::info!(
                                 "Scanned {} items from live MFT for {}:",
                                 scan.items.len(),
@@ -488,6 +504,7 @@ impl MultiVolumeEngine {
                                     drive = %d,
                                     corrupt_records = scan.stats.corrupt_records,
                                     truncated_records = scan.stats.truncated_records,
+                                    items = scan.items.len(),
                                     "Live MFT scan is incomplete; the partial index was not persisted"
                                 );
                             } else {
@@ -495,14 +512,13 @@ impl MultiVolumeEngine {
                             }
                         }
                         Err(err) => {
-                            tracing::debug!("Live MFT scan for {}: not available ({})", d, err);
+                            tracing::warn!("Live MFT scan for {} failed: {}", d, err);
                         }
                     }
                 }
 
                 if !scan_succeeded {
-                    vol.clear();
-                    vol.status.set(VolumeState::Rebuilding);
+                    invalidate_cached_volume(&mut vol, index_dir, d);
                 }
             }
 
@@ -525,6 +541,7 @@ impl MultiVolumeEngine {
         let journal_enabled = config.index_journal_enabled;
         let engine = Self {
             volumes: RwLock::new(map),
+            rescan_in_flight: Mutex::new(HashSet::new()),
             folder_sources: Arc::new(RwLock::new(HashMap::new())),
             folder_watchers: Mutex::new(HashMap::new()),
             folder_scanning: Arc::new(Mutex::new(HashSet::new())),

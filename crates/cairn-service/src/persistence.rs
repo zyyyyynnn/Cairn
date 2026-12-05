@@ -97,6 +97,8 @@ pub enum PersistenceError {
     InvalidMagic,
     #[error("Unsupported index format version: {0}")]
     UnsupportedVersion(u32),
+    #[error("Index baseline is incomplete")]
+    IncompleteBaseline,
     #[error("Index checksum mismatch (corrupted index file)")]
     ChecksumMismatch,
     #[error("Invalid data payload length")]
@@ -114,6 +116,7 @@ pub struct LoadedIndexData {
     /// `false` for caches written before directory sizes were persisted (or by a build that could
     /// not prove the totals); the caller must aggregate once before serving the records.
     pub directory_sizes_valid: bool,
+    pub baseline_complete: bool,
 }
 
 #[derive(Clone, Copy)]
@@ -125,6 +128,7 @@ pub struct VolumeSnapshot<'a> {
     pub records: &'a [FileRecord],
     pub arena: &'a NamePool,
     pub directory_sizes_valid: bool,
+    pub baseline_complete: bool,
 }
 
 const DECODE_CHUNK_RECORDS: usize = 8_192;
@@ -143,6 +147,9 @@ pub fn save_volume_index_atomic(
     dir: &Path,
     snapshot: &VolumeSnapshot<'_>,
 ) -> Result<PathBuf, PersistenceError> {
+    if !snapshot.baseline_complete {
+        return Err(PersistenceError::IncompleteBaseline);
+    }
     fs::create_dir_all(dir)?;
 
     let file_name = format!("vol_{}.idx", snapshot.drive_letter.to_ascii_uppercase());
@@ -170,6 +177,7 @@ pub fn save_volume_index_atomic(
     let header = IndexHeader {
         drive_letter: snapshot.drive_letter,
         directory_sizes_valid: snapshot.directory_sizes_valid,
+        baseline_complete: snapshot.baseline_complete,
         volume_serial: snapshot.volume_serial,
         journal_id: snapshot.journal_id,
         last_usn: snapshot.last_usn,
@@ -216,6 +224,25 @@ pub(crate) fn save_volume_guid_sidecar(
     }
     let target_path = volume_guid_sidecar_path(dir, drive_letter);
     atomic_write_bytes(&target_path, trimmed.as_bytes())
+}
+
+pub(crate) fn remove_volume_index(dir: &Path, drive_letter: char) {
+    let drive = drive_letter.to_ascii_uppercase();
+    for path in [
+        dir.join(format!("vol_{drive}.idx")),
+        volume_guid_sidecar_path(dir, drive),
+    ] {
+        if let Err(err) = fs::remove_file(&path)
+            && err.kind() != std::io::ErrorKind::NotFound
+        {
+            tracing::warn!(
+                "Volume {}: failed to remove invalidated cache file {}: {}",
+                drive,
+                path.display(),
+                err
+            );
+        }
+    }
 }
 
 pub(crate) fn load_volume_guid_sidecar(dir: &Path, drive_letter: char) -> Option<String> {
@@ -298,6 +325,9 @@ fn load_volume_index_with_len<R: Read>(
             PersistenceError::UnsupportedVersion(version)
         }
     })?;
+    if !header.baseline_complete {
+        return Err(PersistenceError::IncompleteBaseline);
+    }
 
     let record_count = header.record_count as usize;
     let records_byte_len = record_count
@@ -396,6 +426,7 @@ fn load_volume_index_with_len<R: Read>(
         arena: NamePool::try_from_raw_parts(arena_buf, folded_buf)
             .map_err(|_| PersistenceError::InvalidPayloadLength)?,
         directory_sizes_valid: header.directory_sizes_valid,
+        baseline_complete: header.baseline_complete,
     })
 }
 
@@ -465,7 +496,7 @@ pub(crate) fn atomic_replace_file(src: &Path, dst: &Path) -> Result<(), std::io:
 #[cfg(test)]
 mod tests {
     use super::*;
-    use cairn_core::index_file::HEADER_DIRECTORY_SIZES_VALID;
+    use cairn_core::index_file::{HEADER_BASELINE_COMPLETE, HEADER_DIRECTORY_SIZES_VALID};
     use tempfile::tempdir;
 
     #[test]
@@ -512,6 +543,7 @@ mod tests {
                 records: &records,
                 arena: &pool,
                 directory_sizes_valid: true,
+                baseline_complete: true,
             },
         )
         .expect("save should succeed");
@@ -549,6 +581,7 @@ mod tests {
                 records: &[],
                 arena: &pool,
                 directory_sizes_valid: false,
+                baseline_complete: true,
             },
         )
         .expect("save should succeed");
@@ -561,7 +594,7 @@ mod tests {
     }
 
     #[test]
-    fn a_cache_with_a_zeroed_validity_byte_still_loads_as_a_legacy_index() {
+    fn a_cache_with_a_zeroed_directory_sizes_byte_requests_recomputation() {
         let temp = tempdir().unwrap();
         let mut pool = NamePool::default();
         let (offset, len, ext) = pool.insert("old.txt");
@@ -588,17 +621,68 @@ mod tests {
                 records: &records,
                 arena: &pool,
                 directory_sizes_valid: true,
+                baseline_complete: true,
             },
         )
         .expect("save should succeed");
         let mut bytes = fs::read(&saved_path).expect("read cache");
         bytes[HEADER_DIRECTORY_SIZES_VALID] = 0;
-        fs::write(&saved_path, &bytes).expect("write legacy cache");
+        fs::write(&saved_path, &bytes).expect("write cache");
 
-        let loaded = load_volume_index(&saved_path).expect("legacy cache must load");
+        let loaded = load_volume_index(&saved_path).expect("cache must load");
         assert_eq!(loaded.records.len(), 1);
         assert_eq!(loaded.last_usn, 3);
         assert!(!loaded.directory_sizes_valid);
+        assert!(loaded.baseline_complete);
+    }
+
+    #[test]
+    fn incomplete_baseline_snapshots_are_rejected_and_removed() {
+        let temp = tempdir().unwrap();
+        let pool = NamePool::default();
+        let err = save_volume_index_atomic(
+            temp.path(),
+            &VolumeSnapshot {
+                drive_letter: 'F',
+                volume_serial: 1,
+                journal_id: 2,
+                last_usn: 3,
+                records: &[],
+                arena: &pool,
+                directory_sizes_valid: true,
+                baseline_complete: false,
+            },
+        )
+        .expect_err("incomplete baseline cannot be saved");
+        assert!(matches!(err, PersistenceError::IncompleteBaseline));
+
+        let valid_path = save_volume_index_atomic(
+            temp.path(),
+            &VolumeSnapshot {
+                drive_letter: 'F',
+                volume_serial: 1,
+                journal_id: 2,
+                last_usn: 3,
+                records: &[],
+                arena: &pool,
+                directory_sizes_valid: true,
+                baseline_complete: true,
+            },
+        )
+        .expect("complete baseline saves");
+        save_volume_guid_sidecar(temp.path(), 'F', r"\\?\Volume{test}").expect("guid");
+
+        let mut cleared = fs::read(&valid_path).expect("read cache");
+        cleared[HEADER_BASELINE_COMPLETE] = 0;
+        fs::write(&valid_path, &cleared).expect("write incomplete header");
+        assert!(matches!(
+            load_volume_index(&valid_path),
+            Err(PersistenceError::IncompleteBaseline)
+        ));
+
+        remove_volume_index(temp.path(), 'F');
+        assert!(!valid_path.exists());
+        assert!(!volume_guid_sidecar_path(temp.path(), 'F').exists());
     }
 
     #[test]
@@ -615,6 +699,7 @@ mod tests {
                 records: &[],
                 arena: &pool,
                 directory_sizes_valid: true,
+                baseline_complete: true,
             },
         )
         .expect("save should succeed");
@@ -662,6 +747,7 @@ mod tests {
                 records: &records,
                 arena: &pool,
                 directory_sizes_valid: true,
+                baseline_complete: true,
             },
         )
         .expect("save should succeed");

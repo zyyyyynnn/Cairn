@@ -64,6 +64,7 @@ pub fn apply_post_scan_decision(vol: &mut VolumeIndex, decision: PostScanDecisio
             applied_usn,
             tail_usn,
         } => {
+            vol.mark_baseline_ready();
             match tail_usn {
                 Some(tail_usn) => vol.status.reconcile(scan_start_usn, applied_usn, tail_usn),
                 None => vol.status.set(VolumeState::CatchingUp(0)),
