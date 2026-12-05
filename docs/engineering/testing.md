@@ -81,7 +81,7 @@ Windows Defender 策略只在管理员会话中可靠读取。先通过 `Windows
 | 测试区约束 | 受 `xtask check` 的 `tests_gate` 约束：禁止静默跳过（CI 判定为真时必须 `panic!`）、裸 `assert!(...is_err())`、非虚拟时钟 `thread::sleep` / `tokio::time::sleep`、无 `else` 兜底条件断言与 `cairn_ui::theme` 之外的原始 GPUI 颜色字面量。历史存量按内置双向棘轮登记；新增代码不得抬高基线，清理存量后须同步收缩基线。 |
 | 异步超时 | 异步测试必须设置 30s 超时（`with_test_timeout` 或 `tokio::time::timeout`），禁止无限期阻塞的 `block_on`；`start_paused = true` 的虚拟时钟测试除外。 |
 | 属性配额 | `PROPTEST_CASES` 分层控制：PR 与日常使用默认 256；发布前深扫在本地提高，例如 `PROPTEST_CASES=1024`。 |
-| 变异测试 | 本地先 `New-Item -ItemType Directory -Force scratch \| Out-Null`，再 `git diff origin/main --output=scratch/changes.diff`，随后运行 `cargo mutants -p cairn-core -p cairn-ntfs --in-diff scratch/changes.diff`。完整扫描经 `.github/workflows/mutants.yml` 手动触发（`workflow_dispatch`，不阻塞 PR，`mutants-report` 保留 7 天）。 |
+| 变异测试 | 本地先 `New-Item -ItemType Directory -Force scratch \| Out-Null`，再 `git diff origin/main --output=scratch/changes.diff`，随后运行 `cargo mutants -p cairn-core -p cairn-ntfs --exclude crates/cairn-ntfs/src/volume.rs --exclude crates/cairn-ntfs/src/file_id.rs --exclude crates/cairn-ntfs/src/volume_identity.rs --in-diff scratch/changes.diff`。完整扫描经 `.github/workflows/mutants.yml` 手动触发（`workflow_dispatch`，不阻塞 PR，`mutants-report` 保留 7 天），排除项与本地命令一致：这三个文件的变异体落在裸卷句柄与实时卷枚举边界，自动测试无法在无管理员环境构造前置条件。 |
 
 ## 二进制夹具偏移
 
