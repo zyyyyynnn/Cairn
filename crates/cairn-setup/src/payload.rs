@@ -44,6 +44,19 @@ pub enum PayloadError {
     Io(#[from] std::io::Error),
 }
 
+#[cfg(feature = "gui")]
+impl PayloadError {
+    pub(crate) fn error_key(&self) -> &'static str {
+        match self {
+            Self::Missing | Self::TooLarge | Self::AlreadyEmbedded | Self::EmptyInput => {
+                "error_no_payload"
+            }
+            Self::CorruptFooter | Self::Checksum | Self::SetupHash => "error_msi_invalid",
+            Self::Io(_) => "error_msi_fatal",
+        }
+    }
+}
+
 /// Appends `msi` to `exe` and writes the footer. The executable must not already carry a payload.
 pub fn append_payload(exe: &Path, msi: &Path) -> Result<(), PayloadError> {
     if has_payload(exe)? {

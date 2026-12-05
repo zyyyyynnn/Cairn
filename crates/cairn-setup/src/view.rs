@@ -17,9 +17,9 @@ use gpui_kit::component::{ActiveTheme, Icon, IconName, Sizable as _, h_flex, v_f
 use gpui_kit::gpui::prelude::FluentBuilder as _;
 use gpui_kit::gpui::*;
 
-use crate::app::{SetupApp, visible_progress};
+use crate::app::SetupApp;
 use crate::model::{InstalledProduct, Screen};
-use crate::motion::PagePhase;
+use crate::motion::{PagePhase, visible_progress};
 
 const TITLE_BAR_HEIGHT: Pixels = px(34.0);
 const PAGE_INSET: Pixels = px(12.0);

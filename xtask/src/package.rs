@@ -25,8 +25,8 @@ fn validate_package_version() -> Result<(), Box<dyn Error>> {
         .map_err(|err| -> Box<dyn Error> { err.into() })
 }
 
-pub const SETUP_EXE_NAME: &str = "CairnSetup.exe";
-pub const UNINSTALLER_NAME: &str = "CairnUninstall.exe";
+pub const SETUP_EXE_NAME: &str = cairn_setup::PRODUCT_SETUP;
+pub const UNINSTALLER_NAME: &str = cairn_setup::PRODUCT_UNINSTALLER;
 pub const MSI_NAME: &str = "cairn.msi";
 pub const WIX_TEMPLATE_NAME: &str = "cairn.wxs";
 pub const SHA256SUMS_NAME: &str = "SHA256SUMS.txt";
@@ -436,36 +436,20 @@ fn run_command(command: &mut Command, what: &str) -> Result<(), Box<dyn Error>> 
     Ok(())
 }
 
-fn generate_wix_template(wxs_path: &Path) -> Result<(), Box<dyn Error>> {
-    let product_version = crate::versioning::msi_version(CAIRN_VERSION)
-        .map_err(|err| -> Box<dyn Error> { err.into() })?;
-    let wxs_content = format!(
-        r#"<?xml version="1.0" encoding="utf-8"?>
-<Wix xmlns="http://wixtoolset.org/schemas/v4/wxs"
-     xmlns:util="http://wixtoolset.org/schemas/v4/wxs/util">
-  <Package Name="Cairn"
-           Manufacturer="Cairn Contributors"
-           Version="{version}"
-           Language="1033"
-           Scope="perMachine"
-           Compressed="yes"
-           UpgradeCode="{upgrade_code}">
-    <MajorUpgrade Schedule="afterInstallInitialize"
-                  AllowSameVersionUpgrades="yes"
-                  DowngradeErrorMessage="A newer version of Cairn is already installed." />
-    <MediaTemplate EmbedCab="yes" />
-    <Binary Id="CairnInstallGuard" SourceFile="{guard}" />
-    <Icon Id="CairnIcon.ico" SourceFile="{icon}" />
-    <Property Id="ARPPRODUCTICON" Value="CairnIcon.ico" />
-    <!-- The MSI's own Apps & features entry stays hidden. The GPUI uninstaller owns the one
-         visible entry below, so a person never sees two Cairn products or two uninstall paths. -->
-    <Property Id="ARPSYSTEMCOMPONENT" Value="1" />
-    <Property Id="REBOOT" Value="ReallySuppress" />
+enum MsiPlacement {
+    Component { id: &'static str, xml: String },
+    PayloadOnly,
+}
 
-    <StandardDirectory Id="ProgramFiles64Folder">
-      <Directory Id="INSTALLFOLDER" Name="Cairn">
-        <Component Id="CairnGuiComponent" Guid="A1B2C3D4-E5F6-4A7B-8C9D-0E1F2A3B4C5D">
-          <File Id="CairnExe" Source="Cairn.exe" KeyPath="yes">
+fn msi_placement(name: &str, service_name: &str) -> Result<MsiPlacement, String> {
+    let placement = match name {
+        cairn_setup::PRODUCT_APP => {
+            let id = "CairnGuiComponent";
+            MsiPlacement::Component {
+                id,
+                xml: format!(
+                    r#"        <Component Id="{id}" Guid="A1B2C3D4-E5F6-4A7B-8C9D-0E1F2A3B4C5D">
+          <File Id="CairnExe" Source="{name}" KeyPath="yes">
             <Shortcut Id="ApplicationStartMenuShortcut"
                       Directory="ApplicationProgramsFolder"
                       Name="Cairn"
@@ -483,8 +467,17 @@ fn generate_wix_template(wxs_path: &Path) -> Result<(), Box<dyn Error>> {
           </File>
         </Component>
 
-        <Component Id="CairnServiceComponent" Guid="B2C3D4E5-F6A7-4B8C-9D0E-1F2A3B4C5D6E">
-          <File Id="CairnServiceExe" Source="CairnService.exe" KeyPath="yes" />
+"#
+                ),
+            }
+        }
+        cairn_setup::PRODUCT_SERVICE => {
+            let id = "CairnServiceComponent";
+            MsiPlacement::Component {
+                id,
+                xml: format!(
+                    r#"        <Component Id="{id}" Guid="B2C3D4E5-F6A7-4B8C-9D0E-1F2A3B4C5D6E">
+          <File Id="CairnServiceExe" Source="{name}" KeyPath="yes" />
           <ServiceInstall Id="CairnServiceInstall"
                           Type="ownProcess"
                           Name="{service_name}"
@@ -509,19 +502,47 @@ fn generate_wix_template(wxs_path: &Path) -> Result<(), Box<dyn Error>> {
                               ResetPeriodInDays="1" />
         </Component>
 
-        <Component Id="CairnCliComponent" Guid="C3D4E5F6-A7B8-4C9D-0E1F-2A3B4C5D6E7F">
-          <File Id="CairnCliExe" Source="CairnCli.exe" KeyPath="yes" />
+"#
+                ),
+            }
+        }
+        cairn_setup::PRODUCT_CLI => {
+            let id = "CairnCliComponent";
+            MsiPlacement::Component {
+                id,
+                xml: format!(
+                    r#"        <Component Id="{id}" Guid="C3D4E5F6-A7B8-4C9D-0E1F-2A3B4C5D6E7F">
+          <File Id="CairnCliExe" Source="{name}" KeyPath="yes" />
         </Component>
 
-        <Component Id="CairnWorkerComponent" Guid="D4E5F6A7-B8C9-4D0E-1F2A-3B4C5D6E7F80">
-          <File Id="CairnWorkerExe" Source="CairnWorker.exe" KeyPath="yes" />
+"#
+                ),
+            }
+        }
+        cairn_setup::PRODUCT_WORKER => {
+            let id = "CairnWorkerComponent";
+            MsiPlacement::Component {
+                id,
+                xml: format!(
+                    r#"        <Component Id="{id}" Guid="D4E5F6A7-B8C9-4D0E-1F2A-3B4C5D6E7F80">
+          <File Id="CairnWorkerExe" Source="{name}" KeyPath="yes" />
         </Component>
 
-        <!-- The visible maintenance entry. The file is the GPUI uninstaller and the registry block
+"#
+                ),
+            }
+        }
+        cairn_setup::PRODUCT_SETUP => MsiPlacement::PayloadOnly,
+        cairn_setup::PRODUCT_UNINSTALLER => {
+            let id = "CairnUninstallerComponent";
+            MsiPlacement::Component {
+                id,
+                xml: format!(
+                    r#"        <!-- The visible maintenance entry. The file is the GPUI uninstaller and the registry block
              is the only Cairn entry Apps & features shows. The cleanup helper removes the folder
              and the data outside the MSI after this process exits. -->
-        <Component Id="CairnUninstallerComponent" Guid="F6A7B8C9-D0E1-4F2A-B3C4-D5E6F7A8B9C0">
-          <File Id="CairnUninstallerExe" Source="{uninstaller}" KeyPath="yes" />
+        <Component Id="{id}" Guid="F6A7B8C9-D0E1-4F2A-B3C4-D5E6F7A8B9C0">
+          <File Id="CairnUninstallerExe" Source="{name}" KeyPath="yes" />
           <RegistryValue Root="HKLM"
                          Key="Software\Microsoft\Windows\CurrentVersion\Uninstall\Cairn"
                          Name="DisplayName" Type="string" Value="Cairn" />
@@ -563,6 +584,66 @@ fn generate_wix_template(wxs_path: &Path) -> Result<(), Box<dyn Error>> {
           <RemoveRegistryKey Root="HKLM" Key="Software\Cairn" Action="removeOnUninstall" />
         </Component>
 
+"#
+                ),
+            }
+        }
+        other => {
+            return Err(format!(
+                "product file {other} has no MSI component; add one to `msi_placement` before packaging"
+            ));
+        }
+    };
+    Ok(placement)
+}
+
+fn product_components(service_name: &str) -> Result<(String, String), String> {
+    let mut components = String::new();
+    let mut references = String::new();
+    for name in cairn_setup::PRODUCT_FILES {
+        match msi_placement(name, service_name)? {
+            MsiPlacement::Component { id, xml } => {
+                components.push_str(&xml);
+                references.push_str(&format!("      <ComponentRef Id=\"{id}\" />\n"));
+            }
+            MsiPlacement::PayloadOnly => {}
+        }
+    }
+    Ok((components, references))
+}
+
+fn generate_wix_template(wxs_path: &Path) -> Result<(), Box<dyn Error>> {
+    let product_version = crate::versioning::msi_version(CAIRN_VERSION)
+        .map_err(|err| -> Box<dyn Error> { err.into() })?;
+    let (product_components, component_refs) =
+        product_components(cairn_protocol::message::SERVICE_NAME)
+            .map_err(|err| -> Box<dyn Error> { err.into() })?;
+    let wxs_content = format!(
+        r#"<?xml version="1.0" encoding="utf-8"?>
+<Wix xmlns="http://wixtoolset.org/schemas/v4/wxs"
+     xmlns:util="http://wixtoolset.org/schemas/v4/wxs/util">
+  <Package Name="Cairn"
+           Manufacturer="Cairn Contributors"
+           Version="{version}"
+           Language="1033"
+           Scope="perMachine"
+           Compressed="yes"
+           UpgradeCode="{upgrade_code}">
+    <MajorUpgrade Schedule="afterInstallInitialize"
+                  AllowSameVersionUpgrades="yes"
+                  DowngradeErrorMessage="A newer version of Cairn is already installed." />
+    <MediaTemplate EmbedCab="yes" />
+    <Binary Id="CairnInstallGuard" SourceFile="{guard}" />
+    <Icon Id="CairnIcon.ico" SourceFile="{icon}" />
+    <Property Id="ARPPRODUCTICON" Value="CairnIcon.ico" />
+    <!-- The MSI's own Apps & features entry stays hidden. The GPUI uninstaller owns the one
+         visible entry below, so a person never sees two Cairn products or two uninstall paths. -->
+    <Property Id="ARPSYSTEMCOMPONENT" Value="1" />
+    <Property Id="REBOOT" Value="ReallySuppress" />
+
+    <StandardDirectory Id="ProgramFiles64Folder">
+      <Directory Id="INSTALLFOLDER" Name="Cairn">
+{product_components}
         <!-- A real CLI must be callable by name. The machine PATH entry is removed with the
              component on uninstall. -->
         <Component Id="CairnPathComponent" Guid="A7B8C9D0-E1F2-4A3B-C4D5-E6F7A8B9C0D1">
@@ -599,12 +680,7 @@ fn generate_wix_template(wxs_path: &Path) -> Result<(), Box<dyn Error>> {
     </StandardDirectory>
 
     <Feature Id="MainApplication" Title="Cairn" Level="1">
-      <ComponentRef Id="CairnGuiComponent" />
-      <ComponentRef Id="CairnServiceComponent" />
-      <ComponentRef Id="CairnCliComponent" />
-      <ComponentRef Id="CairnWorkerComponent" />
-      <ComponentRef Id="CairnUninstallerComponent" />
-      <ComponentRef Id="CairnPathComponent" />
+{component_refs}      <ComponentRef Id="CairnPathComponent" />
       <ComponentRef Id="CairnStartMenuComponent" />
     </Feature>
 
@@ -640,8 +716,9 @@ fn generate_wix_template(wxs_path: &Path) -> Result<(), Box<dyn Error>> {
         upgrade_code = cairn_setup::MSI_UPGRADE_CODE,
         service_name = cairn_protocol::message::SERVICE_NAME,
         icon = ICON_NAME,
-        uninstaller = UNINSTALLER_NAME,
-        guard = GUARD_NAME
+        guard = GUARD_NAME,
+        product_components = product_components,
+        component_refs = component_refs
     );
 
     fs::write(wxs_path, wxs_content)?;
@@ -694,6 +771,81 @@ mod tests {
         generate_wix_template(&path).expect("generate WXS");
         let wxs = fs::read_to_string(&path).expect("read WXS");
         assert!(wxs.contains(r#"AllowSameVersionUpgrades="yes""#));
+    }
+
+    fn generated_wxs() -> String {
+        let dir = tempfile::tempdir().expect("temp dir");
+        let path = dir.path().join("cairn.wxs");
+        generate_wix_template(&path).expect("generate WXS");
+        fs::read_to_string(&path).expect("read WXS")
+    }
+
+    fn attribute_values<'a>(wxs: &'a str, element: &str, attribute: &str) -> Vec<&'a str> {
+        let prefix = format!("<{element} ");
+        let marker = format!("{attribute}=\"");
+        wxs.lines()
+            .filter_map(|line| {
+                let line = line.trim();
+                if !line.starts_with(&prefix) {
+                    return None;
+                }
+                let start = line.find(&marker)? + marker.len();
+                let rest = &line[start..];
+                let end = rest.find('"')?;
+                Some(&rest[..end])
+            })
+            .collect()
+    }
+
+    #[test]
+    fn the_msi_file_set_is_the_product_manifest_without_the_setup_bootstrap() {
+        let wxs = generated_wxs();
+        let mut sources = attribute_values(&wxs, "File", "Source");
+        sources.sort_unstable();
+
+        let mut expected: Vec<&str> = cairn_setup::PRODUCT_FILES.to_vec();
+        expected.retain(|name| *name != SETUP_EXE_NAME);
+        expected.sort_unstable();
+
+        assert_eq!(
+            sources, expected,
+            "a product binary must not be packaged without its MSI file entry"
+        );
+    }
+
+    #[test]
+    fn every_generated_component_is_referenced_by_the_feature() {
+        let wxs = generated_wxs();
+        let components = attribute_values(&wxs, "Component", "Id");
+        let refs = attribute_values(&wxs, "ComponentRef", "Id");
+        for component in &components {
+            assert!(
+                refs.contains(component),
+                "component {component} is not referenced by the feature"
+            );
+        }
+        assert!(
+            components.contains(&"CairnUninstallerComponent"),
+            "the Apps & features component must be generated from the manifest"
+        );
+    }
+
+    #[test]
+    fn a_product_file_without_a_component_cannot_be_packaged() {
+        for name in cairn_setup::PRODUCT_FILES {
+            let placement = msi_placement(name, "CairnService");
+            assert!(
+                placement.is_ok(),
+                "every manifest entry must have an MSI placement: {name}"
+            );
+        }
+        match msi_placement("CairnSidecar.exe", "CairnService") {
+            Err(error) => assert!(
+                error.contains("CairnSidecar.exe"),
+                "the refusal must name the file: {error}"
+            ),
+            Ok(_) => panic!("an unknown product file must not be packaged"),
+        }
     }
 
     fn write_fake_binaries(bin_dir: &Path) {
