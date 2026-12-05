@@ -588,7 +588,7 @@ impl CairnApp {
                             return;
                         };
                         this.service.connection.mark_connected();
-                        this.service.status.update_volumes(envelope.volumes);
+                        this.apply_volume_statuses(envelope.volumes, cx);
                         this.start_status_refresh(cx);
                         this.apply_query_payload(reset_scroll, envelope.payload, cx);
                     }

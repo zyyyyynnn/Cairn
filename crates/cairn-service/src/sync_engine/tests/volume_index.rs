@@ -251,6 +251,7 @@ fn a_cache_without_the_directory_size_flag_is_recomputed_and_migrated() {
             records: &legacy_records,
             arena: vol.arena(),
             directory_sizes_valid: false,
+            baseline_complete: true,
         },
     )
     .expect("legacy cache");
@@ -299,6 +300,7 @@ fn a_cache_with_a_valid_flag_keeps_its_stored_folder_sizes() {
             records: &seeded_records,
             arena: vol.arena(),
             directory_sizes_valid: true,
+            baseline_complete: true,
         },
     )
     .expect("valid cache");

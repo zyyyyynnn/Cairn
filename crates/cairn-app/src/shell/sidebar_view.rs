@@ -10,7 +10,6 @@ use crate::shell::accessibility::{self, ControlElement};
 use crate::shell::commands::OpenSelected;
 use crate::shell::folder_sources::{folder_source_summaries, source_state_label};
 use crate::shell::theme::{self, ShellTokens};
-use cairn_protocol::status::VolumeState;
 use fluent_bundle::FluentArgs;
 use gpui_kit::assets::IconName;
 use gpui_kit::base::StyledExt;
@@ -462,62 +461,6 @@ impl CairnApp {
             )
         };
 
-        let unsynced: Vec<_> = self
-            .service
-            .status
-            .volumes
-            .iter()
-            .filter(|volume| volume.status != VolumeState::Synced)
-            .collect();
-        let index_state = unsynced
-            .iter()
-            .min_by_key(|volume| match volume.status {
-                VolumeState::Offline => 0,
-                VolumeState::Rebuilding => 1,
-                VolumeState::CatchingUp(_) => 2,
-                VolumeState::SnapshotMode => 3,
-                VolumeState::Synced => 4,
-            })
-            .map(|volume| {
-                let mut args = FluentArgs::new();
-                args.set("volume", format!("{}:", volume.drive_letter));
-                args.set(
-                    "state",
-                    self.i18n
-                        .get_text(&format!("volume_state_{}", volume.status.state_key())),
-                );
-                let text = if unsynced.len() > 1 {
-                    args.set("count", (unsynced.len() - 1) as i64);
-                    self.i18n
-                        .get_text_with_args("sidebar_index_state_more", &args)
-                } else {
-                    self.i18n.get_text_with_args("sidebar_index_state", &args)
-                };
-                h_flex()
-                    .id("sidebar-index-state")
-                    .role(Role::Status)
-                    .aria_label(text.clone())
-                    .w_full()
-                    .min_h(rems(layout::ROW_HEIGHT))
-                    .px(rems(layout::INNER_SPACING))
-                    .py(rems(layout::TIGHT_LEAD))
-                    .gap_x(rems(layout::INNER_SPACING))
-                    .items_center()
-                    .text_sm()
-                    .text_color(tokens.warning_ink)
-                    .child(sidebar_icon(IconName::TriangleAlert, icon_metrics))
-                    .child(
-                        div()
-                            .min_w_0()
-                            .flex_1()
-                            .truncate()
-                            .relative()
-                            .top(icon_metrics.label_offset)
-                            .child(text),
-                    )
-                    .into_any_element()
-            });
-
         let full_width = f32::from(theme::rem(window) * layout::SIDEBAR_WIDTH);
         let opacity = (sidebar_width / full_width.max(1.0)).clamp(0.0, 1.0);
         let sidebar = v_flex()
@@ -541,8 +484,7 @@ impl CairnApp {
                     .child(sidebar_caption(locations, locations_title, window, tokens))
                     .children(quick_access)
                     .child(recycle_entry)
-                    .when_some(folder_section, ParentElement::child)
-                    .when_some(index_state, ParentElement::child),
+                    .when_some(folder_section, ParentElement::child),
             );
 
         div()
@@ -581,42 +523,7 @@ fn category_icon(category: FilterCategory) -> IconName {
 #[cfg(test)]
 mod tests {
     use super::sidebar_icon_svg;
-    use crate::shell::i18n::I18nManager;
-    use cairn_protocol::status::VolumeState;
     use gpui_kit::assets::IconName;
-
-    #[test]
-    fn every_non_synced_volume_state_has_a_sidebar_label() {
-        for locale in ["zh-CN", "en-US"] {
-            let i18n = I18nManager::new(locale);
-            for state in [
-                VolumeState::CatchingUp(0),
-                VolumeState::Rebuilding,
-                VolumeState::Offline,
-                VolumeState::SnapshotMode,
-            ] {
-                let key = format!("volume_state_{}", state.state_key());
-                assert!(i18n.has_key(&key), "{locale} is missing {key}");
-            }
-            for key in ["sidebar_index_state", "sidebar_index_state_more"] {
-                assert!(i18n.has_key(key), "{locale} is missing {key}");
-            }
-            let mut args = fluent_bundle::FluentArgs::new();
-            args.set("volume", "C:");
-            args.set("state", "syncing");
-            args.set("count", 1i64);
-            let one = i18n.get_text_with_args("sidebar_index_state_more", &args);
-            args.set("count", 2i64);
-            let many = i18n.get_text_with_args("sidebar_index_state_more", &args);
-            if locale == "en-US" {
-                assert!(one.contains("one more volume"), "{locale}: {one}");
-                assert!(many.contains("more volumes"), "{locale}: {many}");
-            } else {
-                assert!(one.contains("另有"), "{locale}: {one}");
-                assert!(many.contains("另有"), "{locale}: {many}");
-            }
-        }
-    }
 
     #[test]
     fn sidebar_variant_keeps_the_light_stroke() {

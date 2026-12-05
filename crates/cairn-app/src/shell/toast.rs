@@ -5,9 +5,8 @@
 //! App-owned transient status toast composed from `ShellTokens`, `dialog_surface`, `Button`,
 //! and shell typography.
 //!
-//! Informational and error toasts auto-dismiss after a short timeout, while an active update
-//! installation stays persistent. Each card presents a title, a close button, and a
-//! single-line truncated description with a full-text tooltip.
+//! Toasts auto-dismiss after a short timeout. Each card presents a title, a close button,
+//! and a single-line truncated description with a full-text tooltip.
 
 use crate::app::{CairnApp, layout};
 use crate::motion::{TOAST, TOAST_TIMEOUT, toast_enter, toast_exit};
@@ -33,14 +32,12 @@ pub(crate) enum ToastKind {
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum ToastId {
-    Update,
     Message(u64),
 }
 
 impl ToastId {
     fn key(self) -> u64 {
         match self {
-            Self::Update => 0,
             Self::Message(id) => id,
         }
     }
@@ -56,6 +53,11 @@ pub(crate) struct ToastContent {
 }
 
 impl ToastContent {
+    #[cfg(test)]
+    pub(crate) fn title(&self) -> &str {
+        &self.title
+    }
+
     fn new(id: ToastId, kind: ToastKind, title: String, message: String) -> Self {
         Self {
             id,
@@ -129,7 +131,7 @@ impl CairnApp {
         message: impl Into<String>,
         cx: &mut Context<'_, Self>,
     ) {
-        self.show_toast(ToastKind::Error, title.into(), message.into(), true, cx);
+        self.show_toast(ToastKind::Error, title.into(), message.into(), cx);
     }
 
     pub(crate) fn show_info_toast(
@@ -138,23 +140,7 @@ impl CairnApp {
         message: impl Into<String>,
         cx: &mut Context<'_, Self>,
     ) {
-        self.show_toast(ToastKind::Info, title.into(), message.into(), true, cx);
-    }
-
-    pub(crate) fn show_persistent_info_toast(
-        &mut self,
-        title: impl Into<String>,
-        message: impl Into<String>,
-        cx: &mut Context<'_, Self>,
-    ) {
-        self.upsert_toast(
-            ToastId::Update,
-            ToastKind::Info,
-            title.into(),
-            message.into(),
-            false,
-            cx,
-        );
+        self.show_toast(ToastKind::Info, title.into(), message.into(), cx);
     }
 
     fn show_toast(
@@ -162,12 +148,11 @@ impl CairnApp {
         kind: ToastKind,
         title: String,
         message: String,
-        auto_dismiss: bool,
         cx: &mut Context<'_, Self>,
     ) {
         self.next_toast_id = self.next_toast_id.wrapping_add(1);
         let id = ToastId::Message(self.next_toast_id);
-        self.upsert_toast(id, kind, title, message, auto_dismiss, cx);
+        self.upsert_toast(id, kind, title, message, cx);
     }
 
     fn upsert_toast(
@@ -176,24 +161,21 @@ impl CairnApp {
         kind: ToastKind,
         title: String,
         message: String,
-        auto_dismiss: bool,
         cx: &mut Context<'_, Self>,
     ) {
         let content = ToastContent::new(id, kind, title, message);
         let shown_at = content.shown_at;
         self.toast.replace(content);
 
-        if auto_dismiss {
-            cx.spawn(async move |this, cx| {
-                cx.background_executor().timer(TOAST_TIMEOUT).await;
-                let _ = this.update(cx, |this, cx| {
-                    if this.toast.is_current(id, shown_at) {
-                        this.begin_toast_exit(id, shown_at, cx);
-                    }
-                });
-            })
-            .detach();
-        }
+        cx.spawn(async move |this, cx| {
+            cx.background_executor().timer(TOAST_TIMEOUT).await;
+            let _ = this.update(cx, |this, cx| {
+                if this.toast.is_current(id, shown_at) {
+                    this.begin_toast_exit(id, shown_at, cx);
+                }
+            });
+        })
+        .detach();
         cx.notify();
     }
 
@@ -223,7 +205,9 @@ impl CairnApp {
             return;
         }
         if cx.reduce_motion() {
-            self.toast.finish_exit(id, shown_at);
+            if self.toast.finish_exit(id, shown_at) {
+                self.flush_next_volume_alert(cx);
+            }
             cx.notify();
             return;
         }
@@ -232,6 +216,7 @@ impl CairnApp {
             cx.background_executor().timer(TOAST).await;
             let _ = this.update(cx, |this, cx| {
                 if this.toast.finish_exit(id, shown_at) {
+                    this.flush_next_volume_alert(cx);
                     cx.notify();
                 }
             });
@@ -349,7 +334,7 @@ mod tests {
 
     #[test]
     fn replacing_a_visible_toast_with_the_same_id_keeps_its_identity() {
-        let id = ToastId::Update;
+        let id = ToastId::Message(0);
         let mut state = ToastState::Hidden;
         state.replace(content(id, "Installing"));
         assert!(state.replace(content(id, "Installing 50%")));
@@ -396,7 +381,7 @@ mod tests {
 
     #[test]
     fn updating_the_same_id_invalidates_its_previous_auto_dismiss_timer() {
-        let id = ToastId::Update;
+        let id = ToastId::Message(0);
         let first = content(id, "First");
         let first_shown_at = first.shown_at;
         let mut state = ToastState::Hidden;
@@ -425,7 +410,13 @@ mod tests {
                     let app = cx.new(|cx| CairnApp::new(window, cx));
                     app.update(cx, |this, cx| {
                         cx.set_reduce_motion(true);
-                        this.show_persistent_info_toast("Title", "Message", cx);
+                        this.upsert_toast(
+                            ToastId::Message(0),
+                            ToastKind::Info,
+                            "Title".into(),
+                            "Message".into(),
+                            cx,
+                        );
                         assert!(!this.toast.is_hidden());
                         this.dismiss_toast(cx);
                         assert!(this.toast.is_hidden());

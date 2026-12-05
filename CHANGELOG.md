@@ -4,8 +4,14 @@ All notable user-facing changes to Cairn are documented in this file.
 
 ## Unreleased
 
+### Improvements
+
+- Surface degraded volume warnings as deduplicated, auto-dismissing status toasts instead of a persistent sidebar warning row.
+- Progress in-app updates inline through the Help and tray menus with clearer failure feedback and responsive installer handoff.
+
 ### Bug fixes
 
+- Complete NTFS volume indexing when the Master File Table spans multiple attribute records, preventing partial index baselines and stalled rebuild loops.
 - Smooth the installer and uninstaller progress bar: it now follows MSI progress ticks without jumping, the indeterminate sweep moves at a constant speed and morphs into the determinate fill, completion glides to 100%, and the install-folder notice crossfades instead of swapping abruptly.
 
 ## [0.1.1] - 2026-12-05
