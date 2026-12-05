@@ -14,7 +14,7 @@ pub mod tokenizer;
 
 pub use errors::raw_os_error;
 pub use indexer::{
-    CONTENT_RESULT_TOP_K, ContentHit, ContentIndex, ContentIndexError, ContentSearcher,
-    ContentWriter, MAX_CONTENT_SNIPPETS, create_snippets,
+    CONTENT_RESULT_TOP_K, ContentHit, ContentIndexError, ContentSearcher, ContentWriter,
+    MAX_CONTENT_SNIPPETS, create_snippets,
 };
 pub use tokenizer::{CJK_BIGRAM_LATIN_TOKENIZER, CjkBigramLatinTokenizer};

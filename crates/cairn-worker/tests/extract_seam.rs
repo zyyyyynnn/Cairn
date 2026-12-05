@@ -7,7 +7,7 @@
 // See docs/engineering/testing.md#二进制夹具偏移
 
 use cairn_core::property_store::{RecordPropertyData, SourceId};
-use cairn_protocol::{PropertyExtractResult, PropertyExtractTask};
+use cairn_protocol::{PropertyExtractResult, PropertyExtractTask, PropertyExtraction};
 use cairn_worker::property_extract::{extract_file_properties, parse_properties_from_bytes};
 use std::io::Write;
 use std::path::Path;
@@ -147,7 +147,9 @@ fn pure_rust_parsers_extract_media_image_and_document_properties() {
     let temp = tempfile::tempdir().expect("tempdir");
     let docx_path = temp.path().join("report.docx");
     build_minimal_docx(&docx_path, "Bob", "spec,finance");
-    let docx = extract_file_properties(&docx_path).expect("docx properties");
+    let PropertyExtraction::Found { properties: docx } = extract_file_properties(&docx_path) else {
+        panic!("docx properties expected");
+    };
     assert_eq!(
         docx,
         RecordPropertyData {
@@ -226,7 +228,19 @@ fn pure_rust_parsers_extract_media_image_and_document_properties() {
 
     let unknown_bin = temp.path().join("unknown.avi");
     std::fs::write(&unknown_bin, b"RIFF\x00\x00\x00\x00AVI bad").expect("write dummy avi");
-    let _ = extract_file_properties(&unknown_bin);
+    assert_eq!(
+        extract_file_properties(&unknown_bin),
+        PropertyExtraction::NoProperties
+    );
+
+    let missing = temp.path().join("missing.png");
+    assert!(
+        matches!(
+            extract_file_properties(&missing),
+            PropertyExtraction::Failed { .. }
+        ),
+        "an unreadable file must be reported as a failure, not as no properties"
+    );
 }
 
 #[test]
@@ -258,6 +272,12 @@ fn real_worker_binary_extracts_properties_batch() {
             modified_ts: 300,
             path: docx_path.to_string_lossy().into_owned(),
         },
+        PropertyExtractTask {
+            source_id: SourceId(1),
+            record_key: 40,
+            modified_ts: 400,
+            path: temp.path().join("gone.png").to_string_lossy().into_owned(),
+        },
     ];
 
     let batch_path = temp.path().join("batch.jsonl");
@@ -286,16 +306,25 @@ fn real_worker_binary_extracts_properties_batch() {
         .map(|line| serde_json::from_str(line).expect("parse result"))
         .collect();
 
-    assert_eq!(results.len(), 3);
-    assert_eq!(
-        results[0].properties.as_ref().and_then(|p| p.dimensions),
-        Some((800, 600))
-    );
-    assert_eq!(
-        results[1].properties.as_ref().and_then(|p| p.length_ms),
-        Some(1500)
-    );
-    let doc_props = results[2].properties.as_ref().expect("docx props");
+    assert_eq!(results.len(), 4);
+    let PropertyExtraction::Found { properties: image } = &results[0].extraction else {
+        panic!("image properties expected");
+    };
+    assert_eq!(image.dimensions, Some((800, 600)));
+    let PropertyExtraction::Found { properties: audio } = &results[1].extraction else {
+        panic!("audio properties expected");
+    };
+    assert_eq!(audio.length_ms, Some(1500));
+    let PropertyExtraction::Found {
+        properties: doc_props,
+    } = &results[2].extraction
+    else {
+        panic!("docx properties expected");
+    };
     assert_eq!(doc_props.author.as_deref(), Some("Carol"));
     assert_eq!(doc_props.tags.as_deref(), Some("arch"));
+    assert!(matches!(
+        results[3].extraction,
+        PropertyExtraction::Failed { .. }
+    ));
 }
