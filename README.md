@@ -87,7 +87,7 @@ cargo run -p xtask -- package
 | `$env:RUSTDOCFLAGS="-D warnings"; cargo doc --workspace --no-deps` | 文档链接与警告 |
 | `cargo test --workspace` | 单元、集成与属性测试 |
 | `cargo deny check` | 许可证、漏洞与 yanked 依赖 |
-| `cargo run -p xtask -- check` | 国际化、文件大小、测试、注释、文档、卫生与版本门禁 |
+| `cargo run -p xtask -- check` | 全部仓库门禁（详见 [quality.md](docs/engineering/quality.md)） |
 
 需要外部二进制、独立网络或提权前置条件的 `#[ignore]` 用例，由 [testing.md](docs/engineering/testing.md) 统一登记，并由 `xtask check-hygiene` 校验同步。内容回填与扩展属性 Worker 端到端用例按该文档的本地入口执行。
 
@@ -132,7 +132,9 @@ cargo run -p xtask -- package
 | [质量](docs/engineering/quality.md) | 测试分层与本地质量命令 |
 | [测试与验证](docs/engineering/testing.md) | 分层测试规则、`#[ignore]` 台账与人工验证方法 |
 | [打包与发布](docs/engineering/release.md) | GPUI Setup、WiX MSI、校验清单与发布门禁 |
+| [第三方补丁](docs/engineering/third-party-patches.md) | 受补丁第三方依赖的固定、差异审计与升级流程 |
 | [研究与竞品](docs/research/README.md) | 外部产品调研与证据索引 |
+| [变更日志](CHANGELOG.md) | 用户可见版本变更记录 |
 | [贡献指南](CONTRIBUTING.md) | 开发环境、工程规范与 PR 流程 |
 
 ## 许可证
