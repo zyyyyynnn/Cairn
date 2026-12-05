@@ -1,18 +1,17 @@
 name: CI
 
 on:
-  push:
-    branches: ["main"]
   pull_request:
     branches: ["main"]
     types: [opened, synchronize, reopened]
   merge_group:
+  workflow_dispatch:
 
 permissions:
   contents: read
 
 concurrency:
-  group: ${{ github.workflow }}-${{ github.event_name == 'pull_request' && format('pr-{0}', github.event.pull_request.number) || format('ref-{0}', github.sha) }}
+  group: ${{ github.workflow }}-${{ github.event_name == 'pull_request' && format('pr-{0}', github.event.pull_request.number) || format('{0}-{1}', github.event_name, github.sha) }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 env:
@@ -23,12 +22,11 @@ env:
 # Rust caches exclude root Cargo.toml from shared-key so version bumps keep external dependency caches hot.
 # Each build job configures rust-cache, its sparse index cache, and optional CARGO_NET_OFFLINE via
 # cargo-cache; Windows jobs use setup-windows-rust for toolchain checks, lld-link, and optional NASM.
-# PR release builds use lto=off while main/merge_group and Benchmark / Query use ThinLTO.
+# PR release builds use lto=off while merge_group, workflow_dispatch, and Benchmark / Query use ThinLTO.
 
 jobs:
   changes:
     name: Detect documentation-only change
-    if: "github.event_name != 'push' || !contains(github.event.head_commit.message, 'chore(release): prepare v')"
     runs-on: ubuntu-latest
     timeout-minutes: 5
     permissions:
@@ -84,7 +82,7 @@ jobs:
             file="${file%$'\r'}"
             [[ -z "$file" ]] && continue
             case "$file" in
-              Cargo.toml|Cargo.lock|rust-toolchain.toml|clippy.toml|deny.toml|.cargo/config.toml|.github/workflows/ci.yml|.github/actions/*) shared=true ;;
+              Cargo.toml|Cargo.lock|rust-toolchain.toml|clippy.toml|deny.toml|.cargo/config.toml|.github/workflows/*|.github/actions/*) shared=true ;;
               crates/cairn-cli/Cargo.toml|crates/cairn-cli/build.rs) packaging=true ;;
               crates/cairn-service/Cargo.toml|crates/cairn-service/build.rs|crates/cairn-worker/Cargo.toml|crates/cairn-worker/build.rs) packaging=true ;;
               xtask/src/package.rs|xtask/src/versioning.rs|xtask/src/lib.rs|xtask/Cargo.toml|xtask/build.rs|crates/cairn-setup/*|crates/cairn-setup-bin/*) packaging=true ;;
@@ -193,7 +191,7 @@ jobs:
   quality:
     name: Code Quality & Static Analysis
     needs: [changes, repo-gates, lint]
-    if: always() && needs.changes.result != 'skipped'
+    if: always() && !cancelled()
     runs-on: ubuntu-latest
     timeout-minutes: 5
     permissions: {}
@@ -222,7 +220,7 @@ jobs:
   deny:
     name: Dependency Policy
     needs: changes
-    if: always() && needs.changes.result != 'skipped'
+    if: always() && !cancelled()
     runs-on: ubuntu-latest
     timeout-minutes: 10
     steps:
@@ -482,7 +480,7 @@ jobs:
   test:
     name: Domain & System Test Suite
     needs: [changes, test-engine, test-service, test-desktop, bench_query]
-    if: always() && needs.changes.result != 'skipped'
+    if: always() && !cancelled()
     runs-on: ubuntu-latest
     timeout-minutes: 5
     permissions: {}
@@ -682,7 +680,7 @@ jobs:
   package:
     name: Installer Package
     needs: [changes, release_engine, release_app, release_setup, release_uninstall]
-    if: always() && needs.changes.result != 'skipped'
+    if: always() && !cancelled()
     runs-on: ${{ (needs.changes.result != 'success' || needs.changes.outputs.docs_only == 'true' || needs.changes.outputs.run_package != 'true' || needs.release_engine.result != 'success' || needs.release_app.result != 'success' || needs.release_setup.result != 'success' || needs.release_uninstall.result != 'success') && 'ubuntu-latest' || 'windows-latest' }}
     timeout-minutes: 20
     steps:
