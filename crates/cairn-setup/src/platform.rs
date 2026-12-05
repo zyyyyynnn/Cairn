@@ -14,16 +14,14 @@
 //! - `explorer_executable` resolves `explorer.exe` by absolute path because a bare name would resolve against the setup's own user-writable directory first.
 //! - `create_payload_dir` creates the private staging directory for the extracted MSI; it is removed when the install session ends.
 //! - `remove_product_data` removes every profile's data, the machine data and the autostart values of loaded hives; directories are retried because the service may release its index handles just after the MSI reports success.
-//! - `remove_orphan_registration` treats the ARP key as critical because it owns the visible entry; the other leftovers are warnings written to the same uninstall log.
-//! - `spawn_install_dir_cleanup` starts a hidden system PowerShell worker that waits for this process to exit and removes the `PRODUCT_FILES` executables and the empty install folder, without copying this executable.
+//! - `remove_orphan_registration` treats the ARP key as critical because it owns the visible entry; it stops and deletes the service through `service::remove_service`, hands the install folder to `install_dir::spawn_install_dir_cleanup`, and writes every remaining leftover as a warning to the uninstall log.
 
 use std::ffi::OsStr;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::time::{SystemTime, UNIX_EPOCH};
 
-use crate::PRODUCT_FILES;
-use crate::registry::{read_hklm_string, subkeys, wide};
+use crate::registry::{user_profiles, wide};
 use cairn_protocol::message::SERVICE_NAME;
 
 use windows::Win32::Foundation::{
@@ -56,8 +54,8 @@ use windows::Win32::System::Com::{
 };
 use windows::Win32::System::Registry::{
     HKEY, HKEY_CURRENT_USER, HKEY_LOCAL_MACHINE, HKEY_USERS, KEY_READ, KEY_SET_VALUE,
-    KEY_WOW64_64KEY, REG_EXPAND_SZ, REG_SZ, RRF_RT_REG_EXPAND_SZ, RRF_RT_REG_SZ, RegCloseKey,
-    RegDeleteTreeW, RegDeleteValueW, RegOpenKeyExW, RegQueryValueExW, RegSetValueExW,
+    KEY_WOW64_64KEY, REG_EXPAND_SZ, REG_SZ, RegCloseKey, RegDeleteTreeW, RegDeleteValueW,
+    RegOpenKeyExW, RegQueryValueExW, RegSetValueExW,
 };
 use windows::Win32::System::Threading::{CreateMutexW, ReleaseMutex, WaitForSingleObject};
 use windows::Win32::UI::Shell::{
@@ -252,7 +250,7 @@ fn log_path(suffix: &str) -> std::io::Result<PathBuf> {
     )))
 }
 
-fn log_directory() -> std::io::Result<PathBuf> {
+pub(crate) fn log_directory() -> std::io::Result<PathBuf> {
     let dir = staging_root()?.join("logs");
     secure_staging_root(&dir)?;
     sweep_old_logs(&dir);
@@ -365,7 +363,7 @@ fn staging_root() -> std::io::Result<PathBuf> {
     }
     std::fs::create_dir_all(&fallback)?;
     open_staging_directory(&fallback, false)
-        .and_then(|h| staging_attributes(h.0))
+        .and_then(|handle| handle.staging_attributes())
         .and_then(check_staging_attributes)?;
     sweep_stale_staging(&fallback);
     Ok(fallback)
@@ -442,7 +440,47 @@ fn secure_staging_root(root: &Path) -> std::io::Result<()> {
     verify_staging_root(root)
 }
 
-struct OwnedHandle(HANDLE);
+pub(crate) struct OwnedHandle(HANDLE);
+
+impl OwnedHandle {
+    pub(crate) fn verify(&self, expected: &Path) -> std::io::Result<u32> {
+        verify_cleanup_handle(self.0, expected)
+    }
+
+    pub(crate) fn delete(&self, is_dir: bool) -> std::io::Result<()> {
+        delete_cleanup_handle(self.0, is_dir)
+    }
+
+    pub(crate) fn staging_attributes(&self) -> std::io::Result<u32> {
+        staging_attributes(self.0)
+    }
+
+    pub(crate) fn file_identity(&self) -> std::io::Result<(u32, u32, u32)> {
+        file_identity(self.0)
+    }
+
+    pub(crate) fn set_security(&self, owner: PSID, dacl: *mut ACL) -> std::io::Result<()> {
+        // SAFETY: the handle is open with WRITE_DAC/WRITE_OWNER; `owner` and `dacl` belong to the
+        // live descriptor built by `secure_staging_root`.
+        let error = unsafe {
+            SetSecurityInfo(
+                self.0,
+                SE_FILE_OBJECT,
+                OWNER_SECURITY_INFORMATION
+                    | DACL_SECURITY_INFORMATION
+                    | PROTECTED_DACL_SECURITY_INFORMATION,
+                Some(owner),
+                None,
+                Some(dacl as *const ACL),
+                None,
+            )
+        };
+        if error.is_err() {
+            return Err(std::io::Error::from_raw_os_error(error.0 as i32));
+        }
+        Ok(())
+    }
+}
 
 impl Drop for OwnedHandle {
     fn drop(&mut self) {
@@ -455,7 +493,7 @@ impl Drop for OwnedHandle {
     }
 }
 
-fn open_cleanup_handle(path: &Path) -> std::io::Result<OwnedHandle> {
+pub(crate) fn open_cleanup_handle(path: &Path) -> std::io::Result<OwnedHandle> {
     let wide_path = wide(path.as_os_str());
     // SAFETY: `wide_path` is null-terminated; the returned handle is owned by the guard.
     let handle = unsafe {
@@ -514,7 +552,7 @@ fn expand_expected_cleanup_path(path: &Path) -> std::io::Result<String> {
     )))
 }
 
-fn verify_cleanup_handle(handle: HANDLE, expected: &Path) -> std::io::Result<u32> {
+pub(crate) fn verify_cleanup_handle(handle: HANDLE, expected: &Path) -> std::io::Result<u32> {
     let attributes = staging_attributes(handle)?;
     let mut buf = vec![0u16; 32_768];
     let actual = loop {
@@ -549,7 +587,7 @@ fn verify_cleanup_handle(handle: HANDLE, expected: &Path) -> std::io::Result<u32
     Ok(attributes)
 }
 
-fn delete_cleanup_handle(handle: HANDLE, is_dir: bool) -> std::io::Result<()> {
+pub(crate) fn delete_cleanup_handle(handle: HANDLE, is_dir: bool) -> std::io::Result<()> {
     // SAFETY: the handle is owned by the caller and the information structure matches the class.
     let result = unsafe {
         if is_dir {
@@ -584,7 +622,7 @@ fn remove_opened_tree(
     path: &Path,
     allow_reparse: bool,
 ) -> std::io::Result<()> {
-    let attributes = verify_cleanup_handle(handle.0, path)?;
+    let attributes = handle.verify(path)?;
     let is_reparse = attributes & FILE_ATTRIBUTE_REPARSE_POINT.0 != 0;
     let is_dir = attributes & FILE_ATTRIBUTE_DIRECTORY.0 != 0;
     if is_reparse {
@@ -597,17 +635,17 @@ fn remove_opened_tree(
                 ),
             ));
         }
-        return delete_cleanup_handle(handle.0, is_dir);
+        return handle.delete(is_dir);
     }
     if !is_dir {
-        return delete_cleanup_handle(handle.0, false);
+        return handle.delete(false);
     }
     for entry in std::fs::read_dir(path)? {
         let child = entry?;
         let child_handle = open_cleanup_handle(&child.path())?;
         remove_opened_tree(child_handle, &child.path(), true)?;
     }
-    delete_cleanup_handle(handle.0, true)
+    handle.delete(true)
 }
 
 fn open_staging_directory(path: &Path, write: bool) -> std::io::Result<OwnedHandle> {
@@ -662,29 +700,12 @@ fn file_identity(handle: HANDLE) -> std::io::Result<(u32, u32, u32)> {
 
 fn secure_existing_staging_root(root: &Path, owner: PSID, dacl: *mut ACL) -> std::io::Result<()> {
     let handle = open_staging_directory(root, true)?;
-    check_staging_attributes(staging_attributes(handle.0)?)?;
-    // SAFETY: the handle is open with WRITE_DAC/WRITE_OWNER; `owner` and `dacl` belong to the live
-    // descriptor built by `secure_staging_root`. The group is left alone.
-    let error = unsafe {
-        SetSecurityInfo(
-            handle.0,
-            SE_FILE_OBJECT,
-            OWNER_SECURITY_INFORMATION
-                | DACL_SECURITY_INFORMATION
-                | PROTECTED_DACL_SECURITY_INFORMATION,
-            Some(owner),
-            None,
-            Some(dacl as *const ACL),
-            None,
-        )
-    };
-    if error.is_err() {
-        return Err(std::io::Error::from_raw_os_error(error.0 as i32));
-    }
-    let secured = file_identity(handle.0)?;
+    check_staging_attributes(handle.staging_attributes()?)?;
+    handle.set_security(owner, dacl)?;
+    let secured = handle.file_identity()?;
     let named = open_staging_directory(root, false)?;
-    check_staging_attributes(staging_attributes(named.0)?)?;
-    if file_identity(named.0)? != secured {
+    check_staging_attributes(named.staging_attributes()?)?;
+    if named.file_identity()? != secured {
         return Err(std::io::Error::other(
             "the installer staging directory changed while it was secured",
         ));
@@ -880,7 +901,10 @@ fn remove_dir_tree_safe(expected_root: &Path, target: &Path) -> std::io::Result<
 }
 
 pub fn remove_product_data() -> Vec<String> {
-    let profiles = user_profiles();
+    let profiles = match user_profiles() {
+        Ok(profiles) => profiles,
+        Err(error) => return vec![format!("user profile enumeration: {error}")],
+    };
     let mut failures = Vec::new();
     for (expected_root, dir) in product_data_dirs(&profiles) {
         if !dir.exists() {
@@ -962,32 +986,6 @@ fn remove_run_value(root: HKEY, subkey: &str) -> Result<(), String> {
     Ok(())
 }
 
-fn user_profiles() -> Vec<(String, PathBuf)> {
-    const PROFILE_LIST: &str = r"SOFTWARE\Microsoft\Windows NT\CurrentVersion\ProfileList";
-    let mut profiles = Vec::new();
-    for sid in subkeys(PROFILE_LIST, KEY_WOW64_64KEY) {
-        let subkey = format!(r"{PROFILE_LIST}\{sid}");
-        let Some(path) = read_hklm_string(
-            &subkey,
-            "ProfileImagePath",
-            RRF_RT_REG_SZ | RRF_RT_REG_EXPAND_SZ,
-        ) else {
-            continue;
-        };
-        let path = PathBuf::from(path);
-        if !is_local_profile(&path) || !path.is_dir() {
-            continue;
-        }
-        if !profiles
-            .iter()
-            .any(|(existing, _): &(String, PathBuf)| existing.eq_ignore_ascii_case(&sid))
-        {
-            profiles.push((sid, path));
-        }
-    }
-    profiles
-}
-
 const ENVIRONMENT_KEY: &str = r"SYSTEM\CurrentControlSet\Control\Session Manager\Environment";
 
 pub fn remove_orphan_registration(install_dir: &Path) -> Result<Vec<String>, String> {
@@ -1001,13 +999,14 @@ pub fn remove_orphan_registration(install_dir: &Path) -> Result<Vec<String>, Str
     if let Err(error) = remove_machine_path_entry(install_dir) {
         warnings.push(format!("machine PATH: {error}"));
     }
-    if let Err(error) = remove_service(SERVICE_NAME) {
+    if let Err(error) = crate::service::remove_service(SERVICE_NAME) {
         warnings.push(format!("service: {error}"));
     }
     warnings.extend(remove_orphan_shortcuts());
     warnings.extend(remove_product_data());
-    if let Err(error) = spawn_install_dir_cleanup(install_dir) {
-        warnings.push(format!("install folder: {error}"));
+    match crate::install_dir::spawn_install_dir_cleanup(install_dir) {
+        Ok(deferred) => warnings.extend(deferred.residual_warning()),
+        Err(error) => warnings.push(format!("install folder: {error}")),
     }
     Ok(warnings)
 }
@@ -1163,61 +1162,6 @@ fn broadcast_environment_change() {
     }
 }
 
-fn remove_service(name: &str) -> Result<(), String> {
-    use std::os::windows::process::CommandExt;
-    const CREATE_NO_WINDOW: u32 = 0x0800_0000;
-    let sc = system32("sc.exe");
-    let _ = Command::new(&sc)
-        .args(["stop", name])
-        .creation_flags(CREATE_NO_WINDOW)
-        .output();
-    let mut stopped = false;
-    for _ in 0..20 {
-        let Ok(query) = Command::new(&sc)
-            .args(["query", name])
-            .creation_flags(CREATE_NO_WINDOW)
-            .output()
-        else {
-            break;
-        };
-        if query.status.code() == Some(1060) {
-            return Ok(());
-        }
-        let stdout = String::from_utf8_lossy(&query.stdout);
-        if stdout.contains("STOPPED") {
-            stopped = true;
-            break;
-        }
-        std::thread::sleep(std::time::Duration::from_millis(250));
-    }
-    if !stopped {
-        return Err(format!("service {name} did not stop within 5 seconds"));
-    }
-    let output = Command::new(&sc)
-        .args(["delete", name])
-        .creation_flags(CREATE_NO_WINDOW)
-        .output()
-        .map_err(|error| error.to_string())?;
-    match output.status.code() {
-        Some(0 | 1060) => Ok(()),
-        Some(1072) => Err("service removal is pending a restart".to_string()),
-        other => Err(format!("sc delete returned {other:?}")),
-    }
-}
-
-fn system32(program: &str) -> PathBuf {
-    use windows::Win32::System::SystemInformation::GetSystemDirectoryW;
-    let mut buffer = [0u16; 260];
-    // SAFETY: `buffer` is a writable stack array of MAX_PATH UTF-16 code units.
-    let length = unsafe { GetSystemDirectoryW(Some(&mut buffer)) } as usize;
-    let directory = if length > 0 && length < buffer.len() {
-        PathBuf::from(String::from_utf16_lossy(&buffer[..length]))
-    } else {
-        PathBuf::from(r"C:\Windows\System32")
-    };
-    directory.join(program)
-}
-
 fn remove_orphan_shortcuts() -> Vec<String> {
     let mut failures = Vec::new();
     if let Ok(base) = program_data_root() {
@@ -1244,79 +1188,12 @@ fn remove_orphan_shortcuts() -> Vec<String> {
     failures
 }
 
-fn is_local_profile(path: &Path) -> bool {
-    use std::path::{Component, Prefix};
-
-    matches!(
-        path.components().next(),
-        Some(Component::Prefix(prefix))
-            if matches!(prefix.kind(), Prefix::Disk(_) | Prefix::VerbatimDisk(_))
-    )
-}
-
-pub fn spawn_install_dir_cleanup(install_dir: &Path) -> Result<(), String> {
-    use std::os::windows::process::CommandExt;
-    use std::process::Stdio;
-    const CREATE_NO_WINDOW: u32 = 0x0800_0000;
-    const CLEANUP_SCRIPT: &str = "\
-$p = [int]$env:CAIRN_CLEANUP_PID; \
-if ($p -gt 0) { try { $proc = [System.Diagnostics.Process]::GetProcessById($p); if ($proc.Path -ine $env:CAIRN_CLEANUP_EXE) { exit 1 }; if (-not $proc.WaitForExit(5000)) { exit 1 } } catch {} }; \
-$d = $env:CAIRN_CLEANUP_DIR; \
-$fs = $env:CAIRN_CLEANUP_FILES -split ';'; \
-for ($i = 0; $i -lt 20; $i++) { \
-    $rem = $false; \
-    foreach ($f in $fs) { \
-        if ($f) { \
-            $t = Join-Path $d $f; \
-            if ([System.IO.File]::Exists($t)) { \
-                Remove-Item -LiteralPath $t -Force -ErrorAction SilentlyContinue; \
-                if ([System.IO.File]::Exists($t)) { $rem = $true } \
-            } \
-        } \
-    }; \
-    if (-not $rem) { break }; \
-    Start-Sleep -Milliseconds 250 \
-}; \
-if ([System.IO.Directory]::Exists($d)) { try { [System.IO.Directory]::Delete($d, $false) } catch {} }";
-
-    let install_dir = crate::model::validate_install_path(&install_dir.to_string_lossy())
-        .map_err(|_| "install folder is outside the administrator-owned root".to_string())?;
-    let powershell = system32(r"WindowsPowerShell\v1.0\powershell.exe");
-    Command::new(powershell)
-        .args([
-            "-NoLogo",
-            "-NoProfile",
-            "-NonInteractive",
-            "-WindowStyle",
-            "Hidden",
-            "-ExecutionPolicy",
-            "Bypass",
-            "-Command",
-            CLEANUP_SCRIPT,
-        ])
-        .env("CAIRN_CLEANUP_DIR", &install_dir)
-        .env("CAIRN_CLEANUP_PID", std::process::id().to_string())
-        .env(
-            "CAIRN_CLEANUP_EXE",
-            std::env::current_exe().map_err(|error| error.to_string())?,
-        )
-        .env("CAIRN_CLEANUP_FILES", PRODUCT_FILES.join(";"))
-        .current_dir(std::env::temp_dir())
-        .stdin(Stdio::null())
-        .stdout(Stdio::null())
-        .stderr(Stdio::null())
-        .creation_flags(CREATE_NO_WINDOW)
-        .spawn()
-        .map(|_| ())
-        .map_err(|error| error.to_string())
-}
-
 #[cfg(test)]
 mod tests {
     use super::{
-        check_staging_attributes, explorer_executable, is_local_profile, is_stale_log,
-        is_stale_staging_entry, path_without_entry, program_data_root, public_desktop_root,
-        push_user_data_dirs, secure_staging_root,
+        check_staging_attributes, explorer_executable, is_stale_log, is_stale_staging_entry,
+        path_without_entry, program_data_root, public_desktop_root, push_user_data_dirs,
+        secure_staging_root,
     };
     use std::path::{Path, PathBuf};
     use std::time::Duration;
@@ -1393,15 +1270,6 @@ mod tests {
             desktop.display()
         );
         assert!(desktop.is_dir(), "{} is not a directory", desktop.display());
-    }
-
-    #[test]
-    fn only_local_profile_paths_are_accepted() {
-        assert!(is_local_profile(Path::new(r"C:\Users\Alice")));
-        assert!(!is_local_profile(Path::new(
-            r"\\server\share\Profiles\Alice"
-        )));
-        assert!(!is_local_profile(Path::new(r"Profiles\Alice")));
     }
 
     #[test]

@@ -27,14 +27,17 @@ use gpui_kit::gpui::{
 };
 
 use crate::i18n::I18n;
+use crate::install_dir;
 use crate::installed;
 use crate::model::{
-    InstalledProduct, Launch, PathProblem, Screen, Stage, default_install_dir, initial_screen,
+    InstalledProduct, Launch, PathProblem, Screen, Stage, default_install_dir,
     validate_install_path,
 };
-use crate::motion::{COMPLETION_FADE, COMPLETION_HOLD, PAGE_ENTER, PAGE_EXIT, SetupMotion};
+use crate::motion::{
+    COMPLETION_FADE, COMPLETION_HOLD, PAGE_ENTER, PAGE_EXIT, SetupMotion, progress_percent,
+    visible_progress,
+};
 use crate::msi::{self, MsiEvent};
-use crate::payload::PayloadError;
 use crate::platform;
 use crate::preview::Preview;
 use crate::quiet;
@@ -42,31 +45,6 @@ use crate::quiet;
 pub const WINDOW_CONTEXT: &str = "CairnSetup";
 
 gpui_kit::gpui::actions!(cairn_setup, [CancelSetup,]);
-
-fn error_key_from_payload(error: &PayloadError) -> &'static str {
-    match error {
-        PayloadError::Missing
-        | PayloadError::TooLarge
-        | PayloadError::AlreadyEmbedded
-        | PayloadError::EmptyInput => "error_no_payload",
-        PayloadError::CorruptFooter | PayloadError::Checksum | PayloadError::SetupHash => {
-            "error_msi_invalid"
-        }
-        PayloadError::Io(_) => "error_msi_fatal",
-    }
-}
-
-fn progress_percent(previous: Option<f32>, current: u32, total: u32) -> Option<f32> {
-    if total == 0 {
-        return None;
-    }
-    let next = (current as f32 / total as f32 * 100.0).clamp(0.0, 100.0);
-    Some(previous.map_or(next, |value| value.max(next)))
-}
-
-pub(crate) fn visible_progress(progress: Option<f32>) -> f32 {
-    progress.unwrap_or(0.0).min(99.0)
-}
 
 fn uninstall_can_fall_back_to_cleanup(kind: msi::FailureKind) -> bool {
     kind == msi::FailureKind::NotInstalled
@@ -152,18 +130,16 @@ impl SetupApp {
         preview: Option<Preview>,
         dark: bool,
     ) -> Self {
-        let live_installed = installed::installed_product();
-        let installed = match preview.as_ref() {
-            Some(preview) => preview.installed_product(),
-            None => live_installed,
+        let crate::installation::InstallationDiscovery {
+            installed: installed_state,
+            log: enumeration_log,
+            screen,
+        } = crate::installation::discover(preview.as_ref(), launch);
+        let (installed, enumeration_failed) = match installed_state {
+            installed::InstalledProductState::Present(product) => (Some(product), false),
+            installed::InstalledProductState::Absent => (None, false),
+            installed::InstalledProductState::Unavailable { .. } => (None, true),
         };
-        let legacy_burn = preview.is_none()
-            && launch == Launch::Setup
-            && !installed::legacy_burn_uninstallers().is_empty();
-        let screen = preview.as_ref().map_or_else(
-            || initial_screen(launch, installed.as_ref(), legacy_burn),
-            |preview| preview.screen,
-        );
         let launch = preview.as_ref().map_or(launch, |preview| preview.launch);
 
         let (path_input, path_change) = if launch == Launch::Setup {
@@ -227,6 +203,7 @@ impl SetupApp {
         let error = preview
             .as_ref()
             .and_then(|preview| preview.error)
+            .or_else(|| enumeration_failed.then_some("error_msi_unknown"))
             .or_else(|| {
                 (launch == Launch::Uninstall && installed.is_none())
                     .then_some("error_not_installed")
@@ -258,7 +235,10 @@ impl SetupApp {
             completion_counter: 0,
             screen_transition: None,
             transition_counter: 0,
-            log: preview.as_ref().and_then(|preview| preview.log.clone()),
+            log: preview
+                .as_ref()
+                .and_then(|preview| preview.log.clone())
+                .or(enumeration_log),
             error,
             notice: None,
             cleanup_incomplete: false,
@@ -536,6 +516,13 @@ impl SetupApp {
         cx.notify();
     }
 
+    fn fail_enumeration(&mut self, cx: &mut Context<'_, Self>, detail: String) {
+        self.log = crate::installation::record_failure(self.launch, detail);
+        self.error = Some("error_msi_unknown");
+        self.request_screen(Screen::Failed, cx);
+        cx.notify();
+    }
+
     pub(crate) fn start_install(&mut self, window: &mut Window, cx: &mut Context<'_, Self>) {
         if self.launch != Launch::Setup || self.is_busy() {
             return;
@@ -555,10 +542,22 @@ impl SetupApp {
                 return;
             }
         };
+        let legacy = match crate::installation::setup_discovery() {
+            Ok(legacy) => legacy,
+            Err(code) => {
+                self.fail_enumeration(
+                    cx,
+                    format!(
+                        "Cairn installation discovery failed: {code}\nCairn setup did not start.\n"
+                    ),
+                );
+                return;
+            }
+        };
         let (msi, payload_dir) = match quiet::msi_for_this_build(None) {
             Ok(value) => value,
             Err(error) => {
-                self.error = Some(error_key_from_payload(&error));
+                self.error = Some(error.error_key());
                 self.request_screen(Screen::Failed, cx);
                 cx.notify();
                 return;
@@ -573,7 +572,6 @@ impl SetupApp {
                 return;
             }
         };
-        let legacy = installed::legacy_burn_uninstallers();
         let request = msi::InstallRequest {
             msi,
             install_dir: install_dir.clone(),
@@ -607,39 +605,23 @@ impl SetupApp {
         self.active_product_codes.clear();
         self.forced_cleanup = false;
         self.record_remaining = false;
-        let product = installed::installed_product();
-        let Some(product) = product else {
-            self.error = Some("error_not_installed");
-            self.request_screen(Screen::Failed, cx);
-            cx.notify();
-            return;
+        let product = match installed::installed_product() {
+            installed::InstalledProductState::Present(product) => product,
+            installed::InstalledProductState::Absent => {
+                self.error = Some("error_not_installed");
+                self.request_screen(Screen::Failed, cx);
+                cx.notify();
+                return;
+            }
+            installed::InstalledProductState::Unavailable { code } => {
+                self.fail_enumeration(cx, format!("MSI product enumeration failed: {code}\n"));
+                return;
+            }
         };
         let product_codes = match installed::find_product_codes_checked() {
             Ok(codes) => codes,
             Err(error) => {
-                match platform::uninstall_log_path() {
-                    Ok(log) => {
-                        if let Err(write_err) = std::fs::write(
-                            &log,
-                            format!("MSI product enumeration failed: {error}\n"),
-                        ) {
-                            tracing::warn!(
-                                "could not write uninstall log {}: {write_err}",
-                                log.display()
-                            );
-                            self.log = None;
-                        } else {
-                            self.log = Some(log);
-                        }
-                    }
-                    Err(log_error) => {
-                        self.log = None;
-                        tracing::warn!("uninstall log is unavailable: {log_error}");
-                    }
-                }
-                self.error = Some("error_msi_unknown");
-                self.request_screen(Screen::Failed, cx);
-                cx.notify();
+                self.fail_enumeration(cx, format!("MSI product enumeration failed: {error}\n"));
                 return;
             }
         };
@@ -663,8 +645,14 @@ impl SetupApp {
             for failure in &failures {
                 tracing::warn!("uninstall cleanup: {failure}");
             }
-            if let Err(error) = platform::spawn_install_dir_cleanup(&cleanup_dir) {
-                failures.push(format!("install folder: {error}"));
+            match install_dir::spawn_install_dir_cleanup(&cleanup_dir) {
+                Ok(deferred) => {
+                    if let Some(warning) = deferred.residual_warning() {
+                        tracing::warn!("uninstall cleanup: {warning}");
+                        failures.push(warning);
+                    }
+                }
+                Err(error) => failures.push(format!("install folder: {error}")),
             }
             failures
         });
@@ -1097,8 +1085,8 @@ fn show_log_dialog(
 #[cfg(test)]
 mod tests {
     use super::{
-        SetupApp, log_scroll_offset, progress_percent, record_remaining_after_cleanup,
-        show_log_dialog, uninstall_can_fall_back_to_cleanup, visible_progress,
+        SetupApp, log_scroll_offset, record_remaining_after_cleanup, show_log_dialog,
+        uninstall_can_fall_back_to_cleanup,
     };
     use crate::i18n::I18n;
     use crate::model::{Launch, Screen, Stage};
@@ -1343,23 +1331,6 @@ mod tests {
                 .expect("window update succeeds");
             cx.quit();
         });
-    }
-
-    #[test]
-    fn progress_never_moves_backwards_when_msi_resets_an_action() {
-        assert_eq!(progress_percent(None, 0, 100), Some(0.0));
-        assert_eq!(progress_percent(Some(42.0), 0, 100), Some(42.0));
-        let forward = progress_percent(Some(42.0), 60, 100).expect("known total");
-        assert!((forward - 60.0).abs() < 0.001, "{forward}");
-        assert_eq!(progress_percent(Some(60.0), 10, 100), Some(60.0));
-        assert_eq!(progress_percent(Some(60.0), 0, 0), None);
-    }
-
-    #[test]
-    fn the_working_bar_never_claims_completion() {
-        assert_eq!(visible_progress(None), 0.0);
-        assert_eq!(visible_progress(Some(42.0)), 42.0);
-        assert_eq!(visible_progress(Some(100.0)), 99.0);
     }
 
     #[test]

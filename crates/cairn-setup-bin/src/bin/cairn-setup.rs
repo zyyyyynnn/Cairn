@@ -7,44 +7,27 @@
 #![forbid(unsafe_code)]
 #![windows_subsystem = "windows"]
 
+use cairn_setup::args::{SetupMode, parse_setup_arguments};
+
 fn main() {
     if let Err(error) = cairn_setup::enable_safe_dll_search() {
         eprintln!("failed to restrict DLL search: {error}");
         std::process::exit(1);
     }
     let args: Vec<String> = std::env::args().skip(1).collect();
-    if args.iter().any(|arg| is_quiet(arg)) {
-        let restart_app = args.iter().any(|arg| is_restart_app(arg));
-        std::process::exit(cairn_setup::quiet::quiet_setup(
-            restart_app,
-            expected_sha256(&args),
-        ));
+    let arguments = match parse_setup_arguments(&args) {
+        Ok(arguments) => arguments,
+        Err(error) => {
+            eprintln!("CairnSetup: {error}");
+            eprintln!("usage: CairnSetup [--quiet] [--restart-app] [--expected-sha256 <sha256>]");
+            std::process::exit(2);
+        }
+    };
+    match arguments.mode {
+        SetupMode::Quiet => std::process::exit(cairn_setup::quiet::quiet_setup(
+            arguments.restart_app,
+            arguments.expected_sha256,
+        )),
+        SetupMode::Window => cairn_setup::run::run_setup(),
     }
-    cairn_setup::run::run_setup();
-}
-
-fn is_quiet(arg: &str) -> bool {
-    matches!(
-        arg.to_ascii_lowercase().as_str(),
-        "--quiet" | "/quiet" | "-quiet" | "/s" | "-s"
-    )
-}
-
-fn is_restart_app(arg: &str) -> bool {
-    matches!(
-        arg.to_ascii_lowercase().as_str(),
-        "--restart-app" | "/restart-app" | "-restart-app"
-    )
-}
-
-fn expected_sha256(args: &[String]) -> Option<String> {
-    let index = args.iter().position(|arg| is_expected_sha256(arg))?;
-    args.get(index + 1).cloned()
-}
-
-fn is_expected_sha256(arg: &str) -> bool {
-    matches!(
-        arg.to_ascii_lowercase().as_str(),
-        "--expected-sha256" | "/expected-sha256" | "-expected-sha256"
-    )
 }
