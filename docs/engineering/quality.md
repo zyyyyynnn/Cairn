@@ -28,14 +28,14 @@
 | 1 | `cargo fmt --all --check` | 根目录 `rustfmt.toml` 格式规则。 |
 | 2 | `cargo clippy --workspace --all-targets -- -D warnings` | 继承 `[workspace.lints]`；10 项 clippy `deny`、4 项 `warn`、rustdoc 断链检查；`clippy.toml` 以 `disallowed-methods` 拦截 12 个原始 GPUI 颜色构造器，主题色统一走 `cairn_ui::theme`。 |
 | 3 | `cargo doc --workspace --no-deps` | `RUSTDOCFLAGS=-D warnings` 零警告。 |
-| 4 | `cargo xtask check` | 依次执行 §1.2.1 的七项子检查；默认全部执行并汇总，`--fail-fast` 遇首个失败停止。 |
+| 4 | `cargo xtask check` | 依次执行 §1.2.1 的八项子检查；默认全部执行并汇总，`--fail-fast` 遇首个失败停止。 |
 | 5 | `cargo deny check` | 许可证、安全漏洞与 yanked 依赖；配置见 `deny.toml`。 |
 | 6 | `cargo run --release -p xtask -- bench-query --check` | release 编译后运行 `CairnXtask.exe bench-query --check`，执行内存与查询延迟回归门禁。 |
 | 7 | 版本治理 | 见 §1.2.1 的 `version`。 |
 
 `cargo xtask verify` 是本地提交前的一站式入口，依次执行 `fmt`、`repository-gates`、`clippy` 与 `test`。
 它默认 fail-fast；`--keep-going` 继续执行后续顶层命令，`--skip-tests` 跳过测试，`-p <crate>` 可重复并限定 clippy 与 test 目标。
-`repository-gates` 在单个分组内收集全部七项门禁失败，不产生嵌套分组。
+`repository-gates` 在单个分组内收集全部八项门禁失败，不产生嵌套分组。
 
 `cargo xtask` 别名仅用于无需 `bench` / `package` 特性的轻量命令；`bench-query` 与 `package` 继续使用 `cargo run -p xtask -- ...`。输出层在 Terminal、GitHub Actions 与 Plain 管道模式间自动适配，子进程原生 stdout/stderr 实时透传，不做缓冲隐藏或正则改写。
 
@@ -59,6 +59,7 @@ Rust 侧另有 `unsafe_op_in_unsafe_fn = "deny"`、`elided_lifetimes_in_paths = 
 | 5 | `check-docs` | 必需页面存在；根相对与工作区相对链接可解析。 |
 | 6 | `check-hygiene` | `[workspace.lints]` 继承、15 处纯安全入口 `#![forbid(unsafe_code)]`、`cairn-service` / `cairn-content` 的 manifest 与 `Cargo.lock` 传递依赖隔离、9 项可抑制 `deny` lint 反抑制、`#[ignore]` 台账与 `testing.md` 同步、文案与符号规范。 |
 | 7 | `version` | 产品版本字面量只出现在 `Cargo.toml`、`Cargo.lock` 与 `CHANGELOG.md`（若存在）；成员使用 `version.workspace = true`；数字三段式、前导零与 MSI 字段上限；`release.md` §6.1 的来源路径存在。 |
+| 8 | `check-changelog` | 校验根目录 `CHANGELOG.md` 存在且顶部为 `## Unreleased`、`###` 分类名称与顺序合法、正文无 `#<number>` 引用，以及已发布节符合 MSI 三段式约束与有效日期。 |
 
 Rust 注释只允许以下类别：
 

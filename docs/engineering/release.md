@@ -45,12 +45,16 @@ cargo run -p xtask -- package
 
 - 代码签名（REL-02）尚未完成。未签名产物不得描述为已签名发布；当前 `xtask package` 只生成 MSI、`CairnSetup.exe` 载荷与校验和，不执行签名。
 - 版本取自 workspace `Cargo.toml`；升级码由 `cairn-setup` 持有，由 `xtask` 注入打包产物。
-- 发布前运行完整测试、`cargo fmt --all --check`、clippy `-D warnings`、`cargo doc` 与 `xtask check`（含 `check-i18n`、`check-docs`、`check-size`、`check-comments`、`check-hygiene`、`check-tests` 与版本治理）。
+- 发布前运行完整测试、`cargo fmt --all --check`、clippy `-D warnings`、`cargo doc` 与 `xtask check`（含 `check-i18n`、`check-docs`、`check-size`、`check-comments`、`check-hygiene`、`check-tests`、版本治理与 `check-changelog`）。
 - 随后运行 `xtask bench-query --check` 与 `cargo deny check`。
+- 自动化发布由两条工作流协同完成：
+  - `.github/workflows/release-pr.yml`：监听 `push` 到 `main`（忽略 `chore(release):` 提交）。当 `CHANGELOG.md` 的 `## Unreleased` 存在条目时，自动递增根 `Cargo.toml` 补丁号、同步 `Cargo.lock`、将 `## Unreleased` 切分为 `## [X.Y.Z] - YYYY-MM-DD` 并在顶部恢复空 `## Unreleased`，随后通过 `GITHUB_TOKEN` 在 `release/prepare` 分支创建或滚动更新 `chore(release): prepare vX.Y.Z` PR。纯依赖、文档、CI 或内部重构不修改 `## Unreleased`，不触发发版。
+  - `.github/workflows/release.yml`：监听 `release/prepare` PR 合并事件与 `v*.*.*` Tag 推送。PR 合并后校验 `Cargo.toml` 与 PR 标题一致并在合并提交上创建带注释 `vX.Y.Z` Tag；随后在 `windows-latest` 上检出该 Tag、校验 `xtask check`、构建并执行 `cargo run -p xtask -- package`（显式传入 `GITHUB_REF_TYPE=tag` 与 `GITHUB_REF_NAME=vX.Y.Z`），截取 `CHANGELOG.md` 对应版本节作为 Release Notes 发布 GitHub Release 并上传 `CairnSetup.exe`、`cairn.msi` 与 `SHA256SUMS.txt`。
+  - 因为 `release/prepare` PR 由 `GITHUB_TOKEN` 创建与更新，若受保护分支的必需检查停留在等待上报状态，维护者在 GitHub PR 页面执行一次关闭后重开即可触发 CI 与 PR 标题检查，通过后再合并发版。
 
 ## 6. 版本与兼容性
 
-- 产品版本在发布准备或发布提交中提升；发布准备期间 `main` 可携带下一版本，发布时打 tag。版本号不得回退；发布有缺陷时以新的补丁版本继续前进。
+- 产品版本由 `release-pr.yml` 在 `release/prepare` 分支中按补丁位递增（`CHANGELOG.md` 的 `## Unreleased` 有实质条目时触发），合并后由 `release.yml` 打 `vX.Y.Z` Tag；版本号不得回退，发布有缺陷时以新的补丁版本继续前进。
 - 发布 tag 必须为 `vMAJOR.MINOR.PATCH`，并与工作区 `Cargo.toml` 版本一致。应用更新器按 semver 解析 tag，非 semver tag 不会被提供。构建环境声明 `GITHUB_REF_TYPE=tag` 时，`xtask package` 校验 tag 与 workspace 版本一致。
 - 各存储格式独立演进，由读取方校验。版本标记的单一来源与递增规则见 §6.1。
 - MSI `ProductVersion` 只接受数字三段式。`xtask check` 与 `xtask package` 同时校验数字格式、前导零与字段上限（上限以 `xtask::versioning` 为准）。升级码固定，产品码每构建生成；预发布标签不得直接进入 MSI。
@@ -77,6 +81,8 @@ cargo run -p xtask -- package
 ## 代码位置
 
 - `xtask/src/package.rs`：WiX MSI、GPUI Setup 封装与 checksum 生成。
+- `xtask/src/version_check.rs`：工作区版本唯一来源与字面量扫描门禁。
+- `xtask/src/changelog_check.rs`：`CHANGELOG.md` 结构、分类顺序、MSI 版本与引用卫生校验。
 - `xtask/src/docs_check.rs`：文档相对链接与必需页面检查。
 - `xtask/src/size_check.rs`：Rust 源文件 2000 行上限检查。
 - `crates/cairn-app/build.rs`、`assets/icons/`：图标嵌入。

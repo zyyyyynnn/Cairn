@@ -24,6 +24,7 @@ const SKIPPED_DIRS: &[&str] = &[
     "node_modules",
     "vendor",
     "docs/research",
+    "scratch",
 ];
 const TEXT_EXTENSIONS: &[&str] = &[
     "rs",
@@ -76,6 +77,13 @@ const EXTERNAL_CONTEXT: &[&str] = &[
     "chardetng",
     "encoding_rs",
     "actions/",
+    "peter-evans/",
+    "taiki-e/",
+    "dtolnay/",
+    "swatinem/",
+    "dorny/",
+    "actionlint",
+    "zizmor",
     "tool install",
     "cargo-deny",
     "dependabot",
@@ -465,15 +473,21 @@ mod tests {
     }
 
     #[test]
-    fn docs_research_is_external_evidence() {
+    fn docs_research_and_scratch_are_excluded() {
         let temp = workspace("1.2.3");
         fs::create_dir_all(temp.path().join("docs/research")).expect("research");
+        fs::create_dir_all(temp.path().join("scratch")).expect("scratch");
         fs::write(
             temp.path().join("docs/research/everything.md"),
             format!("Cairn v{}\n", v()),
         )
         .expect("research");
-        check_versions(temp.path()).expect("research excluded");
+        fs::write(
+            temp.path().join("scratch/notes.md"),
+            format!("Cairn v{}\n", v()),
+        )
+        .expect("scratch");
+        check_versions(temp.path()).expect("research and scratch excluded");
     }
 
     #[test]

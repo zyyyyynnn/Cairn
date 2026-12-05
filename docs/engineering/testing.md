@@ -6,8 +6,8 @@
 
 | 命令 | 用途 |
 | --- | --- |
-| `cargo xtask check` | 运行七项轻量仓库门禁；默认全部执行并输出汇总，`--fail-fast` 遇首个失败停止。 |
-| `cargo xtask check --docs-only` | 仅运行文档、卫生与版本三项门禁。 |
+| `cargo xtask check` | 运行八项轻量仓库门禁；默认全部执行并输出汇总，`--fail-fast` 遇首个失败停止。 |
+| `cargo xtask check --docs-only` | 仅运行文档、卫生、版本与变更日志四项门禁。 |
 | `cargo xtask verify` | 依次运行 fmt、仓库门禁、clippy 与 workspace test；默认 fail-fast。 |
 | `cargo xtask verify -p cairn-app` | 局部快检；clippy 与 test 只针对指定 crate，可重复 `-p`。 |
 | `cargo xtask verify --skip-tests` | 跳过 test，保留 fmt、仓库门禁与 clippy。 |

@@ -245,14 +245,14 @@ mod tests {
 
     #[test]
     fn msi_version_limits_and_forms() {
-        for valid in [text_version(&[0, 2, 1]), text_version(&[255, 255, 65535])] {
+        for valid in [text_version(&[1, 2, 3]), text_version(&[255, 255, 65535])] {
             assert_eq!(msi_version(&valid).expect("valid"), valid);
         }
         for bad in [
-            text_version(&[0, 2]),
-            format!("{}-beta", text_version(&[0, 2, 1])),
+            text_version(&[1, 2]),
+            format!("{}-beta", text_version(&[1, 2, 3])),
             text_version(&[256, 0, 0]),
-            text_version(&[0, 2, 70000]),
+            text_version(&[1, 2, 70000]),
             format!("0{}.2.1", "1"),
         ] {
             assert!(msi_version(&bad).is_err(), "{bad} must fail");
@@ -261,7 +261,7 @@ mod tests {
 
     #[test]
     fn release_tags_match_the_workspace_version() {
-        let version = text_version(&[0, 2, 1]);
+        let version = text_version(&[1, 2, 3]);
         validate_release_tag(None, &version).expect("no tag");
         validate_release_tag(Some(&format!("v{version}")), &version).expect("matching tag");
         assert!(validate_release_tag(Some("v9.9.9"), &version).is_err());
