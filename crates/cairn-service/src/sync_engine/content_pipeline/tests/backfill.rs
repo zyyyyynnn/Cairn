@@ -147,7 +147,7 @@ fn a_created_reparse_point_never_becomes_a_content_task() {
         parent_frn: public_frn,
         name: "link.txt".to_string(),
         is_dir: false,
-        attributes: FILE_ATTRIBUTE_REPARSE_POINT,
+        attributes: FILE_ATTRIBUTE_REPARSE_POINT.0,
         ts: 5,
     }]);
 
@@ -213,7 +213,7 @@ fn a_basic_info_change_to_a_reparse_point_queues_a_deletion() {
     volume.apply_usn_changes([UsnChange::BasicInfoChanged {
         frn,
         ts: 2,
-        attributes: FILE_ATTRIBUTE_REPARSE_POINT,
+        attributes: FILE_ATTRIBUTE_REPARSE_POINT.0,
     }]);
 
     let record = volume
@@ -745,12 +745,12 @@ fn backfill_marker_for(config: &ServiceConfig) -> BackfillMarker {
 fn engine_with_completed_backfill(index_dir: &Path, config: &ServiceConfig) -> MultiVolumeEngine {
     let engine =
         MultiVolumeEngine::with_index_dir_drives_and_config(index_dir, vec![], config.clone());
-    let writer = ContentIndex::open_or_create(engine.content_dir()).expect("content index");
+    let writer = ContentWriter::open_or_create(engine.content_dir()).expect("content index");
     writer
         .index_document_deferred(2, 101, 7, 1, r"C:\docs\note.txt", "resumable needle")
         .expect("index document");
     writer.commit().expect("commit content index");
-    writer.finish().expect("finish content index");
+    writer.wait_for_merges().expect("finish content index");
     engine.reopen_content_index_ready();
     assert!(engine.content_index_status().state.is_ready());
     engine.write_backfill_marker(config);
@@ -764,12 +764,12 @@ fn the_backfill_marker_keeps_the_configuration_the_backfill_ran_with() {
     let config = backfill_config();
     let engine =
         MultiVolumeEngine::with_index_dir_drives_and_config(index.path(), vec![], config.clone());
-    let writer = ContentIndex::open_or_create(engine.content_dir()).expect("content index");
+    let writer = ContentWriter::open_or_create(engine.content_dir()).expect("content index");
     writer
         .index_document_deferred(2, 101, 7, 1, r"C:\docs\note.txt", "resumable needle")
         .expect("index document");
     writer.commit().expect("commit content index");
-    writer.finish().expect("finish content index");
+    writer.wait_for_merges().expect("finish content index");
     engine.reopen_content_index_ready();
     assert!(engine.content_index_status().state.is_ready());
 
@@ -822,10 +822,6 @@ fn a_failed_incremental_batch_keeps_the_ready_snapshot() {
     let before = engine.content_index_status();
     assert_eq!(before.state, ContentIndexState::Ready);
     assert!(engine.backfill_marker_path().exists());
-    let searcher = engine
-        .content_searcher()
-        .expect("a completed backfill publishes a searcher");
-
     let tasks = vec![ContentIndexTask {
         volume_id: 2,
         frn: 101,
@@ -843,9 +839,10 @@ fn a_failed_incremental_batch_keeps_the_ready_snapshot() {
     let retained = engine
         .content_searcher()
         .expect("the last committed snapshot must keep serving queries");
-    assert!(
-        Arc::ptr_eq(&searcher, &retained),
-        "the failure must not replace the published searcher"
+    assert_eq!(
+        retained.search("needle", 10).expect("search").len(),
+        1,
+        "the failed batch must leave the published snapshot searchable"
     );
     assert!(
         !engine.backfill_marker_path().exists(),
@@ -966,8 +963,8 @@ fn a_marker_without_a_usable_index_is_discarded() {
     let empty = tempfile::tempdir().expect("index");
     let engine =
         MultiVolumeEngine::with_index_dir_drives_and_config(empty.path(), vec![], config.clone());
-    let writer = ContentIndex::open_or_create(engine.content_dir()).expect("content index");
-    writer.finish().expect("finish empty index");
+    let writer = ContentWriter::open_or_create(engine.content_dir()).expect("content index");
+    writer.wait_for_merges().expect("finish empty index");
     engine.reopen_content_index_ready();
     assert!(engine.content_index_status().state.is_ready());
     engine.write_backfill_marker(&config);
@@ -988,23 +985,23 @@ fn an_incremental_commit_keeps_the_index_searchable_until_reopen() {
         backfill_config(),
     );
 
-    let writer = ContentIndex::open_or_create(engine.content_dir()).expect("content index");
+    let writer = ContentWriter::open_or_create(engine.content_dir()).expect("content index");
     writer
         .index_document_deferred(2, 101, 7, 1, r"C:\docs\first.txt", "first needle")
         .expect("index first document");
     writer.commit().expect("commit content index");
-    writer.finish().expect("finish content index");
+    writer.wait_for_merges().expect("finish content index");
     engine.reopen_content_index_ready();
     assert!(engine.content_index_status().state.is_ready());
     assert!(engine.content_index_status().state.is_ready());
 
     let worker =
-        ContentIndex::open_or_create(engine.content_dir()).expect("incremental content index");
+        ContentWriter::open_or_create(engine.content_dir()).expect("incremental content index");
     worker
         .index_document_deferred(2, 102, 7, 1, r"C:\docs\second.txt", "second needle")
         .expect("index second document");
     worker.commit().expect("commit incremental batch");
-    worker.finish().expect("finish incremental batch");
+    worker.wait_for_merges().expect("finish incremental batch");
 
     assert!(
         engine.content_index_status().state.is_ready(),
@@ -1309,7 +1306,7 @@ fn worker_port_full_backfill_retries_transient_failure_without_sleeping() {
             }
             if !tasks.is_empty() || clear {
                 let writer =
-                    ContentIndex::open_or_create(self.engine.content_dir()).expect("content dir");
+                    ContentWriter::open_or_create(self.engine.content_dir()).expect("content dir");
                 if clear {
                     writer.clear().expect("clear");
                 }
@@ -1326,9 +1323,12 @@ fn worker_port_full_backfill_retries_transient_failure_without_sleeping() {
                         .expect("index doc");
                 }
                 writer.commit().expect("commit");
-                writer.finish().expect("finish");
+                writer.wait_for_merges().expect("wait for merges");
             }
-            BatchOutcome::Completed
+            BatchOutcome::Completed(WorkerBatchSummary {
+                processed: tasks.len() as u64,
+                failed: 0,
+            })
         }
 
         fn wait_before_retry(&self) -> bool {

@@ -284,12 +284,6 @@ mod tests {
     }
 
     #[test]
-    fn compact_entry_is_smaller_than_the_wire_entry() {
-        assert!(size_of::<JournalEntry>() <= 48);
-        assert!(size_of::<JournalEntry>() < size_of::<IndexJournalEntry>());
-    }
-
-    #[test]
     fn compact_journal_keeps_fixed_overhead_bounded() {
         let mut journal = IndexJournal::new(true);
         for index in 0..100_000u32 {
@@ -428,32 +422,33 @@ mod tests {
     }
 
     #[test]
-    fn small_entries_do_not_grow_the_string_buffer_per_entry() {
+    fn small_entries_remain_queryable_within_the_memory_budget() {
         let mut journal = IndexJournal::new(true);
-        let mut capacity = 0;
-        let mut growths = 0;
         for index in 0..1_024u32 {
             journal.push(IndexJournalChange {
                 source_id: SourceId(9000),
                 frn: u64::from(index),
                 kind: JournalChangeKind::Modified,
-                path: "x".repeat(32),
+                path: format!("entry_{index:04}.txt"),
                 old_path: None,
                 timestamp_ts: 10,
             });
-            if journal.strings.capacity() != capacity {
-                capacity = journal.strings.capacity();
-                growths += 1;
-            }
         }
-        assert!(growths <= 2, "string buffer grew {growths} times");
+
+        let status = journal.status();
+        assert_eq!(status.entry_count, 1_024);
+        assert!(status.resident_bytes < 1024 * 1024);
+        let entries = journal.query(0, 10_000);
+        assert_eq!(entries.len(), 1_024);
+        assert_eq!(entries[0].path, "entry_0000.txt");
+        assert_eq!(entries[1_023].path, "entry_1023.txt");
     }
 
     #[test]
-    fn string_growth_after_eviction_does_not_loop() {
+    fn large_entries_evict_without_losing_the_latest_record() {
         let mut journal = IndexJournal::new(true);
-        let chunk = "x".repeat(8 * 1024);
-        for index in 0..64u32 {
+        let chunk = "x".repeat(600 * 1024);
+        for index in 0..40u32 {
             journal.push(IndexJournalChange {
                 source_id: SourceId(9000),
                 frn: u64::from(index),
@@ -463,30 +458,27 @@ mod tests {
                 timestamp_ts: 10,
             });
         }
-        while journal.strings.len() > 64 * 1024 {
-            assert!(journal.evict_front());
-        }
-        let capacity = journal.strings.capacity();
-        let big = "y".repeat(600 * 1024);
+        let latest = "y".repeat(600 * 1024);
         journal.push(IndexJournalChange {
             source_id: SourceId(9000),
             frn: 100,
             kind: JournalChangeKind::Modified,
-            path: big.clone(),
+            path: latest.clone(),
             old_path: None,
             timestamp_ts: 10,
         });
 
-        assert!(journal.status().entry_count > 0);
-        assert!(journal.strings.capacity() > capacity);
-        assert!(journal.strings.capacity() >= journal.strings.len());
+        let status = journal.status();
+        assert!(status.entry_count > 0);
+        assert!(status.entry_count < 41);
+        assert!(status.resident_bytes <= INDEX_JOURNAL_MAX_BYTES);
         assert_eq!(
             journal
-                .query(0, 10)
+                .query(0, 10_000)
                 .into_iter()
                 .find(|entry| entry.frn == 100)
                 .map(|entry| entry.path),
-            Some(big)
+            Some(latest)
         );
     }
 

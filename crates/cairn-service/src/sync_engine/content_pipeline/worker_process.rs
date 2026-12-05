@@ -2,18 +2,30 @@
 // Copyright (c) 2026 Cairn Contributors
 // SPDX-License-Identifier: Apache-2.0
 
+//! Runs one content batch in a worker subprocess. The worker's stdout is parsed strictly: a
+//! malformed or silent summary fails the batch instead of counting it as empty success.
+
 use super::BatchOutcome;
 use crate::sync_engine::MultiVolumeEngine;
 use crate::sync_engine::worker_runner::{
     TempFileGuard, WorkerProcessOutcome, next_batch_seq, run_bounded_worker, write_jsonl,
 };
-use cairn_protocol::status::ContentIndexTask;
+use cairn_protocol::status::{ContentIndexTask, WorkerBatchSummary};
 use std::ffi::OsString;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
 const CONTENT_WORKER_TIMEOUT: Duration = Duration::from_secs(300);
+
+pub(super) fn parse_batch_summary(stdout: &str) -> Result<WorkerBatchSummary, String> {
+    serde_json::from_str(stdout.trim()).map_err(|err| {
+        format!(
+            "CairnWorker stdout is not a batch summary ({err}); received {} bytes",
+            stdout.len()
+        )
+    })
+}
 
 pub(super) trait WorkerProcessPort {
     fn run_batch(
@@ -167,19 +179,32 @@ impl MultiVolumeEngine {
             Some(shutdown),
         ) {
             WorkerProcessOutcome::Completed { stdout, stderr } => {
-                let summary: serde_json::Value =
-                    serde_json::from_str(stdout.trim()).unwrap_or_default();
-                let processed = summary["processed"].as_u64().unwrap_or(0);
-                let failed = summary["failed"].as_u64().unwrap_or(0);
-                if failed > 0 {
-                    tracing::warn!(
-                        processed,
-                        failed,
-                        "CairnWorker skipped content files: {}",
-                        stderr.trim()
-                    );
+                match parse_batch_summary(&stdout) {
+                    Ok(summary) => {
+                        let expected = u64::try_from(tasks.len()).unwrap_or(u64::MAX);
+                        if summary.processed.checked_add(summary.failed) != Some(expected) {
+                            return BatchOutcome::failed(format!(
+                                "CairnWorker batch summary accounts for {} of {expected} tasks",
+                                summary.processed.saturating_add(summary.failed)
+                            ));
+                        }
+                        if expected > 0 && summary.processed == 0 {
+                            return BatchOutcome::failed(format!(
+                                "CairnWorker completed no content tasks out of {expected}"
+                            ));
+                        }
+                        if summary.is_partial() {
+                            tracing::warn!(
+                                processed = summary.processed,
+                                failed = summary.failed,
+                                "CairnWorker skipped content files: {}",
+                                stderr.trim()
+                            );
+                        }
+                        BatchOutcome::Completed(summary)
+                    }
+                    Err(err) => BatchOutcome::failed(err),
                 }
-                BatchOutcome::Completed
             }
             WorkerProcessOutcome::Cancelled => BatchOutcome::Cancelled,
             WorkerProcessOutcome::TimedOut { .. } => BatchOutcome::failed("CairnWorker timed out"),

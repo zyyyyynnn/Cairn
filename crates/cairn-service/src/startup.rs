@@ -6,7 +6,9 @@
 //!
 //! Ordering matters for security: the data locations are created and their access control enforced
 //! *before* `service.toml` is read, so a configuration planted by an unprivileged account is never
-//! applied (SPEC SET-02, SVC-05).
+//! applied (SPEC SET-02, SVC-05). Only a configuration file that does not exist falls back to
+//! defaults; a file that exists but cannot be parsed or is not trusted fails the startup before an
+//! engine or pipe is built, because the defaults would open the query pipe to standard users.
 
 use crate::config::ServiceConfig;
 use crate::pipe_server::PipeServer;
@@ -15,7 +17,7 @@ use crate::security::{
 };
 use crate::session::SessionManager;
 use crate::sync_engine::MultiVolumeEngine;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::Duration;
 use thiserror::Error;
@@ -25,6 +27,8 @@ use tracing::{error, info};
 pub enum StartupError {
     #[error("service data locations could not be secured: {0}")]
     Data(#[from] DataDirectoryError),
+    #[error("service configuration {path} is invalid or untrusted: {reason}")]
+    Config { path: PathBuf, reason: String },
 }
 
 /// Everything a running service consists of: index engine, search sessions, pipe server.
@@ -44,14 +48,18 @@ impl ServiceRuntime {
     /// indexes the fixed volumes.
     pub fn build_at(root: &Path) -> Result<Self, StartupError> {
         let layout = prepare_data_layout(root)?;
-        let config = load_configuration(&layout);
+        Self::build_over_layout(&layout)
+    }
+
+    fn build_over_layout(layout: &ServiceDataLayout) -> Result<Self, StartupError> {
+        let config = load_configuration(layout)?;
         info!(
             "service data rooted at {}, index in {}",
             layout.root.display(),
             layout.index_dir.display()
         );
 
-        let engine = Arc::new(MultiVolumeEngine::for_data_layout(&layout, config));
+        let engine = Arc::new(MultiVolumeEngine::for_data_layout(layout, config));
         let sessions = Arc::new(SessionManager::default());
         let pipe = PipeServer::new(engine.clone(), sessions.clone());
 
@@ -203,21 +211,100 @@ impl ServiceRuntime {
     }
 }
 
-fn load_configuration(layout: &ServiceDataLayout) -> ServiceConfig {
+fn load_configuration(layout: &ServiceDataLayout) -> Result<ServiceConfig, StartupError> {
     if layout.config_untrusted {
-        return ServiceConfig::default();
+        return Err(StartupError::Config {
+            path: layout.config_path.clone(),
+            reason: "the file was not owned and controlled by SYSTEM or Administrators".to_string(),
+        });
     }
-    if !layout.config_path.exists() {
-        return ServiceConfig::default();
-    }
-    match ServiceConfig::load(&layout.config_path) {
-        Ok(config) => config,
-        Err(err) => {
-            error!(
-                "{} could not be parsed ({err}); starting with defaults",
-                layout.config_path.display()
-            );
-            ServiceConfig::default()
+    match std::fs::metadata(&layout.config_path) {
+        Ok(_) => {}
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+            return Ok(ServiceConfig::default());
         }
+        Err(error) => {
+            return Err(StartupError::Config {
+                path: layout.config_path.clone(),
+                reason: error.to_string(),
+            });
+        }
+    }
+    ServiceConfig::load(&layout.config_path).map_err(|err| StartupError::Config {
+        path: layout.config_path.clone(),
+        reason: err.to_string(),
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn layout_over(root: &Path, config_untrusted: bool) -> ServiceDataLayout {
+        let mut layout = ServiceDataLayout::new(root);
+        layout.config_untrusted = config_untrusted;
+        layout
+    }
+
+    #[test]
+    fn only_a_missing_configuration_uses_defaults() {
+        let temp = tempfile::tempdir().expect("tempdir");
+        let layout = layout_over(temp.path(), false);
+
+        let config = load_configuration(&layout).expect("a missing file uses defaults");
+        assert_eq!(
+            config.admin_only_query,
+            ServiceConfig::default().admin_only_query
+        );
+    }
+
+    #[test]
+    fn a_corrupt_configuration_fails_instead_of_using_defaults() {
+        let temp = tempfile::tempdir().expect("tempdir");
+        std::fs::write(
+            temp.path().join("service.toml"),
+            "admin_only_query = not-a-bool\n[[[",
+        )
+        .expect("write corrupt config");
+        let layout = layout_over(temp.path(), false);
+
+        let error = load_configuration(&layout)
+            .expect_err("a corrupt configuration must not fall back to defaults");
+        assert!(matches!(error, StartupError::Config { .. }), "{error}");
+    }
+
+    #[test]
+    fn an_untrusted_configuration_fails_even_when_it_parses() {
+        let temp = tempfile::tempdir().expect("tempdir");
+        std::fs::write(
+            temp.path().join("service.toml"),
+            "admin_only_query = false\n",
+        )
+        .expect("write config");
+        let layout = layout_over(temp.path(), true);
+
+        let error = load_configuration(&layout)
+            .expect_err("an untrusted configuration must not be applied");
+        assert!(matches!(error, StartupError::Config { .. }), "{error}");
+    }
+
+    #[test]
+    fn a_corrupt_configuration_fails_before_a_standard_user_queryable_pipe_exists() {
+        let temp = tempfile::tempdir().expect("tempdir");
+        std::fs::write(
+            temp.path().join("service.toml"),
+            "admin_only_query = not-a-bool\n[[[",
+        )
+        .expect("write corrupt config");
+        let layout = layout_over(temp.path(), false);
+
+        let Err(error) = ServiceRuntime::build_over_layout(&layout) else {
+            panic!("the runtime must not be built over a corrupt configuration");
+        };
+        assert!(matches!(error, StartupError::Config { .. }), "{error}");
+        assert!(
+            !temp.path().join("index").exists(),
+            "the engine must not be built after the configuration was rejected"
+        );
     }
 }

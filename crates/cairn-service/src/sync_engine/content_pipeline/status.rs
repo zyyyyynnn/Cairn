@@ -137,7 +137,7 @@ impl ContentPipeline {
         self.remove_backfill_marker();
         let index = ContentWriter::open_or_create(&self.dir)?;
         let cleared = index.clear();
-        let finished = index.finish();
+        let finished = index.wait_for_merges();
         cleared?;
         finished
     }
@@ -579,7 +579,7 @@ impl MultiVolumeEngine {
         self.remove_backfill_marker();
         self.set_content_progress(0, 0);
         match self.run_worker_batch_with(port, &[], &[], true) {
-            BatchOutcome::Completed => self.content_pipeline.clear_disabled(),
+            BatchOutcome::Completed(_) => self.content_pipeline.clear_disabled(),
             BatchOutcome::Cancelled => self.set_content_state(ContentIndexState::Disabled),
             BatchOutcome::Failed(failure) => self.set_content_error(failure.message),
         }

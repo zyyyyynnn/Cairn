@@ -351,7 +351,6 @@ impl VolumeIndex {
         Ok(saved)
     }
 
-    /// Read-only slice of indexed records.
     pub fn records(&self) -> &[FileRecord] {
         &self.records
     }

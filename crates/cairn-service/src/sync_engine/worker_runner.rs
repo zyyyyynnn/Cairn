@@ -9,6 +9,7 @@
 //! timeouts, cooperative cancellation, and 64 KiB capped pipe drains.
 
 use cairn_protocol::{PropertyExtractResult, PropertyExtractTask};
+use std::collections::HashSet;
 use std::ffi::OsString;
 use std::io::{BufRead, BufReader, Read, Write};
 #[cfg(windows)]
@@ -317,7 +318,13 @@ pub(super) fn extract_properties_isolated(
         shutdown,
     ) {
         WorkerProcessOutcome::Completed { .. } => match read_jsonl(&out_path) {
-            Ok(results) => PropertyIsolationOutcome::Completed(results),
+            Ok(results) => match validate_property_results(tasks, &results) {
+                Ok(()) => PropertyIsolationOutcome::Completed(results),
+                Err(reason) => PropertyIsolationOutcome::WorkerFailed {
+                    exit_code: Some(0),
+                    reason,
+                },
+            },
             Err(err) => PropertyIsolationOutcome::WorkerFailed {
                 exit_code: Some(0),
                 reason: err,
@@ -345,6 +352,45 @@ pub(super) fn write_jsonl<T: serde::Serialize>(path: &Path, items: &[T]) -> Resu
             .map_err(|err| format!("could not encode worker task: {err}"))?;
         writeln!(file, "{line}")
             .map_err(|err| format!("could not write {}: {err}", path.display()))?;
+    }
+    Ok(())
+}
+
+fn validate_property_results(
+    tasks: &[PropertyExtractTask],
+    results: &[PropertyExtractResult],
+) -> Result<(), String> {
+    let mut expected = HashSet::with_capacity(tasks.len());
+    for task in tasks {
+        if !expected.insert((task.source_id, task.record_key, task.modified_ts)) {
+            return Err(format!(
+                "duplicate property task for source {}, record {}, timestamp {}",
+                task.source_id.0, task.record_key, task.modified_ts
+            ));
+        }
+    }
+    if results.len() != tasks.len() {
+        return Err(format!(
+            "CairnWorker property output accounts for {} of {} tasks",
+            results.len(),
+            tasks.len()
+        ));
+    }
+    let mut seen = HashSet::with_capacity(results.len());
+    for result in results {
+        let key = (result.source_id, result.record_key, result.modified_ts);
+        if !expected.contains(&key) {
+            return Err(format!(
+                "CairnWorker returned a property result for an unsubmitted task: source {}, record {}, timestamp {}",
+                result.source_id.0, result.record_key, result.modified_ts
+            ));
+        }
+        if !seen.insert(key) {
+            return Err(format!(
+                "CairnWorker returned duplicate property results for source {}, record {}, timestamp {}",
+                result.source_id.0, result.record_key, result.modified_ts
+            ));
+        }
     }
     Ok(())
 }
@@ -493,6 +539,61 @@ mod tests {
     }
 
     #[test]
+    fn property_results_must_match_every_submitted_task_exactly_once() {
+        let task = PropertyExtractTask {
+            source_id: SourceId(7),
+            record_key: 42,
+            modified_ts: 900,
+            path: r"C:\clip.mp4".to_string(),
+        };
+        let other_task = PropertyExtractTask {
+            record_key: 43,
+            ..task.clone()
+        };
+        let result = PropertyExtractResult {
+            source_id: task.source_id,
+            record_key: task.record_key,
+            modified_ts: task.modified_ts,
+            extraction: cairn_protocol::status::PropertyExtraction::NoProperties,
+        };
+        assert_eq!(
+            validate_property_results(std::slice::from_ref(&task), std::slice::from_ref(&result)),
+            Ok(())
+        );
+        assert_eq!(
+            validate_property_results(std::slice::from_ref(&task), &[]),
+            Err("CairnWorker property output accounts for 0 of 1 tasks".to_string())
+        );
+        assert_eq!(
+            validate_property_results(
+                std::slice::from_ref(&task),
+                &[result.clone(), result.clone()]
+            ),
+            Err("CairnWorker property output accounts for 2 of 1 tasks".to_string())
+        );
+
+        let duplicate = validate_property_results(
+            &[task.clone(), other_task.clone()],
+            &[result.clone(), result.clone()],
+        )
+        .expect_err("duplicate results must fail");
+        assert!(
+            duplicate.contains("duplicate property results"),
+            "{duplicate}"
+        );
+
+        let mut mismatched = result.clone();
+        mismatched.modified_ts += 1;
+        let mismatched = validate_property_results(std::slice::from_ref(&task), &[mismatched])
+            .expect_err("a result for an unsubmitted task must fail");
+        assert!(mismatched.contains("unsubmitted task"), "{mismatched}");
+        assert_eq!(
+            validate_property_results(&[task.clone(), other_task], &[result]),
+            Err("CairnWorker property output accounts for 1 of 2 tasks".to_string())
+        );
+    }
+
+    #[test]
     fn extract_properties_isolated_short_circuits_empty_and_pre_cancelled() {
         let dir = tempfile::tempdir().expect("tempdir");
         let work_dir = dir.path().join("missing-work");
@@ -593,6 +694,23 @@ mod tests {
             "TempFileGuard must clean batch files after missing output"
         );
 
+        let empty_cmd = dir.path().join("empty_out.cmd");
+        std::fs::write(&empty_cmd, "@echo off\r\ntype nul> \"%~5\"\r\n").expect("write empty_out");
+        match extract_properties_isolated(
+            &empty_cmd,
+            std::slice::from_ref(&task),
+            &work_dir,
+            Duration::from_secs(5),
+            &AtomicBool::new(false),
+            None,
+        ) {
+            PropertyIsolationOutcome::WorkerFailed { exit_code, reason } => {
+                assert_eq!(exit_code, Some(0));
+                assert!(reason.contains("accounts for 0 of 1 tasks"), "{reason}");
+            }
+            other => panic!("expected WorkerFailed for empty output, got {other:?}"),
+        }
+
         let malformed_cmd = dir.path().join("malformed_out.cmd");
         std::fs::write(&malformed_cmd, "@echo off\r\necho not-json> \"%~5\"\r\n")
             .expect("write malformed_out");
@@ -620,13 +738,15 @@ mod tests {
             source_id: task.source_id,
             record_key: task.record_key,
             modified_ts: task.modified_ts,
-            properties: Some(RecordPropertyData {
-                length_ms: Some(1500),
-                author: Some("tester".to_string()),
-                tags: None,
-                dimensions: Some((1920, 1080)),
-                framerate_mfps: Some(30_000),
-            }),
+            extraction: cairn_protocol::status::PropertyExtraction::Found {
+                properties: RecordPropertyData {
+                    length_ms: Some(1500),
+                    author: Some("tester".to_string()),
+                    tags: None,
+                    dimensions: Some((1920, 1080)),
+                    framerate_mfps: Some(30_000),
+                },
+            },
         };
         let fixture = dir.path().join("valid_fixture.jsonl");
         std::fs::write(
