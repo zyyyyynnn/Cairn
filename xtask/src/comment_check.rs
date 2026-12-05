@@ -768,7 +768,7 @@ mod tests {
         .expect("workspace");
         fs::write(
             dir.path().join("crates/demo/Cargo.toml"),
-            "[package]\nname = \"demo\"\nversion = \"0.1.0\"\nedition = \"2024\"\n",
+            "[package]\nname = \"demo\"\nversion = \"0.0.0\"\nedition = \"2024\"\n",
         )
         .expect("manifest");
         let source = if header {
@@ -1091,7 +1091,7 @@ mod tests {
         .expect("workspace");
         fs::write(
             dir.path().join("crates/demo/Cargo.toml"),
-            "[package]\nname = \"demo\"\nversion = \"0.1.0\"\nedition = \"2024\"\n",
+            "[package]\nname = \"demo\"\nversion = \"0.0.0\"\nedition = \"2024\"\n",
         )
         .expect("manifest");
         fs::write(

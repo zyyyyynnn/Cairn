@@ -1,0 +1,19 @@
+# Changelog
+
+All notable user-facing changes to Cairn are documented in this file.
+
+## Unreleased
+
+## [0.1.0] - 2026-12-05
+
+### New features
+
+- Add real-time NTFS volume indexing and incremental USN journal synchronization with persistent index snapshots, directory size aggregation, and explicit volume sync status reporting.
+- Add configurable folder indexing sources alongside NTFS volumes, with scheduled rescans, per-source scoping, and a bounded read-only index change journal.
+- Add structured query syntax with boolean operators, grouping, wildcards, regular expressions, size and date filters, attribute and structural filters, pinyin and diacritic/punctuation/whitespace options, quick-filter macros, and multi-key sorting.
+- Add optional full-text content search for plain text, source code, PDF, DOCX, XLSX, and PPTX documents with mixed CJK/Latin tokenization and match snippet highlights.
+- Add optional extended-property indexing and columns for media duration, author, tags, image/video dimensions, and frame rate.
+- Add a Windows desktop application featuring a virtualized multi-column results table, column visibility and width persistence, keyboard-first navigation, IME composition support, bilingual English and Simplified Chinese UI, light/dark/system themes, and Windows Recycle Bin browsing and management.
+- Add single-instance desktop lifecycle integration with system tray controls, a global show/hide hotkey, close-to-tray behavior, and optional launch at Windows sign-in.
+- Add the command-line client for live queries, status inspection, source/property/journal management, CSV and JSON export, and offline MFT image import.
+- Add the unified Windows MSI and setup installer with background service registration and verified in-app self-updates.

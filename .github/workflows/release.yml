@@ -1,0 +1,253 @@
+name: Release
+
+on:
+  pull_request:
+    branches: ["main"]
+    types: [closed]
+  push:
+    tags: ["v*.*.*"]
+
+permissions: {}
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event_name == 'push' && github.ref_name || format('pr-{0}', github.event.pull_request.number) }}
+  cancel-in-progress: false
+
+jobs:
+  tag:
+    name: Resolve and Tag Release
+    if: >-
+      github.event_name == 'push' ||
+      (github.event_name == 'pull_request' &&
+       github.event.pull_request.merged == true &&
+       github.event.pull_request.head.ref == 'release/prepare' &&
+       github.event.pull_request.head.repo.full_name == github.repository)
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: write
+    outputs:
+      tag: ${{ steps.resolve.outputs.tag }}
+      version: ${{ steps.resolve.outputs.version }}
+    steps:
+      - name: Checkout target commit
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          ref: ${{ github.event_name == 'push' && github.sha || github.event.pull_request.merge_commit_sha }}
+          persist-credentials: false
+
+      - name: Validate version and ensure release tag
+        id: resolve
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          REF_NAME: ${{ github.ref_name }}
+          PR_TITLE: ${{ github.event.pull_request.title }}
+          TARGET_SHA: ${{ github.event_name == 'push' && github.sha || github.event.pull_request.merge_commit_sha }}
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          set -euo pipefail
+          python3 - <<'PY'
+          import json
+          import os
+          import re
+          import subprocess
+          import sys
+          import tomllib
+          from datetime import datetime, timezone
+          from pathlib import Path
+
+          manifest = tomllib.loads(Path("Cargo.toml").read_text(encoding="utf-8"))
+          version = manifest["workspace"]["package"]["version"]
+          parts = version.split(".")
+          if len(parts) != 3 or not all(p.isdigit() for p in parts) or any(len(p) > 1 and p.startswith("0") for p in parts):
+              sys.exit(f"Invalid workspace version `{version}`")
+          major, minor, patch = (int(parts[0]), int(parts[1]), int(parts[2]))
+          if major > 255 or minor > 255 or patch > 65535:
+              sys.exit(f"Workspace version `{version}` exceeds MSI bounds")
+
+          tag = f"v{version}"
+          event_name = os.environ["EVENT_NAME"]
+          if event_name == "pull_request":
+              expected_title = f"chore(release): prepare {tag}"
+              actual_title = os.environ["PR_TITLE"]
+              if actual_title != expected_title:
+                  sys.exit(f"Release PR title `{actual_title}` does not match `{expected_title}`")
+          else:
+              actual_ref = os.environ["REF_NAME"]
+              if actual_ref != tag:
+                  sys.exit(f"Pushed tag `{actual_ref}` does not match Cargo.toml `{tag}`")
+
+          changelog = Path("CHANGELOG.md").read_text(encoding="utf-8")
+          section_re = re.compile(rf"^## \[{re.escape(version)}\] - \d{{4}}-\d{{2}}-\d{{2}}\r?$", re.MULTILINE)
+          if not section_re.search(changelog):
+              sys.exit(f"CHANGELOG.md is missing `## [{version}] - YYYY-MM-DD`")
+
+          target_sha = os.environ["TARGET_SHA"]
+          repo = os.environ["GH_REPO"]
+
+          if event_name == "pull_request":
+              probe = subprocess.run(
+                  ["gh", "api", f"repos/{repo}/git/ref/tags/{tag}"],
+                  capture_output=True,
+                  text=True,
+              )
+              if probe.returncode == 0:
+                  ref_data = json.loads(probe.stdout)
+                  existing_sha = ref_data["object"]["sha"]
+                  if ref_data["object"]["type"] == "tag":
+                      tag_obj = json.loads(
+                          subprocess.check_output(
+                              ["gh", "api", f"repos/{repo}/git/tags/{existing_sha}"],
+                              text=True,
+                          )
+                      )
+                      existing_sha = tag_obj["object"]["sha"]
+                  if existing_sha != target_sha:
+                      sys.exit(f"Tag `{tag}` already exists at `{existing_sha}`, expected `{target_sha}`")
+                  print(f"Tag `{tag}` already points to `{target_sha}`.")
+              else:
+                  now = datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+                  tag_payload = json.dumps({
+                      "tag": tag,
+                      "message": f"Cairn {tag}",
+                      "object": target_sha,
+                      "type": "commit",
+                      "tagger": {
+                          "name": "github-actions[bot]",
+                          "email": "41898282+github-actions[bot]@users.noreply.github.com",
+                          "date": now,
+                      },
+                  })
+                  created_tag = json.loads(
+                      subprocess.check_output(
+                          ["gh", "api", "--method", "POST", f"repos/{repo}/git/tags", "--input", "-"],
+                          input=tag_payload,
+                          text=True,
+                      )
+                  )
+                  ref_payload = json.dumps({
+                      "ref": f"refs/tags/{tag}",
+                      "sha": created_tag["sha"],
+                  })
+                  subprocess.run(
+                      ["gh", "api", "--method", "POST", f"repos/{repo}/git/refs", "--input", "-"],
+                      input=ref_payload,
+                      text=True,
+                      check=True,
+                  )
+                  print(f"Created annotated tag `{tag}` at `{target_sha}`.")
+
+          with Path(os.environ["GITHUB_OUTPUT"]).open("a", encoding="utf-8") as fh:
+              fh.write(f"tag={tag}\n")
+              fh.write(f"version={version}\n")
+          PY
+
+  package-and-publish:
+    name: Package and Publish Release
+    needs: tag
+    runs-on: windows-latest
+    timeout-minutes: 45
+    permissions:
+      contents: write
+    steps:
+      - name: Checkout release tag
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          ref: ${{ needs.tag.outputs.tag }}
+          persist-credentials: false
+
+      - name: Setup Windows Rust environment
+        uses: ./.github/actions/setup-windows-rust # zizmor: ignore[self-repository]
+        with:
+          install-nasm: "true"
+
+      - name: Setup Cargo cache
+        uses: ./.github/actions/cargo-cache # zizmor: ignore[self-repository]
+        with:
+          shared-key: windows-release-publish-${{ hashFiles('Cargo.toml') }}
+          index-key: cargo-index-${{ runner.os }}-windows-release-publish-${{ hashFiles('Cargo.lock') }}
+
+      - name: Run repository gates
+        run: cargo xtask check
+
+      - name: Build release binaries
+        run: cargo build --release -p cairn-service -p cairn-cli -p cairn-worker -p cairn-app -p cairn-setup-bin
+
+      - name: Install WiX
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $toolsDir = Join-Path $env:USERPROFILE '.dotnet\tools'
+          $wixExe = Join-Path $toolsDir 'wix.exe'
+          if (-not (Test-Path -LiteralPath $wixExe)) {
+            dotnet tool install --global wix --version 5.0.2
+            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          }
+          $exts = & $wixExe extension list -g 2>&1 | Out-String
+          if ($LASTEXITCODE -ne 0 -or -not ($exts -match 'WixToolset\.Util\.wixext')) {
+            & $wixExe extension add -g WixToolset.Util.wixext/5.0.2
+            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          }
+
+      - name: Add WiX to PATH
+        shell: pwsh
+        run: |
+          Join-Path $env:USERPROFILE '.dotnet\tools' | Out-File -FilePath $env:GITHUB_PATH -Encoding utf8 -Append
+
+      - name: Package Windows installer
+        shell: pwsh
+        env:
+          GITHUB_REF_TYPE: tag
+          GITHUB_REF_NAME: ${{ needs.tag.outputs.tag }}
+        run: |
+          $ErrorActionPreference = 'Stop'
+          cargo run -p xtask -- package
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+      - name: Extract release notes
+        shell: pwsh
+        env:
+          RELEASE_VERSION: ${{ needs.tag.outputs.version }}
+        run: |
+          $ErrorActionPreference = 'Stop'
+          @'
+          import os, re, sys
+          from pathlib import Path
+          version = os.environ["RELEASE_VERSION"]
+          text = Path("CHANGELOG.md").read_text(encoding="utf-8")
+          pattern = re.compile(rf"^## \[{re.escape(version)}\] - \d{{4}}-\d{{2}}-\d{{2}}\r?$", re.MULTILINE)
+          m = pattern.search(text)
+          if not m:
+              sys.exit(f"Missing CHANGELOG.md section for {version}")
+          rest = text[m.end():]
+          nxt = re.search(r"^## ", rest, re.MULTILINE)
+          section = (rest[:nxt.start()] if nxt else rest).strip()
+          if not section:
+              sys.exit(f"Empty CHANGELOG.md section for {version}")
+          notes_path = Path(os.environ["RUNNER_TEMP"]) / "release-notes.md"
+          notes_path.write_text(section + "\n", encoding="utf-8")
+          '@ | python -
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+      - name: Publish GitHub Release
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RELEASE_TAG: ${{ needs.tag.outputs.tag }}
+        run: |
+          $ErrorActionPreference = 'Stop'
+          foreach ($file in @('dist\CairnSetup.exe', 'dist\cairn.msi', 'dist\SHA256SUMS.txt')) {
+            if (-not (Test-Path -LiteralPath $file)) {
+              throw "Missing release artifact: $file"
+            }
+          }
+          $notesFile = Join-Path $env:RUNNER_TEMP 'release-notes.md'
+          gh release create $env:RELEASE_TAG `
+            'dist\CairnSetup.exe' `
+            'dist\cairn.msi' `
+            'dist\SHA256SUMS.txt' `
+            --title $env:RELEASE_TAG `
+            --notes-file $notesFile `
+            --verify-tag
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }

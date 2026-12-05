@@ -31,3 +31,14 @@ PR 标题规范 (Conventional Commits):
 ## Related Issues
 
 <!-- 关联的 Issue，例如: Closes #12, Fixes #34 -->
+
+## Changelog
+
+<!--
+- 用户可观测的行为变更（功能、改进、性能、修复、破坏性变更）请用纯英文同步更新根目录 `CHANGELOG.md` 的 `## Unreleased` 节。
+- 严格按顺序仅保留有条目的分类：Breaking changes / Notable changes / New features / Improvements / Performance improvements / Bug fixes。
+- 严禁写入 PR 号、Issue 号（`#<num>`）、内部文件路径或内部实现细节。
+- 纯依赖升级、文档、CI、测试与内部重构请勿添加条目。
+-->
+
+- [ ] 已更新 `CHANGELOG.md`（`## Unreleased`），或本 PR 属于不触发发版的纯依赖 / 文档 / CI / 内部重构变更

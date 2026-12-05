@@ -17,7 +17,8 @@ Cairn 使用 Rust 与 GPUI 构建 Windows 高性能本地文件搜索与索引�
 | --- | --- |
 | `cargo fmt --all --check` | 格式规则 |
 | `cargo clippy --workspace --all-targets -- -D warnings` | 静态检查，零警告 |
-| `cargo xtask check` | 七项轻量仓库门禁；默认全部执行并汇总，`--fail-fast` 遇首个失败停止 |
+| `cargo xtask check` | 八项轻量仓库门禁；默认全部执行并汇总，`--fail-fast` 遇首个失败停止 |
+| `cargo xtask check-changelog` | 校验根目录 `CHANGELOG.md` 格式、分类顺序、版本约束与引用卫生 |
 | `cargo xtask verify` | 本地提交前验证：fmt、仓库门禁、clippy、test；默认 fail-fast |
 
 `cargo xtask` 是仓库 `.cargo/config.toml` 中的轻量别名，仅用于无需 `bench` / `package` 特性的快速命令。`bench-query` 与 `package` 仍使用 `cargo run -p xtask -- ...`。
@@ -67,3 +68,13 @@ cargo xtask verify
 | Summary | 变更逻辑，以及调用树或组件树示意 |
 | Evidence | 变更前后的对比证据，例如测试通过日志或截图 |
 | Merge Danger | 风险门级（单向门 / 双向门）与影响面（Blast Radius） |
+| Changelog | 用户可观测变更同步更新 `CHANGELOG.md`；纯依赖、文档、CI 或内部重构可省略 |
+
+## 变更日志与自动发版
+
+1. **何时更新 `CHANGELOG.md`**：涉及面向用户的行为新增、变更、性能提升或缺陷修复时，必须在 PR 中同步补充英文条目到根目录 `CHANGELOG.md` 的 `## Unreleased` 节下；纯依赖升级（无行为变化）、文档、CI、测试与内部重构不写入。
+2. **写法与分类约束**：
+   - 严格按顺序仅保留有条目的分组：`### Breaking changes`、`### Notable changes`、`### New features`、`### Improvements`、`### Performance improvements`、`### Bug fixes`。
+   - 仅描述用户可观测的最终行为：Breaking 用 `Remove ...` / `Disable ...` / `<Surface> now ...` 并附迁移步骤；New features 用 `Add ...`；Improvements 用祈使动词；Performance 用 `Speed up ...` / `Reduce ...`；Bug fixes 用 `<Surface> now ...` / `<Surface> no longer ...`。
+   - 严禁出现 PR 号、Issue 号（`#<number>`）、内部文件路径或内部实现细节；合入前由 `cargo xtask check-changelog` 校验。
+3. **自动发版流程**：当携带 `## Unreleased` 条目的 PR 合入 `main` 后，工作流自动递增 `Cargo.toml` 补丁号、同步 `Cargo.lock`、将 `## Unreleased` 切分为 `## [X.Y.Z] - YYYY-MM-DD`，并在固定分支 `release/prepare` 上滚动维护 PR（`chore(release): prepare vX.Y.Z`）。合并该 Release PR 即自动创建 `vX.Y.Z` Tag、构建 Windows 安装包并发布 GitHub Release。

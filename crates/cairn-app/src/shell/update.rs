@@ -778,14 +778,14 @@ mod tests {
 
     #[test]
     fn asset_versions_cannot_escape_the_update_directory() {
-        let version = format!("{}.{}.{}", 0, 2, 0);
+        let version = format!("{}.{}.{}", 1, 2, 3);
         assert_eq!(safe_version("v1.2.3/../x"), "v1.2.3..x");
         assert!(safe_version(&version).starts_with(&version));
     }
 
     #[test]
     fn a_github_release_deserializes_with_its_assets() {
-        let version = format!("{}.{}.{}", 0, 2, 0);
+        let version = format!("{}.{}.{}", 1, 2, 3);
         let body = format!(
             r#"{{
                 "tag_name":"v{version}",
@@ -804,8 +804,8 @@ mod tests {
 
     #[test]
     fn release_tags_must_parse_as_semver_and_publish_both_assets() {
-        let version = format!("{}.{}.{}", 0, 2, 0);
-        let malformed_version = format!("v{}.{}", 0, 2);
+        let version = format!("{}.{}.{}", 1, 2, 3);
+        let malformed_version = format!("v{}.{}", 1, 2);
         let malformed = format!(
             r#"{{
                 "tag_name":"{malformed_version}",
@@ -849,7 +849,7 @@ mod tests {
 
     #[test]
     fn untrusted_or_non_https_release_urls_are_rejected() {
-        let version = format!("{}.{}.{}", 0, 2, 0);
+        let version = format!("{}.{}.{}", 1, 2, 3);
         assert!(
             validate_release_url(
                 "https://release-assets.githubusercontent.com/assets/CairnSetup.exe"

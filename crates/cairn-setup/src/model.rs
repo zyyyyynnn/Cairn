@@ -291,7 +291,7 @@ mod tests {
     #[test]
     fn version_order_is_numeric_not_lexical() {
         assert_eq!(
-            compare_versions(&v(&[0, 1, 2]), &v(&[0, 1, 10])),
+            compare_versions(&v(&[1, 2, 2]), &v(&[1, 2, 10])),
             Ordering::Less
         );
         assert_eq!(

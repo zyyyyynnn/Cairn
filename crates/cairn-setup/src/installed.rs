@@ -445,7 +445,7 @@ mod tests {
         );
 
         let versioned = RegistrySignals {
-            product_version: Some("0.1.0".to_string()),
+            product_version: Some("4.5.6".to_string()),
             arp_install_location: Some(r"C:\Custom\Cairn".to_string()),
             ..RegistrySignals::default()
         };
@@ -454,7 +454,7 @@ mod tests {
             .require_available()
             .expect("available")
             .expect("registry version");
-        assert_eq!(product.version, "0.1.0");
+        assert_eq!(product.version, "4.5.6");
         assert_eq!(product.install_dir, PathBuf::from(r"C:\Custom\Cairn"));
     }
 

@@ -8,6 +8,7 @@
 
 #[cfg(feature = "bench")]
 mod bench;
+mod changelog_check;
 mod comment_check;
 mod corpus;
 mod docs_check;
@@ -52,7 +53,7 @@ fn parse_property_ratio(value: &str) -> Result<f64, String> {
 
 #[derive(Subcommand)]
 enum Commands {
-    /// Run all fast repository gates (check-i18n, check-size, check-tests, check-comments, check-docs, check-hygiene, version governance)
+    /// Run all fast repository gates (check-i18n, check-size, check-tests, check-comments, check-docs, check-hygiene, version governance, check-changelog)
     Check {
         /// The workspace root to check.
         #[arg(default_value = ".")]
@@ -115,6 +116,12 @@ enum Commands {
         #[arg(default_value = ".")]
         workspace: PathBuf,
     },
+    /// Check CHANGELOG.md structure, category ordering, MSI versions, and reference hygiene
+    CheckChangelog {
+        /// The workspace root to inspect.
+        #[arg(default_value = ".")]
+        workspace: PathBuf,
+    },
     /// Package the GPUI setup (CairnSetup.exe), WiX MSI, and SHA256 checksums (REL-01, REL-02, REL-04)
     #[cfg(feature = "package")]
     Package {
@@ -170,7 +177,7 @@ struct Gate {
     run: fn(&Path) -> Result<(), String>,
 }
 
-fn gates() -> [Gate; 7] {
+fn gates() -> [Gate; 8] {
     [
         Gate {
             name: "i18n",
@@ -206,6 +213,11 @@ fn gates() -> [Gate; 7] {
             name: "version",
             docs_only: true,
             run: version_gate,
+        },
+        Gate {
+            name: "changelog",
+            docs_only: true,
+            run: changelog_check::check_changelog,
         },
     ]
 }
@@ -360,6 +372,9 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         Commands::CheckHygiene { workspace } => {
             hygiene_check::check_hygiene(&workspace)?;
             version_check::check_versions(&workspace)?;
+        }
+        Commands::CheckChangelog { workspace } => {
+            changelog_check::check_changelog(&workspace)?;
         }
         Commands::CheckComments { workspace } => {
             comment_check::check_comments(&workspace)?;
