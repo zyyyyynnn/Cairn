@@ -36,6 +36,18 @@ pub(crate) const COMPLETION_FADE: Duration = Duration::from_millis(120);
 pub(crate) const COMPLETION_HOLD: Duration = Duration::from_millis(240);
 pub(crate) const PROGRESS_SWEEP: Duration = Duration::from_millis(1800);
 
+pub(crate) fn progress_percent(previous: Option<f32>, current: u32, total: u32) -> Option<f32> {
+    if total == 0 {
+        return None;
+    }
+    let next = (current as f32 / total as f32 * 100.0).clamp(0.0, 100.0);
+    Some(previous.map_or(next, |value| value.max(next)))
+}
+
+pub(crate) fn visible_progress(progress: Option<f32>) -> f32 {
+    progress.unwrap_or(0.0).min(99.0)
+}
+
 pub(crate) fn fade_enter(duration: Duration) -> Transition {
     cairn_ui::motion::flow_enter(duration)
 }
@@ -651,9 +663,26 @@ fn digit_str(digit: u8) -> &'static str {
 mod tests {
     use super::{
         PERCENT_DIGITS_MARKER, PercentReel, SetupMotion, caption_swap_frames, digit_roll_frame,
-        split_percent_pattern,
+        progress_percent, split_percent_pattern, visible_progress,
     };
     use gpui_kit::gpui::px;
+
+    #[test]
+    fn progress_never_moves_backwards_when_msi_resets_an_action() {
+        assert_eq!(progress_percent(None, 0, 100), Some(0.0));
+        assert_eq!(progress_percent(Some(42.0), 0, 100), Some(42.0));
+        let forward = progress_percent(Some(42.0), 60, 100).expect("known total");
+        assert!((forward - 60.0).abs() < 0.001, "{forward}");
+        assert_eq!(progress_percent(Some(60.0), 10, 100), Some(60.0));
+        assert_eq!(progress_percent(Some(60.0), 0, 0), None);
+    }
+
+    #[test]
+    fn the_working_bar_never_claims_completion() {
+        assert_eq!(visible_progress(None), 0.0);
+        assert_eq!(visible_progress(Some(42.0)), 42.0);
+        assert_eq!(visible_progress(Some(100.0)), 99.0);
+    }
 
     #[test]
     fn screen_transitions_are_explicit_and_settle() {

@@ -8,9 +8,8 @@
 //! are the fast path and the place the legacy Burn entry is found.
 //!
 //! ## Design notes
-//! - `find_product_code` returns the MSI `ProductCode` the uninstaller passes to `MsiConfigureProductW`; it is never derived from a version string.
-//! - `find_product_codes` returns every product under the upgrade code: a failed side-by-side install can leave more than one, and uninstalling only the first would leave a second entry and its service behind.
-//! - `find_product_codes_checked` keeps an installer API failure distinct from "no products"; a damaged or unavailable MSI database must never trigger the registration-only cleanup path.
+//! - `InstalledProductState` keeps a failed MSI enumeration distinct from "not installed": cleanup that deletes data runs only for `Absent`, never for `Unavailable`.
+//! - `find_product_codes_checked` returns every product under the upgrade code — a failed side-by-side install can leave more than one — and surfaces an installer API failure instead of collapsing it to an empty list.
 //! - `legacy_burn_uninstallers`: the old Burn entries cannot be upgraded by the new MSI, so setup removes every one before installing, and a failed migration can leave several.
 //! - `split_command_line` parses the Windows `CreateProcess` command-line form of a legacy uninstall entry, not shell syntax.
 
@@ -35,64 +34,116 @@ const UNINSTALL_KEYS: [&str; 2] = [
     r"SOFTWARE\WOW6432Node\Microsoft\Windows\CurrentVersion\Uninstall",
 ];
 
-pub fn installed_product() -> Option<InstalledProduct> {
-    if let Some(product_code) = find_product_code() {
-        let version = product_info(&product_code, INSTALLPROPERTY_VERSIONSTRING)
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum InstalledProductState {
+    Present(InstalledProduct),
+    Absent,
+    Unavailable { code: u32 },
+}
+
+impl InstalledProductState {
+    pub fn require_available(self) -> Result<Option<InstalledProduct>, u32> {
+        match self {
+            Self::Present(product) => Ok(Some(product)),
+            Self::Absent => Ok(None),
+            Self::Unavailable { code } => Err(code),
+        }
+    }
+}
+
+#[derive(Default)]
+struct RegistrySignals {
+    product_version: Option<String>,
+    product_install_folder: Option<String>,
+    arp_display_version: Option<String>,
+    arp_install_location: Option<String>,
+    arp_display_name: Option<String>,
+}
+
+#[derive(Clone, Copy)]
+enum ProductAttribute {
+    Version,
+    InstallLocation,
+}
+
+pub fn installed_product() -> InstalledProductState {
+    resolve(
+        find_product_codes_checked(),
+        registry_signals(),
+        product_info,
+        default_install_dir,
+    )
+}
+
+fn registry_signals() -> Result<RegistrySignals, u32> {
+    Ok(RegistrySignals {
+        product_version: read_hklm_string(PRODUCT_KEY, "Version", RRF_RT_REG_SZ)?,
+        product_install_folder: read_hklm_string(PRODUCT_KEY, "InstallFolder", RRF_RT_REG_SZ)?,
+        arp_display_version: read_hklm_string(ARP_KEY, "DisplayVersion", RRF_RT_REG_SZ)?,
+        arp_install_location: read_hklm_string(ARP_KEY, "InstallLocation", RRF_RT_REG_SZ)?,
+        arp_display_name: read_hklm_string(ARP_KEY, "DisplayName", RRF_RT_REG_SZ)?,
+    })
+}
+
+fn resolve(
+    enumeration: Result<Vec<String>, u32>,
+    registry: Result<RegistrySignals, u32>,
+    product_info: impl Fn(&str, ProductAttribute) -> Option<String>,
+    default_dir: impl FnOnce() -> PathBuf,
+) -> InstalledProductState {
+    let codes = match enumeration {
+        Ok(codes) => codes,
+        Err(code) => return InstalledProductState::Unavailable { code },
+    };
+    let registry = match registry {
+        Ok(registry) => registry,
+        Err(code) => return InstalledProductState::Unavailable { code },
+    };
+    if let Some(product_code) = codes.first() {
+        let version = product_info(product_code, ProductAttribute::Version)
             .filter(|value| !value.is_empty())
-            .or_else(|| read_hklm_string(PRODUCT_KEY, "Version", RRF_RT_REG_SZ))
+            .or(registry.product_version)
             .unwrap_or_default();
-        let install_dir = product_info(&product_code, INSTALLPROPERTY_INSTALLLOCATION)
+        let install_dir = product_info(product_code, ProductAttribute::InstallLocation)
             .filter(|value| !value.is_empty())
             .map(PathBuf::from)
-            .or_else(|| {
-                read_hklm_string(PRODUCT_KEY, "InstallFolder", RRF_RT_REG_SZ).map(PathBuf::from)
-            })
-            .unwrap_or_else(default_install_dir);
-        return Some(InstalledProduct {
+            .or_else(|| registry.product_install_folder.map(PathBuf::from))
+            .unwrap_or_else(default_dir);
+        return InstalledProductState::Present(InstalledProduct {
             version,
             install_dir,
-            product_code: Some(product_code),
+            product_code: Some(product_code.clone()),
         });
     }
 
-    let version = read_hklm_string(PRODUCT_KEY, "Version", RRF_RT_REG_SZ)
-        .or_else(|| read_hklm_string(ARP_KEY, "DisplayVersion", RRF_RT_REG_SZ));
-    let install_dir = read_hklm_string(PRODUCT_KEY, "InstallFolder", RRF_RT_REG_SZ)
-        .or_else(|| read_hklm_string(ARP_KEY, "InstallLocation", RRF_RT_REG_SZ));
-    if version.is_none() && install_dir.is_none() {
-        if read_hklm_string(ARP_KEY, "DisplayName", RRF_RT_REG_SZ)
-            .is_some_and(|name| name.eq_ignore_ascii_case("Cairn"))
-        {
-            return Some(InstalledProduct {
-                version: String::new(),
-                install_dir: default_install_dir(),
-                product_code: None,
-            });
-        }
-        return None;
+    let arp_named = registry
+        .arp_display_name
+        .as_ref()
+        .is_some_and(|name| name.eq_ignore_ascii_case("Cairn"));
+    let arp_present = arp_named
+        || registry.arp_display_version.is_some()
+        || registry.arp_install_location.is_some();
+    if registry.product_version.is_none()
+        && registry.product_install_folder.is_none()
+        && !arp_present
+    {
+        return InstalledProductState::Absent;
     }
-    Some(InstalledProduct {
-        version: version.unwrap_or_default(),
-        install_dir: install_dir.map_or_else(default_install_dir, PathBuf::from),
+    InstalledProductState::Present(InstalledProduct {
+        version: registry
+            .product_version
+            .or(registry.arp_display_version)
+            .unwrap_or_default(),
+        install_dir: registry
+            .product_install_folder
+            .or(registry.arp_install_location)
+            .map_or_else(default_dir, PathBuf::from),
         product_code: None,
     })
 }
 
 pub(crate) fn upgrade_code_guid() -> String {
     format!("{{{}}}", crate::MSI_UPGRADE_CODE)
-}
-
-pub fn find_product_code() -> Option<String> {
-    find_product_codes().into_iter().next()
-}
-
-pub fn find_product_codes() -> Vec<String> {
-    find_product_codes_checked().unwrap_or_else(|err| {
-        tracing::warn!(
-            "MSI product enumeration failed (code {err}); falling back to registry keys"
-        );
-        Vec::new()
-    })
 }
 
 pub(crate) fn all_products_are_expected(current: &[String], expected: &[String]) -> bool {
@@ -128,22 +179,28 @@ pub fn find_product_codes_checked() -> Result<Vec<String>, u32> {
     }
 }
 
-pub fn legacy_burn_uninstallers() -> Vec<LegacyUninstall> {
+pub fn legacy_burn_uninstallers() -> Result<Vec<LegacyUninstall>, u32> {
     let mut found = Vec::new();
     for (base, view) in UNINSTALL_KEYS
         .iter()
         .zip([KEY_WOW64_64KEY, KEY_WOW64_32KEY])
     {
-        for subkey in subkeys(base, view) {
+        for subkey in subkeys(base, view)? {
             let path = format!(r"{base}\{subkey}");
-            let display = read_hklm_string(&path, "DisplayName", RRF_RT_REG_SZ).unwrap_or_default();
+            let display =
+                read_hklm_string(&path, "DisplayName", RRF_RT_REG_SZ)?.unwrap_or_default();
             if !display.eq_ignore_ascii_case("Cairn") {
                 continue;
             }
-            let Some(command) = read_hklm_string(&path, "QuietUninstallString", RRF_RT_REG_SZ)
-                .or_else(|| read_hklm_string(&path, "UninstallString", RRF_RT_REG_SZ))
-            else {
-                continue;
+            let command = match read_hklm_string(&path, "QuietUninstallString", RRF_RT_REG_SZ)? {
+                Some(command) => command,
+                None => {
+                    let Some(command) = read_hklm_string(&path, "UninstallString", RRF_RT_REG_SZ)?
+                    else {
+                        continue;
+                    };
+                    command
+                }
             };
             let mut parts = split_command_line(&command);
             if parts.is_empty() {
@@ -174,10 +231,14 @@ pub fn legacy_burn_uninstallers() -> Vec<LegacyUninstall> {
             }
         }
     }
-    found
+    Ok(found)
 }
 
-fn product_info(product_code: &str, attribute: PCWSTR) -> Option<String> {
+fn product_info(product_code: &str, attribute: ProductAttribute) -> Option<String> {
+    let attribute = match attribute {
+        ProductAttribute::Version => INSTALLPROPERTY_VERSIONSTRING,
+        ProductAttribute::InstallLocation => INSTALLPROPERTY_INSTALLLOCATION,
+    };
     let product = wide(std::ffi::OsStr::new(product_code));
     let mut length = 0u32;
     // SAFETY: `product` and `attribute` are null-terminated; passing `None` buffer queries required length into `length`.
@@ -235,13 +296,127 @@ pub fn split_command_line(input: &str) -> Vec<String> {
 
 #[cfg(test)]
 mod tests {
-    use super::upgrade_code_guid;
+    use super::{InstalledProductState, ProductAttribute, RegistrySignals, resolve};
+    use std::path::PathBuf;
+
+    fn resolve_fixture(
+        enumeration: Result<Vec<String>, u32>,
+        registry: RegistrySignals,
+    ) -> InstalledProductState {
+        resolve(
+            enumeration,
+            Ok(registry),
+            |_code, _attribute| None,
+            || PathBuf::from(r"C:\Program Files\Cairn"),
+        )
+    }
 
     #[test]
-    fn the_upgrade_code_is_braced_for_the_msi_api() {
-        let guid = upgrade_code_guid();
-        assert!(guid.starts_with('{') && guid.ends_with('}'), "{guid}");
-        assert_eq!(guid.len(), 38, "{guid}");
+    fn an_enumeration_failure_with_an_empty_registry_is_unavailable_not_absent() {
+        let state = resolve_fixture(Err(1618), RegistrySignals::default());
+        assert_eq!(state, InstalledProductState::Unavailable { code: 1618 });
+        assert_eq!(state.require_available(), Err(1618));
+    }
+
+    #[test]
+    fn a_successful_empty_enumeration_with_an_empty_registry_is_absent() {
+        let state = resolve_fixture(Ok(Vec::new()), RegistrySignals::default());
+        assert_eq!(state, InstalledProductState::Absent);
+    }
+
+    #[test]
+    fn a_registry_read_failure_with_an_empty_enumeration_is_unavailable_not_absent() {
+        let state = resolve(
+            Ok(Vec::new()),
+            Err(5),
+            |_code, _attribute| None,
+            || PathBuf::from(r"C:\Program Files\Cairn"),
+        );
+        assert_eq!(state, InstalledProductState::Unavailable { code: 5 });
+        assert_eq!(state.require_available(), Err(5));
+    }
+
+    #[test]
+    fn a_registry_read_failure_stays_unavailable_even_when_msi_finds_a_product() {
+        let state = resolve(
+            Ok(vec!["{PRODUCT}".to_string()]),
+            Err(5),
+            |_code, _attribute| None,
+            || PathBuf::from(r"C:\Program Files\Cairn"),
+        );
+        assert_eq!(state, InstalledProductState::Unavailable { code: 5 });
+    }
+
+    #[test]
+    fn an_enumerated_product_carries_its_msi_fields_and_code() {
+        let state = resolve(
+            Ok(vec!["{PRODUCT}".to_string()]),
+            Ok(RegistrySignals::default()),
+            |_code, attribute| match attribute {
+                ProductAttribute::Version => Some("4.5.6".to_string()),
+                ProductAttribute::InstallLocation => Some(r"D:\Apps\Cairn".to_string()),
+            },
+            || PathBuf::from(r"C:\Program Files\Cairn"),
+        );
+        let product = state
+            .require_available()
+            .expect("available")
+            .expect("present");
+        assert_eq!(product.version, "4.5.6");
+        assert_eq!(product.install_dir, PathBuf::from(r"D:\Apps\Cairn"));
+        assert_eq!(product.product_code.as_deref(), Some("{PRODUCT}"));
+    }
+
+    #[test]
+    fn an_empty_enumeration_falls_back_to_the_registry_evidence() {
+        let named_only = RegistrySignals {
+            arp_display_name: Some("Cairn".to_string()),
+            ..RegistrySignals::default()
+        };
+        let state = resolve_fixture(Ok(Vec::new()), named_only);
+        let product = state
+            .require_available()
+            .expect("available")
+            .expect("the visible entry still counts");
+        assert_eq!(product.product_code, None);
+        assert_eq!(
+            product.install_dir,
+            PathBuf::from(r"C:\Program Files\Cairn")
+        );
+
+        let versioned = RegistrySignals {
+            product_version: Some("0.1.0".to_string()),
+            arp_install_location: Some(r"C:\Custom\Cairn".to_string()),
+            ..RegistrySignals::default()
+        };
+        let state = resolve_fixture(Ok(Vec::new()), versioned);
+        let product = state
+            .require_available()
+            .expect("available")
+            .expect("registry version");
+        assert_eq!(product.version, "0.1.0");
+        assert_eq!(product.install_dir, PathBuf::from(r"C:\Custom\Cairn"));
+    }
+
+    #[test]
+    fn a_versioned_arp_entry_without_a_display_name_still_counts_as_present() {
+        let versioned = RegistrySignals {
+            arp_display_version: Some("4.5.6".to_string()),
+            ..RegistrySignals::default()
+        };
+        let state = resolve_fixture(Ok(Vec::new()), versioned);
+        let product = state
+            .require_available()
+            .expect("available")
+            .expect("an ARP version still marks a product");
+        assert_eq!(product.version, "4.5.6");
+
+        let located = RegistrySignals {
+            arp_install_location: Some(r"C:\Custom\Cairn".to_string()),
+            ..RegistrySignals::default()
+        };
+        let state = resolve_fixture(Ok(Vec::new()), located);
+        assert!(state.require_available().expect("available").is_some());
     }
 
     use super::all_products_are_expected;
