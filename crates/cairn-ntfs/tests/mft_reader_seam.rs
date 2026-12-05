@@ -329,6 +329,7 @@ fn standalone_mft_image_and_file_build_without_boot_sector() {
     let from_slice = scan_mft_from_reader(&mut slice_reader, MftScanOptions::default())
         .expect("standalone slice image");
     assert_eq!(from_slice.items.len(), 1);
+    assert!(from_slice.stats.is_complete());
     assert_eq!(from_slice.items[0].name, "kept.sys");
     assert_eq!(
         from_slice.items[0].flags & (FLAG_HIDDEN | FLAG_SYSTEM),
@@ -340,6 +341,265 @@ fn standalone_mft_image_and_file_build_without_boot_sector() {
     let from_file = scan_mft_from_file(tmp.path(), MftScanOptions::default()).expect("scan file");
     assert_eq!(from_file.items.len(), 1);
     assert_eq!(from_file.items[0].frn, from_slice.items[0].frn);
+}
+
+#[test]
+fn corrupt_records_are_counted_while_valid_neighbours_survive() {
+    let mut mft_bytes = vec![0u8; 27 * RECORD_SIZE];
+    let mut rec0 = vec![0u8; RECORD_SIZE];
+    rec0[0..4].copy_from_slice(b"FILE");
+    rec0[0x14..0x16].copy_from_slice(&56u16.to_le_bytes());
+    rec0[0x16..0x18].copy_from_slice(&1u16.to_le_bytes());
+    let mut cursor = 56usize;
+    let bitmap = [0b0000_0001u8, 0, 0, 0b0000_0110u8];
+    push_resident_attr(&mut rec0, &mut cursor, ATTR_BITMAP, &bitmap);
+    rec0[cursor..cursor + 4].copy_from_slice(&0xFFFFFFFFu32.to_le_bytes());
+    seal_record_usa(&mut rec0, 0x0042);
+    mft_bytes[0..RECORD_SIZE].copy_from_slice(&rec0);
+
+    let kept = build_file_record(FileRecordSpec {
+        rec_num: 25,
+        seq: 1,
+        is_dir: false,
+        si_dos_flags: 0,
+        fn_flags: 0,
+        parent_frn: 5,
+        name: "kept.txt",
+        size: 8,
+    });
+    mft_bytes[25 * RECORD_SIZE..26 * RECORD_SIZE].copy_from_slice(&kept);
+
+    let mut corrupt = build_file_record(FileRecordSpec {
+        rec_num: 26,
+        seq: 1,
+        is_dir: false,
+        si_dos_flags: 0,
+        fn_flags: 0,
+        parent_frn: 5,
+        name: "corrupt.txt",
+        size: 4,
+    });
+    corrupt[60..64].copy_from_slice(&u32::MAX.to_le_bytes());
+    mft_bytes[26 * RECORD_SIZE..27 * RECORD_SIZE].copy_from_slice(&corrupt);
+
+    let mut reader = SliceBlockReader::new(&mft_bytes);
+    let result = scan_mft_from_reader(&mut reader, MftScanOptions::default())
+        .expect("scan must tolerate one corrupt record");
+
+    let names: Vec<&str> = result.items.iter().map(|item| item.name.as_str()).collect();
+    assert_eq!(names, vec!["kept.txt"]);
+    assert_eq!(result.stats.corrupt_records, 1);
+    assert!(!result.stats.is_complete());
+}
+
+#[test]
+fn in_use_records_without_a_valid_file_name_are_counted_as_corrupt() {
+    let mut mft_bytes = vec![0u8; 27 * RECORD_SIZE];
+    let mut rec0 = vec![0u8; RECORD_SIZE];
+    rec0[0..4].copy_from_slice(b"FILE");
+    rec0[0x14..0x16].copy_from_slice(&56u16.to_le_bytes());
+    rec0[0x16..0x18].copy_from_slice(&1u16.to_le_bytes());
+    let mut cursor = 56usize;
+    let bitmap = [0b0000_0001u8, 0, 0, 0b0000_0010u8];
+    push_resident_attr(&mut rec0, &mut cursor, ATTR_BITMAP, &bitmap);
+    rec0[cursor..cursor + 4].copy_from_slice(&0xFFFFFFFFu32.to_le_bytes());
+    seal_record_usa(&mut rec0, 0x0042);
+    mft_bytes[0..RECORD_SIZE].copy_from_slice(&rec0);
+
+    let mut missing_name = build_file_record(FileRecordSpec {
+        rec_num: 25,
+        seq: 1,
+        is_dir: false,
+        si_dos_flags: 0,
+        fn_flags: 0,
+        parent_frn: 5,
+        name: "missing.txt",
+        size: 4,
+    });
+    let file_name_attr = 56 + 72;
+    missing_name[file_name_attr + 20..file_name_attr + 22].copy_from_slice(&u16::MAX.to_le_bytes());
+    mft_bytes[25 * RECORD_SIZE..26 * RECORD_SIZE].copy_from_slice(&missing_name);
+
+    let mut reader = SliceBlockReader::new(&mft_bytes);
+    let result = scan_mft_from_reader(&mut reader, MftScanOptions::default())
+        .expect("scan must tolerate a missing file name");
+
+    assert!(result.items.is_empty());
+    assert_eq!(result.stats.corrupt_records, 1);
+    assert!(!result.stats.is_complete());
+}
+
+#[test]
+fn standalone_mft_with_a_partial_trailing_record_is_incomplete() {
+    let mut mft_bytes = vec![0u8; 26 * RECORD_SIZE];
+    let mut rec0 = vec![0u8; RECORD_SIZE];
+    rec0[0..4].copy_from_slice(b"FILE");
+    rec0[0x14..0x16].copy_from_slice(&56u16.to_le_bytes());
+    rec0[0x16..0x18].copy_from_slice(&1u16.to_le_bytes());
+    let mut cursor = 56usize;
+    push_resident_attr(&mut rec0, &mut cursor, ATTR_BITMAP, &[0, 0, 0, 0b0000_0001]);
+    rec0[cursor..cursor + 4].copy_from_slice(&0xFFFFFFFFu32.to_le_bytes());
+    seal_record_usa(&mut rec0, 0x0042);
+    mft_bytes[0..RECORD_SIZE].copy_from_slice(&rec0);
+
+    let kept = build_file_record(FileRecordSpec {
+        rec_num: 24,
+        seq: 1,
+        is_dir: false,
+        si_dos_flags: 0,
+        fn_flags: 0,
+        parent_frn: 5,
+        name: "kept.txt",
+        size: 4,
+    });
+    mft_bytes[24 * RECORD_SIZE..25 * RECORD_SIZE].copy_from_slice(&kept);
+    mft_bytes.extend_from_slice(&[0x5A; 117]);
+
+    let mut reader = SliceBlockReader::new(&mft_bytes);
+    let result = scan_mft_from_reader(&mut reader, MftScanOptions::default())
+        .expect("scan standalone MFT with trailing bytes");
+
+    assert_eq!(
+        result.items.len(),
+        1,
+        "items={:?}, stats={:?}",
+        result
+            .items
+            .iter()
+            .map(|item| &item.name)
+            .collect::<Vec<_>>(),
+        result.stats
+    );
+    assert_eq!(result.items[0].name, "kept.txt");
+    assert_eq!(result.stats.truncated_records, 1);
+    assert!(!result.stats.is_complete());
+}
+
+#[test]
+fn volume_scan_short_reads_are_reported_as_truncated() {
+    let mft_lcn: usize = 4;
+    let mft_offset = mft_lcn * 4096;
+    let mut disk = vec![0u8; mft_offset + 25 * RECORD_SIZE];
+
+    disk[3..11].copy_from_slice(b"NTFS    ");
+    disk[0x0B..0x0D].copy_from_slice(&(SECTOR_SIZE as u16).to_le_bytes());
+    disk[0x0D] = 8;
+    disk[0x40] = 0xF6;
+    disk[0x30..0x38].copy_from_slice(&(mft_lcn as i64).to_le_bytes());
+
+    let mut rec0 = vec![0u8; RECORD_SIZE];
+    rec0[0..4].copy_from_slice(b"FILE");
+    rec0[0x14..0x16].copy_from_slice(&56u16.to_le_bytes());
+    rec0[0x16..0x18].copy_from_slice(&1u16.to_le_bytes());
+    let mut cursor = 56usize;
+    push_non_resident_runlist_attr(
+        &mut rec0,
+        &mut cursor,
+        ATTR_DATA,
+        (64 * RECORD_SIZE) as u64,
+        &[0x11, 0x10, 0x04, 0x00],
+    );
+    push_non_resident_runlist_attr(
+        &mut rec0,
+        &mut cursor,
+        ATTR_BITMAP,
+        8,
+        &[0x11, 0x01, 0x02, 0x00],
+    );
+    rec0[cursor..cursor + 4].copy_from_slice(&0xFFFFFFFFu32.to_le_bytes());
+    seal_record_usa(&mut rec0, 0xAA55);
+    disk[mft_offset..mft_offset + RECORD_SIZE].copy_from_slice(&rec0);
+
+    let bitmap_offset = 2 * 4096;
+    disk[bitmap_offset + 3] = 0b0000_0001;
+
+    let kept = build_file_record(FileRecordSpec {
+        rec_num: 24,
+        seq: 1,
+        is_dir: false,
+        si_dos_flags: 0,
+        fn_flags: 0,
+        parent_frn: 5,
+        name: "kept.txt",
+        size: 4,
+    });
+    disk[mft_offset + 24 * RECORD_SIZE..mft_offset + 25 * RECORD_SIZE].copy_from_slice(&kept);
+
+    let mut reader = SliceBlockReader::new(&disk);
+    let result = scan_mft_from_reader(
+        &mut reader,
+        MftScanOptions {
+            chunk_records: 8,
+            skip_system_records: true,
+        },
+    )
+    .expect("scan short volume image");
+
+    assert_eq!(
+        result.items.len(),
+        1,
+        "items={:?}, stats={:?}",
+        result
+            .items
+            .iter()
+            .map(|item| &item.name)
+            .collect::<Vec<_>>(),
+        result.stats
+    );
+    assert_eq!(result.items[0].name, "kept.txt");
+    assert!(result.stats.truncated_records > 0);
+    assert!(!result.stats.is_complete());
+}
+
+#[test]
+fn volume_scan_reports_records_missing_from_the_declared_runlist() {
+    let mft_lcn: usize = 4;
+    let mft_offset = mft_lcn * 4096;
+    let mut disk = vec![0u8; mft_offset + 32 * RECORD_SIZE];
+
+    disk[3..11].copy_from_slice(b"NTFS    ");
+    disk[0x0B..0x0D].copy_from_slice(&(SECTOR_SIZE as u16).to_le_bytes());
+    disk[0x0D] = 8;
+    disk[0x40] = 0xF6;
+    disk[0x30..0x38].copy_from_slice(&(mft_lcn as i64).to_le_bytes());
+
+    let mut rec0 = vec![0u8; RECORD_SIZE];
+    rec0[0..4].copy_from_slice(b"FILE");
+    rec0[0x14..0x16].copy_from_slice(&56u16.to_le_bytes());
+    rec0[0x16..0x18].copy_from_slice(&1u16.to_le_bytes());
+    let mut cursor = 56usize;
+    push_non_resident_runlist_attr(
+        &mut rec0,
+        &mut cursor,
+        ATTR_DATA,
+        (64 * RECORD_SIZE) as u64,
+        &[0x11, 0x08, 0x04, 0x00],
+    );
+    push_resident_attr(&mut rec0, &mut cursor, ATTR_BITMAP, &[0, 0, 0, 0b0000_0001]);
+    rec0[cursor..cursor + 4].copy_from_slice(&0xFFFFFFFFu32.to_le_bytes());
+    seal_record_usa(&mut rec0, 0xAA55);
+    disk[mft_offset..mft_offset + RECORD_SIZE].copy_from_slice(&rec0);
+
+    let kept = build_file_record(FileRecordSpec {
+        rec_num: 24,
+        seq: 1,
+        is_dir: false,
+        si_dos_flags: 0,
+        fn_flags: 0,
+        parent_frn: 5,
+        name: "kept.txt",
+        size: 4,
+    });
+    disk[mft_offset + 24 * RECORD_SIZE..mft_offset + 25 * RECORD_SIZE].copy_from_slice(&kept);
+
+    let mut reader = SliceBlockReader::new(&disk);
+    let result = scan_mft_from_reader(&mut reader, MftScanOptions::default())
+        .expect("scan volume with a short runlist");
+
+    assert_eq!(result.items.len(), 1);
+    assert_eq!(result.items[0].name, "kept.txt");
+    assert_eq!(result.stats.truncated_records, 32);
+    assert!(!result.stats.is_complete());
 }
 
 #[test]

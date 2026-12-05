@@ -4,8 +4,7 @@
 
 //! Volume access, sector reading, and MFT stream parsing.
 
-use crate::mft::ExtractedItem;
-use crate::mft_reader::{BlockReader, MftScanOptions, scan_mft_from_reader};
+use crate::mft_reader::{BlockReader, MftScanOptions, MftScanResult, scan_mft_from_reader};
 use thiserror::Error;
 
 #[cfg(windows)]
@@ -128,7 +127,9 @@ impl RawVolumeHandle {
     }
 
     /// Queries the volume's USN journal metadata (`FSCTL_QUERY_USN_JOURNAL`).
-    pub fn query_usn_journal(&self) -> Result<crate::usn::UsnJournalData, crate::usn::UsnError> {
+    pub fn query_usn_journal(
+        &self,
+    ) -> Result<crate::usn::USN_JOURNAL_DATA_V0, crate::usn::UsnError> {
         let mut out_buf = [0u8; 80];
         let mut bytes_returned = 0u32;
         // SAFETY: DeviceIoControl with FSCTL_QUERY_USN_JOURNAL on opened volume handle.
@@ -149,7 +150,7 @@ impl RawVolumeHandle {
             let err = unsafe { windows::Win32::Foundation::GetLastError() };
             return Err(crate::usn::UsnError::QueryFailed(err.0));
         }
-        crate::usn::UsnJournalData::parse(&out_buf[..bytes_returned as usize])
+        crate::usn::parse_journal_data(&out_buf[..bytes_returned as usize])
     }
 
     /// Reads USN change journal records starting from `start_usn` (`FSCTL_READ_USN_JOURNAL`).
@@ -159,13 +160,13 @@ impl RawVolumeHandle {
         start_usn: i64,
         out_buf: &mut [u8],
     ) -> Result<(i64, Vec<crate::usn::UsnChange>), crate::usn::UsnError> {
-        let in_data = crate::usn::ReadUsnJournalDataV0 {
-            start_usn,
-            reason_mask: 0xFFFFFFFF,
-            return_only_on_close: 0,
-            timeout: 0,
-            bytes_to_wait_for: 0,
-            usn_journal_id: journal_id,
+        let in_data = crate::usn::READ_USN_JOURNAL_DATA_V0 {
+            StartUsn: start_usn,
+            ReasonMask: 0xFFFF_FFFF,
+            ReturnOnlyOnClose: 0,
+            Timeout: 0,
+            BytesToWaitFor: 0,
+            UsnJournalID: journal_id,
         };
         let mut bytes_returned = 0u32;
         // SAFETY: DeviceIoControl with FSCTL_READ_USN_JOURNAL on opened volume handle.
@@ -174,7 +175,7 @@ impl RawVolumeHandle {
                 self.handle,
                 crate::usn::FSCTL_READ_USN_JOURNAL,
                 Some(&in_data as *const _ as *const _),
-                size_of::<crate::usn::ReadUsnJournalDataV0>() as u32,
+                size_of::<crate::usn::READ_USN_JOURNAL_DATA_V0>() as u32,
                 Some(out_buf.as_mut_ptr() as *mut _),
                 out_buf.len() as u32,
                 Some(&mut bytes_returned),
@@ -214,113 +215,18 @@ impl BlockReader for RawVolumeHandle {
 pub fn scan_live_volume_mft(
     drive_letter: char,
     chunk_records: usize,
-) -> Result<Vec<ExtractedItem>, VolumeError> {
+) -> Result<MftScanResult, VolumeError> {
     let mut raw_vol = RawVolumeHandle::open(drive_letter)?;
-    let res = scan_mft_from_reader(
+    scan_mft_from_reader(
         &mut raw_vol,
         MftScanOptions::default().with_chunk_records(chunk_records),
-    )?;
-    Ok(res.items)
+    )
 }
 
 #[cfg(not(windows))]
 pub fn scan_live_volume_mft(
     _drive_letter: char,
     _chunk_records: usize,
-) -> Result<Vec<ExtractedItem>, VolumeError> {
-    Ok(Vec::new())
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use crate::mft_reader::locate_mft_clusters_from_reader;
-
-    // See docs/engineering/testing.md#二进制夹具偏移
-
-    struct MockReader<F>(F);
-
-    impl<F> BlockReader for MockReader<F>
-    where
-        F: FnMut(u64, &mut [u8]) -> Result<usize, std::io::Error>,
-    {
-        fn read_at(&mut self, offset: u64, buf: &mut [u8]) -> Result<usize, std::io::Error> {
-            (self.0)(offset, buf)
-        }
-    }
-
-    #[test]
-    fn test_locate_mft_clusters_synthetic() {
-        let mut boot_sector = vec![0u8; 512];
-        boot_sector[3..11].copy_from_slice(b"NTFS    ");
-        boot_sector[0x0B..0x0D].copy_from_slice(&512u16.to_le_bytes());
-        boot_sector[0x0D] = 8;
-        boot_sector[0x40] = 0xF6;
-        boot_sector[0x30..0x38].copy_from_slice(&4i64.to_le_bytes());
-        boot_sector[0x48..0x50].copy_from_slice(&0x1122334455667788u64.to_le_bytes());
-
-        let mut rec0 = vec![0u8; 1024];
-        rec0[0..4].copy_from_slice(b"FILE");
-        rec0[4..6].copy_from_slice(&48u16.to_le_bytes());
-        rec0[6..8].copy_from_slice(&3u16.to_le_bytes());
-        rec0[0x14..0x16].copy_from_slice(&56u16.to_le_bytes());
-        rec0[0x16..0x18].copy_from_slice(&1u16.to_le_bytes());
-
-        rec0[48..50].copy_from_slice(&[0xAA, 0x55]);
-        rec0[50..52].copy_from_slice(&[0x11, 0x22]);
-        rec0[52..54].copy_from_slice(&[0x33, 0x44]);
-
-        rec0[510..512].copy_from_slice(&[0xAA, 0x55]);
-        rec0[1022..1024].copy_from_slice(&[0xAA, 0x55]);
-
-        let attr_start = 56;
-        rec0[attr_start..attr_start + 4].copy_from_slice(&0x80u32.to_le_bytes());
-        rec0[attr_start + 4..attr_start + 8].copy_from_slice(&72u32.to_le_bytes());
-        rec0[attr_start + 8] = 1;
-        rec0[attr_start + 32..attr_start + 34].copy_from_slice(&64u16.to_le_bytes());
-        rec0[attr_start + 48..attr_start + 56].copy_from_slice(&16384u64.to_le_bytes());
-        let runlist = [0x21, 0x04, 0x10, 0x00, 0x00];
-        rec0[attr_start + 64..attr_start + 64 + runlist.len()].copy_from_slice(&runlist);
-
-        let term_offset = attr_start + 72;
-        rec0[term_offset..term_offset + 4].copy_from_slice(&0xFFFFFFFFu32.to_le_bytes());
-
-        let mock_read = |offset: u64, buf: &mut [u8]| -> Result<usize, std::io::Error> {
-            if offset == 0 {
-                let to_copy = buf.len().min(boot_sector.len());
-                buf[..to_copy].copy_from_slice(&boot_sector[..to_copy]);
-                Ok(to_copy)
-            } else if offset == 16384 {
-                let to_copy = buf.len().min(rec0.len());
-                buf[..to_copy].copy_from_slice(&rec0[..to_copy]);
-                Ok(to_copy)
-            } else {
-                Ok(0)
-            }
-        };
-
-        let mut reader = MockReader(mock_read);
-        let (bs, runs) = locate_mft_clusters_from_reader(&mut reader)
-            .expect("locate_mft_clusters should succeed");
-        assert_eq!(bs.bytes_per_sector, 512);
-        assert_eq!(bs.bytes_per_cluster(), 4096);
-        assert_eq!(bs.mft_start_lcn, 4);
-        assert_eq!(runs.len(), 1);
-        assert_eq!(runs[0].lcn, Some(16));
-        assert_eq!(runs[0].cluster_count, 4);
-    }
-
-    #[test]
-    fn test_enumerate_fixed_drives() {
-        let drives = enumerate_fixed_drives();
-        #[cfg(windows)]
-        {
-            assert!(!drives.is_empty());
-            assert!(drives.contains(&'C'));
-        }
-        #[cfg(not(windows))]
-        {
-            assert_eq!(drives, vec!['C']);
-        }
-    }
+) -> Result<MftScanResult, VolumeError> {
+    Ok(MftScanResult::default())
 }

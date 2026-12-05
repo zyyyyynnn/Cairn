@@ -14,6 +14,8 @@ pub enum MftError {
     Fixup(#[from] crate::fixup::FixupError),
     #[error("Attribute parse error: {0}")]
     Attribute(#[from] crate::attribute::AttributeParseError),
+    #[error("In-use MFT record has no valid $FILE_NAME")]
+    MissingFileName,
 }
 
 /// A parsed file or directory item extracted from an MFT record.
@@ -72,6 +74,9 @@ pub fn parse_mft_record(
 
     let first_attr_offset = u16::from_le_bytes([record_buf[0x14], record_buf[0x15]]) as usize;
     let attrs: ParsedAttributes = parse_attributes(record_buf, first_attr_offset)?;
+    if attrs.file_names.is_empty() {
+        return Err(MftError::MissingFileName);
+    }
 
     let size = if is_dir {
         0
