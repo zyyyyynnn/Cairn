@@ -15,10 +15,6 @@ pub(super) enum CliStreamError {
         context: &'static str,
         error: TransportError,
     },
-    Service {
-        code: u32,
-        message: String,
-    },
     UnexpectedResponse,
     Io(Box<dyn std::error::Error>),
 }
@@ -77,10 +73,6 @@ pub(super) fn write_io_result(result: std::io::Result<()>, err: &mut impl Write)
 pub(super) fn handle_stream_error(err: &mut impl Write, error: CliStreamError) -> ExitCode {
     match error {
         CliStreamError::Transport { context, error } => write_transport_error(err, context, error),
-        CliStreamError::Service { code, message } => {
-            let _ = writeln!(err, "Search error {code}: {}", sanitize_terminal(&message));
-            ExitCode::from(1)
-        }
         CliStreamError::UnexpectedResponse => {
             let _ = writeln!(err, "Unexpected service response.");
             ExitCode::from(1)
@@ -133,9 +125,6 @@ where
                     on_row(row).map_err(CliStreamError::Io)?;
                     emitted += 1;
                 }
-            }
-            ResponsePayload::Error { code, message } => {
-                return Err(CliStreamError::Service { code, message });
             }
             _ => return Err(CliStreamError::UnexpectedResponse),
         }
