@@ -32,6 +32,8 @@ const MAX_ATTRIBUTE_LIST_BYTES: usize = 16 * 1024 * 1024;
 const STANDALONE_DEFAULT_RECORD_SIZE: usize = 1024;
 const STANDALONE_DEFAULT_SECTOR_SIZE: usize = 512;
 const LIVE_RECORD_RETRY_ATTEMPTS: usize = 2;
+/// Maximum number of corrupt records per scan allowed to trigger single-record retry reads.
+pub const MAX_SCAN_RECORD_RETRIES: usize = 64;
 
 /// Random-access block reader abstraction used across live volumes, offline images, and tests.
 pub trait BlockReader {
@@ -675,7 +677,12 @@ fn retry_corrupt_record<R: BlockReader + ?Sized>(
     record_size: usize,
     sector_size: usize,
     rec_num: u64,
+    remaining_retries: &mut usize,
 ) -> Option<ParsedMftRecord> {
+    let Some(next_remaining) = remaining_retries.checked_sub(1) else {
+        return None;
+    };
+    *remaining_retries = next_remaining;
     for _ in 0..LIVE_RECORD_RETRY_ATTEMPTS {
         let Ok(mut single_buf) = read_aligned_mft_record(reader, offset, record_size, sector_size)
         else {
@@ -694,6 +701,7 @@ fn scan_contiguous_range<R: BlockReader + ?Sized>(
     buffer: &mut Vec<u8>,
     assembly: &mut MultiRecordAssembly,
     result: &mut MftScanResult,
+    remaining_retries: &mut usize,
 ) -> Result<bool, VolumeError> {
     let record_size = range.record_size;
     if record_size == 0 {
@@ -778,9 +786,14 @@ fn scan_contiguous_range<R: BlockReader + ?Sized>(
                 Ok(record) => assembly.apply_record(record, result),
                 Err(_) => {
                     let rec_offset = offset_cursor.saturating_add((chunk_idx * record_size) as u64);
-                    if let Some(recovered) =
-                        retry_corrupt_record(reader, rec_offset, record_size, sector_size, rec_num)
-                    {
+                    if let Some(recovered) = retry_corrupt_record(
+                        reader,
+                        rec_offset,
+                        record_size,
+                        sector_size,
+                        rec_num,
+                        remaining_retries,
+                    ) {
                         assembly.apply_record(recovered, result);
                     } else {
                         result.stats.corrupt_records += 1;
@@ -821,6 +834,7 @@ pub fn scan_mft_from_reader<R: BlockReader + ?Sized>(
     let mut buffer = vec![0u8; chunk_records * layout.record_size];
     let mut result = MftScanResult::default();
     let mut assembly = MultiRecordAssembly::new(options.skip_system_records);
+    let mut remaining_retries = MAX_SCAN_RECORD_RETRIES;
     let bitmap = layout.bitmap.as_deref();
 
     match layout.source {
@@ -875,6 +889,7 @@ pub fn scan_mft_from_reader<R: BlockReader + ?Sized>(
                     &mut buffer,
                     &mut assembly,
                     &mut result,
+                    &mut remaining_retries,
                 )?;
                 current_record_num += run_records;
             }
@@ -910,6 +925,7 @@ pub fn scan_mft_from_reader<R: BlockReader + ?Sized>(
                     &mut buffer,
                     &mut assembly,
                     &mut result,
+                    &mut remaining_retries,
                 )?;
             } else {
                 let mut rec_cursor = 0u64;
@@ -931,6 +947,7 @@ pub fn scan_mft_from_reader<R: BlockReader + ?Sized>(
                         &mut buffer,
                         &mut assembly,
                         &mut result,
+                        &mut remaining_retries,
                     )?;
                     if hit_eof {
                         break;
