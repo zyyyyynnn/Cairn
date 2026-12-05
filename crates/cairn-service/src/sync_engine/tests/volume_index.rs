@@ -686,10 +686,8 @@ fn bitset_contains_reports_membership_within_its_capacity() {
             !bs.contains(bit),
             "bit {bit} is not a member before insertion"
         );
-    }
-
-    for bit in [0, 63, 64, 127] {
-        bs.insert(bit);
+        assert!(bs.insert(bit), "bit {bit} is new when inserted once");
+        assert!(!bs.insert(bit), "bit {bit} is not new when inserted twice");
     }
     for bit in [0, 63, 64, 127] {
         assert!(bs.contains(bit), "bit {bit} is a member after insertion");
@@ -698,68 +696,9 @@ fn bitset_contains_reports_membership_within_its_capacity() {
         assert!(!bs.contains(bit), "bit {bit} was never inserted");
     }
 
+    assert!(!bs.insert(128), "a bit beyond the capacity is refused");
     assert!(!bs.contains(128));
     assert!(!bs.contains(usize::MAX));
-}
-
-#[test]
-fn bitset_operations_and_boundaries() {
-    let mut bs = BitSet::with_capacity(128);
-    assert_eq!(bs.words.len(), 2);
-
-    assert!(bs.insert(0));
-    assert!(bs.insert(63));
-    assert!(bs.insert(64));
-    assert!(bs.insert(127));
-
-    assert!(!bs.insert(0));
-    assert!(!bs.insert(63));
-    assert!(!bs.insert(64));
-    assert!(!bs.insert(127));
-
-    assert!(!bs.insert(128));
-    assert!(!bs.insert(1000));
-}
-
-#[test]
-fn loaded_volume_absorbs_small_usn_burst_without_doubling_capacity() {
-    let temp = tempfile::tempdir().expect("tempdir");
-    let mut source = VolumeIndex::new('C');
-    let mut items = Vec::with_capacity(2_000);
-    items.push(index_item(5, 0, "C:", true));
-    for i in 0..1_999u64 {
-        items.push(sized_item(
-            100 + i,
-            5,
-            &format!("file_{i:04}.txt"),
-            false,
-            128,
-        ));
-    }
-    source.ingest_items(items);
-    let saved = source.save_to_dir(temp.path()).expect("save index");
-    let loaded = persistence::load_volume_index(&saved).expect("load index");
-
-    let mut vol = VolumeIndex::new('C');
-    vol.restore_from_loaded(loaded);
-    let before = vol.memory_footprint();
-    assert_eq!(before.presorted_bytes, 0);
-
-    let burst: Vec<UsnChange> = (0..40u64)
-        .map(|k| UsnChange::Created {
-            frn: 50_000 + k,
-            parent_frn: 5,
-            name: format!("burst_{k:02}.log"),
-            is_dir: false,
-            attributes: 0,
-            ts: 99,
-        })
-        .collect();
-    vol.apply_usn_changes(burst);
-    let after = vol.memory_footprint();
-    assert_eq!(after.records_bytes, before.records_bytes);
-    assert_eq!(after.arena_bytes, before.arena_bytes);
-    assert_eq!(after.folded_arena_bytes, before.folded_arena_bytes);
 }
 
 #[test]

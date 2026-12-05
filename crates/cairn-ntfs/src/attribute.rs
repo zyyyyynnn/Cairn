@@ -17,8 +17,6 @@ pub const NAMESPACE_DOS: u8 = 0x02;
 
 #[derive(Error, Debug)]
 pub enum AttributeParseError {
-    #[error("Buffer too small for attribute header: {0} bytes")]
-    BufferTooSmall(usize),
     #[error("Corrupt attribute at byte offset {0}")]
     CorruptAttribute(usize),
 }
@@ -43,6 +41,7 @@ pub struct NonResidentAttrSpan {
 #[derive(Clone, Debug, Default)]
 pub struct ParsedAttributes {
     pub file_names: Vec<ParsedFileName>,
+    pub dos_file_names: Vec<ParsedFileName>,
     pub default_data_size: Option<u64>,
     pub created_ts: Option<i64>,
     pub modified_ts: Option<i64>,
@@ -103,7 +102,7 @@ pub fn parse_attributes(
         match type_id {
             ATTR_STANDARD_INFORMATION => {
                 if !non_resident {
-                    if cursor + 24 > attr_end {
+                    if cursor.checked_add(24).is_none_or(|end| end > attr_end) {
                         cursor = attr_end;
                         continue;
                     }
@@ -111,7 +110,7 @@ pub fn parse_attributes(
                         u16::from_le_bytes([buf[cursor + 20], buf[cursor + 21]]) as usize;
                     let Some(val_start) = cursor
                         .checked_add(val_offset)
-                        .filter(|&start| start + 48 <= attr_end)
+                        .filter(|&start| start.checked_add(48).is_some_and(|end| end <= attr_end))
                     else {
                         cursor = attr_end;
                         continue;
@@ -130,7 +129,7 @@ pub fn parse_attributes(
             }
             ATTR_FILE_NAME => {
                 if !non_resident {
-                    if cursor + 24 > attr_end {
+                    if cursor.checked_add(24).is_none_or(|end| end > attr_end) {
                         cursor = attr_end;
                         continue;
                     }
@@ -138,7 +137,7 @@ pub fn parse_attributes(
                         u16::from_le_bytes([buf[cursor + 20], buf[cursor + 21]]) as usize;
                     let Some(val_start) = cursor
                         .checked_add(val_offset)
-                        .filter(|&start| start + 66 <= attr_end)
+                        .filter(|&start| start.checked_add(66).is_some_and(|end| end <= attr_end))
                     else {
                         cursor = attr_end;
                         continue;
@@ -154,38 +153,40 @@ pub fn parse_attributes(
                     let fn_len = buf[val_start + 64] as usize;
                     let namespace = buf[val_start + 65];
 
-                    if namespace != NAMESPACE_DOS {
-                        let name_bytes_len = fn_len * 2;
-                        let name_bytes_start = val_start + 66;
-                        let Some(name_bytes_end) = name_bytes_start
-                            .checked_add(name_bytes_len)
-                            .filter(|&end| end <= attr_end)
-                        else {
-                            cursor = attr_end;
-                            continue;
-                        };
-                        let u16_chars: Vec<u16> = buf[name_bytes_start..name_bytes_end]
-                            .as_chunks::<2>()
-                            .0
-                            .iter()
-                            .map(|&pair| u16::from_le_bytes(pair))
-                            .collect();
+                    let name_bytes_len = fn_len * 2;
+                    let name_bytes_start = val_start + 66;
+                    let Some(name_bytes_end) = name_bytes_start
+                        .checked_add(name_bytes_len)
+                        .filter(|&end| end <= attr_end)
+                    else {
+                        cursor = attr_end;
+                        continue;
+                    };
+                    let u16_chars: Vec<u16> = buf[name_bytes_start..name_bytes_end]
+                        .as_chunks::<2>()
+                        .0
+                        .iter()
+                        .map(|&pair| u16::from_le_bytes(pair))
+                        .collect();
 
-                        let name_str = String::from_utf16_lossy(&u16_chars);
-                        result.file_names.push(ParsedFileName {
-                            parent_frn,
-                            name: name_str,
-                            created_ts: created,
-                            modified_ts: modified,
-                            flags,
-                        });
+                    let parsed_name = ParsedFileName {
+                        parent_frn,
+                        name: String::from_utf16_lossy(&u16_chars),
+                        created_ts: created,
+                        modified_ts: modified,
+                        flags,
+                    };
+                    if namespace == NAMESPACE_DOS {
+                        result.dos_file_names.push(parsed_name);
+                    } else {
+                        result.file_names.push(parsed_name);
                     }
                 }
             }
             ATTR_DATA => {
                 if name_len == 0 {
                     if !non_resident {
-                        if cursor + 24 > attr_end {
+                        if cursor.checked_add(24).is_none_or(|end| end > attr_end) {
                             cursor = attr_end;
                             continue;
                         }
@@ -197,7 +198,7 @@ pub fn parse_attributes(
                         ]) as u64;
                         result.default_data_size = Some(val_len);
                     } else {
-                        if cursor + 56 > attr_end {
+                        if cursor.checked_add(56).is_none_or(|end| end > attr_end) {
                             cursor = attr_end;
                             continue;
                         }
@@ -219,7 +220,7 @@ pub fn parse_attributes(
             ATTR_BITMAP => {
                 if name_len == 0 {
                     if !non_resident {
-                        if cursor + 24 > attr_end {
+                        if cursor.checked_add(24).is_none_or(|end| end > attr_end) {
                             cursor = attr_end;
                             continue;
                         }
@@ -241,7 +242,7 @@ pub fn parse_attributes(
                         };
                         result.bitmap_resident = Some(buf[val_start..val_end].to_vec());
                     } else {
-                        if cursor + 56 > attr_end {
+                        if cursor.checked_add(56).is_none_or(|end| end > attr_end) {
                             cursor = attr_end;
                             continue;
                         }

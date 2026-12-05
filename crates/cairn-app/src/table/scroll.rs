@@ -105,15 +105,9 @@ mod tests {
     use gpui_kit::gpui::{Point, ScrollHandle, point, px};
 
     #[test]
-    fn a_programmatic_offset_is_reported_once_and_drag_state_resets() {
+    fn an_offset_change_is_committed_once_and_a_missed_release_ends_the_drag() {
         let handle = ScrollHandle::new();
         let scroll = ScrollSync::new(handle.clone());
-
-        assert!(!scroll.sync.is_dragging());
-        assert!(
-            !scroll.sync.take_offset_changed(),
-            "a fresh handle has no offset change to commit"
-        );
 
         scroll.sync.set_offset(point(px(0.0), px(-40.0)));
         assert_eq!(handle.offset(), Point::new(px(0.0), px(-40.0)));
@@ -128,11 +122,6 @@ mod tests {
             !scroll.sync.take_offset_changed(),
             "writing the current offset changes nothing"
         );
-
-        scroll.sync.start_drag();
-        assert!(scroll.sync.is_dragging());
-        scroll.sync.end_drag();
-        assert!(!scroll.sync.is_dragging());
 
         scroll.sync.start_drag();
         scroll.sync.reset_drag();

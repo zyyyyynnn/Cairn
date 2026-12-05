@@ -14,6 +14,8 @@ use std::io::{Read, Seek, SeekFrom, Write};
 #[cfg(all(windows, feature = "gui"))]
 use std::os::windows::fs::OpenOptionsExt;
 use std::path::Path;
+#[cfg(feature = "gui")]
+use std::path::PathBuf;
 
 #[cfg(all(windows, feature = "gui"))]
 use sha2::{Digest, Sha256};
@@ -120,6 +122,36 @@ pub fn extract_payload_locked(
         }
     }
     extract_payload_from(&mut file, destination)
+}
+
+#[cfg(feature = "gui")]
+pub(crate) fn msi_for_this_build(
+    expected_sha256: Option<&str>,
+) -> Result<(PathBuf, PathBuf), PayloadError> {
+    let payload_dir = crate::platform::create_payload_dir().map_err(PayloadError::Io)?;
+    let msi = payload_dir.join("cairn.msi");
+
+    let prepared = (|| -> Result<(), PayloadError> {
+        #[cfg(debug_assertions)]
+        if expected_sha256.is_none()
+            && let Some(path) = std::env::var_os("CAIRN_SETUP_MSI_PATH")
+        {
+            let path = PathBuf::from(path);
+            if path.is_file() {
+                std::fs::copy(&path, &msi).map_err(PayloadError::Io)?;
+                return Ok(());
+            }
+        }
+
+        extract_payload_locked(expected_sha256, &msi)?;
+        Ok(())
+    })();
+
+    if let Err(error) = prepared {
+        let _ = std::fs::remove_dir_all(&payload_dir);
+        return Err(error);
+    }
+    Ok((msi, payload_dir))
 }
 
 #[cfg(all(windows, feature = "gui"))]

@@ -13,7 +13,7 @@ use windows::Win32::Storage::FileSystem::DELETE;
 use windows::Win32::System::Services::{
     CloseServiceHandle, ControlService, DeleteService, OpenSCManagerW, OpenServiceW,
     QueryServiceStatus, SC_MANAGER_CONNECT, SERVICE_CONTROL_STOP, SERVICE_QUERY_STATUS,
-    SERVICE_STATUS, SERVICE_STOP, SERVICE_STOPPED,
+    SERVICE_RUNNING, SERVICE_STATUS, SERVICE_STOP, SERVICE_STOPPED,
 };
 use windows::core::HSTRING;
 
@@ -24,16 +24,16 @@ const ERROR_SERVICE_MARKED_FOR_DELETE: u32 = 1072;
 const STOP_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(5);
 
 enum StopRequest {
-    WaitForStop,
+    WaitForStop { resend: bool },
     AlreadyStopped,
     Failed(u32),
 }
 
 fn stop_request(outcome: Result<(), u32>) -> StopRequest {
     match outcome {
-        Ok(()) => StopRequest::WaitForStop,
+        Ok(()) => StopRequest::WaitForStop { resend: false },
         Err(ERROR_SERVICE_NOT_ACTIVE | ERROR_SERVICE_DOES_NOT_EXIST) => StopRequest::AlreadyStopped,
-        Err(ERROR_SERVICE_CANNOT_ACCEPT_CTRL) => StopRequest::WaitForStop,
+        Err(ERROR_SERVICE_CANNOT_ACCEPT_CTRL) => StopRequest::WaitForStop { resend: true },
         Err(code) => StopRequest::Failed(code),
     }
 }
@@ -73,7 +73,7 @@ pub fn remove_service(name: &str) -> Result<(), String> {
         let outcome = ControlService(service, SERVICE_CONTROL_STOP, &mut status)
             .map_err(|_| GetLastError().0);
         let stopped = match stop_request(outcome) {
-            StopRequest::WaitForStop => wait_for_stop(service, STOP_TIMEOUT)
+            StopRequest::WaitForStop { resend } => wait_for_stop(service, STOP_TIMEOUT, resend)
                 .map_err(|error| format!("service {name} {error}")),
             StopRequest::AlreadyStopped => Ok(()),
             StopRequest::Failed(code) => Err(format!("service {name} did not stop: {code}")),
@@ -94,6 +94,7 @@ pub fn remove_service(name: &str) -> Result<(), String> {
 fn wait_for_stop(
     service: windows::Win32::System::Services::SC_HANDLE,
     timeout: std::time::Duration,
+    resend_stop: bool,
 ) -> Result<(), String> {
     let deadline = std::time::Instant::now() + timeout;
     loop {
@@ -111,6 +112,16 @@ fn wait_for_stop(
         if status.dwCurrentState == SERVICE_STOPPED {
             return Ok(());
         }
+        if resend_stop && status.dwCurrentState == SERVICE_RUNNING {
+            // SAFETY: `status` is the structure ControlService writes for the same open handle.
+            let _ = unsafe {
+                ControlService(
+                    service,
+                    SERVICE_CONTROL_STOP,
+                    &mut SERVICE_STATUS::default(),
+                )
+            };
+        }
         if std::time::Instant::now() >= deadline {
             return Err("did not stop within 5 seconds".to_string());
         }
@@ -124,8 +135,14 @@ mod tests {
 
     #[test]
     fn the_service_stop_and_delete_outcomes_follow_status_codes() {
-        assert!(matches!(stop_request(Ok(())), StopRequest::WaitForStop));
-        assert!(matches!(stop_request(Err(1061)), StopRequest::WaitForStop));
+        assert!(matches!(
+            stop_request(Ok(())),
+            StopRequest::WaitForStop { resend: false }
+        ));
+        assert!(matches!(
+            stop_request(Err(1061)),
+            StopRequest::WaitForStop { resend: true }
+        ));
         assert!(matches!(
             stop_request(Err(1062)),
             StopRequest::AlreadyStopped

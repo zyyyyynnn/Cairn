@@ -10,6 +10,7 @@
 //! disagree about what a rule excludes.
 
 use cairn_core::engine::glob_match;
+use std::path::PathBuf;
 
 /// One exclusion rule, read from the configuration.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -159,12 +160,67 @@ impl ExclusionRules {
     }
 }
 
+/// The service's own data directories, prepared once so every content and property check folds
+/// separators and case the same way.
+#[derive(Clone, Debug, Default)]
+pub struct ExcludedRoots {
+    roots: Vec<String>,
+}
+
+impl ExcludedRoots {
+    /// Reads each root with `/` folded into `\` and no trailing separator.
+    pub fn new(roots: &[PathBuf]) -> Self {
+        Self {
+            roots: roots
+                .iter()
+                .map(|root| {
+                    root.to_string_lossy()
+                        .replace('/', "\\")
+                        .trim_end_matches('\\')
+                        .to_ascii_lowercase()
+                })
+                .filter(|root| !root.is_empty())
+                .collect(),
+        }
+    }
+
+    /// Whether `path` is one of the roots or lies below one of them.
+    pub fn excludes(&self, path: &str) -> bool {
+        let path = path
+            .replace('/', "\\")
+            .trim_end_matches('\\')
+            .to_ascii_lowercase();
+        self.roots
+            .iter()
+            .any(|root| path == *root || is_segment_prefix(&path, root))
+    }
+}
+
+fn is_segment_prefix(path: &str, prefix: &str) -> bool {
+    path.starts_with(prefix) && path.as_bytes().get(prefix.len()) == Some(&b'\\')
+}
+
 #[cfg(test)]
 mod tests {
-    use super::{ExclusionPath, ExclusionRule, ExclusionRules};
+    use super::{ExcludedRoots, ExclusionPath, ExclusionRule, ExclusionRules};
+    use std::path::PathBuf;
 
     fn excluded(path: &str, rule: &str) -> bool {
         ExclusionRules::parse(&[rule.to_string()]).excludes(&ExclusionPath::new(path))
+    }
+
+    #[test]
+    fn a_self_data_root_excludes_itself_and_its_children_only() {
+        let roots = ExcludedRoots::new(&[
+            PathBuf::from(r"C:\ProgramData\Cairn\"),
+            PathBuf::from("D:/Cache"),
+        ]);
+        assert!(roots.excludes(r"C:\ProgramData\Cairn"));
+        assert!(roots.excludes(r"c:\programdata\cairn\index\vol_C.idx"));
+        assert!(roots.excludes("D:/Cache/tantivy/meta.json"));
+        assert!(!roots.excludes(r"C:\ProgramData\CairnMirror\a.txt"));
+        assert!(!roots.excludes(r"C:\Users\alice\a.txt"));
+        assert!(!ExcludedRoots::default().excludes(r"C:\anything"));
     }
 
     #[test]

@@ -9,10 +9,12 @@
 //! live in `cairn-worker`.
 
 pub mod errors;
+pub mod fs_size;
 pub mod indexer;
 pub mod tokenizer;
 
 pub use errors::raw_os_error;
+pub use fs_size::directory_size_bytes;
 pub use indexer::{
     CONTENT_RESULT_TOP_K, ContentHit, ContentIndexError, ContentSearcher, ContentWriter,
     MAX_CONTENT_SNIPPETS, create_snippets,

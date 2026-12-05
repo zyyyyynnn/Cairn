@@ -34,7 +34,7 @@ pub(super) fn write_transport_error(
             ExitCode::from(2)
         }
         TransportError::Request(e) => {
-            let _ = writeln!(err, "{context}: {e}");
+            let _ = writeln!(err, "{context}: {}", sanitize_terminal(&e));
             ExitCode::from(1)
         }
     }

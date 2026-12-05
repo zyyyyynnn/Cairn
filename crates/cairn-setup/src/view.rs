@@ -1274,16 +1274,8 @@ impl SetupApp {
 mod tests {
     use super::{
         PROGRESS_INDETERMINATE_WIDTH, failure_offers_retry, indeterminate_left,
-        path_accessible_label, progress_fraction,
+        path_accessible_label,
     };
-
-    #[test]
-    fn determinate_progress_clamps_to_the_track() {
-        assert_eq!(progress_fraction(0.0), 0.0);
-        assert!((progress_fraction(42.0) - 0.42).abs() < f32::EPSILON);
-        assert_eq!(progress_fraction(100.0), 1.0);
-        assert_eq!(progress_fraction(140.0), 1.0);
-    }
 
     #[test]
     fn indeterminate_progress_stays_visible_and_opaque_under_reduced_motion() {

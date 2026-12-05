@@ -50,7 +50,6 @@ const BARE_IS_ERR_BASELINE: &[(&str, usize)] = &[
 ];
 
 const TEST_SLEEP_BASELINE: &[(&str, usize)] = &[
-    ("crates/cairn-client/tests/session_seam.rs", 1),
     ("crates/cairn-service/src/pipe_server/tests.rs", 3),
     ("crates/cairn-service/src/sync_engine/worker_runner.rs", 1),
 ];

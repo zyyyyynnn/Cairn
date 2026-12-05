@@ -260,12 +260,7 @@ impl MultiVolumeEngine {
 
         let active_drives: Vec<char> = drives
             .into_iter()
-            .filter(|&d| {
-                !config
-                    .excluded_drives
-                    .iter()
-                    .any(|&ex| ex.eq_ignore_ascii_case(&d))
-            })
+            .filter(|&d| !config.is_drive_excluded(d))
             .collect();
         let identities_by_drive: HashMap<char, VolumeIdentity> = if active_drives.is_empty() {
             HashMap::new()
@@ -652,11 +647,7 @@ impl MultiVolumeEngine {
         let cfg = self.config.read().unwrap();
         summaries
             .into_iter()
-            .filter(|s| {
-                !cfg.excluded_drives
-                    .iter()
-                    .any(|&ex| ex.eq_ignore_ascii_case(&s.drive_letter))
-            })
+            .filter(|s| !cfg.is_drive_excluded(s.drive_letter))
             .collect()
     }
 

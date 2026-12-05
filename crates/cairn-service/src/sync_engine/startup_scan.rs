@@ -27,11 +27,7 @@ impl MultiVolumeEngine {
             vols.values()
                 .filter(|v| v.status.state() == VolumeState::SnapshotMode)
                 .map(|v| v.drive_letter)
-                .filter(|d| {
-                    !cfg.excluded_drives
-                        .iter()
-                        .any(|ex| ex.eq_ignore_ascii_case(d))
-                })
+                .filter(|&d| !cfg.is_drive_excluded(d))
                 .collect()
         };
 
@@ -77,8 +73,8 @@ impl MultiVolumeEngine {
 
     fn incomplete_scan_status(previous: VolumeState) -> VolumeState {
         match previous {
-            VolumeState::Synced | VolumeState::CatchingUp(_) => VolumeState::CatchingUp(0),
-            other => other,
+            VolumeState::Offline => VolumeState::Offline,
+            _ => VolumeState::SnapshotMode,
         }
     }
 
@@ -166,11 +162,7 @@ impl MultiVolumeEngine {
 
     pub fn add_volume(&self, mut vol: VolumeIndex) {
         let cfg = self.config.read().unwrap();
-        if cfg
-            .excluded_drives
-            .iter()
-            .any(|&ex| ex.eq_ignore_ascii_case(&vol.drive_letter))
-        {
+        if cfg.is_drive_excluded(vol.drive_letter) {
             return;
         }
         let full_path_rules =
@@ -249,11 +241,7 @@ impl MultiVolumeEngine {
                 let cfg = self.config.read().unwrap();
                 lock.keys()
                     .copied()
-                    .filter(|&d| {
-                        !cfg.excluded_drives
-                            .iter()
-                            .any(|&ex| ex.eq_ignore_ascii_case(&d))
-                    })
+                    .filter(|&d| !cfg.is_drive_excluded(d))
                     .collect()
             };
 
@@ -449,11 +437,11 @@ mod tests {
     fn an_incomplete_rescan_never_preserves_a_synced_claim() {
         assert_eq!(
             MultiVolumeEngine::incomplete_scan_status(VolumeState::Synced),
-            VolumeState::CatchingUp(0)
+            VolumeState::SnapshotMode
         );
         assert_eq!(
             MultiVolumeEngine::incomplete_scan_status(VolumeState::CatchingUp(80)),
-            VolumeState::CatchingUp(0)
+            VolumeState::SnapshotMode
         );
         assert_eq!(
             MultiVolumeEngine::incomplete_scan_status(VolumeState::SnapshotMode),

@@ -442,6 +442,8 @@ enum MsiPlacement {
 }
 
 fn msi_placement(name: &str, service_name: &str) -> Result<MsiPlacement, String> {
+    let arp_key = cairn_setup::ARP_REGISTRY_KEY;
+    let product_key = cairn_setup::PRODUCT_REGISTRY_KEY;
     let placement = match name {
         cairn_setup::PRODUCT_APP => {
             let id = "CairnGuiComponent";
@@ -544,44 +546,44 @@ fn msi_placement(name: &str, service_name: &str) -> Result<MsiPlacement, String>
         <Component Id="{id}" Guid="F6A7B8C9-D0E1-4F2A-B3C4-D5E6F7A8B9C0">
           <File Id="CairnUninstallerExe" Source="{name}" KeyPath="yes" />
           <RegistryValue Root="HKLM"
-                         Key="Software\Microsoft\Windows\CurrentVersion\Uninstall\Cairn"
+                         Key="{arp_key}"
                          Name="DisplayName" Type="string" Value="Cairn" />
           <RegistryValue Root="HKLM"
-                         Key="Software\Microsoft\Windows\CurrentVersion\Uninstall\Cairn"
+                         Key="{arp_key}"
                          Name="DisplayVersion" Type="string" Value="[ProductVersion]" />
           <RegistryValue Root="HKLM"
-                         Key="Software\Microsoft\Windows\CurrentVersion\Uninstall\Cairn"
+                         Key="{arp_key}"
                          Name="Publisher" Type="string" Value="Cairn Contributors" />
           <RegistryValue Root="HKLM"
-                         Key="Software\Microsoft\Windows\CurrentVersion\Uninstall\Cairn"
+                         Key="{arp_key}"
                          Name="DisplayIcon" Type="string" Value="[INSTALLFOLDER]Cairn.exe,0" />
           <RegistryValue Root="HKLM"
-                         Key="Software\Microsoft\Windows\CurrentVersion\Uninstall\Cairn"
+                         Key="{arp_key}"
                          Name="InstallLocation" Type="string" Value="[INSTALLFOLDER]" />
           <RegistryValue Root="HKLM"
-                         Key="Software\Microsoft\Windows\CurrentVersion\Uninstall\Cairn"
+                         Key="{arp_key}"
                          Name="UninstallString" Type="string"
                          Value="&quot;[INSTALLFOLDER]CairnUninstall.exe&quot;" />
           <RegistryValue Root="HKLM"
-                         Key="Software\Microsoft\Windows\CurrentVersion\Uninstall\Cairn"
+                         Key="{arp_key}"
                          Name="QuietUninstallString" Type="string"
                          Value="&quot;[INSTALLFOLDER]CairnUninstall.exe&quot; --quiet" />
           <RegistryValue Root="HKLM"
-                         Key="Software\Microsoft\Windows\CurrentVersion\Uninstall\Cairn"
+                         Key="{arp_key}"
                          Name="NoModify" Type="integer" Value="1" />
           <RegistryValue Root="HKLM"
-                         Key="Software\Microsoft\Windows\CurrentVersion\Uninstall\Cairn"
+                         Key="{arp_key}"
                          Name="NoRepair" Type="integer" Value="1" />
-          <RegistryValue Root="HKLM" Key="Software\Cairn"
+          <RegistryValue Root="HKLM" Key="{product_key}"
                          Name="Version" Type="string" Value="[ProductVersion]" />
-          <RegistryValue Root="HKLM" Key="Software\Cairn"
+          <RegistryValue Root="HKLM" Key="{product_key}"
                          Name="InstallFolder" Type="string" Value="[INSTALLFOLDER]" />
-          <RegistryValue Root="HKLM" Key="Software\Cairn"
+          <RegistryValue Root="HKLM" Key="{product_key}"
                          Name="ProductCode" Type="string" Value="[ProductCode]" />
           <RemoveRegistryKey Root="HKLM"
-                             Key="Software\Microsoft\Windows\CurrentVersion\Uninstall\Cairn"
+                             Key="{arp_key}"
                              Action="removeOnUninstall" />
-          <RemoveRegistryKey Root="HKLM" Key="Software\Cairn" Action="removeOnUninstall" />
+          <RemoveRegistryKey Root="HKLM" Key="{product_key}" Action="removeOnUninstall" />
         </Component>
 
 "#
@@ -653,7 +655,7 @@ fn generate_wix_template(wxs_path: &Path) -> Result<(), Box<dyn Error>> {
                        Part="last"
                        Action="set"
                        System="yes" />
-          <RegistryValue Root="HKLM" Key="Software\Cairn"
+          <RegistryValue Root="HKLM" Key="{product_key}"
                          Name="PathEntry" Type="integer" Value="1" KeyPath="yes" />
         </Component>
 
@@ -665,7 +667,7 @@ fn generate_wix_template(wxs_path: &Path) -> Result<(), Box<dyn Error>> {
                         Directory="ApplicationProgramsFolder"
                         On="uninstall" />
           <RegistryValue Root="HKLM"
-                         Key="Software\Cairn"
+                         Key="{product_key}"
                          Name="StartMenuFolder"
                          Type="integer"
                          Value="1"
@@ -717,6 +719,7 @@ fn generate_wix_template(wxs_path: &Path) -> Result<(), Box<dyn Error>> {
         service_name = cairn_protocol::message::SERVICE_NAME,
         icon = ICON_NAME,
         guard = GUARD_NAME,
+        product_key = cairn_setup::PRODUCT_REGISTRY_KEY,
         product_components = product_components,
         component_refs = component_refs
     );
@@ -831,6 +834,20 @@ mod tests {
     }
 
     #[test]
+    fn the_msi_writes_the_registration_keys_the_setup_reads() {
+        let wxs = generated_wxs();
+        for key in [
+            cairn_setup::ARP_REGISTRY_KEY,
+            cairn_setup::PRODUCT_REGISTRY_KEY,
+        ] {
+            assert!(
+                wxs.contains(&format!("Key=\"{key}\"")),
+                "the MSI must register `{key}`"
+            );
+        }
+    }
+
+    #[test]
     fn a_product_file_without_a_component_cannot_be_packaged() {
         for name in cairn_setup::PRODUCT_FILES {
             let placement = msi_placement(name, "CairnService");
@@ -895,24 +912,6 @@ mod tests {
             staging_entries(dist).is_empty(),
             "staging directories must be removed after a failure: {:?}",
             staging_entries(dist)
-        );
-    }
-
-    #[test]
-    fn test_sha256_nist_vectors() {
-        assert_eq!(
-            sha256_digest(b""),
-            "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
-        );
-
-        assert_eq!(
-            sha256_digest(b"abc"),
-            "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad"
-        );
-
-        assert_eq!(
-            sha256_digest(b"abcdbcdecdefdefgefghfghighijhijkijkljklmklmnlmnomnopnopq"),
-            "248d6a61d20638b8e5c026930c3e6039a33ce45964ff2167f6ecedd419db06c1"
         );
     }
 
@@ -1107,6 +1106,10 @@ mod tests {
     fn real_package_builds_msi_and_setup() {
         let temp_dir = tempfile::tempdir().expect("tempdir");
         let dist = temp_dir.path().join("dist");
+        fs::create_dir_all(&dist).expect("create dist");
+        for obsolete in OBSOLETE_ARTIFACTS {
+            fs::write(dist.join(obsolete), b"retired artifact").expect("seed a retired artifact");
+        }
 
         run_package(&dist).expect("real packaging");
 

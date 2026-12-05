@@ -125,14 +125,7 @@ fn apply_batches<RB: BufRead, RD: BufRead>(
 
     if let Some(batch_reader) = batch {
         for_each_non_empty_line(batch_reader, |line| {
-            let task: ContentIndexTask = match serde_json::from_str(line) {
-                Ok(task) => task,
-                Err(err) => {
-                    failed += 1;
-                    error!("Malformed batch task: {err}");
-                    return Ok::<(), Box<dyn std::error::Error>>(());
-                }
-            };
+            let task: ContentIndexTask = serde_json::from_str(line)?;
             match extract_and_index(extractor, writer, &task, max_bytes) {
                 Ok(()) => processed += 1,
                 Err(err) => {
@@ -140,7 +133,7 @@ fn apply_batches<RB: BufRead, RD: BufRead>(
                     info!("Skipped {}: {err}", task.path);
                 }
             }
-            Ok(())
+            Ok::<(), Box<dyn std::error::Error>>(())
         })?;
     }
 
@@ -393,6 +386,21 @@ mod tests {
         .expect_err("a malformed service-generated deletion batch must abort before commit");
 
         std::fs::write(&del_file, "[1, 2]\n").expect("write valid dels");
+        apply_batches(
+            &extractor,
+            &writer,
+            Some(open_buf_reader(&batch_file).expect("open batch")),
+            Some(open_buf_reader(&del_file).expect("open dels")),
+            false,
+            1024 * 1024,
+        )
+        .expect_err("a malformed service-generated index batch must abort before commit");
+
+        std::fs::write(
+            &batch_file,
+            format!("{}\n", serde_json::to_string(&valid_task).expect("json")),
+        )
+        .expect("rewrite batch");
         let (processed, failed) = apply_batches(
             &extractor,
             &writer,
@@ -404,7 +412,7 @@ mod tests {
         .expect("apply batches");
 
         assert_eq!(processed, 1);
-        assert_eq!(failed, 1);
+        assert_eq!(failed, 0);
     }
 
     #[derive(Debug)]

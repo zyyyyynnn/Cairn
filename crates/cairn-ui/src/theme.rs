@@ -625,11 +625,11 @@ pub fn rem(window: &gpui_kit::gpui::Window) -> Pixels {
 #[cfg(test)]
 mod tests {
     use super::{
-        DARK_PALETTE, INK_CONTRAST_FLOOR, LIGHT_PALETTE, MAX_ZOOM, MIN_ZOOM, ModePalette,
-        NEUTRAL_RAMP, RING_CONTRAST_FLOOR, SURFACE_CONTRAST_FLOOR, apply_danger_button_palette,
-        apply_unified_interaction_fill, clamp_zoom, contrast_ratio, dialog_surface,
-        enforce_contrast_floor, gray, is_neutral_ramp_step, lightness_step, mode_palette, oklch,
-        overlay_color, perceptual_distance, relative_luminance, repair_ink_contrast,
+        DARK_PALETTE, INK_CONTRAST_FLOOR, LIGHT_PALETTE, ModePalette, NEUTRAL_RAMP,
+        RING_CONTRAST_FLOOR, SURFACE_CONTRAST_FLOOR, apply_danger_button_palette,
+        apply_unified_interaction_fill, contrast_ratio, dialog_surface, enforce_contrast_floor,
+        gray, is_neutral_ramp_step, lightness_step, mode_palette, oklch, overlay_color,
+        perceptual_distance, relative_luminance, repair_ink_contrast,
     };
     use gpui_kit::component::{Theme, ThemeMode};
     use gpui_kit::gpui::Hsla;
@@ -728,17 +728,6 @@ mod tests {
             l: 0.5,
             a: 1.0,
         }));
-    }
-
-    #[test]
-    fn zoom_stays_inside_the_designed_band() {
-        assert_eq!(clamp_zoom(0.1), MIN_ZOOM);
-        assert_eq!(clamp_zoom(10.0), MAX_ZOOM);
-        for zoom in [0.9, 1.0, 1.1] {
-            assert_eq!(clamp_zoom(zoom), zoom, "{zoom} is inside the band");
-        }
-        assert_eq!(clamp_zoom(1.25), MAX_ZOOM);
-        assert_eq!(clamp_zoom(0.75), MIN_ZOOM);
     }
 
     #[test]

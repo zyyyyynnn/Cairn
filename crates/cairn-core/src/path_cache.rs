@@ -12,6 +12,8 @@ use std::sync::{Arc, RwLock};
 /// Maximum number of directory paths cached in memory before eviction.
 pub const MAX_DIRECTORY_CACHE_ENTRIES: usize = 16_384;
 
+pub(crate) const MAX_PATH_DEPTH: usize = 256;
+
 static ROOT_PATHS: std::sync::LazyLock<[Arc<str>; 26]> = std::sync::LazyLock::new(|| {
     std::array::from_fn(|i| {
         let letter = (b'A' + i as u8) as char;
@@ -37,6 +39,18 @@ pub fn drive_letter_prefix(path: &str) -> Option<char> {
     let bytes = path.as_bytes();
     (bytes.len() >= 2 && bytes[0].is_ascii_alphabetic() && bytes[1] == b':')
         .then(|| (bytes[0] as char).to_ascii_uppercase())
+}
+
+#[inline]
+pub(crate) fn is_device_path(path: &str) -> bool {
+    path.starts_with(r"\\?\") || path.starts_with(r"\\.\")
+}
+
+#[inline]
+pub(crate) fn strip_device_prefix(path: &str) -> &str {
+    path.strip_prefix(r"\\?\")
+        .or_else(|| path.strip_prefix(r"\\.\"))
+        .unwrap_or(path)
 }
 
 /// Extracts the uppercase ASCII drive letter from an exact mount root (`X:\` or `X:/`).
@@ -102,6 +116,11 @@ impl DirectoryPathCache {
             .map(|s| 2 * size_of::<usize>() + s.len())
             .sum();
         table + strings
+    }
+
+    /// Number of directory paths currently retained by the cache eviction policy.
+    pub fn entry_count(&self) -> usize {
+        self.cache.read().map_or(0, |lock| lock.len())
     }
 
     /// Reconstructs the parent directory path using a pre-normalized `Arc<str>` root ending in `\`.
@@ -217,12 +236,11 @@ fn reconstruct_dir_path(
     let mut chain = Vec::new();
     let mut curr_idx = dir_idx;
     let mut visited = 0;
-    const MAX_DEPTH: usize = 256;
     let mut cached_prefix = None;
 
     {
         let read_guard = cache.read().ok();
-        while curr_idx != FileRecord::ROOT_PARENT && visited < MAX_DEPTH {
+        while curr_idx != FileRecord::ROOT_PARENT && visited < MAX_PATH_DEPTH {
             visited += 1;
             let Some(rec) = records.get(curr_idx as usize) else {
                 break;
@@ -414,8 +432,8 @@ mod tests {
             (MAX_DIRECTORY_CACHE_ENTRIES * 2 + 2) as u32,
         );
         assert_eq!(&*path, format!("C:\\dir_{MAX_DIRECTORY_CACHE_ENTRIES}\\"));
-        let len = cache.cache.read().unwrap().len();
-        assert!(len > (MAX_DIRECTORY_CACHE_ENTRIES * 7 / 10));
-        assert!(len <= MAX_DIRECTORY_CACHE_ENTRIES);
+        let cached = cache.entry_count();
+        assert!(cached > MAX_DIRECTORY_CACHE_ENTRIES * 7 / 10);
+        assert!(cached <= MAX_DIRECTORY_CACHE_ENTRIES);
     }
 }

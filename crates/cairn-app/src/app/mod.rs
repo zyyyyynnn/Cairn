@@ -317,11 +317,6 @@ impl FirstRowsFrame {
         self.recorded = true;
         true
     }
-
-    #[cfg(test)]
-    pub(crate) fn is_recording(&self) -> bool {
-        self.recorded
-    }
 }
 
 pub struct ResultsDomain {
@@ -360,11 +355,6 @@ impl ResultSummary {
 
     pub fn bytes(&self) -> u64 {
         self.bytes
-    }
-
-    #[cfg(test)]
-    pub fn count(&self) -> usize {
-        self.count
     }
 
     pub fn text(&self, i18n: &I18nManager) -> String {
@@ -1508,54 +1498,35 @@ mod tests {
     }
 
     #[test]
-    fn a_result_summary_is_unknown_until_a_result_set_completes() {
-        let i18n = crate::shell::i18n::I18nManager::default();
+    fn the_result_summary_text_tracks_known_counts_and_sizes() {
+        let en = crate::shell::i18n::I18nManager::new("en-US");
+        let zh = crate::shell::i18n::I18nManager::new("zh-CN");
         let mut summary = ResultSummary::default();
         assert!(!summary.is_known());
 
         summary.set(0, 0);
         assert!(summary.is_known());
-        let zero = summary.text(&i18n);
-        assert!(zero.contains('0'), "{zero}");
+        assert!(summary.text(&en).contains('0'));
 
         summary.set(1_409_944, 1_500_000_000);
-        assert_eq!(summary.count(), 1_409_944);
         assert_eq!(summary.bytes(), 1_500_000_000);
-        let text = summary.text(&i18n);
-        assert!(
-            text.contains("1409944") || text.contains("1,409,944"),
-            "{text}"
-        );
+        let text = summary.text(&en);
+        assert!(text.contains("1,409,944"), "{text}");
         assert!(text.contains("GB"), "{text}");
+
+        summary.set(206_211, 0);
+        for locale in [&en, &zh] {
+            let text = summary.text(locale);
+            assert!(text.contains("206,211"), "{text}");
+            assert!(
+                !text.contains("0 B") && !text.contains("0B"),
+                "a zero-byte result omits the size: {text}"
+            );
+        }
 
         summary.clear();
         assert!(!summary.is_known());
-        assert_eq!(summary.count(), 0);
         assert_eq!(summary.bytes(), 0);
-    }
-
-    #[test]
-    fn zero_byte_results_omit_the_size_while_known() {
-        let zh = crate::shell::i18n::I18nManager::new("zh-CN");
-        let en = crate::shell::i18n::I18nManager::new("en-US");
-        let mut summary = ResultSummary::default();
-        summary.set(206_211, 0);
-
-        let zh_text = summary.text(&zh);
-        assert!(zh_text.contains("206,211"), "{zh_text}");
-        assert!(zh_text.contains("项目"), "{zh_text}");
-        assert!(
-            !zh_text.contains("0 B") && !zh_text.contains("0B"),
-            "{zh_text}"
-        );
-
-        let en_text = summary.text(&en);
-        assert!(en_text.contains("206,211"), "{en_text}");
-        assert!(en_text.contains("items"), "{en_text}");
-        assert!(
-            !en_text.contains("0 B") && !en_text.contains("0B"),
-            "{en_text}"
-        );
     }
 
     #[test]
@@ -1563,13 +1534,11 @@ mod tests {
         with_app(|this, cx| {
             this.apply_query_payload(true, query_result(3, 1_500_000_000), cx);
             assert!(this.results.summary.is_known());
-            assert_eq!(this.results.summary.count(), 3);
             assert_eq!(this.results.summary.bytes(), 1_500_000_000);
             let text = this.results.summary.text(&this.i18n);
-            assert!(text.contains("GB"), "{text}");
+            assert!(text.contains('3') && text.contains("GB"), "{text}");
 
             this.apply_query_payload(false, query_result(5, 0), cx);
-            assert_eq!(this.results.summary.count(), 5);
             assert_eq!(this.results.summary.bytes(), 0);
             assert!(
                 this.results.table.total_rows() == 5,
@@ -1606,7 +1575,6 @@ mod tests {
             this.apply_recycle_bin_filter(true, cx);
 
             assert!(this.results.summary.is_known());
-            assert_eq!(this.results.summary.count(), 2);
             assert_eq!(
                 this.results.summary.bytes(),
                 0,
@@ -1619,10 +1587,10 @@ mod tests {
             this.recycle_bin.install_listing(Vec::new());
             this.apply_recycle_bin_filter(true, cx);
             assert!(this.results.summary.is_known());
-            assert_eq!(
-                this.results.summary.count(),
-                0,
-                "an empty bin is a known zero-item result"
+            let text = this.results.summary.text(&this.i18n);
+            assert!(
+                text.contains('0'),
+                "an empty bin is a known zero-item result: {text}"
             );
         });
     }
@@ -1641,7 +1609,6 @@ mod tests {
             second.record(true),
             "another window keeps its own first-frame marker"
         );
-        assert!(first.is_recording() && second.is_recording());
     }
 
     #[test]
@@ -1649,7 +1616,6 @@ mod tests {
         let mut frame = FirstRowsFrame::default();
 
         assert!(!frame.record(false));
-        assert!(!frame.is_recording());
         assert!(
             frame.record(true),
             "the first frame that actually paints rows still records"

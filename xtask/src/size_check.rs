@@ -26,8 +26,7 @@ const PROD_BASELINE: &[(&str, usize)] = &[
     ("crates/cairn-core/src/sort.rs", 1046),
     ("crates/cairn-core/src/syntax.rs", 1130),
     ("crates/cairn-service/src/sync_engine/search.rs", 1258),
-    ("crates/cairn-setup/src/app.rs", 1084),
-    ("crates/cairn-setup/src/platform.rs", 1190),
+    ("crates/cairn-setup/src/platform.rs", 1188),
     ("crates/cairn-setup/src/view.rs", 1272),
 ];
 

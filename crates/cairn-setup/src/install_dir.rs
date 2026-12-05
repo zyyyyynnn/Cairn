@@ -9,7 +9,7 @@
 //! hidden worker retries the rest after this process exits.
 //!
 //! ## Design notes
-//! - `spawn_install_dir_cleanup` returns `DeferredCleanup`: `residuals` lists product files that survived the synchronous pass and are not this process's own image, and `result_path` is where the worker records its final outcome.
+//! - `spawn_install_dir_cleanup` returns `DeferredCleanup`: `residual_files` lists product files that survived the synchronous pass and are not this process's own image, `folder_remaining` records a folder that non-product content keeps alive, and `result_path` is where the worker records its final outcome.
 //! - The pending manifest is written to `result_path` before the worker starts, so an interrupted worker still leaves the residual state on disk.
 //! - The worker records `complete` or `pending=<names>`; a deletion it cannot perform is never reported as complete.
 
@@ -23,24 +23,48 @@ use windows::Win32::Storage::FileSystem::FILE_ATTRIBUTE_DIRECTORY;
 
 #[derive(Debug, Default, PartialEq, Eq)]
 pub struct DeferredCleanup {
-    pub residuals: Vec<String>,
+    pub residual_files: Vec<String>,
+    pub folder_remaining: bool,
     pub result_path: Option<PathBuf>,
 }
 
 impl DeferredCleanup {
     pub fn residual_warning(&self) -> Option<String> {
-        if self.residuals.is_empty() {
+        if self.residual_files.is_empty() && !self.folder_remaining {
             return None;
         }
         let status = self.result_path.as_ref().map_or_else(
             || "no status file".to_string(),
             |path| format!("status: {}", path.display()),
         );
+        if self.residual_files.is_empty() {
+            return Some(format!("install folder: the folder remains; {status}"));
+        }
         Some(format!(
             "install folder: {} product files remain ({}); {status}",
-            self.residuals.len(),
-            self.residuals.join(", ")
+            self.residual_files.len(),
+            self.residual_files.join(", ")
         ))
+    }
+}
+
+#[derive(Debug, Default, PartialEq, Eq)]
+struct FolderRemoval {
+    files: Vec<String>,
+    folder_remaining: bool,
+}
+
+impl FolderRemoval {
+    fn nothing_remains(&self) -> bool {
+        self.files.is_empty() && !self.folder_remaining
+    }
+
+    fn describe(&self) -> String {
+        if self.files.is_empty() {
+            "the install folder remains".to_string()
+        } else {
+            format!("{} product files remain", self.files.len())
+        }
     }
 }
 
@@ -51,10 +75,13 @@ $p = [int]$env:CAIRN_CLEANUP_PID; \
 if ($p -gt 0) { \
     $proc = $null; \
     try { $proc = [System.Diagnostics.Process]::GetProcessById($p) } catch [System.ArgumentException] { } catch { exit 2 }; \
-    if ($null -ne $proc) { \
-        try { $path = $proc.Path } catch { exit 2 }; \
-        if ($path -ine $env:CAIRN_CLEANUP_EXE) { exit 2 }; \
-        if (-not $proc.WaitForExit(10000)) { exit 2 } \
+    if ($null -ne $proc -and -not $proc.HasExited) { \
+        $path = $null; \
+        try { $path = $proc.Path } catch { if (-not $proc.HasExited) { exit 2 } }; \
+        if (-not $proc.HasExited) { \
+            if ($path -ine $env:CAIRN_CLEANUP_EXE) { exit 2 }; \
+            $proc.WaitForExit() \
+        } \
     } \
 }; \
 $d = $env:CAIRN_CLEANUP_DIR; \
@@ -117,8 +144,8 @@ fn remove_verified_file(path: &Path) -> std::io::Result<()> {
     handle.delete(false)
 }
 
-fn remove_install_folder_now(install_dir: &Path) -> Vec<String> {
-    let mut remaining = Vec::new();
+fn remove_install_folder_now(install_dir: &Path) -> FolderRemoval {
+    let mut files = Vec::new();
     for name in PRODUCT_FILES {
         let path = install_dir.join(name);
         if !path.is_file() {
@@ -127,17 +154,22 @@ fn remove_install_folder_now(install_dir: &Path) -> Vec<String> {
         match remove_verified_file(&path) {
             Ok(()) => {}
             Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
-            Err(_) => remaining.push(name.to_string()),
+            Err(_) => files.push(name.to_string()),
         }
     }
-    if remaining.is_empty() {
+    let folder_remaining = if files.is_empty() {
         match std::fs::remove_dir(install_dir) {
-            Ok(()) => {}
-            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
-            Err(_) => remaining.push("<install folder>".to_string()),
+            Ok(()) => false,
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => false,
+            Err(_) => true,
         }
+    } else {
+        false
+    };
+    FolderRemoval {
+        files,
+        folder_remaining,
     }
-    remaining
 }
 
 fn cleanup_residuals(remaining: &[String], own_image: Option<&str>) -> Vec<String> {
@@ -194,36 +226,37 @@ pub fn spawn_install_dir_cleanup(install_dir: &Path) -> Result<DeferredCleanup, 
         .and_then(|name| name.to_str())
         .map(str::to_string);
 
-    let remaining = remove_install_folder_now(&install_dir);
-    if remaining.is_empty() {
+    let removal = remove_install_folder_now(&install_dir);
+    if removal.nothing_remains() {
         return Ok(DeferredCleanup::default());
     }
 
     let result_path = cleanup_result_path().map_err(|error| error.to_string())?;
-    let manifest = format!("pending={}\n", remaining.join(";"));
+    let manifest = format!("pending={}\n", removal.files.join(";"));
     if let Err(error) = std::fs::write(&result_path, manifest) {
         return Err(format!(
-            "{} product files remain and the cleanup record could not be written: {error}",
-            remaining.len()
+            "{} and the cleanup record could not be written: {error}",
+            removal.describe()
         ));
     }
     cleanup_command(
         &install_dir,
         std::process::id(),
         &own_exe,
-        &remaining,
+        &removal.files,
         &result_path,
     )
     .spawn()
     .map_err(|error| {
         format!(
-            "{} product files remain and the deferred cleanup could not start: {error}",
-            remaining.len()
+            "{} and the deferred cleanup could not start: {error}",
+            removal.describe()
         )
     })?;
 
     Ok(DeferredCleanup {
-        residuals: cleanup_residuals(&remaining, own_name.as_deref()),
+        residual_files: cleanup_residuals(&removal.files, own_name.as_deref()),
+        folder_remaining: removal.folder_remaining,
         result_path: Some(result_path),
     })
 }
@@ -275,7 +308,8 @@ mod tests {
         let _lock = lock_file(&locked_path);
 
         let remaining = super::remove_install_folder_now(&install);
-        assert_eq!(remaining, vec!["Cairn.exe".to_string()]);
+        assert_eq!(remaining.files, vec!["Cairn.exe".to_string()]);
+        assert!(!remaining.folder_remaining);
         assert!(locked_path.is_file(), "the locked file must survive");
         assert!(
             !install.join("CairnCli.exe").exists(),
@@ -367,7 +401,34 @@ mod tests {
         std::fs::write(install.join("leftover.tmp"), b"stray").expect("stray file");
 
         let remaining = super::remove_install_folder_now(&install);
-        assert_eq!(remaining, vec!["<install folder>".to_string()]);
+        assert!(remaining.files.is_empty());
+        assert!(remaining.folder_remaining);
         assert!(install.is_dir());
+
+        let warning = super::DeferredCleanup {
+            residual_files: remaining.files,
+            folder_remaining: remaining.folder_remaining,
+            result_path: None,
+        }
+        .residual_warning()
+        .expect("a surviving folder is a residual");
+        assert!(warning.contains("the folder remains"), "{warning}");
+        assert!(!warning.contains('<'), "no file-name sentinel: {warning}");
+    }
+
+    #[test]
+    fn a_clean_synchronous_pass_reports_no_residual() {
+        assert_eq!(super::DeferredCleanup::default().residual_warning(), None);
+        let warning = super::DeferredCleanup {
+            residual_files: vec!["Cairn.exe".to_string()],
+            folder_remaining: false,
+            result_path: None,
+        }
+        .residual_warning()
+        .expect("a surviving product file is a residual");
+        assert!(
+            warning.contains("1 product files remain (Cairn.exe)"),
+            "{warning}"
+        );
     }
 }

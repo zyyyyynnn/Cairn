@@ -25,7 +25,6 @@ mod backfill;
 mod status;
 mod worker_process;
 
-use self::status::content_dir_bytes;
 use self::worker_process::worker_exit_is_transient;
 
 pub(in crate::sync_engine) struct ContentPipeline {
@@ -56,7 +55,7 @@ impl ContentPipeline {
         } else {
             ContentIndexStatus {
                 state: ContentIndexState::Disabled,
-                index_bytes: content_dir_bytes(dir),
+                index_bytes: cairn_content::directory_size_bytes(dir),
                 ..Default::default()
             }
         };

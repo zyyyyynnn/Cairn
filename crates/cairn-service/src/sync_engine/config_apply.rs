@@ -65,11 +65,7 @@ impl MultiVolumeEngine {
         let full_path_rules =
             crate::exclusion::ExclusionRules::parse(&cfg.excluded_paths).uses_full_path_rules();
         let mut lock = self.volumes.write().unwrap();
-        lock.retain(|&d, _| {
-            !cfg.excluded_drives
-                .iter()
-                .any(|&ex| ex.eq_ignore_ascii_case(&d))
-        });
+        lock.retain(|&d, _| !cfg.is_drive_excluded(d));
         for vol in lock.values_mut() {
             vol.set_full_path_exclusion_rules(full_path_rules);
         }

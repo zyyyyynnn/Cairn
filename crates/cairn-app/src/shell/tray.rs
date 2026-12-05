@@ -274,6 +274,38 @@ mod tests {
     }
 
     #[test]
+    fn an_exiting_window_is_never_shown_from_tray() {
+        crate::app::test_support::with_test_app(|cx: &mut gpui_kit::gpui::App| {
+            gpui_kit::init(cx);
+            let activation = Rc::new(TestWindowActivation::new());
+            let (handle, app) = gpui_kit::open_window(
+                WindowOptions {
+                    show: false,
+                    focus: false,
+                    ..WindowOptions::default()
+                },
+                cx,
+                |window, cx| {
+                    cx.new(|cx| CairnApp::new_with_test_activation(window, cx, activation.clone()))
+                },
+            )
+            .expect("tray test window opens");
+
+            handle
+                .update(cx, |_, window, cx| {
+                    app.update(cx, |app, cx| {
+                        app.lifecycle = WindowLifecycle::Exiting;
+                        app.show_from_tray(window, cx);
+                        assert_eq!(app.lifecycle, WindowLifecycle::Exiting);
+                        assert_eq!(activation.show_count(), 0);
+                    });
+                })
+                .expect("window update succeeds");
+            cx.quit();
+        });
+    }
+
+    #[test]
     fn modal_dialog_blocks_background_tray_commands() {
         crate::app::test_support::with_test_app(|cx: &mut gpui_kit::gpui::App| {
             gpui_kit::init(cx);

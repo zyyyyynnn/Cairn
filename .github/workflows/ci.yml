@@ -85,8 +85,10 @@ jobs:
             case "$file" in
               Cargo.toml|Cargo.lock|rust-toolchain.toml|clippy.toml|deny.toml|.cargo/config.toml|.github/workflows/ci.yml|.github/actions/*) shared=true ;;
               crates/cairn-cli/Cargo.toml|crates/cairn-cli/build.rs) packaging=true ;;
+              crates/cairn-service/Cargo.toml|crates/cairn-service/build.rs|crates/cairn-worker/Cargo.toml|crates/cairn-worker/build.rs) packaging=true ;;
               xtask/src/package.rs|xtask/src/versioning.rs|xtask/src/lib.rs|xtask/Cargo.toml|xtask/build.rs|crates/cairn-setup/*|crates/cairn-setup-bin/*) packaging=true ;;
               xtask/src/bench.rs|xtask/src/corpus.rs) bench=true; tools=true ;;
+              xtask/src/main.rs) bench=true; packaging=true; tools=true ;;
               xtask/*) tools=true ;;
               crates/cairn-ui/*|crates/cairn-app/*|assets/*) desktop=true ;;
               crates/cairn-core/*|crates/cairn-protocol/*|crates/cairn-client/*) shared_engine=true ;;

@@ -19,9 +19,24 @@ pub struct NamePoolPartsError {
 /// Continuous byte pool storing UTF-8 file names alongside a case-folded lowercase copy.
 /// Ensures maximum CPU cache locality and zero individual heap allocations per file.
 #[derive(Clone, Default, Serialize, Deserialize)]
+#[serde(try_from = "RawNamePool")]
 pub struct NamePool {
     arena: Vec<u8>,
     folded_arena: Vec<u8>,
+}
+
+#[derive(Deserialize)]
+struct RawNamePool {
+    arena: Vec<u8>,
+    folded_arena: Vec<u8>,
+}
+
+impl TryFrom<RawNamePool> for NamePool {
+    type Error = NamePoolPartsError;
+
+    fn try_from(raw: RawNamePool) -> Result<Self, Self::Error> {
+        Self::try_from_raw_parts(raw.arena, raw.folded_arena)
+    }
 }
 
 use crate::text_match::{self, fold_append};
@@ -70,8 +85,11 @@ impl NamePool {
     /// - `length`: byte length in UTF-8
     /// - `ext_offset`: relative byte offset within the name pointing after the last '.',
     ///   or `u16::MAX` if no extension is present.
+    ///
+    /// Panics once the arena grows past the `u32` offset space that record offsets reserve.
     pub fn insert(&mut self, name: &str) -> (u32, u16, u16) {
-        let offset = self.arena.len() as u32;
+        let offset = u32::try_from(self.arena.len())
+            .expect("name arena exceeded the u32 offset space reserved by record offsets");
         let max_len = (u16::MAX as usize).min(name.len());
         let mut valid_len = max_len;
         while valid_len > 0 && !name.is_char_boundary(valid_len) {
@@ -199,6 +217,20 @@ mod tests {
             .expect("byte-aligned parts must construct");
         assert_eq!(pool.get_name(0, 1), "a");
         assert_eq!(pool.len(), 1);
+    }
+
+    #[test]
+    fn serde_deserialization_goes_through_the_alignment_check() {
+        let mut pool = NamePool::default();
+        let (offset, len, _) = pool.insert("Serde.TXT");
+        let encoded = serde_json::to_string(&pool).expect("serialize name pool");
+        let decoded: NamePool = serde_json::from_str(&encoded).expect("round-trip name pool");
+        assert_eq!(decoded.get_name(offset, len), "Serde.TXT");
+
+        let unaligned = r#"{"arena":[97],"folded_arena":[]}"#;
+        let err = serde_json::from_str::<NamePool>(unaligned)
+            .expect_err("deserialization must reject unaligned arenas");
+        assert!(err.to_string().contains("byte-aligned"), "{err}");
     }
 
     #[test]

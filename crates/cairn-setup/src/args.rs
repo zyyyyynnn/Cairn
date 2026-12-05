@@ -14,6 +14,8 @@ const RESTART_FLAG_NAME: &str = "--restart-app";
 const SHA256_FLAGS: [&str; 3] = ["--expected-sha256", "/expected-sha256", "-expected-sha256"];
 const SHA256_FLAG_NAME: &str = "--expected-sha256";
 const SHA256_HEX_LENGTH: usize = 64;
+const INSTALL_DIR_FLAG: &str = "--install-dir";
+const PROGRAM_FILES_FLAG: &str = "--program-files";
 
 /// Presentation of an accepted setup command line.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -38,11 +40,21 @@ pub struct UninstallArguments {
     pub mode: SetupMode,
 }
 
+/// A parsed `CairnInstallGuard` command line. Both folder arguments are mandatory.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct GuardArguments {
+    /// The install folder the MSI received.
+    pub install_dir: String,
+    /// The Program Files root the folder must live under.
+    pub program_files: String,
+}
+
 /// Why a command line was refused. The binaries report these as a usage failure (exit code 2).
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum ArgumentError {
     Unknown(String),
     MissingValue(&'static str),
+    MissingFlag(&'static str),
     InvalidValue { flag: &'static str, value: String },
     Duplicate(&'static str),
     UpdateFlagsRequireQuiet(&'static str),
@@ -53,6 +65,7 @@ impl std::fmt::Display for ArgumentError {
         match self {
             Self::Unknown(argument) => write!(f, "unknown argument `{argument}`"),
             Self::MissingValue(flag) => write!(f, "`{flag}` requires a value"),
+            Self::MissingFlag(flag) => write!(f, "`{flag}` is required"),
             Self::InvalidValue { flag, value } => write!(
                 f,
                 "`{flag}` expects a {SHA256_HEX_LENGTH}-digit hexadecimal SHA-256, got `{value}`"
@@ -129,6 +142,34 @@ pub fn parse_uninstall_arguments(args: &[String]) -> Result<UninstallArguments, 
     Ok(UninstallArguments { mode })
 }
 
+/// Parses the `CairnInstallGuard` command line. Both paths are required, and any other token is
+/// refused instead of ignored.
+pub fn parse_guard_arguments(args: &[String]) -> Result<GuardArguments, ArgumentError> {
+    let mut install_dir = None;
+    let mut program_files = None;
+    let mut index = 0;
+    while let Some(raw) = args.get(index) {
+        let (flag, slot) = match raw.to_ascii_lowercase().as_str() {
+            INSTALL_DIR_FLAG => (INSTALL_DIR_FLAG, &mut install_dir),
+            PROGRAM_FILES_FLAG => (PROGRAM_FILES_FLAG, &mut program_files),
+            _ => return Err(ArgumentError::Unknown(raw.clone())),
+        };
+        if slot.is_some() {
+            return Err(ArgumentError::Duplicate(flag));
+        }
+        let value = args
+            .get(index + 1)
+            .filter(|value| !value.is_empty() && !value.starts_with(['-', '/']))
+            .ok_or(ArgumentError::MissingValue(flag))?;
+        *slot = Some(value.clone());
+        index += 2;
+    }
+    Ok(GuardArguments {
+        install_dir: install_dir.ok_or(ArgumentError::MissingFlag(INSTALL_DIR_FLAG))?,
+        program_files: program_files.ok_or(ArgumentError::MissingFlag(PROGRAM_FILES_FLAG))?,
+    })
+}
+
 fn is_sha256(value: &str) -> bool {
     value.len() == SHA256_HEX_LENGTH && value.chars().all(|digit| digit.is_ascii_hexdigit())
 }
@@ -136,7 +177,8 @@ fn is_sha256(value: &str) -> bool {
 #[cfg(test)]
 mod tests {
     use super::{
-        ArgumentError, SetupArguments, SetupMode, parse_setup_arguments, parse_uninstall_arguments,
+        ArgumentError, SetupArguments, SetupMode, parse_guard_arguments, parse_setup_arguments,
+        parse_uninstall_arguments,
     };
 
     fn argv(values: &[&str]) -> Vec<String> {
@@ -289,5 +331,81 @@ mod tests {
             let parsed = parse_uninstall_arguments(&argv(&[quiet])).expect("quiet alias");
             assert_eq!(parsed.mode, SetupMode::Quiet, "{quiet}");
         }
+    }
+
+    #[test]
+    fn the_install_guard_requires_both_paths_in_any_order() {
+        let parsed = parse_guard_arguments(&argv(&[
+            "--program-files",
+            r"C:\Program Files",
+            "--install-dir",
+            r"C:\Program Files\Cairn\",
+        ]))
+        .expect("the MSI command line");
+        assert_eq!(parsed.install_dir, r"C:\Program Files\Cairn\");
+        assert_eq!(parsed.program_files, r"C:\Program Files");
+
+        let flipped = parse_guard_arguments(&argv(&[
+            "--INSTALL-DIR",
+            r"C:\Program Files\Cairn",
+            "--PROGRAM-FILES",
+            r"C:\Program Files",
+        ]))
+        .expect("flag names are case-insensitive");
+        assert_eq!(flipped.install_dir, r"C:\Program Files\Cairn");
+    }
+
+    #[test]
+    fn the_install_guard_fails_closed_on_unknown_missing_and_duplicate_flags() {
+        assert_eq!(
+            parse_guard_arguments(&argv(&["--install-dir", r"C:\Program Files\Cairn"])),
+            Err(ArgumentError::MissingFlag("--program-files"))
+        );
+        assert_eq!(
+            parse_guard_arguments(&argv(&["--program-files", r"C:\Program Files"])),
+            Err(ArgumentError::MissingFlag("--install-dir"))
+        );
+        assert_eq!(
+            parse_guard_arguments(&argv(&[
+                "--install-dir",
+                r"C:\Program Files\Cairn",
+                "--program-files",
+                r"C:\Program Files",
+                "--force",
+            ])),
+            Err(ArgumentError::Unknown("--force".to_string()))
+        );
+        assert_eq!(
+            parse_guard_arguments(&argv(&["--install-dir"])),
+            Err(ArgumentError::MissingValue("--install-dir"))
+        );
+        assert_eq!(
+            parse_guard_arguments(&argv(&[
+                "--install-dir",
+                "",
+                "--program-files",
+                r"C:\Program Files",
+            ])),
+            Err(ArgumentError::MissingValue("--install-dir"))
+        );
+        assert_eq!(
+            parse_guard_arguments(&argv(&[
+                "--install-dir",
+                r"C:\Program Files\Cairn",
+                "--install-dir",
+                r"C:\Program Files\Other",
+            ])),
+            Err(ArgumentError::Duplicate("--install-dir"))
+        );
+        assert_eq!(
+            parse_guard_arguments(&argv(&[
+                "C:\\Program Files\\Cairn",
+                "--program-files",
+                r"C:\Program Files",
+            ])),
+            Err(ArgumentError::Unknown(
+                r"C:\Program Files\Cairn".to_string()
+            ))
+        );
     }
 }

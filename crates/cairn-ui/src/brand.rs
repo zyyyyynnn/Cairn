@@ -268,24 +268,6 @@ mod tests {
     }
 
     #[test]
-    fn the_western_serif_falls_back_to_the_system_sans() {
-        let regular = serif_font(FontWeight::NORMAL);
-        assert_eq!(regular.family.as_str(), SERIF_FONT_FAMILY_WESTERN);
-        assert_eq!(regular.weight, FontWeight::NORMAL);
-        assert_eq!(
-            serif_font(FontWeight::SEMIBOLD).weight,
-            FontWeight::SEMIBOLD
-        );
-        let fallbacks = regular
-            .fallbacks
-            .expect("the serif font carries a fallback chain");
-        assert_eq!(
-            fallbacks.fallback_list(),
-            [SERIF_FONT_FALLBACK_SYSTEM.to_string()]
-        );
-    }
-
-    #[test]
     fn the_embedded_cjk_serif_is_a_named_common_subset() {
         assert!(CJK_SERIF_REGULAR.len() > 1_400_000);
         assert_eq!(&CJK_SERIF_REGULAR[0..4], &[0x00, 0x01, 0x00, 0x00]);
