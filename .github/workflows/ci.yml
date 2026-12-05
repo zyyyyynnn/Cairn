@@ -38,6 +38,8 @@ jobs:
       run_engine: ${{ steps.classify.outputs.run_engine }}
       run_desktop_tests: ${{ steps.classify.outputs.run_desktop_tests }}
       run_package: ${{ steps.classify.outputs.run_package }}
+      run_tools: ${{ steps.classify.outputs.run_tools }}
+      run_bench: ${{ steps.classify.outputs.run_bench }}
     steps:
       - id: filter
         if: github.event_name == 'pull_request'
@@ -60,11 +62,11 @@ jobs:
         run: |
           set -euo pipefail
           if [[ "$EVENT" != "pull_request" ]]; then
-            printf 'docs_only=false\nrun_engine=true\nrun_desktop_tests=true\nrun_package=true\n' >> "$GITHUB_OUTPUT"
+            printf 'docs_only=false\nrun_engine=true\nrun_desktop_tests=true\nrun_package=true\nrun_tools=true\nrun_bench=true\n' >> "$GITHUB_OUTPUT"
             exit 0
           fi
           if [[ "$CODE_CHANGED" != "true" ]]; then
-            printf 'docs_only=true\nrun_engine=false\nrun_desktop_tests=false\nrun_package=false\n' >> "$GITHUB_OUTPUT"
+            printf 'docs_only=true\nrun_engine=false\nrun_desktop_tests=false\nrun_package=false\nrun_tools=false\nrun_bench=false\n' >> "$GITHUB_OUTPUT"
             exit 0
           fi
           engine=false
@@ -73,6 +75,8 @@ jobs:
           desktop=false
           packaging=false
           shared=false
+          tools=false
+          bench=false
           other=false
           package=false
           while IFS= read -r file; do
@@ -80,22 +84,29 @@ jobs:
             [[ -z "$file" ]] && continue
             case "$file" in
               Cargo.toml|Cargo.lock|rust-toolchain.toml|clippy.toml|deny.toml|.cargo/config.toml|.github/workflows/ci.yml|.github/actions/*) shared=true ;;
+              crates/cairn-cli/Cargo.toml|crates/cairn-cli/build.rs) packaging=true ;;
               xtask/src/package.rs|xtask/src/versioning.rs|xtask/src/lib.rs|xtask/Cargo.toml|xtask/build.rs|crates/cairn-setup/*|crates/cairn-setup-bin/*) packaging=true ;;
+              xtask/src/bench.rs|xtask/src/corpus.rs) bench=true; tools=true ;;
+              xtask/*) tools=true ;;
               crates/cairn-ui/*|crates/cairn-app/*|assets/*) desktop=true ;;
               crates/cairn-core/*|crates/cairn-protocol/*|crates/cairn-client/*) shared_engine=true ;;
-              crates/cairn-ntfs/*|crates/cairn-content/*|crates/cairn-service/*|crates/cairn-worker/*|crates/cairn-cli/*|xtask/*) engine=true ;;
+              crates/cairn-ntfs/*|crates/cairn-content/*|crates/cairn-service/*|crates/cairn-worker/*|crates/cairn-cli/*) engine=true ;;
               *) other=true ;;
             esac
           done < <(jq -r '.[]' <<< "${CODE_FILES:-[]}")
           if $shared || $packaging || $other || $desktop; then
             engine=true
+            bench=true
             desktop_tests=true
             package=true
           elif $shared_engine; then
             engine=true
+            bench=true
             desktop_tests=true
+          elif $engine; then
+            bench=true
           fi
-          printf 'docs_only=false\nrun_engine=%s\nrun_desktop_tests=%s\nrun_package=%s\n' "$engine" "$desktop_tests" "$package" >> "$GITHUB_OUTPUT"
+          printf 'docs_only=false\nrun_engine=%s\nrun_desktop_tests=%s\nrun_package=%s\nrun_tools=%s\nrun_bench=%s\n' "$engine" "$desktop_tests" "$package" "$tools" "$bench" >> "$GITHUB_OUTPUT"
 
   repo-gates:
     name: Repository Gates
@@ -313,7 +324,7 @@ jobs:
   test-service:
     name: Test / Service & Tooling
     needs: changes
-    if: needs.changes.outputs.docs_only != 'true' && needs.changes.outputs.run_engine == 'true'
+    if: needs.changes.outputs.docs_only != 'true' && (needs.changes.outputs.run_engine == 'true' || needs.changes.outputs.run_tools == 'true')
     runs-on: windows-latest
     timeout-minutes: 30
     steps:
@@ -434,7 +445,7 @@ jobs:
   bench_query:
     name: Benchmark / Query
     needs: changes
-    if: needs.changes.outputs.docs_only != 'true' && needs.changes.outputs.run_engine == 'true'
+    if: needs.changes.outputs.docs_only != 'true' && needs.changes.outputs.run_bench == 'true'
     runs-on: windows-latest
     timeout-minutes: 20
     steps:
@@ -472,6 +483,8 @@ jobs:
           DOCS_ONLY: ${{ needs.changes.outputs.docs_only }}
           RUN_ENGINE: ${{ needs.changes.outputs.run_engine }}
           RUN_DESKTOP_TESTS: ${{ needs.changes.outputs.run_desktop_tests }}
+          RUN_TOOLS: ${{ needs.changes.outputs.run_tools }}
+          RUN_BENCH: ${{ needs.changes.outputs.run_bench }}
           ENGINE_RESULT: ${{ needs.test-engine.result }}
           SERVICE_RESULT: ${{ needs.test-service.result }}
           DESKTOP_RESULT: ${{ needs.test-desktop.result }}
@@ -490,11 +503,11 @@ jobs:
             echo "Engine tests did not succeed."
             exit 1
           fi
-          if [[ "$RUN_ENGINE" == "true" && "$SERVICE_RESULT" != "success" ]]; then
+          if [[ ("$RUN_ENGINE" == "true" || "$RUN_TOOLS" == "true") && "$SERVICE_RESULT" != "success" ]]; then
             echo "Service and tooling tests did not succeed."
             exit 1
           fi
-          if [[ "$RUN_ENGINE" == "true" && "$BENCH_RESULT" != "success" ]]; then
+          if [[ "$RUN_BENCH" == "true" && "$BENCH_RESULT" != "success" ]]; then
             echo "Query regression benchmark did not succeed."
             exit 1
           fi
@@ -502,7 +515,7 @@ jobs:
             echo "Desktop tests did not succeed."
             exit 1
           fi
-          if [[ "$RUN_ENGINE" != "true" && "$RUN_DESKTOP_TESTS" != "true" ]]; then
+          if [[ "$RUN_ENGINE" != "true" && "$RUN_DESKTOP_TESTS" != "true" && "$RUN_TOOLS" != "true" && "$RUN_BENCH" != "true" ]]; then
             echo "No test suite was selected for this change."
             exit 1
           fi
