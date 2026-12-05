@@ -127,6 +127,21 @@ pub struct ContentIndexTask {
     pub path: String,
 }
 
+/// The JSON object `CairnWorker.exe` writes to stdout after applying a content batch: files it
+/// extracted and indexed, and files it skipped.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct WorkerBatchSummary {
+    pub processed: u64,
+    pub failed: u64,
+}
+
+impl WorkerBatchSummary {
+    /// `true` when the worker skipped at least one task; the batch as a whole still succeeded.
+    pub fn is_partial(&self) -> bool {
+        self.failed > 0
+    }
+}
+
 /// One file handed to `CairnWorker.exe` for extended property extraction (`IDX-12`).
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct PropertyExtractTask {
@@ -136,13 +151,52 @@ pub struct PropertyExtractTask {
     pub path: String,
 }
 
-/// Extracted extended properties returned by `CairnWorker.exe` (`IDX-12`).
+/// Outcome of reading one file for extended properties (`IDX-12`).
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "outcome", rename_all = "snake_case")]
+pub enum PropertyExtraction {
+    /// The in-repo parsers produced properties.
+    Found { properties: RecordPropertyData },
+    /// The file was readable and produced no properties, or its container failed structural checks.
+    NoProperties,
+    /// The file could not be opened or read, so previously indexed properties remain unknown.
+    Failed { error: PropertyExtractFailure },
+}
+
+/// Extracted extended properties returned by `CairnWorker.exe` for one task (`IDX-12`).
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct PropertyExtractResult {
     pub source_id: SourceId,
     pub record_key: u64,
     pub modified_ts: i64,
-    pub properties: Option<RecordPropertyData>,
+    pub extraction: PropertyExtraction,
+}
+
+/// Why `CairnWorker.exe` could not read a file for extended-property extraction.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PropertyExtractFailure {
+    pub kind: PropertyExtractFailureKind,
+    pub message: String,
+}
+
+impl PropertyExtractFailure {
+    pub fn new(kind: PropertyExtractFailureKind, message: impl Into<String>) -> Self {
+        Self {
+            kind,
+            message: message.into(),
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum PropertyExtractFailureKind {
+    /// Opening the file was refused by its permissions.
+    AccessDenied,
+    /// The path resolved to a reparse point or to a file other than the indexed one.
+    UnsafePath,
+    /// Any other read failure: sharing violation, truncated read, device error.
+    Io,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -242,7 +296,50 @@ pub struct IndexJournalStatus {
 
 #[cfg(test)]
 mod tests {
-    use super::VolumeState;
+    use super::{
+        PropertyExtractResult, PropertyExtractTask, PropertyExtraction, SourceId, VolumeState,
+        WorkerBatchSummary,
+    };
+
+    #[test]
+    fn worker_batch_summary_keeps_the_worker_stdout_wire_shape() {
+        let summary = WorkerBatchSummary {
+            processed: 3,
+            failed: 1,
+        };
+        let json = serde_json::to_string(&summary).expect("serialize");
+        assert_eq!(json, r#"{"processed":3,"failed":1}"#);
+        assert!(summary.is_partial());
+        assert!(!WorkerBatchSummary::default().is_partial());
+    }
+
+    #[test]
+    fn property_extract_result_serializes_its_explicit_outcome() {
+        let result = PropertyExtractResult {
+            source_id: SourceId(1),
+            record_key: 2,
+            modified_ts: 3,
+            extraction: PropertyExtraction::NoProperties,
+        };
+        let json = serde_json::to_string(&result).expect("serialize");
+        assert_eq!(
+            json,
+            r#"{"source_id":1,"record_key":2,"modified_ts":3,"extraction":{"outcome":"no_properties"}}"#
+        );
+        let decoded: PropertyExtractResult = serde_json::from_str(&json).expect("deserialize");
+        assert_eq!(decoded, result);
+
+        let task = PropertyExtractTask {
+            source_id: SourceId(1),
+            record_key: 2,
+            modified_ts: 3,
+            path: r"C:\clip.mp4".to_string(),
+        };
+        let decoded: PropertyExtractTask =
+            serde_json::from_str(&serde_json::to_string(&task).expect("serialize"))
+                .expect("deserialize");
+        assert_eq!(decoded, task);
+    }
 
     #[test]
     fn volume_state_keys_are_unique_and_stable() {
