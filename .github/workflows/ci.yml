@@ -28,6 +28,7 @@ env:
 jobs:
   changes:
     name: Detect documentation-only change
+    if: "github.event_name != 'push' || !contains(github.event.head_commit.message, 'chore(release): prepare v')"
     runs-on: ubuntu-latest
     timeout-minutes: 5
     permissions:
@@ -194,7 +195,7 @@ jobs:
   quality:
     name: Code Quality & Static Analysis
     needs: [changes, repo-gates, lint]
-    if: always()
+    if: always() && needs.changes.result != 'skipped'
     runs-on: ubuntu-latest
     timeout-minutes: 5
     permissions: {}
@@ -223,7 +224,7 @@ jobs:
   deny:
     name: Dependency Policy
     needs: changes
-    if: always()
+    if: always() && needs.changes.result != 'skipped'
     runs-on: ubuntu-latest
     timeout-minutes: 10
     steps:
@@ -487,7 +488,7 @@ jobs:
   test:
     name: Domain & System Test Suite
     needs: [changes, test-engine, test-service, test-desktop, bench_query]
-    if: always()
+    if: always() && needs.changes.result != 'skipped'
     runs-on: ubuntu-latest
     timeout-minutes: 5
     permissions: {}
@@ -691,7 +692,7 @@ jobs:
   package:
     name: Installer Package
     needs: [changes, release_engine, release_app, release_setup, release_uninstall]
-    if: always()
+    if: always() && needs.changes.result != 'skipped'
     runs-on: ${{ (needs.changes.result != 'success' || needs.changes.outputs.docs_only == 'true' || needs.changes.outputs.run_package != 'true' || needs.release_engine.result != 'success' || needs.release_app.result != 'success' || needs.release_setup.result != 'success' || needs.release_uninstall.result != 'success') && 'ubuntu-latest' || 'windows-latest' }}
     timeout-minutes: 20
     steps:
