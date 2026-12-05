@@ -9,7 +9,7 @@
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
-use crate::app::CairnApp;
+use crate::app::{CairnApp, WindowLifecycle};
 use crate::service::elevation::{
     ElevationError, launch_elevated_installer, lock_verified_installer,
 };
@@ -245,6 +245,7 @@ async fn download_and_verify(release: &ReleaseInfo) -> Result<(PathBuf, String),
 
     let dir = updates_dir();
     std::fs::create_dir_all(&dir).map_err(|_| UpdateError::Download)?;
+    cleanup_updates_dir(&dir);
     let stem = format!(
         "{}-{}",
         SETUP_ASSET.trim_end_matches(".exe"),
@@ -368,7 +369,37 @@ fn remove_pending_version() {
     let _ = std::fs::remove_file(pending_version_path());
 }
 
+fn cleanup_updates_dir(dir: &Path) {
+    let Ok(entries) = std::fs::read_dir(dir) else {
+        return;
+    };
+    let prefix = format!("{}-", SETUP_ASSET.trim_end_matches(".exe"));
+    for entry in entries.flatten() {
+        let Ok(file_type) = entry.file_type() else {
+            continue;
+        };
+        if !file_type.is_file() {
+            continue;
+        }
+        let name = entry.file_name();
+        let Some(name) = name.to_str() else {
+            continue;
+        };
+        if name.starts_with(&prefix)
+            && (name.ends_with(".exe") || name.ends_with(".tmp"))
+            && let Err(err) = std::fs::remove_file(entry.path())
+            && !matches!(
+                err.kind(),
+                std::io::ErrorKind::NotFound | std::io::ErrorKind::PermissionDenied
+            )
+        {
+            tracing::debug!("Failed to remove stale update file {name}: {err}");
+        }
+    }
+}
+
 pub(crate) fn take_pending_update_target() -> Option<String> {
+    cleanup_updates_dir(&updates_dir());
     let path = pending_version_path();
     let target = std::fs::read_to_string(&path).ok()?;
     let _ = std::fs::remove_file(path);
@@ -644,12 +675,12 @@ impl CairnApp {
         write_pending_version(&release.version);
         match launch_elevated_installer(&path, &expected_sha256) {
             Ok(()) => {
-                self.update_state = UpdateState::Idle;
                 drop(installer);
-                std::process::exit(0);
+                self.complete_update_handoff(cx);
             }
             Err(ElevationError::Cancelled) => {
                 drop(installer);
+                let _ = std::fs::remove_file(&path);
                 remove_pending_version();
                 self.update_state = UpdateState::Available(release);
                 let title = self.i18n.get_text("update_cancelled_title");
@@ -659,6 +690,7 @@ impl CairnApp {
             Err(ElevationError::Failed { message, .. }) => {
                 tracing::warn!("update installer could not start: {message}");
                 drop(installer);
+                let _ = std::fs::remove_file(&path);
                 remove_pending_version();
                 self.update_state = UpdateState::Available(release);
                 let title = self.i18n.get_text("update_install_failed_title");
@@ -666,6 +698,14 @@ impl CairnApp {
                 self.show_error_toast(title, body, cx);
             }
         }
+    }
+
+    fn complete_update_handoff(&mut self, cx: &mut Context<'_, Self>) {
+        self.update_state = UpdateState::Idle;
+        self.sync_tray_update_item();
+        self.lifecycle = WindowLifecycle::Exiting;
+        self.window_activation.hide();
+        cx.quit();
     }
 }
 
@@ -678,8 +718,8 @@ fn version_args(version: &str) -> FluentArgs<'_> {
 #[cfg(test)]
 mod tests {
     use super::{
-        ReleaseInfo, UpdateError, UpdateState, check_latest, is_newer, normalize_version,
-        parse_checksum, release_from_json, safe_version, validate_release_url,
+        ReleaseInfo, UpdateError, UpdateState, check_latest, cleanup_updates_dir, is_newer,
+        normalize_version, parse_checksum, release_from_json, safe_version, validate_release_url,
     };
     use crate::shell::i18n::I18nManager;
     use fluent_bundle::FluentArgs;
@@ -921,6 +961,73 @@ mod tests {
                     app
                 },
             );
+        });
+    }
+
+    #[test]
+    fn cleanup_updates_dir_removes_downloaded_installers_and_stages_only() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let stale_exe = dir.path().join("CairnSetup-998.0.0.exe");
+        let stale_tmp = dir.path().join("CairnSetup-999.0.0.123.0.tmp");
+        let keep_file = dir.path().join("notes.txt");
+        let keep_dir = dir.path().join("CairnSetup-nested");
+
+        std::fs::write(&stale_exe, b"old installer").expect("write exe");
+        std::fs::write(&stale_tmp, b"partial stage").expect("write tmp");
+        std::fs::write(&keep_file, b"keep").expect("write unrelated file");
+        std::fs::create_dir_all(&keep_dir).expect("create nested dir");
+
+        cleanup_updates_dir(dir.path());
+
+        assert!(
+            !stale_exe.exists(),
+            "stale setup executable must be removed"
+        );
+        assert!(
+            !stale_tmp.exists(),
+            "stale staging temp file must be removed"
+        );
+        assert!(keep_file.exists(), "unrelated files must stay intact");
+        assert!(keep_dir.exists(), "directories must not be removed");
+    }
+
+    #[test]
+    fn update_handoff_hides_window_marks_exiting_and_clears_state() {
+        use crate::app::{CairnApp, WindowLifecycle, window_activation::TestWindowActivation};
+        use gpui_kit::gpui::{AppContext as _, WindowOptions};
+        use std::rc::Rc;
+
+        crate::app::test_support::with_test_app(|cx: &mut gpui_kit::gpui::App| {
+            gpui_kit::init(cx);
+            let activation = Rc::new(TestWindowActivation::new());
+            let (handle, app) = gpui_kit::open_window(
+                WindowOptions {
+                    show: false,
+                    focus: false,
+                    ..WindowOptions::default()
+                },
+                cx,
+                |window, cx| {
+                    cx.new(|cx| CairnApp::new_with_test_activation(window, cx, activation.clone()))
+                },
+            )
+            .expect("update handoff test window opens");
+
+            handle
+                .update(cx, |_, _, cx| {
+                    app.update(cx, |this, cx| {
+                        this.update_state = UpdateState::Downloading(ReleaseInfo {
+                            version: "999.0.0".into(),
+                            setup_url: "https://github.com/zyyyyynnn/Cairn/releases/download/v999.0.0/CairnSetup.exe".into(),
+                            sums_url: "https://github.com/zyyyyynnn/Cairn/releases/download/v999.0.0/SHA256SUMS.txt".into(),
+                        });
+                        this.complete_update_handoff(cx);
+                        assert!(matches!(this.update_state, UpdateState::Idle));
+                        assert_eq!(this.lifecycle, WindowLifecycle::Exiting);
+                        assert_eq!(activation.hide_count(), 1);
+                    });
+                })
+                .expect("window update succeeds");
         });
     }
 
