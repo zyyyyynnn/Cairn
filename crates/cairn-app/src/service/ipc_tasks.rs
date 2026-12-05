@@ -287,7 +287,7 @@ impl CairnApp {
                                     &this.service.status.volumes,
                                     &envelope.volumes,
                                 );
-                                this.service.status.update_volumes(envelope.volumes);
+                                this.apply_volume_statuses(envelope.volumes, cx);
                                 let now_loading = this.service.status.is_any_loading();
                                 let table_visible = !this.location_profile().is_local_listing;
                                 if visible_change {
@@ -332,7 +332,7 @@ impl CairnApp {
         cx: &mut Context<'_, Self>,
     ) {
         self.service.connection.mark_connected();
-        self.service.status.update_volumes(volumes);
+        self.apply_volume_statuses(volumes, cx);
         self.start_status_refresh(cx);
         if !self.location_profile().is_local_listing {
             self.request_result_set(ResultSetChange::Probe, cx);

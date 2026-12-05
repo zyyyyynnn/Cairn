@@ -144,12 +144,16 @@ pub(crate) fn menu_entries(
                         (app.command_label(command), view::MenuTrailing::Loading)
                     }
                     UpdateState::Available(_) => (
-                        app.i18n.get_text("menu_download_and_install"),
+                        app.i18n.get_text("menu_download_update"),
                         view::MenuTrailing::Download,
                     ),
-                    UpdateState::Downloading(_) => (
-                        app.i18n.get_text("menu_download_and_install"),
+                    UpdateState::Downloading(_) | UpdateState::Installing(_) => (
+                        app.i18n.get_text("menu_updating"),
                         view::MenuTrailing::Loading,
+                    ),
+                    UpdateState::ReadyToInstall { .. } => (
+                        app.i18n.get_text("menu_restart_to_install"),
+                        view::MenuTrailing::Restart,
                     ),
                 }
             } else {

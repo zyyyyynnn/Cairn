@@ -211,7 +211,7 @@ impl CairnApp {
                     cx,
                 );
             }
-            TrayCommand::CheckUpdates => self.start_update_check(window, cx),
+            TrayCommand::CheckUpdates => self.trigger_tray_update_command(cx, window),
             TrayCommand::Toggle | TrayCommand::Exit => {}
         }
     }

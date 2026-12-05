@@ -46,4 +46,5 @@ pub(crate) mod toast;
 #[cfg(windows)]
 pub(crate) mod tray;
 pub(crate) mod update;
+pub(crate) mod volume_alerts;
 pub(crate) mod window_resize;
