@@ -25,7 +25,7 @@ fn main() {
         res.set("OriginalFilename", "Cairn.exe");
         res.set("LegalCopyright", "Copyright (c) 2026 Cairn Contributors");
         if let Err(e) = res.compile() {
-            eprintln!("cargo:warning=Failed to compile Windows resource: {e}");
+            panic!("failed to compile the Windows resource: {e}");
         }
     }
 }

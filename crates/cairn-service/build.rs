@@ -29,8 +29,7 @@ fn main() {
         res.set("LegalCopyright", "Copyright (c) 2026 Cairn Contributors");
 
         if let Err(e) = res.write_resource_file(&rc_path) {
-            eprintln!("cargo:warning=Failed to write resource file: {e}");
-            return;
+            panic!("failed to write the CairnService resource file: {e}");
         }
 
         let rc_exe = find_rc_exe().unwrap_or_else(|| PathBuf::from("rc.exe"));
@@ -47,10 +46,10 @@ fn main() {
                 );
             }
             Ok(s) => {
-                eprintln!("cargo:warning=rc.exe failed with exit code: {:?}", s.code());
+                panic!("rc.exe failed with exit code: {:?}", s.code());
             }
             Err(e) => {
-                eprintln!("cargo:warning=Failed to run rc.exe: {e}");
+                panic!("failed to run rc.exe: {e}");
             }
         }
     }
