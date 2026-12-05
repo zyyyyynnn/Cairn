@@ -398,9 +398,6 @@ impl AppSettings {
 
     pub fn save_to_path(&self, path: &Path) -> std::io::Result<()> {
         use std::io::Write as _;
-        use std::sync::atomic::{AtomicU64, Ordering};
-
-        static TEMP_SEQ: AtomicU64 = AtomicU64::new(0);
 
         if let Some(parent) = path.parent()
             && !parent.as_os_str().is_empty()
@@ -416,38 +413,12 @@ impl AppSettings {
             .and_then(|n| n.to_str())
             .unwrap_or("settings.toml");
 
-        let temp_path = loop {
-            let seq = TEMP_SEQ.fetch_add(1, Ordering::Relaxed);
-            let candidate = parent.join(format!("{file_name}.{}.{seq}.tmp", std::process::id()));
-            match fs::OpenOptions::new()
-                .write(true)
-                .create_new(true)
-                .open(&candidate)
-            {
-                Ok(mut file) => {
-                    let write_res = (|| -> std::io::Result<()> {
-                        file.write_all(toml_str.as_bytes())?;
-                        file.flush()?;
-                        file.sync_all()
-                    })();
-                    drop(file);
-                    if let Err(err) = write_res {
-                        let _ = fs::remove_file(&candidate);
-                        return Err(err);
-                    }
-                    break candidate;
-                }
-                Err(err) if err.kind() == std::io::ErrorKind::AlreadyExists => continue,
-                Err(err) => return Err(err),
-            }
-        };
-
-        if let Err(err) = crate::shell::os::atomic_replace_file(&temp_path, path) {
-            let _ = fs::remove_file(&temp_path);
-            return Err(err);
-        }
-
-        Ok(())
+        let (staged, mut file) = crate::shell::staged_file::StagedFile::create(parent, file_name)?;
+        file.write_all(toml_str.as_bytes())?;
+        file.flush()?;
+        file.sync_all()?;
+        drop(file);
+        staged.commit(path)
     }
 }
 

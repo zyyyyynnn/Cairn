@@ -107,6 +107,14 @@ impl CairnClient {
     /// Connects to a specific pipe name. Development runs and integration tests serve a pipe other
     /// than the installed service's, and must exercise the same handshake and authorization path.
     pub async fn connect_to(pipe_name: &str) -> Result<Self, ClientError> {
+        Self::connect_to_with_timeout(pipe_name, Self::DEFAULT_IO_TIMEOUT).await
+    }
+
+    /// Connects with one deadline covering both the handshake and later request exchanges.
+    pub async fn connect_to_with_timeout(
+        pipe_name: &str,
+        io_timeout: Duration,
+    ) -> Result<Self, ClientError> {
         let max_retries = 10;
         let mut delay = Duration::from_millis(50);
         let mut attempt = 0;
@@ -118,7 +126,7 @@ impl CairnClient {
                         pipe,
                         read_buf: Vec::with_capacity(READ_BUF_BASELINE),
                         write_buf: Vec::with_capacity(WRITE_BUF_BASELINE),
-                        io_timeout: Self::DEFAULT_IO_TIMEOUT,
+                        io_timeout,
                         poisoned: false,
                         server_protocol_version: 0,
                         caller_is_admin: false,
@@ -533,6 +541,7 @@ impl CairnClient {
         }
         self.write_buf.clear();
         encode_frame_into(&mut self.write_buf, PROTOCOL_VERSION, req)?;
+        self.poisoned = true;
         let exchange = tokio::time::timeout(self.io_timeout, async {
             self.pipe.write_all(&self.write_buf).await?;
             self.pipe.flush().await?;
@@ -544,7 +553,10 @@ impl CairnClient {
             self.write_buf.shrink_to(WRITE_BUF_BASELINE);
         }
         let envelope = match exchange {
-            Ok(Ok(envelope)) => envelope,
+            Ok(Ok(envelope)) => {
+                self.poisoned = false;
+                envelope
+            }
             Ok(Err(error)) => {
                 self.poisoned = true;
                 return Err(error);
@@ -1327,6 +1339,36 @@ mod tests {
 
         drop(client);
         server_task.await.expect("stub server");
+    }
+
+    #[tokio::test]
+    #[cfg(windows)]
+    async fn dropping_an_in_flight_request_poisons_the_connection() {
+        with_test_timeout(dropping_an_in_flight_request_poisons_the_connection_body()).await;
+    }
+
+    #[cfg(windows)]
+    async fn dropping_an_in_flight_request_poisons_the_connection_body() {
+        let (server, mut client) =
+            stub_pipe_pair(r"\\.\pipe\cairn.client.stub.cancelled_request").await;
+        server.connect().await.expect("stub connect");
+        client.set_io_timeout(Duration::from_secs(30));
+
+        let payload = "x".repeat(1024 * 1024);
+        let mut pending = Box::pin(client.submit_service_config(&payload));
+        if tokio::time::timeout(Duration::from_millis(50), &mut pending)
+            .await
+            .is_ok()
+        {
+            panic!("the stub never answers the request");
+        }
+        drop(pending);
+
+        let error = client.get_status().await;
+        assert!(
+            matches!(error, Err(ClientError::ConnectionPoisoned)),
+            "a cancelled exchange must never leave a reusable connection, got {error:?}"
+        );
     }
 
     #[tokio::test]

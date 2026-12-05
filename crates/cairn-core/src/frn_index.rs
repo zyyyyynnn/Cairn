@@ -393,16 +393,23 @@ mod tests {
     use super::*;
 
     #[test]
-    fn bulk_reserve_keeps_power_of_two_slots_within_the_load_factor() {
+    fn bulk_reserve_admits_the_requested_entries_without_regrowth() {
         let mut lookup = FrnLookup::new();
         lookup.reserve(10_000);
-        let slots = lookup.keys.len();
-        assert!(slots >= MIN_SLOTS, "slots = {slots}");
-        assert!(
-            slots.saturating_mul(LOAD_NUMERATOR) >= 10_000usize.saturating_mul(LOAD_DENOMINATOR),
-            "reserved {slots} slots for 10,000 entries"
+        let reserved_bytes = lookup.allocated_bytes();
+        assert!(reserved_bytes > 0);
+        for i in 0..10_000u64 {
+            lookup.push(i, i as u32);
+        }
+        assert_eq!(lookup.len(), 10_000);
+        assert_eq!(
+            lookup.allocated_bytes(),
+            reserved_bytes,
+            "a bulk reservation must cover every pushed entry without regrowth"
         );
-        assert!(lookup.keys.capacity() >= 10_000);
+        for i in [0u64, 4_999, 9_999] {
+            assert_eq!(lookup.get(i), Some(&[i as u32][..]));
+        }
     }
 
     #[test]
@@ -437,32 +444,33 @@ mod tests {
     }
 
     #[test]
-    fn reserving_zero_keeps_an_empty_table_unallocated() {
+    fn reserving_zero_keeps_the_table_unallocated() {
         let mut lookup = FrnLookup::new();
         lookup.reserve(0);
-        assert_eq!(lookup.keys.capacity(), 0);
-        assert_eq!(lookup.values.capacity(), 0);
-        assert_eq!(lookup.states.capacity(), 0);
+        assert_eq!(lookup.allocated_bytes(), 0);
+        lookup.push(7, 7);
+        assert_eq!(lookup.get(7), Some(&[7][..]));
     }
 
     #[test]
     fn sequential_pushes_grow_logarithmically_with_headroom() {
         let mut lookup = FrnLookup::new();
-        let mut slots = lookup.keys.len();
+        let mut allocated = lookup.allocated_bytes();
         let mut growths = 0;
         for frn in 0..20_000u64 {
             lookup.push(frn, frn as u32);
-            if lookup.keys.len() != slots {
-                slots = lookup.keys.len();
+            let current = lookup.allocated_bytes();
+            if current != allocated {
+                allocated = current;
                 growths += 1;
             }
         }
         assert_eq!(lookup.len(), 20_000);
         assert!(growths <= 40, "growths = {growths}");
         assert!(
-            slots.saturating_mul(LOAD_NUMERATOR) >= lookup.len().saturating_mul(LOAD_DENOMINATOR),
-            "load exceeded target: {slots} slots for {} entries",
-            lookup.len()
+            lookup.allocated_bytes() <= lookup.len() * 24,
+            "per-entry overhead stayed at {} bytes",
+            lookup.allocated_bytes() / lookup.len()
         );
     }
 }

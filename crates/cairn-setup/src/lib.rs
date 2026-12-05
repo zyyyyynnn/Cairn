@@ -23,6 +23,8 @@ pub(crate) mod installation;
 #[cfg(feature = "gui")]
 pub(crate) mod installed;
 #[cfg(feature = "gui")]
+pub(crate) mod log_dialog;
+#[cfg(feature = "gui")]
 pub(crate) mod model;
 #[cfg(feature = "gui")]
 pub(crate) mod motion;
@@ -66,6 +68,12 @@ pub(crate) mod view;
 
 /// The product upgrade code the MSI and the uninstaller agree on.
 pub const MSI_UPGRADE_CODE: &str = "4C65A8E1-7F89-4D12-9A4B-3D8F42D8E6C0";
+
+/// The `HKLM` key the MSI registers as the one visible Apps & features entry.
+pub const ARP_REGISTRY_KEY: &str = r"Software\Microsoft\Windows\CurrentVersion\Uninstall\Cairn";
+
+/// The product's own `HKLM` key for the installed version, install folder, and product code.
+pub const PRODUCT_REGISTRY_KEY: &str = r"Software\Cairn";
 
 /// The installed desktop application.
 pub const PRODUCT_APP: &str = "Cairn.exe";

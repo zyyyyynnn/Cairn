@@ -344,6 +344,88 @@ fn selection_cannot_move_past_the_loaded_window() {
 }
 
 #[test]
+fn a_zero_page_size_never_requests_a_page() {
+    let paged = table(200, 1_000);
+    assert_eq!(paged.page_request(180..400, 0), None);
+    assert_eq!(paged.page_request(44_000..44_040, 0), None);
+
+    let mut deep = table(0, 1_000_000);
+    deep.apply_page(
+        70_000,
+        (70_000..70_200)
+            .map(|i| row(&format!("old{i}.rs")))
+            .collect(),
+    );
+    deep.refresh_rows(
+        (0..200).map(|i| row(&format!("new{i}.rs"))).collect(),
+        1_000_100,
+    );
+    assert_eq!(
+        deep.page_request(70_000..70_040, 0),
+        None,
+        "a degenerate page size must not divide by zero"
+    );
+}
+
+#[test]
+fn selection_arrows_stop_at_the_loaded_window_edges() {
+    let mut table = table(0, 1_000);
+    table.apply_page(200, (200..400).map(|i| row(&format!("f{i}"))).collect());
+    assert_eq!(table.loaded_range(), 200..400);
+
+    table.select_row(200, false);
+    table.move_selection_up(false);
+    assert_eq!(
+        table.focused_idx,
+        Some(200),
+        "up from the first loaded row must not select an unfetched row"
+    );
+
+    table.select_row(399, false);
+    table.move_selection_down(false);
+    assert_eq!(
+        table.focused_idx,
+        Some(399),
+        "down from the last loaded row must not select an unfetched row"
+    );
+    table.move_selection_up(false);
+    assert_eq!(table.focused_idx, Some(398));
+
+    table.clear_selection();
+    table.move_selection_up(false);
+    assert_eq!(table.focused_idx, Some(200), "up starts at the loaded head");
+    table.clear_selection();
+    table.move_selection_down(false);
+    assert_eq!(
+        table.focused_idx,
+        Some(200),
+        "down starts at the loaded head too"
+    );
+
+    let mut empty = TableState {
+        total_rows: 10,
+        ..Default::default()
+    };
+    empty.move_selection_up(false);
+    empty.move_selection_down(false);
+    assert_eq!(empty.focused_idx, None);
+    assert!(empty.selected_indices.is_empty());
+
+    let mut detached = TableState {
+        total_rows: 10,
+        ..Default::default()
+    };
+    detached.focused_idx = Some(5);
+    detached.move_selection_up(false);
+    detached.move_selection_down(false);
+    assert_eq!(
+        detached.focused_idx,
+        Some(5),
+        "an empty window cannot move focus onto an unfetched row"
+    );
+}
+
+#[test]
 fn shift_ranges_from_a_fixed_anchor_and_ctrl_toggles_one_row() {
     let mut table = table(2, 100);
     table.select_row(2, false);

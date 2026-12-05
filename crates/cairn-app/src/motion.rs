@@ -11,8 +11,7 @@ use cairn_ui::motion::{flow_enter, flow_exit};
 use gpui_kit::base::motion::{Easing, Transition};
 use gpui_kit::gpui::Animation;
 
-pub const TOAST_INFO_TIMEOUT: Duration = Duration::from_secs(4);
-pub const TOAST_ERROR_TIMEOUT: Duration = Duration::from_secs(4);
+pub const TOAST_TIMEOUT: Duration = Duration::from_secs(4);
 
 pub const RESIZE_QUIET: Duration = Duration::from_millis(150);
 pub const RESIZE_POLL: Duration = Duration::from_millis(16);

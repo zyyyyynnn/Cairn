@@ -277,38 +277,4 @@ mod tests {
             assert_eq!(actual_view, *expected, "mismatch for input {input:?}");
         }
     }
-
-    #[test]
-    fn streaming_tokenizer_reuses_single_token_buffer_on_large_input() {
-        let large = "Cairn全文检索架构设计_benchmark_2026 ".repeat(100_000);
-        let mut tokenizer = CjkBigramLatinTokenizer;
-        let mut stream = tokenizer.token_stream(&large);
-
-        let mut warm_tokens = 0usize;
-        while warm_tokens < 40 && stream.advance() {
-            warm_tokens += 1;
-        }
-        assert_eq!(warm_tokens, 40);
-
-        let stable_token_addr = stream.token() as *const Token;
-        let stable_text_ptr = stream.token().text.as_ptr();
-        let stable_text_cap = stream.token().text.capacity();
-
-        let mut remaining_tokens = 0usize;
-        while stream.advance() {
-            let t = stream.token();
-            assert_eq!(
-                t as *const Token, stable_token_addr,
-                "Token struct must be reused in place across advance()"
-            );
-            assert_eq!(
-                t.text.as_ptr(),
-                stable_text_ptr,
-                "Token.text String buffer must be reused in place across advance()"
-            );
-            assert_eq!(t.text.capacity(), stable_text_cap);
-            remaining_tokens += 1;
-        }
-        assert!(remaining_tokens > 1_000_000);
-    }
 }

@@ -192,13 +192,7 @@ impl MultiVolumeEngine {
     fn folder_source_volume_conflict(&self, root: &Path) -> Option<char> {
         let display = root.to_string_lossy();
         let drive = cairn_core::path_cache::drive_letter_prefix(&display)?.to_ascii_uppercase();
-        let excluded = self
-            .config
-            .read()
-            .unwrap()
-            .excluded_drives
-            .iter()
-            .any(|excluded| excluded.eq_ignore_ascii_case(&drive));
+        let excluded = self.config.read().unwrap().is_drive_excluded(drive);
         if excluded {
             return None;
         }

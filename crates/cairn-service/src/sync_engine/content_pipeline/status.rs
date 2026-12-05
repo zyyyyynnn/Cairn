@@ -8,35 +8,13 @@ use super::{
 };
 use cairn_content::{ContentIndexError, ContentSearcher, ContentWriter};
 use cairn_protocol::status::{ContentIndexState, ContentIndexStatus};
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 use std::sync::Arc;
 use std::sync::atomic::Ordering;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use crate::config::ServiceConfig;
 use crate::sync_engine::MultiVolumeEngine;
-
-pub(super) fn content_dir_bytes(path: &Path) -> u64 {
-    fn walk(dir: &Path) -> u64 {
-        let Ok(entries) = std::fs::read_dir(dir) else {
-            return 0;
-        };
-        entries
-            .flatten()
-            .filter_map(|entry| {
-                let file_type = entry.file_type().ok()?;
-                if file_type.is_file() {
-                    entry.metadata().ok().map(|meta| meta.len())
-                } else if file_type.is_dir() {
-                    Some(walk(&entry.path()))
-                } else {
-                    None
-                }
-            })
-            .sum()
-    }
-    walk(path)
-}
 
 impl ContentPipeline {
     pub(super) fn send_command(&self, command: ContentCommand) -> bool {
@@ -149,7 +127,7 @@ impl ContentPipeline {
     }
 
     pub(super) fn set_disabled(&self) {
-        let bytes = content_dir_bytes(&self.dir);
+        let bytes = cairn_content::directory_size_bytes(&self.dir);
         {
             let mut status = self.status.write().unwrap();
             status.state = ContentIndexState::Disabled;

@@ -8,12 +8,25 @@
 pub(crate) mod config_submission;
 pub(crate) mod elevation;
 pub(crate) mod ipc_tasks;
-mod refresh_gate;
 pub(crate) mod service_control;
 pub(crate) mod service_issue;
 
+use crate::app::CairnApp;
 use cairn_client::client::ClientError;
+use gpui_kit::gpui::Context;
 use service_issue::ServiceIssue;
+
+impl CairnApp {
+    pub(crate) fn refresh_if_active(
+        &mut self,
+        cx: &mut Context<'_, Self>,
+        refresh: fn(&mut Self, &mut Context<'_, Self>),
+    ) {
+        if self.service_polling_allowed() {
+            refresh(self, cx);
+        }
+    }
+}
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub enum LoadState {

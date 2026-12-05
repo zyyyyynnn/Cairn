@@ -219,6 +219,10 @@ fn rows_error_requires_refresh(code: u32) -> bool {
     code == cairn_protocol::message::ERROR_CODE_SESSION_EXPIRED
 }
 
+fn page_error_keeps_service_connected(error: &cairn_client::client::ClientError) -> bool {
+    error.server_protocol_code().is_some()
+}
+
 fn rows_page_ready(
     service_connected: bool,
     searching: bool,
@@ -762,7 +766,9 @@ impl CairnApp {
                     }
                     Ok(Err(e)) => {
                         tracing::warn!("Cairn page fetch error: {e}");
-                        this.note_service_error(&e);
+                        if !page_error_keeps_service_connected(&e) {
+                            this.note_service_error(&e);
+                        }
                     }
                     Err(e) => {
                         tracing::warn!("Cairn page fetch task lost: {e}");
@@ -950,6 +956,19 @@ mod tests {
             "{rejection:?} states {:?}, which the result band does not register",
             rejection.message_key()
         );
+    }
+
+    #[test]
+    fn a_server_protocol_error_keeps_the_service_connection() {
+        assert!(page_error_keeps_service_connected(
+            &cairn_client::client::ClientError::ServerProtocolError {
+                code: cairn_protocol::message::ERROR_CODE_INVALID_REQUEST,
+                message: "invalid page".to_string(),
+            }
+        ));
+        assert!(!page_error_keeps_service_connected(
+            &cairn_client::client::ClientError::Timeout
+        ));
     }
 
     #[test]

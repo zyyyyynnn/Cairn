@@ -117,6 +117,13 @@ impl Default for ServiceConfig {
 }
 
 impl ServiceConfig {
+    /// Whether `drive` is excluded from every indexing and query path.
+    pub fn is_drive_excluded(&self, drive: char) -> bool {
+        self.excluded_drives
+            .iter()
+            .any(|&excluded| excluded.eq_ignore_ascii_case(&drive))
+    }
+
     pub fn load<P: AsRef<Path>>(path: P) -> Result<Self, Box<dyn std::error::Error>> {
         let content = fs::read_to_string(path.as_ref())?;
         let cfg: ServiceConfig = toml::from_str(&content)?;

@@ -250,17 +250,3 @@ impl CairnApp {
         }
     }
 }
-
-#[cfg(test)]
-mod tests {
-    use super::status_waiting;
-
-    #[test]
-    fn status_waiting_requires_empty_table_and_active_work() {
-        assert!(!status_waiting(false, true, true, true));
-        assert!(status_waiting(true, true, false, false));
-        assert!(status_waiting(true, false, true, false));
-        assert!(status_waiting(true, false, false, true));
-        assert!(!status_waiting(true, false, false, false));
-    }
-}

@@ -39,18 +39,20 @@ pub(crate) struct DialogActions {
     ok: SharedString,
     ok_variant: ButtonVariant,
     cancel: Option<SharedString>,
+    key: DialogKey,
 }
 
 impl DialogActions {
-    pub(crate) fn new(ok: impl Into<SharedString>, ok_variant: ButtonVariant) -> Self {
+    fn new(ok: impl Into<SharedString>, ok_variant: ButtonVariant, key: DialogKey) -> Self {
         Self {
             ok: ok.into(),
             ok_variant,
             cancel: None,
+            key,
         }
     }
 
-    pub(crate) fn with_cancel(mut self, cancel: impl Into<SharedString>) -> Self {
+    fn with_cancel(mut self, cancel: impl Into<SharedString>) -> Self {
         self.cancel = Some(cancel.into());
         self
     }
@@ -72,12 +74,41 @@ pub(crate) fn alert_surface(
         .footer(footer)
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct DialogKey(usize);
+
+impl DialogKey {
+    fn next() -> Self {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+
+        static NEXT: AtomicUsize = AtomicUsize::new(0);
+        Self(NEXT.fetch_add(1, Ordering::Relaxed))
+    }
+
+    fn element(self, role: &'static str) -> ElementId {
+        ElementId::Name(format!("{role}-{}", self.0).into())
+    }
+}
+
 #[derive(Clone, Debug)]
 pub(crate) struct ConfirmationText {
     pub title: String,
     pub description: String,
     pub ok: String,
     pub cancel: String,
+    key: DialogKey,
+}
+
+impl ConfirmationText {
+    pub(crate) fn new(title: String, description: String, ok: String, cancel: String) -> Self {
+        Self {
+            title,
+            description,
+            ok,
+            cancel,
+            key: DialogKey::next(),
+        }
+    }
 }
 
 pub(crate) fn confirmation_alert(
@@ -97,7 +128,7 @@ pub(crate) fn confirmation_alert_with_variant(
     variant: ButtonVariant,
 ) -> AlertDialog {
     let surface = cairn_ui::theme::dialog_surface(cx.theme());
-    let actions = DialogActions::new(text.ok, variant).with_cancel(text.cancel);
+    let actions = DialogActions::new(text.ok, variant, text.key).with_cancel(text.cancel);
     alert_surface(
         alert.title(text.title).description(text.description),
         window,
@@ -123,10 +154,11 @@ fn dialog_footer(
         }
     };
 
+    let key = actions.key;
     let mut footer = DialogFooter::new();
     if let Some(cancel) = actions.cancel {
         let button = action_button(
-            "cairn-dialog-cancel",
+            key.element("cairn-dialog-cancel"),
             cancel,
             ButtonVariant::Secondary,
             false,
@@ -137,7 +169,7 @@ fn dialog_footer(
         footer = footer.child(inset_action(button, inset, surface, cx));
     }
     let button = action_button(
-        "cairn-dialog-ok",
+        key.element("cairn-dialog-ok"),
         actions.ok,
         actions.ok_variant,
         true,
@@ -149,7 +181,7 @@ fn dialog_footer(
 }
 
 fn action_button(
-    id: &'static str,
+    id: ElementId,
     label: SharedString,
     variant: ButtonVariant,
     confirm: bool,
@@ -157,7 +189,7 @@ fn action_button(
     cx: &mut App,
 ) -> Button {
     let anchor = window
-        .use_keyed_state(id, cx, |_, cx| cx.focus_handle())
+        .use_keyed_state(id.clone(), cx, |_, cx| cx.focus_handle())
         .read(cx)
         .clone();
     let dispatch = anchor.clone();
@@ -309,33 +341,29 @@ mod tests {
         ok_hits: Rc<Cell<usize>>,
         cancel_hits: Rc<Cell<usize>>,
     ) {
+        let text = super::ConfirmationText::new(
+            "Delete report.txt".to_string(),
+            "This item will be removed permanently.".to_string(),
+            "Delete".to_string(),
+            "Keep".to_string(),
+        );
         window.open_alert_dialog(cx, move |alert, window, app| {
-            confirmation_alert(
-                alert,
-                window,
-                app,
-                super::ConfirmationText {
-                    title: "Delete report.txt".to_string(),
-                    description: "This item will be removed permanently.".to_string(),
-                    ok: "Delete".to_string(),
-                    cancel: "Keep".to_string(),
-                },
-            )
-            .confirm()
-            .on_ok({
-                let ok_hits = ok_hits.clone();
-                move |_, _, _| {
-                    ok_hits.set(ok_hits.get() + 1);
-                    true
-                }
-            })
-            .on_cancel({
-                let cancel_hits = cancel_hits.clone();
-                move |_, _, _| {
-                    cancel_hits.set(cancel_hits.get() + 1);
-                    true
-                }
-            })
+            confirmation_alert(alert, window, app, text.clone())
+                .confirm()
+                .on_ok({
+                    let ok_hits = ok_hits.clone();
+                    move |_, _, _| {
+                        ok_hits.set(ok_hits.get() + 1);
+                        true
+                    }
+                })
+                .on_cancel({
+                    let cancel_hits = cancel_hits.clone();
+                    move |_, _, _| {
+                        cancel_hits.set(cancel_hits.get() + 1);
+                        true
+                    }
+                })
         });
     }
 
@@ -469,6 +497,44 @@ mod tests {
                     assert!(!window.has_active_dialog(cx));
                 })
                 .expect("assertions run");
+        });
+    }
+
+    #[test]
+    fn space_activates_only_the_topmost_stacked_dialog_control() {
+        with_dialog_app(|cx, handle, _app| {
+            let first_cancel = Rc::new(Cell::new(0));
+            let first_ok = Rc::new(Cell::new(0));
+            let second_cancel = Rc::new(Cell::new(0));
+            let second_ok = Rc::new(Cell::new(0));
+            handle
+                .update(cx, |_, window, cx| {
+                    open_confirmation(window, cx, first_ok.clone(), first_cancel.clone());
+                    open_confirmation(window, cx, second_ok.clone(), second_cancel.clone());
+                    window.draw(cx).clear(cx);
+                })
+                .expect("both dialogs open and draw");
+
+            handle
+                .update(cx, |_, window, cx| {
+                    window.draw(cx).clear(cx);
+                    press(window, cx, "space");
+                    window.draw(cx).clear(cx);
+                })
+                .expect("space reaches the top dialog");
+
+            handle
+                .update(cx, |_, window, cx| {
+                    assert_eq!(
+                        second_cancel.get(),
+                        1,
+                        "Space activates the top dialog's own Cancel control"
+                    );
+                    assert_eq!(first_cancel.get(), 0, "the dialog below keeps its focus");
+                    assert_eq!(first_ok.get() + second_ok.get(), 0);
+                    assert!(window.has_active_dialog(cx));
+                })
+                .expect("stacked assertions run");
         });
     }
 

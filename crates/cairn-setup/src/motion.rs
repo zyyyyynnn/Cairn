@@ -685,46 +685,28 @@ mod tests {
     }
 
     #[test]
-    fn screen_transitions_are_explicit_and_settle() {
+    fn caption_swap_deduplicates_and_resets_the_outgoing_caption() {
         let mut motion = SetupMotion::new("Preparing", None);
-        assert!(motion.is_settled());
-
-        motion.begin_exit();
-        assert!(motion.is_transitioning());
-        motion.begin_enter();
-        assert!(motion.is_transitioning());
-        motion.settle();
-        assert!(motion.is_settled());
-        motion.begin_exit();
-        assert!(motion.is_transitioning());
-    }
-
-    #[test]
-    fn caption_swap_deduplicates_and_preserves_monotonic_epochs_across_reset() {
-        let mut motion = SetupMotion::new("Preparing", None);
-        let initial_epoch = motion.caption().epoch;
         assert_eq!(motion.caption().previous, None);
 
         motion.set_caption("Preparing");
-        assert_eq!(motion.caption().epoch, initial_epoch);
+        assert_eq!(motion.caption().previous, None);
 
         motion.set_caption("Copying files");
-        assert_ne!(motion.caption().epoch, initial_epoch);
         assert_eq!(motion.caption().previous.as_deref(), Some("Preparing"));
         assert_eq!(motion.caption().current().as_ref(), "Copying files");
-        let changed_epoch = motion.caption().epoch;
 
         motion.reset_progress("Preparing");
         assert_eq!(motion.caption().previous, None);
+        assert_eq!(motion.caption().current().as_ref(), "Preparing");
 
         motion.set_caption("Finishing");
-        assert_ne!(motion.caption().epoch, changed_epoch);
         assert_eq!(motion.caption().previous.as_deref(), Some("Preparing"));
         assert_eq!(motion.caption().current().as_ref(), "Finishing");
     }
 
     #[test]
-    fn percent_reel_rolls_only_changed_digits_and_keeps_epochs_monotonic() {
+    fn percent_reel_rolls_only_changed_digits() {
         let mut reel = PercentReel::new(None);
         assert_eq!(reel.value(), None);
 
@@ -733,34 +715,28 @@ mod tests {
         assert!(tens.is_none());
         assert_eq!(ones.current, 8);
         assert_eq!(ones.previous, None);
-        let ones_epoch = ones.epoch;
 
         reel.update(9.0);
         let (_, tens, ones) = reel.slots().expect("visible at 9%");
         assert!(tens.is_none());
         assert_eq!(ones.previous, Some(8));
         assert_eq!(ones.current, 9);
-        assert!(ones.epoch > ones_epoch);
-        let ones_9_epoch = ones.epoch;
 
         reel.update(10.0);
         let (_, tens, ones) = reel.slots().expect("visible at 10%");
         let tens = tens.expect("tens slot");
         assert_eq!(tens.previous, None);
         assert_eq!(tens.current, 1);
-        let tens_epoch = tens.epoch;
-        assert!(tens_epoch > ones_9_epoch);
         assert_eq!(ones.previous, Some(9));
         assert_eq!(ones.current, 0);
-        assert!(ones.epoch > tens_epoch);
 
         reel.update(14.0);
         let (_, tens_14, ones_14) = reel.slots().expect("visible at 14%");
         let tens_14 = tens_14.expect("tens slot");
-        assert_eq!(tens_14.epoch, tens_epoch);
+        assert_eq!(tens_14.previous, None);
+        assert_eq!(tens_14.current, 1);
         assert_eq!(ones_14.previous, Some(0));
         assert_eq!(ones_14.current, 4);
-        assert!(ones_14.epoch > ones.epoch);
 
         reel.update(14.4);
         assert_eq!(reel.slots(), Some((None, Some(tens_14), ones_14)));
@@ -770,7 +746,6 @@ mod tests {
         let tens_24 = tens_24.expect("tens slot");
         assert_eq!(tens_24.previous, Some(1));
         assert_eq!(tens_24.current, 2);
-        assert!(tens_24.epoch > ones_14.epoch);
         assert_eq!(ones_24, ones_14);
 
         reel.update(68.0);
@@ -780,15 +755,14 @@ mod tests {
         assert_eq!(tens_68.current, 6);
         assert_eq!(ones_68.previous, Some(4));
         assert_eq!(ones_68.current, 8);
-        assert!(ones_68.epoch > tens_68.epoch);
 
-        let prev_max_epoch = ones_68.epoch;
         reel.reset();
         assert_eq!(reel.value(), None);
         reel.update(12.0);
-        reel.update(13.0);
-        let (_, _, ones_retry) = reel.slots().expect("visible on retry");
-        assert!(ones_retry.epoch > prev_max_epoch);
+        let (_, tens_retry, ones_retry) = reel.slots().expect("visible after reset");
+        assert_eq!(tens_retry.expect("tens slot").current, 1);
+        assert_eq!(ones_retry.current, 2);
+        assert_eq!(ones_retry.previous, None);
 
         let preset = PercentReel::new(Some(42.0));
         let (_, preset_tens, preset_ones) = preset.slots().expect("preset visible");

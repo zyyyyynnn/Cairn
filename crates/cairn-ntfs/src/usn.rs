@@ -52,7 +52,8 @@ pub fn parse_journal_data(buf: &[u8]) -> Result<USN_JOURNAL_DATA_V0, UsnError> {
         return Err(UsnError::BufferTooSmall(buf.len()));
     }
     // SAFETY: `USN_JOURNAL_DATA_V0` is a `repr(C)` plain-integer struct without pointers, and
-    // `buf` covers its full size, so an unaligned read of the buffer is valid.
+    // `buf` covers its full size, so an unaligned read of the buffer is valid. The generated
+    // layout is the little-endian Win32 ABI, which is the only ABI this reader runs on.
     Ok(unsafe { std::ptr::read_unaligned(buf.as_ptr().cast::<USN_JOURNAL_DATA_V0>()) })
 }
 

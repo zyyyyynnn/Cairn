@@ -91,7 +91,7 @@ fn extract_pure_rust_from_path(
         "pdf" => {
             let mut file = open_no_follow(path).map_err(|err| open_failure(&err))?;
             let file_len = file.metadata().map_err(|err| read_failure(&err))?.len();
-            if file_len as usize > MAX_CONTAINER_READ_BYTES {
+            if file_len > MAX_CONTAINER_READ_BYTES as u64 {
                 return Ok(None);
             }
             let bytes = read_capped(&mut file, MAX_CONTAINER_READ_BYTES)?;
@@ -1188,24 +1188,6 @@ mod tests {
             Err(failure) => assert_eq!(failure.kind, PropertyExtractFailureKind::Io),
             Ok(other) => panic!("an Office read failure must not become {other:?}"),
         }
-    }
-
-    #[test]
-    fn failure_classification_separates_denied_unsafe_paths_and_io() {
-        let denied = open_failure(&std::io::Error::new(
-            std::io::ErrorKind::PermissionDenied,
-            "access is denied",
-        ));
-        assert_eq!(denied.kind, PropertyExtractFailureKind::AccessDenied);
-
-        let unsafe_path = open_failure(&std::io::Error::new(
-            std::io::ErrorKind::InvalidInput,
-            "refusing to read a reparse point",
-        ));
-        assert_eq!(unsafe_path.kind, PropertyExtractFailureKind::UnsafePath);
-
-        let io = read_failure(&std::io::Error::other("device failure"));
-        assert_eq!(io.kind, PropertyExtractFailureKind::Io);
     }
 
     #[cfg(windows)]

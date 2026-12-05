@@ -34,6 +34,12 @@ pub enum VolumeError {
     Fixup(#[from] crate::fixup::FixupError),
     #[error("Attribute parse error: {0}")]
     Attribute(#[from] crate::attribute::AttributeParseError),
+    #[error(
+        "MFT record 0 read {read} of {expected} bytes: the stream ends before the first record"
+    )]
+    TruncatedMftRecord { read: usize, expected: usize },
+    #[error("$MFT record 0 carries no non-resident $DATA attribute")]
+    MissingMftDataAttribute,
 }
 
 /// Enumerates all local fixed NTFS drive letters (e.g. ['C', 'D']).

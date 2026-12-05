@@ -288,8 +288,11 @@ impl ServiceSession {
             let (mut client, used_cached) = match guard.take() {
                 Some(client) => (client, true),
                 None => {
-                    let mut client = CairnClient::connect_to(&self.inner.pipe_name).await?;
-                    client.set_io_timeout(self.inner.io_timeout);
+                    let client = CairnClient::connect_to_with_timeout(
+                        &self.inner.pipe_name,
+                        self.inner.io_timeout,
+                    )
+                    .await?;
                     (client, false)
                 }
             };

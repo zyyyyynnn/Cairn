@@ -11,6 +11,7 @@
 
 use std::path::PathBuf;
 
+use cairn_setup::args::parse_guard_arguments;
 use cairn_setup::install_path::validate_install_path_under;
 
 fn main() {
@@ -18,24 +19,18 @@ fn main() {
         eprintln!("failed to restrict DLL search: {error}");
         std::process::exit(1);
     }
-    let mut install_dir = None;
-    let mut program_files = None;
-    let mut args = std::env::args().skip(1);
-    while let Some(flag) = args.next() {
-        match flag.as_str() {
-            "--install-dir" => install_dir = args.next(),
-            "--program-files" => program_files = args.next(),
-            _ => {}
+    let args: Vec<String> = std::env::args().skip(1).collect();
+    let arguments = match parse_guard_arguments(&args) {
+        Ok(arguments) => arguments,
+        Err(error) => {
+            eprintln!("CairnInstallGuard: {error}");
+            eprintln!("usage: CairnInstallGuard --install-dir <path> --program-files <path>");
+            std::process::exit(2);
         }
-    }
-
-    let (Some(install_dir), Some(program_files)) = (install_dir, program_files) else {
-        eprintln!("usage: CairnInstallGuard --install-dir <path> --program-files <path>");
-        std::process::exit(2);
     };
 
-    let program_files = PathBuf::from(program_files);
-    if let Err(problem) = validate_install_path_under(&install_dir, &program_files) {
+    let program_files = PathBuf::from(arguments.program_files);
+    if let Err(problem) = validate_install_path_under(&arguments.install_dir, &program_files) {
         eprintln!(
             "Cairn must be installed under {} ({}).",
             program_files.display(),
