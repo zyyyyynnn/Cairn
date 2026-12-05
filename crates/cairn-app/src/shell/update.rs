@@ -909,7 +909,7 @@ mod tests {
         use crate::shell::command_groups::MenuGroup;
         use gpui_kit::AppContext;
 
-        gpui_kit::application().run(|cx: &mut gpui_kit::gpui::App| {
+        crate::app::test_support::with_test_app(|cx: &mut gpui_kit::gpui::App| {
             gpui_kit::init(cx);
             let _ = gpui_kit::open_window(
                 gpui_kit::gpui::WindowOptions {

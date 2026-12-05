@@ -377,7 +377,7 @@ mod tests {
 
     #[test]
     fn ui_zoom_and_sidebar_actions_update_state_and_theme() {
-        gpui_kit::application().run(|cx: &mut gpui_kit::gpui::App| {
+        crate::app::test_support::with_test_app(|cx: &mut gpui_kit::gpui::App| {
             gpui_kit::init(cx);
             let _ = gpui_kit::open_window(
                 gpui_kit::gpui::WindowOptions {
@@ -474,7 +474,7 @@ mod tests {
 
     #[test]
     fn collapsing_the_sidebar_moves_only_internal_focus_and_expanding_keeps_focus() {
-        gpui_kit::application().run(|cx: &mut gpui_kit::gpui::App| {
+        crate::app::test_support::with_test_app(|cx: &mut gpui_kit::gpui::App| {
             gpui_kit::init(cx);
             let (handle, app) = gpui_kit::open_window(
                 gpui_kit::gpui::WindowOptions {
@@ -527,7 +527,7 @@ mod tests {
 
     #[test]
     fn recycle_bin_gates_query_toggles_and_local_sort() {
-        gpui_kit::application().run(|cx: &mut gpui_kit::gpui::App| {
+        crate::app::test_support::with_test_app(|cx: &mut gpui_kit::gpui::App| {
             gpui_kit::init(cx);
             let _ = gpui_kit::open_window(
                 gpui_kit::gpui::WindowOptions {

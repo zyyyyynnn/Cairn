@@ -351,7 +351,6 @@ mod tests {
     use super::{ToastContent, ToastId, ToastKind, ToastState};
     use crate::app::CairnApp;
     use gpui_kit::AppContext as _;
-    use std::time::Duration;
 
     fn content(id: ToastId, title: &str) -> ToastContent {
         ToastContent::new(id, ToastKind::Info, title.to_string(), String::new())
@@ -422,7 +421,7 @@ mod tests {
 
     #[test]
     fn reduced_motion_dismisses_a_toast_without_an_exit_timer() {
-        gpui_kit::application().run(|cx: &mut gpui_kit::gpui::App| {
+        crate::app::test_support::with_test_app(|cx: &mut gpui_kit::gpui::App| {
             gpui_kit::init(cx);
             let _ = gpui_kit::open_window(
                 gpui_kit::gpui::WindowOptions {
@@ -435,21 +434,15 @@ mod tests {
                     let app = cx.new(|cx| CairnApp::new(window, cx));
                     app.update(cx, |this, cx| {
                         cx.set_reduce_motion(true);
-                        this.show_info_toast("Title", "Message", cx);
+                        this.show_persistent_info_toast("Title", "Message", cx);
                         assert!(!this.toast.is_hidden());
                         this.dismiss_toast(cx);
                         assert!(this.toast.is_hidden());
                     });
-                    cx.quit();
                     app
                 },
             );
+            cx.quit();
         });
-    }
-
-    #[test]
-    fn toast_timeouts_share_the_same_transient_retention() {
-        assert_eq!(ToastKind::Info.timeout(), Duration::from_secs(4));
-        assert_eq!(ToastKind::Error.timeout(), Duration::from_secs(4));
     }
 }

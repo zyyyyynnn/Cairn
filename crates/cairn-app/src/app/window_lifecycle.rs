@@ -52,22 +52,26 @@ impl CairnApp {
         }
         self.lifecycle = WindowLifecycle::Hidden;
         self.release_background_state(cx);
-        crate::app::hide_main_window();
+        self.window_activation.hide();
         cx.notify();
     }
 
-    pub(crate) fn show_from_tray(&mut self, window: &mut Window, cx: &mut Context<'_, Self>) {
+    pub(crate) fn restore_from_tray_state(&mut self, cx: &mut Context<'_, Self>) {
         if self.lifecycle == WindowLifecycle::Exiting {
             return;
         }
         let was_hidden = self.lifecycle == WindowLifecycle::Hidden;
         self.lifecycle = WindowLifecycle::Visible;
-        let _ = crate::shell::tray::activate_current_window();
-        window.activate_window();
-        if !was_hidden {
-            return;
+        if was_hidden {
+            self.refresh_after_background_release(cx);
         }
-        self.refresh_after_background_release(cx);
+    }
+
+    pub(crate) fn show_from_tray(&mut self, window: &mut Window, cx: &mut Context<'_, Self>) {
+        self.restore_from_tray_state(cx);
+        let window_activation = self.window_activation.clone();
+        window_activation.show();
+        window.activate_window();
     }
 
     fn refresh_after_background_release(&mut self, cx: &mut Context<'_, Self>) {
@@ -101,6 +105,7 @@ impl CairnApp {
         self.query.rejection = None;
         self.query.degraded = None;
         self.results.table.set_rows(Vec::new(), 0);
+        self.results.summary.clear();
         self.results.snippet_preview = None;
         self.results.has_presented_results = false;
         self.results.column_drag = None;
@@ -146,7 +151,7 @@ impl CairnApp {
             tracing::warn!("failed to stop CairnService during exit: {message}");
             let _ = this.update(cx, |this, cx| {
                 this.lifecycle = WindowLifecycle::Visible;
-                let _ = crate::shell::tray::activate_current_window();
+                this.window_activation.show();
                 this.refresh_after_background_release(cx);
                 let title = this.i18n.get_text("exit_stop_failed_title");
                 let message = this.i18n.get_text("exit_stop_failed_body");
@@ -172,7 +177,7 @@ impl CairnApp {
 
         match command {
             TrayCommand::Toggle => {
-                if crate::shell::tray::main_window_visible_and_foreground() {
+                if self.window_activation.is_visible_and_foreground() {
                     self.hide_to_tray(cx);
                 } else {
                     self.show_from_tray(window, cx);

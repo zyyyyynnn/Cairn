@@ -284,8 +284,15 @@ mod tests {
 
         let third_min = cache.format_timestamp(base + 120 * 10_000_000);
         assert_eq!(third_min.as_ref(), "1970.01.01 00:02");
-        assert_eq!(cache.entries.len(), 2);
         assert_eq!(calls.get(), 3);
+
+        let evicted = cache.format_timestamp(base);
+        assert_eq!(evicted.as_ref(), "1970.01.01 00:00");
+        assert_eq!(
+            calls.get(),
+            4,
+            "a minute older than the two-entry cache must be recomputed"
+        );
     }
 
     #[test]

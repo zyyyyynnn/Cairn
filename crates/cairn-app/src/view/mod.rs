@@ -41,14 +41,11 @@ use gpui_kit::gpui::prelude::FluentBuilder as _;
 use gpui_kit::gpui::*;
 use std::ops::Range;
 use std::rc::Rc;
-use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Instant;
 
 mod window_controls;
 
 use window_controls::{WindowControl, render_window_control};
-
-static FIRST_ROWS_FRAME: AtomicBool = AtomicBool::new(false);
 
 pub type MenuSelectHandler = Rc<dyn Fn(&mut CairnApp, &mut Window, &mut Context<'_, CairnApp>)>;
 
@@ -284,10 +281,8 @@ impl Render for CairnApp {
         let drag_paint_view = view.clone();
 
         let visible = self.measure_vertical_viewport(ViewportMetrics::for_window(window));
-        if crate::shell::perf::enabled()
-            && self.results.table.total_rows() > 0
-            && !FIRST_ROWS_FRAME.swap(true, Ordering::Relaxed)
-        {
+        let has_rows = self.results.table.total_rows() > 0;
+        if crate::shell::perf::enabled() && self.first_rows_frame.record(has_rows) {
             crate::shell::perf::mark("rows first frame");
         }
         if self.needs_visible_rows_page(visible.clone()) {

@@ -10,7 +10,9 @@ use crate::app::CairnApp;
 use crate::search::ResultSetChange;
 use crate::search::filters::FilterCategory;
 use crate::shell::commands::{DeleteSelected, RestoreAll, RestoreSelected};
-use crate::shell::dialogs::{self, confirmation_alert, confirmation_alert_with_variant};
+use crate::shell::dialogs::{
+    ConfirmationText, confirmation_alert, confirmation_alert_with_variant,
+};
 use crate::shell::location::ActiveLocation;
 use crate::shell::os::{
     BinOperationError, RecycleBinItem, delete_permanently_from_recycle_bin, delete_to_recycle_bin,
@@ -153,10 +155,15 @@ impl CairnApp {
         let description = self.i18n.get_text(description_key);
         let ok = self.i18n.get_text("recycle_bin_delete_confirm_action");
         let cancel = self.i18n.get_text("delete_confirm_cancel");
+        let text = ConfirmationText {
+            title,
+            description,
+            ok,
+            cancel,
+        };
         let view = cx.entity();
         window.open_alert_dialog(cx, move |alert, window, app| {
-            confirmation_alert(alert, window, app, ok.clone(), cancel.clone())
-                .child(dialogs::body(title.clone(), description.clone(), window))
+            confirmation_alert(alert, window, app, text.clone())
                 .confirm()
                 .on_ok({
                     let view = view.clone();
@@ -230,10 +237,15 @@ impl CairnApp {
         let description = self.i18n.get_text(description_key);
         let ok = self.i18n.get_text("delete_confirm_action");
         let cancel = self.i18n.get_text("delete_confirm_cancel");
+        let text = ConfirmationText {
+            title,
+            description,
+            ok,
+            cancel,
+        };
         let view = cx.entity();
         window.open_alert_dialog(cx, move |alert, window, app| {
-            confirmation_alert(alert, window, app, ok.clone(), cancel.clone())
-                .child(dialogs::body(title.clone(), description.clone(), window))
+            confirmation_alert(alert, window, app, text.clone())
                 .confirm()
                 .on_ok({
                     let view = view.clone();
@@ -358,17 +370,21 @@ impl CairnApp {
             .get_text("recycle_bin_restore_all_confirm_description");
         let ok = self.i18n.get_text("recycle_bin_restore_all_confirm_action");
         let cancel = self.i18n.get_text("delete_confirm_cancel");
+        let text = ConfirmationText {
+            title,
+            description,
+            ok,
+            cancel,
+        };
         let view = cx.entity();
         window.open_alert_dialog(cx, move |alert, window, app| {
             confirmation_alert_with_variant(
                 alert,
                 window,
                 app,
-                ok.clone(),
-                cancel.clone(),
+                text.clone(),
                 ButtonVariant::Primary,
             )
-            .child(dialogs::body(title.clone(), description.clone(), window))
             .confirm()
             .on_ok({
                 let view = view.clone();
@@ -400,10 +416,15 @@ impl CairnApp {
         let description = self.i18n.get_text("recycle_bin_empty_confirm_description");
         let ok = self.i18n.get_text("recycle_bin_empty_confirm_action");
         let cancel = self.i18n.get_text("delete_confirm_cancel");
+        let text = ConfirmationText {
+            title,
+            description,
+            ok,
+            cancel,
+        };
         let view = cx.entity();
         window.open_alert_dialog(cx, move |alert, window, app| {
-            confirmation_alert(alert, window, app, ok.clone(), cancel.clone())
-                .child(dialogs::body(title.clone(), description.clone(), window))
+            confirmation_alert(alert, window, app, text.clone())
                 .confirm()
                 .on_ok({
                     let view = view.clone();
@@ -579,7 +600,7 @@ mod bin_command_tests {
 
     #[test]
     fn entering_the_bin_keeps_the_query_it_replaces() {
-        gpui_kit::application().run(|cx: &mut gpui_kit::gpui::App| {
+        crate::app::test_support::with_test_app(|cx: &mut gpui_kit::gpui::App| {
             gpui_kit::init(cx);
             let _ = gpui_kit::open_window(
                 gpui_kit::gpui::WindowOptions {
