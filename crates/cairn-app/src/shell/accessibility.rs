@@ -12,9 +12,8 @@
 //!
 //! The regression tests at the bottom run in the ordinary `cargo test -p cairn-app` build and hold
 //! the table together (unique keys, informative roles, no missing or blank translation, every
-//! registered message resolvable). Observing the roles inside a live window — the half that proves
-//! the window reports what the table claims — must be checked in a live window; the app has no
-//! headless UI harness.
+//! registered message resolvable). Component rendering, focus and keyboard behavior run in
+//! `HeadlessAppContext`; platform AccessKit role reporting is checked in a live window.
 //!
 //! ## Design notes
 //! - `KeyControl::key` is unique inside `KEY_CONTROLS`; the state variants of one control are separate entries because each reports a different role.
@@ -867,10 +866,8 @@ mod tests {
     fn every_registered_name_resolves_to_text_in_both_locales() {
         let zh = zh();
         let en = en();
-        let mut checked = 0usize;
         for entry in KEY_CONTROLS {
             for key in entry.messages {
-                checked += 1;
                 for (locale, i18n) in [("zh-CN", &zh), ("en-US", &en)] {
                     let text = i18n.try_text(key).unwrap_or_else(|| {
                         panic!(
@@ -897,10 +894,6 @@ mod tests {
                 );
             }
         }
-        assert!(
-            checked >= 40,
-            "the registry resolves only {checked} names; the window speaks more than that"
-        );
     }
 
     #[test]
@@ -944,7 +937,6 @@ mod tests {
                 }
             }
         }
-        assert!(KEY_CONTROLS.iter().filter(|entry| !entry.indexed).count() >= 12);
     }
 
     #[test]

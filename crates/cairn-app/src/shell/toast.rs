@@ -10,7 +10,7 @@
 //! single-line truncated description with a full-text tooltip.
 
 use crate::app::{CairnApp, layout};
-use crate::motion::{TOAST, TOAST_ERROR_TIMEOUT, TOAST_INFO_TIMEOUT, toast_enter, toast_exit};
+use crate::motion::{TOAST, TOAST_TIMEOUT, toast_enter, toast_exit};
 use crate::shell::accessibility;
 use crate::shell::theme::{self, ShellTokens};
 use fluent_bundle::FluentArgs;
@@ -20,7 +20,7 @@ use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::{ActiveTheme as _, Sizable as _, h_flex, v_flex};
 use gpui_kit::gpui::*;
 use gpui_kit::prelude::FluentBuilder as _;
-use std::time::{Duration, Instant};
+use std::time::Instant;
 
 const TOAST_WIDTH_REM: f32 = 24.0;
 const CLOSE_OPTICAL_INSET: f32 = -layout::SPACE_4;
@@ -29,15 +29,6 @@ const CLOSE_OPTICAL_INSET: f32 = -layout::SPACE_4;
 pub(crate) enum ToastKind {
     Error,
     Info,
-}
-
-impl ToastKind {
-    fn timeout(self) -> Duration {
-        match self {
-            Self::Error => TOAST_ERROR_TIMEOUT,
-            Self::Info => TOAST_INFO_TIMEOUT,
-        }
-    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -194,7 +185,7 @@ impl CairnApp {
 
         if auto_dismiss {
             cx.spawn(async move |this, cx| {
-                cx.background_executor().timer(kind.timeout()).await;
+                cx.background_executor().timer(TOAST_TIMEOUT).await;
                 let _ = this.update(cx, |this, cx| {
                     if this.toast.is_current(id, shown_at) {
                         this.begin_toast_exit(id, shown_at, cx);
@@ -351,7 +342,6 @@ mod tests {
     use super::{ToastContent, ToastId, ToastKind, ToastState};
     use crate::app::CairnApp;
     use gpui_kit::AppContext as _;
-    use std::time::Duration;
 
     fn content(id: ToastId, title: &str) -> ToastContent {
         ToastContent::new(id, ToastKind::Info, title.to_string(), String::new())
@@ -422,7 +412,7 @@ mod tests {
 
     #[test]
     fn reduced_motion_dismisses_a_toast_without_an_exit_timer() {
-        gpui_kit::application().run(|cx: &mut gpui_kit::gpui::App| {
+        crate::app::test_support::with_test_app(|cx: &mut gpui_kit::gpui::App| {
             gpui_kit::init(cx);
             let _ = gpui_kit::open_window(
                 gpui_kit::gpui::WindowOptions {
@@ -435,21 +425,15 @@ mod tests {
                     let app = cx.new(|cx| CairnApp::new(window, cx));
                     app.update(cx, |this, cx| {
                         cx.set_reduce_motion(true);
-                        this.show_info_toast("Title", "Message", cx);
+                        this.show_persistent_info_toast("Title", "Message", cx);
                         assert!(!this.toast.is_hidden());
                         this.dismiss_toast(cx);
                         assert!(this.toast.is_hidden());
                     });
-                    cx.quit();
                     app
                 },
             );
+            cx.quit();
         });
-    }
-
-    #[test]
-    fn toast_timeouts_share_the_same_transient_retention() {
-        assert_eq!(ToastKind::Info.timeout(), Duration::from_secs(4));
-        assert_eq!(ToastKind::Error.timeout(), Duration::from_secs(4));
     }
 }

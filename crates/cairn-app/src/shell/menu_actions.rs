@@ -523,10 +523,10 @@ impl CairnApp {
                 let description = self.i18n.get_text("index_clear_description");
                 let ok = self.i18n.get_text("index_clear_confirm_action");
                 let cancel = self.i18n.get_text("index_clear_cancel");
+                let text = dialogs::ConfirmationText::new(title, description, ok, cancel);
                 let view = cx.entity();
                 window.open_alert_dialog(cx, move |alert, window, app| {
-                    dialogs::confirmation_alert(alert, window, app, ok.clone(), cancel.clone())
-                        .child(dialogs::body(title.clone(), description.clone(), window))
+                    dialogs::confirmation_alert(alert, window, app, text.clone())
                         .confirm()
                         .on_ok({
                             let view = view.clone();

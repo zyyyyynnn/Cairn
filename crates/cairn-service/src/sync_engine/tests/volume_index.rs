@@ -13,6 +13,22 @@ use cairn_ntfs::usn::UsnChange;
 use cairn_protocol::status::VolumeState;
 use std::collections::HashMap;
 
+fn query_rows(
+    vol: &VolumeIndex,
+    expr: &cairn_core::syntax::QueryExpr,
+    cancel: &CancellationToken,
+) -> Vec<u32> {
+    let properties = cairn_core::property_store::PropertySideTables::default();
+    cairn_core::query::execute_query(
+        &vol.view(),
+        &properties,
+        expr,
+        &cairn_core::query::QueryPolicy::default(),
+        cancel,
+    )
+    .rows
+}
+
 #[test]
 fn directory_sizes_aggregate_their_indexed_descendants() {
     let mut vol = VolumeIndex::new('C');
@@ -177,12 +193,12 @@ fn a_batch_with_several_kind_changes_ends_with_one_correct_aggregate() {
         UsnChange::BasicInfoChanged {
             frn: 3,
             ts: 2,
-            attributes: cairn_ntfs::usn::FILE_ATTRIBUTE_DIRECTORY,
+            attributes: cairn_ntfs::usn::FILE_ATTRIBUTE_DIRECTORY.0,
         },
         UsnChange::BasicInfoChanged {
             frn: 4,
             ts: 2,
-            attributes: cairn_ntfs::usn::FILE_ATTRIBUTE_DIRECTORY,
+            attributes: cairn_ntfs::usn::FILE_ATTRIBUTE_DIRECTORY.0,
         },
         UsnChange::Renamed {
             frn: 6,
@@ -428,14 +444,7 @@ fn compact_drops_tombstones_and_excluded_subtrees_and_remaps_parents() {
     );
 
     let cancel = CancellationToken::new();
-    let matches = cairn_core::engine::execute_query(
-        vol.records(),
-        vol.arena(),
-        vol.path_cache(),
-        vol.drive_letter,
-        &parse_query("notes"),
-        &cancel,
-    );
+    let matches = query_rows(&vol, &parse_query("notes"), &cancel);
     assert_eq!(matches, vec![2]);
     let row = crate::sync_engine::build_file_row(&vol.view(), 2, &[], |_| Vec::new(), |_, _| None)
         .expect("file row");
@@ -504,14 +513,7 @@ fn test_volume_index_ingest_and_usn_changes() {
     let cancel = CancellationToken::new();
 
     let q_report = parse_query("annual");
-    let matches = cairn_core::engine::execute_query(
-        vol.records(),
-        vol.arena(),
-        vol.path_cache(),
-        vol.drive_letter,
-        &q_report,
-        &cancel,
-    );
+    let matches = query_rows(&vol, &q_report, &cancel);
     assert_eq!(matches.len(), 1);
 
     vol.apply_usn_changes([UsnChange::Created {
@@ -524,14 +526,7 @@ fn test_volume_index_ingest_and_usn_changes() {
     }]);
 
     let q_pres = parse_query("presentation");
-    let matches_pres = cairn_core::engine::execute_query(
-        vol.records(),
-        vol.arena(),
-        vol.path_cache(),
-        vol.drive_letter,
-        &q_pres,
-        &cancel,
-    );
+    let matches_pres = query_rows(&vol, &q_pres, &cancel);
     assert_eq!(matches_pres.len(), 1);
 
     vol.apply_usn_changes([
@@ -552,37 +547,16 @@ fn test_volume_index_ingest_and_usn_changes() {
     ]);
 
     let q_annual = parse_query("annual");
-    let matches_annual = cairn_core::engine::execute_query(
-        vol.records(),
-        vol.arena(),
-        vol.path_cache(),
-        vol.drive_letter,
-        &q_annual,
-        &cancel,
-    );
+    let matches_annual = query_rows(&vol, &q_annual, &cancel);
     assert_eq!(matches_annual.len(), 0);
 
     let q_q4 = parse_query("q4_report");
-    let matches_q4 = cairn_core::engine::execute_query(
-        vol.records(),
-        vol.arena(),
-        vol.path_cache(),
-        vol.drive_letter,
-        &q_q4,
-        &cancel,
-    );
+    let matches_q4 = query_rows(&vol, &q_q4, &cancel);
     assert_eq!(matches_q4.len(), 1);
 
     vol.apply_usn_changes([UsnChange::Deleted { frn: 12 }]);
     let q_budget = parse_query("budget");
-    let matches_budget = cairn_core::engine::execute_query(
-        vol.records(),
-        vol.arena(),
-        vol.path_cache(),
-        vol.drive_letter,
-        &q_budget,
-        &cancel,
-    );
+    let matches_budget = query_rows(&vol, &q_budget, &cancel);
     assert_eq!(matches_budget.len(), 0);
 }
 
@@ -712,10 +686,8 @@ fn bitset_contains_reports_membership_within_its_capacity() {
             !bs.contains(bit),
             "bit {bit} is not a member before insertion"
         );
-    }
-
-    for bit in [0, 63, 64, 127] {
-        bs.insert(bit);
+        assert!(bs.insert(bit), "bit {bit} is new when inserted once");
+        assert!(!bs.insert(bit), "bit {bit} is not new when inserted twice");
     }
     for bit in [0, 63, 64, 127] {
         assert!(bs.contains(bit), "bit {bit} is a member after insertion");
@@ -724,68 +696,9 @@ fn bitset_contains_reports_membership_within_its_capacity() {
         assert!(!bs.contains(bit), "bit {bit} was never inserted");
     }
 
+    assert!(!bs.insert(128), "a bit beyond the capacity is refused");
     assert!(!bs.contains(128));
     assert!(!bs.contains(usize::MAX));
-}
-
-#[test]
-fn bitset_operations_and_boundaries() {
-    let mut bs = BitSet::with_capacity(128);
-    assert_eq!(bs.words.len(), 2);
-
-    assert!(bs.insert(0));
-    assert!(bs.insert(63));
-    assert!(bs.insert(64));
-    assert!(bs.insert(127));
-
-    assert!(!bs.insert(0));
-    assert!(!bs.insert(63));
-    assert!(!bs.insert(64));
-    assert!(!bs.insert(127));
-
-    assert!(!bs.insert(128));
-    assert!(!bs.insert(1000));
-}
-
-#[test]
-fn loaded_volume_absorbs_small_usn_burst_without_doubling_capacity() {
-    let temp = tempfile::tempdir().expect("tempdir");
-    let mut source = VolumeIndex::new('C');
-    let mut items = Vec::with_capacity(2_000);
-    items.push(index_item(5, 0, "C:", true));
-    for i in 0..1_999u64 {
-        items.push(sized_item(
-            100 + i,
-            5,
-            &format!("file_{i:04}.txt"),
-            false,
-            128,
-        ));
-    }
-    source.ingest_items(items);
-    let saved = source.save_to_dir(temp.path()).expect("save index");
-    let loaded = persistence::load_volume_index(&saved).expect("load index");
-
-    let mut vol = VolumeIndex::new('C');
-    vol.restore_from_loaded(loaded);
-    let before = vol.memory_footprint();
-    assert_eq!(before.presorted_bytes, 0);
-
-    let burst: Vec<UsnChange> = (0..40u64)
-        .map(|k| UsnChange::Created {
-            frn: 50_000 + k,
-            parent_frn: 5,
-            name: format!("burst_{k:02}.log"),
-            is_dir: false,
-            attributes: 0,
-            ts: 99,
-        })
-        .collect();
-    vol.apply_usn_changes(burst);
-    let after = vol.memory_footprint();
-    assert_eq!(after.records_bytes, before.records_bytes);
-    assert_eq!(after.arena_bytes, before.arena_bytes);
-    assert_eq!(after.folded_arena_bytes, before.folded_arena_bytes);
 }
 
 #[test]
@@ -958,9 +871,10 @@ fn ordinary_renames_keep_the_cached_exclusion_states() {
         is_new_name: true,
     }]);
     let after = vol.segment_excluded_states_cached(&segments);
-    assert!(
-        std::sync::Arc::ptr_eq(&before, &after),
-        "an ordinary rename keeps the cached table"
+    assert_eq!(
+        before.as_slice(),
+        after.as_slice(),
+        "an ordinary rename keeps the exclusion verdict"
     );
 
     vol.apply_usn_changes([UsnChange::Renamed {
@@ -971,9 +885,10 @@ fn ordinary_renames_keep_the_cached_exclusion_states() {
         is_new_name: true,
     }]);
     let after = vol.segment_excluded_states_cached(&segments);
-    assert!(
-        !std::sync::Arc::ptr_eq(&before, &after),
-        "a rename into a rule segment rebuilds the table"
+    assert_eq!(
+        after[0],
+        crate::sync_engine::volume_index::SUBTREE_EXCLUDED,
+        "a rename into a rule segment changes the exclusion verdict"
     );
 }
 
@@ -1183,9 +1098,13 @@ fn a_full_path_rule_rename_invalidates_exclusion_verdicts() {
         crate::exclusion::ExclusionRules::parse(&["*.tmp".to_string()]).uses_full_path_rules(),
     );
     let mut volumes = HashMap::from([('C', vol)]);
-    let _exclusions =
+    let record = volumes[&'C']
+        .first_record_index_for_frn(10)
+        .expect("record");
+    let before =
         crate::sync_engine::path_exclusions::PathExclusions::new(&volumes, &["*.tmp".to_string()]);
-    let epoch = volumes[&'C'].exclusion_epoch();
+    assert!(!before.excludes(&volumes[&'C'].view(), record));
+
     volumes
         .get_mut(&'C')
         .expect("volume")
@@ -1196,10 +1115,9 @@ fn a_full_path_rule_rename_invalidates_exclusion_verdicts() {
             is_dir: false,
             is_new_name: true,
         }]);
-    assert!(
-        volumes[&'C'].exclusion_epoch() > epoch,
-        "a full-path rule rename can move the record's verdict"
-    );
+    let after =
+        crate::sync_engine::path_exclusions::PathExclusions::new(&volumes, &["*.tmp".to_string()]);
+    assert!(after.excludes(&volumes[&'C'].view(), record));
 }
 
 #[test]

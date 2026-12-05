@@ -395,10 +395,10 @@ fn execute_cli_returns_exit_code_2_on_connect_failure() {
 }
 
 #[test]
-fn execute_cli_returns_exit_code_1_on_request_or_payload_error() {
+fn execute_cli_returns_exit_code_1_on_request_error() {
     let args = CliArgs::try_parse_from(["CairnCli", "hello"]).unwrap();
     let transport_err = StubTransport {
-        query_error: Some("timeout".to_string()),
+        query_error: Some("timeout\u{1b}[2J".to_string()),
         ..Default::default()
     };
     let mut out = Vec::new();
@@ -407,30 +407,12 @@ fn execute_cli_returns_exit_code_1_on_request_or_payload_error() {
         execute_cli(args, &transport_err, &mut out, &mut err),
         ExitCode::from(1)
     );
+    let stderr = String::from_utf8(err).unwrap();
+    assert!(stderr.contains("Query failed: timeout [2J"), "{stderr}");
     assert!(
-        String::from_utf8(err)
-            .unwrap()
-            .contains("Query failed: timeout")
+        !stderr.contains('\u{1b}'),
+        "a service message must not pass control characters to the terminal: {stderr}"
     );
-
-    let args = CliArgs::try_parse_from(["CairnCli", "hello"]).unwrap();
-    let service_err = StubTransport {
-        query_response: Some(Envelope {
-            volumes: vec![],
-            payload: ResponsePayload::Error {
-                code: 500,
-                message: "index busy".to_string(),
-            },
-        }),
-        ..Default::default()
-    };
-    let mut out = Vec::new();
-    let mut err = Vec::new();
-    assert_eq!(
-        execute_cli(args, &service_err, &mut out, &mut err),
-        ExitCode::from(1)
-    );
-    assert!(String::from_utf8(err).unwrap().contains("Search error 500"));
 }
 
 #[test]
@@ -509,6 +491,70 @@ fn execute_cli_streams_paginated_json_and_csv_with_cjk_escaping() {
     assert_eq!(&records[1][0], "报告, \"第一版\".docx");
     assert_eq!(&records[1][1], r"C:\中文 目录\报告, 第一版.docx");
     assert_eq!(&records[4][0], "delta.log");
+}
+
+struct FlushFailingWriter;
+
+impl Write for FlushFailingWriter {
+    fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
+        Ok(buf.len())
+    }
+
+    fn flush(&mut self) -> std::io::Result<()> {
+        Err(std::io::Error::other("stdout is closed"))
+    }
+}
+
+fn single_row_transport() -> StubTransport {
+    StubTransport {
+        query_response: Some(Envelope {
+            volumes: vec![],
+            payload: ResponsePayload::QueryResult {
+                query_id: 1,
+                session_id: 9,
+                total_matches: 1,
+                total_bytes: 10,
+                first_page: vec![make_row(1, "alpha.txt", r"C:\dir\alpha.txt", 10)],
+                applied_sort: SortSpec::default(),
+                degraded: None,
+            },
+        }),
+        ..Default::default()
+    }
+}
+
+#[test]
+fn execute_cli_turns_a_failed_text_flush_into_the_standard_error_exit() {
+    let args = CliArgs::try_parse_from(["CairnCli", "hello"]).unwrap();
+    let mut out = FlushFailingWriter;
+    let mut err = Vec::new();
+    assert_eq!(
+        execute_cli(args, &single_row_transport(), &mut out, &mut err),
+        ExitCode::from(1),
+        "a closed stdout must not report success"
+    );
+    assert!(
+        String::from_utf8(err)
+            .unwrap()
+            .contains("Failed to write output"),
+        "the failure must be reported on the error stream"
+    );
+}
+
+#[test]
+fn execute_cli_reports_a_failed_json_tail_write_on_the_error_stream() {
+    let args = CliArgs::try_parse_from(["CairnCli", "--json", "hello"]).unwrap();
+    let mut out = FlushFailingWriter;
+    let mut err = Vec::new();
+    assert_eq!(
+        execute_cli(args, &single_row_transport(), &mut out, &mut err),
+        ExitCode::from(1),
+        "a closed stdout must not report success for JSON output"
+    );
+    assert!(
+        String::from_utf8(err).unwrap().contains("stdout is closed"),
+        "the JSON path must name the write failure"
+    );
 }
 
 #[test]

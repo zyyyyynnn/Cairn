@@ -71,96 +71,6 @@ pub(crate) fn labels_with_i18n(i18n: &I18nManager) -> [String; 5] {
     MENU_KEYS.map(|key| i18n.get_text(key))
 }
 
-fn find_cairn_window() -> Option<windows::Win32::Foundation::HWND> {
-    use windows::Win32::Foundation::{HWND, LPARAM};
-    use windows::Win32::UI::WindowsAndMessaging::{
-        EnumWindows, GetWindowTextW, GetWindowThreadProcessId,
-    };
-    use windows::core::BOOL;
-
-    struct EnumCtx {
-        current_pid: u32,
-        found: Option<HWND>,
-    }
-
-    /// # Safety
-    /// `EnumWindows` must invoke this callback synchronously with a valid top-level `hwnd` and a
-    /// non-null `lparam` pointing to a live `EnumCtx` for the duration of enumeration.
-    unsafe extern "system" fn enum_proc(hwnd: HWND, lparam: LPARAM) -> BOOL {
-        // SAFETY: `lparam` is `&mut EnumCtx` valid for the synchronous `EnumWindows` call, and `hwnd` is a Win32 enumerated window handle.
-        unsafe {
-            let ctx = &mut *(lparam.0 as *mut EnumCtx);
-            let mut pid = 0u32;
-            let _ = GetWindowThreadProcessId(hwnd, Some(&mut pid));
-            if pid != ctx.current_pid {
-                return BOOL(1);
-            }
-            let mut title_buf = [0u16; 64];
-            let title_len = GetWindowTextW(hwnd, &mut title_buf);
-            if title_len > 0 {
-                let title = String::from_utf16_lossy(&title_buf[..title_len as usize]);
-                if title == crate::WINDOW_TITLE {
-                    ctx.found = Some(hwnd);
-                    return BOOL(0);
-                }
-            }
-            BOOL(1)
-        }
-    }
-
-    let mut ctx = EnumCtx {
-        current_pid: std::process::id(),
-        found: None,
-    };
-    // SAFETY: `EnumWindows` invokes `enum_proc` synchronously while `ctx` stays alive on this stack frame.
-    unsafe {
-        let _ = EnumWindows(Some(enum_proc), LPARAM(&mut ctx as *mut _ as isize));
-    }
-    ctx.found
-}
-
-pub(crate) fn find_main_window() -> Option<windows::Win32::Foundation::HWND> {
-    find_cairn_window()
-}
-
-fn activate_window(hwnd: windows::Win32::Foundation::HWND) {
-    use windows::Win32::UI::WindowsAndMessaging::{
-        BringWindowToTop, IsIconic, IsWindowVisible, SW_RESTORE, SW_SHOW, SetForegroundWindow,
-        ShowWindow,
-    };
-
-    // SAFETY: `hwnd` belongs to a matched Cairn window.
-    unsafe {
-        if IsIconic(hwnd).as_bool() {
-            let _ = ShowWindow(hwnd, SW_RESTORE);
-        } else if !IsWindowVisible(hwnd).as_bool() {
-            let _ = ShowWindow(hwnd, SW_SHOW);
-        }
-        let _ = BringWindowToTop(hwnd);
-        let _ = SetForegroundWindow(hwnd);
-    }
-}
-
-pub(crate) fn activate_current_window() -> bool {
-    let Some(hwnd) = find_main_window() else {
-        return false;
-    };
-    activate_window(hwnd);
-    true
-}
-
-pub(crate) fn main_window_visible_and_foreground() -> bool {
-    use windows::Win32::UI::WindowsAndMessaging::{GetForegroundWindow, IsWindowVisible};
-
-    let Some(hwnd) = find_main_window() else {
-        return false;
-    };
-    // SAFETY: `hwnd` is a top-level HWND matched by `find_main_window`.
-    let visible = unsafe { IsWindowVisible(hwnd).as_bool() };
-    // SAFETY: `GetForegroundWindow` reads the current foreground window handle from User32.
-    visible && unsafe { GetForegroundWindow() } == hwnd
-}
-
 pub(crate) fn request_toggle() {
     send_command(TrayCommand::Toggle);
 }
@@ -268,17 +178,15 @@ pub(crate) fn set_language_with_i18n(i18n: &I18nManager) {
 
 #[cfg(test)]
 mod tests {
-    use super::{
-        MENU_ITEMS, MENU_KEYS, TrayCommand, find_main_window, labels_with_i18n,
-        set_update_item_state,
-    };
-    use crate::app::CairnApp;
+    use super::{MENU_ITEMS, MENU_KEYS, TrayCommand, labels_with_i18n, set_update_item_state};
+    use crate::app::{CairnApp, WindowLifecycle, window_activation::TestWindowActivation};
     use crate::shell::command_groups::MenuGroup;
     use crate::shell::i18n::I18nManager;
     use crate::shell::settings::{LANGUAGE_EN_US, LANGUAGE_ZH_CN};
     use crate::shell::update::{ReleaseInfo, UpdateState};
-    use gpui_kit::component::{TitleBar, WindowExt as _};
-    use gpui_kit::gpui::{AppContext as _, TitlebarOptions, WindowOptions};
+    use gpui_kit::component::WindowExt as _;
+    use gpui_kit::gpui::{AppContext as _, WindowOptions};
+    use std::rc::Rc;
     use tray_icon::menu::MenuItem;
 
     #[test]
@@ -324,60 +232,73 @@ mod tests {
 
     #[test]
     fn show_command_restores_a_hidden_window() {
-        use windows::Win32::UI::WindowsAndMessaging::{
-            GetWindowPlacement, IsWindowVisible, SW_MAXIMIZE, SW_SHOWMAXIMIZED, ShowWindow,
-            WINDOWPLACEMENT,
-        };
-
-        gpui_kit::application().run(|cx: &mut gpui_kit::gpui::App| {
+        crate::app::test_support::with_test_app(|cx: &mut gpui_kit::gpui::App| {
             gpui_kit::init(cx);
-            let base = TitleBar::window_options();
+            let activation = Rc::new(TestWindowActivation::new());
             let (handle, app) = gpui_kit::open_window(
                 WindowOptions {
-                    titlebar: Some(TitlebarOptions {
-                        title: Some(crate::WINDOW_TITLE.into()),
-                        ..base.titlebar.unwrap_or_default()
-                    }),
-                    show: true,
+                    show: false,
                     focus: false,
-                    ..base
+                    ..WindowOptions::default()
                 },
                 cx,
-                |window, cx| cx.new(|cx| CairnApp::new(window, cx)),
+                |window, cx| {
+                    cx.new(|cx| CairnApp::new_with_test_activation(window, cx, activation.clone()))
+                },
             )
             .expect("tray test window opens");
 
             handle
                 .update(cx, |_, window, cx| {
-                    window.draw(cx).clear(cx);
-                    let hwnd = find_main_window().expect("test window has the Cairn title");
-                    let is_maximized = || {
-                        let mut placement = WINDOWPLACEMENT {
-                            length: size_of::<WINDOWPLACEMENT>() as u32,
-                            ..WINDOWPLACEMENT::default()
-                        };
-                        // SAFETY: `hwnd` was matched to this process's Cairn window.
-                        unsafe {
-                            GetWindowPlacement(hwnd, &mut placement)
-                                .expect("window placement is readable");
-                        }
-                        placement.showCmd == SW_SHOWMAXIMIZED.0 as u32
-                    };
-                    // SAFETY: `hwnd` was matched to this process's Cairn window.
-                    unsafe {
-                        let _ = ShowWindow(hwnd, SW_MAXIMIZE);
-                    }
-                    assert!(is_maximized());
-                    crate::app::hide_main_window();
-                    // SAFETY: `hwnd` was matched to this process's Cairn window.
-                    assert!(!unsafe { IsWindowVisible(hwnd) }.as_bool());
-
                     app.update(cx, |app, cx| {
+                        app.hide_to_tray(cx);
+                        assert_eq!(app.lifecycle, WindowLifecycle::Hidden);
+                        assert_eq!(activation.hide_count(), 1);
+
                         app.handle_tray_command(TrayCommand::Show, window, cx);
+                        assert_eq!(app.lifecycle, WindowLifecycle::Visible);
+                        assert_eq!(activation.show_count(), 1);
+
+                        activation.set_foreground(false);
+                        app.handle_tray_command(TrayCommand::Toggle, window, cx);
+                        assert_eq!(activation.show_count(), 2);
+
+                        app.handle_tray_command(TrayCommand::Toggle, window, cx);
+                        assert_eq!(app.lifecycle, WindowLifecycle::Hidden);
+                        assert_eq!(activation.hide_count(), 2);
                     });
-                    // SAFETY: `hwnd` was matched to this process's Cairn window.
-                    assert!(unsafe { IsWindowVisible(hwnd) }.as_bool());
-                    assert!(is_maximized());
+                })
+                .expect("window update succeeds");
+            cx.quit();
+        });
+    }
+
+    #[test]
+    fn an_exiting_window_is_never_shown_from_tray() {
+        crate::app::test_support::with_test_app(|cx: &mut gpui_kit::gpui::App| {
+            gpui_kit::init(cx);
+            let activation = Rc::new(TestWindowActivation::new());
+            let (handle, app) = gpui_kit::open_window(
+                WindowOptions {
+                    show: false,
+                    focus: false,
+                    ..WindowOptions::default()
+                },
+                cx,
+                |window, cx| {
+                    cx.new(|cx| CairnApp::new_with_test_activation(window, cx, activation.clone()))
+                },
+            )
+            .expect("tray test window opens");
+
+            handle
+                .update(cx, |_, window, cx| {
+                    app.update(cx, |app, cx| {
+                        app.lifecycle = WindowLifecycle::Exiting;
+                        app.show_from_tray(window, cx);
+                        assert_eq!(app.lifecycle, WindowLifecycle::Exiting);
+                        assert_eq!(activation.show_count(), 0);
+                    });
                 })
                 .expect("window update succeeds");
             cx.quit();
@@ -386,7 +307,7 @@ mod tests {
 
     #[test]
     fn modal_dialog_blocks_background_tray_commands() {
-        gpui_kit::application().run(|cx: &mut gpui_kit::gpui::App| {
+        crate::app::test_support::with_test_app(|cx: &mut gpui_kit::gpui::App| {
             gpui_kit::init(cx);
             let (handle, app) = gpui_kit::open_window(
                 WindowOptions {
@@ -427,7 +348,7 @@ mod tests {
 
     #[test]
     fn modal_sheet_blocks_background_tray_commands() {
-        gpui_kit::application().run(|cx: &mut gpui_kit::gpui::App| {
+        crate::app::test_support::with_test_app(|cx: &mut gpui_kit::gpui::App| {
             gpui_kit::init(cx);
             let (handle, app) = gpui_kit::open_window(
                 WindowOptions {
@@ -459,7 +380,7 @@ mod tests {
 
     #[test]
     fn settings_command_opens_the_settings_group() {
-        gpui_kit::application().run(|cx: &mut gpui_kit::gpui::App| {
+        crate::app::test_support::with_test_app(|cx: &mut gpui_kit::gpui::App| {
             gpui_kit::init(cx);
             let (handle, app) = gpui_kit::open_window(
                 WindowOptions {

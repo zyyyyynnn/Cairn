@@ -25,6 +25,7 @@ pub use message::{
 };
 pub use status::{
     ContentIndexState, ContentIndexStatus, ContentIndexTask, IndexJournalEntry, IndexJournalStatus,
-    JournalChangeKind, PropertyExtractResult, PropertyExtractTask, PropertyIndexStatus, SourceKind,
-    SourceStatusSummary, VolumeState, VolumeStatusSummary,
+    JournalChangeKind, PropertyExtractFailure, PropertyExtractFailureKind, PropertyExtractResult,
+    PropertyExtractTask, PropertyExtraction, PropertyIndexStatus, SourceKind, SourceStatusSummary,
+    VolumeState, VolumeStatusSummary, WorkerBatchSummary,
 };

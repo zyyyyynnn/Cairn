@@ -94,10 +94,6 @@ fn execute_cli(
         };
         match &env.payload {
             ResponsePayload::StatusAck => {}
-            ResponsePayload::Error { code, message } => {
-                let _ = writeln!(err, "Status error {code}: {}", sanitize_terminal(message));
-                return ExitCode::from(1);
-            }
             _ => return unexpected_response(err),
         }
         if args.json {
@@ -158,12 +154,7 @@ fn execute_cli(
         ..
     } = env.payload
     else {
-        return match env.payload {
-            ResponsePayload::Error { code, message } => {
-                handle_stream_error(err, CliStreamError::Service { code, message })
-            }
-            _ => handle_stream_error(err, CliStreamError::UnexpectedResponse),
-        };
+        return handle_stream_error(err, CliStreamError::UnexpectedResponse);
     };
     report_degraded_notice(err, degraded.as_ref());
 
@@ -200,8 +191,8 @@ fn execute_cli(
                 } else {
                     b"]\n".as_slice()
                 };
-                if buf.write_all(tail).and_then(|()| buf.flush()).is_err() {
-                    return ExitCode::from(1);
+                if let Err(error) = buf.write_all(tail).and_then(|()| buf.flush()) {
+                    return handle_stream_error(err, CliStreamError::Io(Box::new(error)));
                 }
                 ExitCode::SUCCESS
             }
@@ -244,8 +235,10 @@ fn execute_cli(
             let _ = writeln!(err, "Failed to export CSV: {error}");
             return ExitCode::from(1);
         }
-        let _ = writeln!(out, "Exported {count} results to {csv_path:?}");
-        return ExitCode::SUCCESS;
+        return write_io_result(
+            writeln!(out, "Exported {count} results to {csv_path:?}"),
+            err,
+        );
     }
 
     let displayed = args.max.min(total_matches);
@@ -295,10 +288,7 @@ fn execute_cli(
             Ok(())
         },
     ) {
-        Ok(_) => {
-            let _ = buf.flush();
-            ExitCode::SUCCESS
-        }
+        Ok(_) => write_io_result(buf.flush(), err),
         Err(error) => handle_stream_error(err, error),
     }
 }

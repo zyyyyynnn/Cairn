@@ -38,8 +38,14 @@ pub enum ClientError {
     Unauthorized { message: String },
     #[error("Unexpected response payload received from service")]
     UnexpectedResponse,
+    /// A response whose echoed identifier differs from the one the request carried.
+    #[error("The service response does not match the request: {detail}")]
+    ResponseMismatch { detail: String },
     #[error("Service connection closed unexpectedly")]
     ConnectionClosed,
+    /// The request stream is no longer trustworthy because a write may have stopped mid-frame.
+    #[error("Service connection was poisoned by an incomplete write and can no longer be used")]
+    ConnectionPoisoned,
     #[error("Connection timeout")]
     Timeout,
 }
@@ -54,6 +60,14 @@ fn pipe_is_busy(error: &std::io::Error) -> bool {
 }
 
 impl ClientError {
+    /// The numeric service rejection code when the server answered with `ResponsePayload::Error`.
+    pub fn server_protocol_code(&self) -> Option<u32> {
+        match self {
+            Self::ServerProtocolError { code, .. } => Some(*code),
+            _ => None,
+        }
+    }
+
     /// `true` when the service is reachable and healthy but speaks another protocol version, so a
     /// frontend can distinguish "service not running" from "service needs updating" (SVC-03, SVC-04).
     pub fn is_protocol_incompatible(&self) -> bool {
@@ -74,14 +88,16 @@ pub struct CairnClient {
     pipe: NamedPipeClient,
     read_buf: Vec<u8>,
     write_buf: Vec<u8>,
-    read_timeout: Duration,
+    io_timeout: Duration,
+    poisoned: bool,
     server_protocol_version: u32,
     caller_is_admin: bool,
 }
 
 impl CairnClient {
-    /// Default timeout for waiting on IPC responses from the Cairn service (10 seconds).
-    pub const DEFAULT_READ_TIMEOUT: Duration = Duration::from_secs(10);
+    /// Default deadline for one request exchange with the Cairn service: the request write and
+    /// flush, then the response read (10 seconds).
+    pub const DEFAULT_IO_TIMEOUT: Duration = Duration::from_secs(10);
 
     /// Connects to the running Cairn service and negotiates the protocol version.
     pub async fn connect() -> Result<Self, ClientError> {
@@ -91,6 +107,14 @@ impl CairnClient {
     /// Connects to a specific pipe name. Development runs and integration tests serve a pipe other
     /// than the installed service's, and must exercise the same handshake and authorization path.
     pub async fn connect_to(pipe_name: &str) -> Result<Self, ClientError> {
+        Self::connect_to_with_timeout(pipe_name, Self::DEFAULT_IO_TIMEOUT).await
+    }
+
+    /// Connects with one deadline covering both the handshake and later request exchanges.
+    pub async fn connect_to_with_timeout(
+        pipe_name: &str,
+        io_timeout: Duration,
+    ) -> Result<Self, ClientError> {
         let max_retries = 10;
         let mut delay = Duration::from_millis(50);
         let mut attempt = 0;
@@ -102,7 +126,8 @@ impl CairnClient {
                         pipe,
                         read_buf: Vec::with_capacity(READ_BUF_BASELINE),
                         write_buf: Vec::with_capacity(WRITE_BUF_BASELINE),
-                        read_timeout: Self::DEFAULT_READ_TIMEOUT,
+                        io_timeout,
+                        poisoned: false,
                         server_protocol_version: 0,
                         caller_is_admin: false,
                     };
@@ -178,13 +203,8 @@ impl CairnClient {
                 self.caller_is_admin = *caller_is_admin;
                 Ok(resp)
             }
-            ResponsePayload::Error { code, message } => Err(Self::handshake_error(*code, message)),
             _ => Err(ClientError::UnexpectedResponse),
         }
-    }
-
-    fn handshake_error(code: u32, message: &str) -> ClientError {
-        Self::service_error(code, message.to_string())
     }
 
     fn service_error(code: u32, message: String) -> ClientError {
@@ -202,13 +222,6 @@ impl CairnClient {
         }
     }
 
-    fn unwrap_service_error(payload: ResponsePayload) -> Result<ResponsePayload, ClientError> {
-        match payload {
-            ResponsePayload::Error { code, message } => Err(Self::service_error(code, message)),
-            other => Ok(other),
-        }
-    }
-
     /// Sends a query request and retrieves the first page of results.
     ///
     /// `defaults` carries the UI match toggles and the hidden/system filter as query-wide
@@ -223,15 +236,25 @@ impl CairnClient {
         first_page_limit: usize,
         source_scope: Option<SourceId>,
     ) -> Result<Envelope<ResponsePayload>, ClientError> {
-        self.send_request(&ClientRequest::Query {
-            query_id,
-            raw_query: raw_query.to_string(),
-            defaults,
-            sort_spec: sort_spec.clone(),
-            first_page_limit,
-            source_scope,
-        })
-        .await
+        let envelope = self
+            .send_request(&ClientRequest::Query {
+                query_id,
+                raw_query: raw_query.to_string(),
+                defaults,
+                sort_spec: sort_spec.clone(),
+                first_page_limit,
+                source_scope,
+            })
+            .await?;
+        match &envelope.payload {
+            ResponsePayload::QueryResult {
+                query_id: echoed, ..
+            } => {
+                Self::expect_echoed("query_id", query_id, echoed)?;
+                Ok(envelope)
+            }
+            _ => Err(ClientError::UnexpectedResponse),
+        }
     }
 
     /// Cancels an in-flight query by id.
@@ -243,7 +266,12 @@ impl CairnClient {
         &mut self,
         query_id: u64,
     ) -> Result<Envelope<ResponsePayload>, ClientError> {
-        self.send_request(&ClientRequest::Cancel { query_id }).await
+        let envelope = self
+            .send_request(&ClientRequest::Cancel { query_id })
+            .await?;
+        Self::expect_variant(envelope, |payload| {
+            matches!(payload, ResponsePayload::CancelAck)
+        })
     }
 
     /// Fetches subsequent page of results for an active query session.
@@ -253,33 +281,54 @@ impl CairnClient {
         offset: usize,
         limit: usize,
     ) -> Result<Envelope<ResponsePayload>, ClientError> {
-        self.send_request(&ClientRequest::GetRows {
-            session_id,
-            offset,
-            limit,
-        })
-        .await
+        let envelope = self
+            .send_request(&ClientRequest::GetRows {
+                session_id,
+                offset,
+                limit,
+            })
+            .await?;
+        match &envelope.payload {
+            ResponsePayload::RowsResult {
+                session_id: echoed_session,
+                offset: echoed_offset,
+                ..
+            } => {
+                Self::expect_echoed("session_id", session_id, echoed_session)?;
+                Self::expect_echoed("offset", offset, echoed_offset)?;
+                Ok(envelope)
+            }
+            _ => Err(ClientError::UnexpectedResponse),
+        }
     }
 
     /// Reads the current state of every volume the service indexes. The state rides in the
     /// envelope's volume list; the payload only acknowledges the read.
     pub async fn get_status(&mut self) -> Result<Envelope<ResponsePayload>, ClientError> {
-        let mut envelope = self.send_request(&ClientRequest::GetStatus).await?;
-        envelope.payload = Self::unwrap_service_error(envelope.payload)?;
-        Ok(envelope)
+        let envelope = self.send_request(&ClientRequest::GetStatus).await?;
+        Self::expect_variant(envelope, |payload| {
+            matches!(payload, ResponsePayload::StatusAck)
+        })
     }
 
     /// Reads the content-index lifecycle, including backfill progress and the last error.
     pub async fn get_content_index_status(
         &mut self,
     ) -> Result<Envelope<ResponsePayload>, ClientError> {
-        self.send_request(&ClientRequest::GetContentIndexStatus)
-            .await
+        let envelope = self
+            .send_request(&ClientRequest::GetContentIndexStatus)
+            .await?;
+        Self::expect_variant(envelope, |payload| {
+            matches!(payload, ResponsePayload::ContentIndexStatus { .. })
+        })
     }
 
     /// Clears the entire full-text content index (CNT-07).
     pub async fn clear_content_index(&mut self) -> Result<Envelope<ResponsePayload>, ClientError> {
-        self.send_request(&ClientRequest::ClearContentIndex).await
+        let envelope = self.send_request(&ClientRequest::ClearContentIndex).await?;
+        Self::expect_variant(envelope, |payload| {
+            matches!(payload, ResponsePayload::ClearContentIndexAck { .. })
+        })
     }
 
     /// Triggers an asynchronous rescan of one volume (`Some(volume_id)`) or all indexed sources.
@@ -287,13 +336,26 @@ impl CairnClient {
         &mut self,
         volume_id: Option<u16>,
     ) -> Result<Envelope<ResponsePayload>, ClientError> {
-        self.send_request(&ClientRequest::Rescan { volume_id })
-            .await
+        let envelope = self
+            .send_request(&ClientRequest::Rescan { volume_id })
+            .await?;
+        match &envelope.payload {
+            ResponsePayload::RescanAck {
+                volume_id: echoed, ..
+            } => {
+                Self::expect_echoed("volume_id", volume_id, echoed)?;
+                Ok(envelope)
+            }
+            _ => Err(ClientError::UnexpectedResponse),
+        }
     }
 
     /// Lists all active indexed sources (NTFS volumes and folder sources).
     pub async fn get_sources(&mut self) -> Result<Envelope<ResponsePayload>, ClientError> {
-        self.send_request(&ClientRequest::GetSources).await
+        let envelope = self.send_request(&ClientRequest::GetSources).await?;
+        Self::expect_variant(envelope, |payload| {
+            matches!(payload, ResponsePayload::SourcesResult { .. })
+        })
     }
 
     /// Registers a folder path as an indexed folder source and persists the configuration.
@@ -301,10 +363,14 @@ impl CairnClient {
         &mut self,
         path: &str,
     ) -> Result<Envelope<ResponsePayload>, ClientError> {
-        self.send_request(&ClientRequest::AddFolderSource {
-            path: path.to_string(),
+        let envelope = self
+            .send_request(&ClientRequest::AddFolderSource {
+                path: path.to_string(),
+            })
+            .await?;
+        Self::expect_variant(envelope, |payload| {
+            matches!(payload, ResponsePayload::SourcesResult { .. })
         })
-        .await
     }
 
     /// Unregisters a folder source by path and persists the configuration.
@@ -312,10 +378,14 @@ impl CairnClient {
         &mut self,
         path: &str,
     ) -> Result<Envelope<ResponsePayload>, ClientError> {
-        self.send_request(&ClientRequest::RemoveFolderSource {
-            path: path.to_string(),
+        let envelope = self
+            .send_request(&ClientRequest::RemoveFolderSource {
+                path: path.to_string(),
+            })
+            .await?;
+        Self::expect_variant(envelope, |payload| {
+            matches!(payload, ResponsePayload::SourcesResult { .. })
         })
-        .await
     }
 
     /// Triggers a targeted rescan of a single indexed source.
@@ -323,16 +393,30 @@ impl CairnClient {
         &mut self,
         source_id: SourceId,
     ) -> Result<Envelope<ResponsePayload>, ClientError> {
-        self.send_request(&ClientRequest::RescanSource { source_id })
-            .await
+        let envelope = self
+            .send_request(&ClientRequest::RescanSource { source_id })
+            .await?;
+        match &envelope.payload {
+            ResponsePayload::RescanSourceAck {
+                source_id: echoed, ..
+            } => {
+                Self::expect_echoed("source_id", source_id, echoed)?;
+                Ok(envelope)
+            }
+            _ => Err(ClientError::UnexpectedResponse),
+        }
     }
 
     /// Reads the current status of the optional extended-property side-table index.
     pub async fn get_property_index_status(
         &mut self,
     ) -> Result<Envelope<ResponsePayload>, ClientError> {
-        self.send_request(&ClientRequest::GetPropertyIndexStatus)
-            .await
+        let envelope = self
+            .send_request(&ClientRequest::GetPropertyIndexStatus)
+            .await?;
+        Self::expect_variant(envelope, |payload| {
+            matches!(payload, ResponsePayload::PropertyIndexStatus { .. })
+        })
     }
 
     /// Enables or disables extended-property indexing and persists the setting.
@@ -340,8 +424,12 @@ impl CairnClient {
         &mut self,
         enabled: bool,
     ) -> Result<Envelope<ResponsePayload>, ClientError> {
-        self.send_request(&ClientRequest::SetPropertyIndexEnabled { enabled })
-            .await
+        let envelope = self
+            .send_request(&ClientRequest::SetPropertyIndexEnabled { enabled })
+            .await?;
+        Self::expect_variant(envelope, |payload| {
+            matches!(payload, ResponsePayload::PropertyIndexStatus { .. })
+        })
     }
 
     /// Reads bounded index journal entries recorded strictly after `after_seq`.
@@ -350,8 +438,12 @@ impl CairnClient {
         after_seq: u64,
         limit: usize,
     ) -> Result<Envelope<ResponsePayload>, ClientError> {
-        self.send_request(&ClientRequest::GetIndexJournal { after_seq, limit })
-            .await
+        let envelope = self
+            .send_request(&ClientRequest::GetIndexJournal { after_seq, limit })
+            .await?;
+        Self::expect_variant(envelope, |payload| {
+            matches!(payload, ResponsePayload::IndexJournalResult { .. })
+        })
     }
 
     /// Enables or disables bounded index journal recording and persists the setting.
@@ -359,23 +451,30 @@ impl CairnClient {
         &mut self,
         enabled: bool,
     ) -> Result<Envelope<ResponsePayload>, ClientError> {
-        self.send_request(&ClientRequest::SetIndexJournalEnabled { enabled })
-            .await
+        let envelope = self
+            .send_request(&ClientRequest::SetIndexJournalEnabled { enabled })
+            .await?;
+        Self::expect_variant(envelope, |payload| {
+            matches!(payload, ResponsePayload::IndexJournalStatus { .. })
+        })
     }
 
     /// Retrieves service configuration TOML string.
     pub async fn get_config(&mut self) -> Result<Envelope<ResponsePayload>, ClientError> {
-        self.send_request(&ClientRequest::GetConfig).await
+        let envelope = self.send_request(&ClientRequest::GetConfig).await?;
+        Self::expect_variant(envelope, |payload| {
+            matches!(payload, ResponsePayload::ConfigResult { .. })
+        })
     }
 
     /// Requests reloading configuration from `%ProgramData%\Cairn\service.toml`.
     ///
     /// Any authenticated local caller may ask; when `admin_only_query` is active the service
-    /// refuses standard users, and `Ok((false, message))` carries its reason. A reload that is
-    /// allowed but cannot read the file also reports `Ok((false, message))`.
+    /// refuses standard users, and the refusal arrives as [`ClientError::Unauthorized`]. A reload
+    /// that is allowed but cannot read the file reports `Ok((false, message))`.
     pub async fn reload_service_config(&mut self) -> Result<(bool, String), ClientError> {
         let envelope = self.send_request(&ClientRequest::ReloadConfig).await?;
-        match Self::unwrap_service_error(envelope.payload)? {
+        match envelope.payload {
             ResponsePayload::ReloadConfigAck { success, message } => Ok((success, message)),
             _ => Err(ClientError::UnexpectedResponse),
         }
@@ -396,60 +495,82 @@ impl CairnClient {
                 config_toml: config_toml.to_string(),
             })
             .await?;
-        match Self::unwrap_service_error(envelope.payload)? {
+        match envelope.payload {
             ResponsePayload::SetConfigAck { success, message } => Ok((success, message)),
             _ => Err(ClientError::UnexpectedResponse),
         }
     }
 
-    /// Maps a service response into a typed error when the service denied the request, otherwise
-    /// hands the payload back untouched. Frontends that use the envelope-returning methods call this
-    /// before reading the payload, so a denial can never be mistaken for an empty result.
-    pub fn unwrap_service_response(
-        payload: ResponsePayload,
-    ) -> Result<ResponsePayload, ClientError> {
-        Self::unwrap_service_error(payload)
+    /// Overrides the deadline for one request exchange: the request write and flush, then the
+    /// response read.
+    pub fn set_io_timeout(&mut self, timeout: Duration) {
+        self.io_timeout = timeout;
     }
 
-    /// Overrides the per-response read timeout on this client connection.
-    pub fn set_read_timeout(&mut self, timeout: Duration) {
-        self.read_timeout = timeout;
+    fn expect_variant(
+        envelope: Envelope<ResponsePayload>,
+        accepted: impl FnOnce(&ResponsePayload) -> bool,
+    ) -> Result<Envelope<ResponsePayload>, ClientError> {
+        if accepted(&envelope.payload) {
+            Ok(envelope)
+        } else {
+            Err(ClientError::UnexpectedResponse)
+        }
     }
 
-    /// Current allocated capacity of the inbound frame decode buffer.
-    pub fn read_buf_capacity(&self) -> usize {
-        self.read_buf.capacity()
-    }
-
-    /// Current allocated capacity of the outbound request encode buffer.
-    pub fn write_buf_capacity(&self) -> usize {
-        self.write_buf.capacity()
+    fn expect_echoed<T: PartialEq + std::fmt::Debug>(
+        field: &'static str,
+        requested: T,
+        echoed: &T,
+    ) -> Result<(), ClientError> {
+        if *echoed == requested {
+            Ok(())
+        } else {
+            Err(ClientError::ResponseMismatch {
+                detail: format!("{field}: requested {requested:?}, service echoed {echoed:?}"),
+            })
+        }
     }
 
     async fn send_request(
         &mut self,
         req: &ClientRequest,
     ) -> Result<Envelope<ResponsePayload>, ClientError> {
+        if self.poisoned {
+            return Err(ClientError::ConnectionPoisoned);
+        }
         self.write_buf.clear();
         encode_frame_into(&mut self.write_buf, PROTOCOL_VERSION, req)?;
-        let write_result = self.pipe.write_all(&self.write_buf).await;
+        self.poisoned = true;
+        let exchange = tokio::time::timeout(self.io_timeout, async {
+            self.pipe.write_all(&self.write_buf).await?;
+            self.pipe.flush().await?;
+            self.read_response_inner().await
+        })
+        .await;
         self.write_buf.clear();
         if self.write_buf.capacity() > WRITE_BUF_BASELINE {
             self.write_buf.shrink_to(WRITE_BUF_BASELINE);
         }
-        write_result?;
-        self.pipe.flush().await?;
-
-        self.read_response().await
-    }
-
-    async fn read_response(&mut self) -> Result<Envelope<ResponsePayload>, ClientError> {
-        tokio::time::timeout(self.read_timeout, self.read_response_inner())
-            .await
-            .map_err(|_| {
+        let envelope = match exchange {
+            Ok(Ok(envelope)) => {
+                self.poisoned = false;
+                envelope
+            }
+            Ok(Err(error)) => {
+                self.poisoned = true;
+                return Err(error);
+            }
+            Err(_) => {
+                self.poisoned = true;
                 self.reset_read_buf();
-                ClientError::Timeout
-            })?
+                return Err(ClientError::Timeout);
+            }
+        };
+        if let ResponsePayload::Error { code, message } = envelope.payload {
+            return Err(Self::service_error(code, message));
+        }
+        Ok(envelope)
     }
 
     fn shrink_read_buf_to_baseline(&mut self) {
@@ -510,6 +631,8 @@ mod tests {
     use super::*;
     use cairn_protocol::codec::{encode_frame, encode_frame_with_version};
     #[cfg(windows)]
+    use cairn_protocol::message::ERROR_CODE_INVALID_REQUEST;
+    #[cfg(windows)]
     use tokio::net::windows::named_pipe::{NamedPipeServer, ServerOptions};
 
     #[cfg(windows)]
@@ -569,16 +692,20 @@ mod tests {
         };
         assert!(rejected.is_protocol_incompatible());
 
-        let admin_only = CairnClient::unwrap_service_response(ResponsePayload::Error {
-            code: ERROR_CODE_ADMIN_ONLY_QUERY,
-            message: "administrators-only query mode".to_string(),
-        });
-        assert!(matches!(admin_only, Err(ClientError::Unauthorized { .. })));
+        let admin_only = CairnClient::service_error(
+            ERROR_CODE_ADMIN_ONLY_QUERY,
+            "administrators-only query mode".to_string(),
+        );
+        assert!(matches!(admin_only, ClientError::Unauthorized { .. }));
 
-        let accepted = CairnClient::unwrap_service_response(ResponsePayload::ConfigResult {
-            config_toml: "x = 1".to_string(),
-        });
-        assert!(matches!(accepted, Ok(ResponsePayload::ConfigResult { .. })));
+        let expired = CairnClient::service_error(
+            cairn_protocol::message::ERROR_CODE_SESSION_EXPIRED,
+            "query session expired".to_string(),
+        );
+        assert!(matches!(
+            expired,
+            ClientError::ServerProtocolError { code, .. } if code == cairn_protocol::message::ERROR_CODE_SESSION_EXPIRED
+        ));
     }
 
     #[cfg(windows)]
@@ -587,7 +714,8 @@ mod tests {
             pipe,
             read_buf: Vec::with_capacity(4096),
             write_buf: Vec::with_capacity(WRITE_BUF_BASELINE),
-            read_timeout: CairnClient::DEFAULT_READ_TIMEOUT,
+            io_timeout: CairnClient::DEFAULT_IO_TIMEOUT,
+            poisoned: false,
             server_protocol_version: 0,
             caller_is_admin: false,
         }
@@ -608,6 +736,38 @@ mod tests {
     }
 
     #[cfg(windows)]
+    async fn read_stub_request(
+        server: &mut NamedPipeServer,
+        buf: &mut Vec<u8>,
+    ) -> Option<ClientRequest> {
+        let mut tmp = [0u8; 8192];
+        loop {
+            if let Some((consumed, request)) =
+                try_decode_frame::<ClientRequest>(buf).expect("decode stub request")
+            {
+                buf.drain(0..consumed);
+                return Some(request);
+            }
+            let n = server.read(&mut tmp).await.ok()?;
+            if n == 0 {
+                return None;
+            }
+            buf.extend_from_slice(&tmp[..n]);
+        }
+    }
+
+    #[cfg(windows)]
+    async fn write_stub_response(server: &mut NamedPipeServer, reply: ResponsePayload) {
+        let frame = encode_frame(&Envelope {
+            volumes: Vec::new(),
+            payload: reply,
+        })
+        .expect("encode stub answer");
+        server.write_all(&frame).await.expect("stub write");
+        server.flush().await.expect("stub flush");
+    }
+
+    #[cfg(windows)]
     async fn answer_one_request(server: &mut NamedPipeServer, reply: ResponsePayload) {
         server.connect().await.expect("stub connect");
         let mut buf = [0u8; 4096];
@@ -616,13 +776,7 @@ mod tests {
             read > 0,
             "the client must have sent a request frame before awaiting a reply"
         );
-        let frame = encode_frame(&Envelope {
-            volumes: Vec::new(),
-            payload: reply,
-        })
-        .expect("encode stub answer");
-        server.write_all(&frame).await.expect("stub write");
-        server.flush().await.expect("stub flush");
+        write_stub_response(server, reply).await;
     }
 
     #[tokio::test]
@@ -771,13 +925,7 @@ mod tests {
             other => panic!("Expected a Cancel request, got {other:?}"),
         }
 
-        let frame = encode_frame(&Envelope {
-            volumes: Vec::new(),
-            payload: ResponsePayload::CancelAck,
-        })
-        .expect("encode stub answer");
-        server.write_all(&frame).await.expect("stub write");
-        server.flush().await.expect("stub flush");
+        write_stub_response(&mut server, ResponsePayload::CancelAck).await;
         task.await
             .expect("cancel task")
             .expect("cancel must succeed over the stub");
@@ -951,13 +1099,318 @@ mod tests {
         let read = server.read(&mut buf).await.expect("stub read");
         assert!(read > 0);
 
-        tokio::time::advance(CairnClient::DEFAULT_READ_TIMEOUT + Duration::from_secs(1)).await;
+        tokio::time::advance(CairnClient::DEFAULT_IO_TIMEOUT + Duration::from_secs(1)).await;
 
         let result = task.await.expect("task must complete");
         assert!(
             matches!(result, Err(ClientError::Timeout)),
             "expected Timeout, got {result:?}"
         );
+    }
+
+    #[tokio::test]
+    #[cfg(windows)]
+    async fn every_request_surfaces_a_service_error() {
+        with_test_timeout(every_request_surfaces_a_service_error_body()).await;
+    }
+
+    #[cfg(windows)]
+    async fn every_request_surfaces_a_service_error_body() {
+        let (mut server, mut client) =
+            stub_pipe_pair(r"\\.\pipe\cairn.client.stub.every_request_error").await;
+        let server_task = tokio::spawn(async move {
+            server.connect().await.expect("stub connect");
+            let mut buf = Vec::new();
+            while read_stub_request(&mut server, &mut buf).await.is_some() {
+                write_stub_response(
+                    &mut server,
+                    ResponsePayload::Error {
+                        code: ERROR_CODE_INVALID_REQUEST,
+                        message: "the service refused this request".to_string(),
+                    },
+                )
+                .await;
+            }
+        });
+
+        let defaults = QueryDefaults::default();
+        let sort = SortSpec::default();
+        let results: Vec<(&str, Result<(), ClientError>)> = vec![
+            ("hello", client.hello().await.map(|_| ())),
+            (
+                "query",
+                client
+                    .query(1, "notes", defaults, &sort, 10, None)
+                    .await
+                    .map(|_| ()),
+            ),
+            ("cancel", client.cancel(1).await.map(|_| ())),
+            ("get_rows", client.get_rows(1, 0, 50).await.map(|_| ())),
+            ("get_status", client.get_status().await.map(|_| ())),
+            (
+                "get_content_index_status",
+                client.get_content_index_status().await.map(|_| ()),
+            ),
+            (
+                "clear_content_index",
+                client.clear_content_index().await.map(|_| ()),
+            ),
+            ("rescan", client.rescan(None).await.map(|_| ())),
+            ("get_sources", client.get_sources().await.map(|_| ())),
+            (
+                "add_folder_source",
+                client.add_folder_source(r"C:\docs").await.map(|_| ()),
+            ),
+            (
+                "remove_folder_source",
+                client.remove_folder_source(r"C:\docs").await.map(|_| ()),
+            ),
+            (
+                "rescan_source",
+                client.rescan_source(SourceId(1_000)).await.map(|_| ()),
+            ),
+            (
+                "get_property_index_status",
+                client.get_property_index_status().await.map(|_| ()),
+            ),
+            (
+                "set_property_index_enabled",
+                client.set_property_index_enabled(true).await.map(|_| ()),
+            ),
+            (
+                "get_index_journal",
+                client.get_index_journal(0, 10).await.map(|_| ()),
+            ),
+            (
+                "set_index_journal_enabled",
+                client.set_index_journal_enabled(true).await.map(|_| ()),
+            ),
+            ("get_config", client.get_config().await.map(|_| ())),
+            (
+                "reload_service_config",
+                client.reload_service_config().await.map(|_| ()),
+            ),
+            (
+                "submit_service_config",
+                client.submit_service_config("x = 1").await.map(|_| ()),
+            ),
+        ];
+        drop(client);
+        server_task.await.expect("stub server");
+
+        for (request, result) in results {
+            match result {
+                Err(ClientError::ServerProtocolError { code, .. }) => {
+                    assert_eq!(
+                        code, ERROR_CODE_INVALID_REQUEST,
+                        "{request} lost the service code"
+                    );
+                }
+                other => panic!("{request} must surface the service error, got {other:?}"),
+            }
+        }
+    }
+
+    #[tokio::test]
+    #[cfg(windows)]
+    async fn an_unexpected_payload_variant_is_rejected() {
+        with_test_timeout(an_unexpected_payload_variant_is_rejected_body()).await;
+    }
+
+    #[cfg(windows)]
+    async fn an_unexpected_payload_variant_is_rejected_body() {
+        let (mut server, mut client) =
+            stub_pipe_pair(r"\\.\pipe\cairn.client.stub.unexpected_variant").await;
+        let server_task = tokio::spawn(async move {
+            server.connect().await.expect("stub connect");
+            let mut buf = Vec::new();
+            while let Some(request) = read_stub_request(&mut server, &mut buf).await {
+                let reply = match request {
+                    ClientRequest::Query { .. } => ResponsePayload::StatusAck,
+                    ClientRequest::GetStatus => ResponsePayload::CancelAck,
+                    other => panic!("unexpected stub request: {other:?}"),
+                };
+                write_stub_response(&mut server, reply).await;
+            }
+        });
+
+        let query = client
+            .query(
+                3,
+                "notes",
+                QueryDefaults::default(),
+                &SortSpec::default(),
+                10,
+                None,
+            )
+            .await;
+        assert!(
+            matches!(query, Err(ClientError::UnexpectedResponse)),
+            "a query answered with StatusAck must be rejected, got {query:?}"
+        );
+        let status = client.get_status().await;
+        assert!(
+            matches!(status, Err(ClientError::UnexpectedResponse)),
+            "a status read answered with CancelAck must be rejected, got {status:?}"
+        );
+
+        drop(client);
+        server_task.await.expect("stub server");
+    }
+
+    #[tokio::test]
+    #[cfg(windows)]
+    async fn mismatched_echoed_identifiers_are_rejected() {
+        with_test_timeout(mismatched_echoed_identifiers_are_rejected_body()).await;
+    }
+
+    #[cfg(windows)]
+    async fn mismatched_echoed_identifiers_are_rejected_body() {
+        let (mut server, mut client) =
+            stub_pipe_pair(r"\\.\pipe\cairn.client.stub.echoed_ids").await;
+        let server_task = tokio::spawn(async move {
+            server.connect().await.expect("stub connect");
+            let mut buf = Vec::new();
+            while let Some(request) = read_stub_request(&mut server, &mut buf).await {
+                let reply = match request {
+                    ClientRequest::Query {
+                        query_id,
+                        sort_spec,
+                        ..
+                    } => ResponsePayload::QueryResult {
+                        query_id: query_id + 1,
+                        session_id: 1,
+                        total_matches: 0,
+                        total_bytes: 0,
+                        first_page: Vec::new(),
+                        applied_sort: sort_spec,
+                        degraded: None,
+                    },
+                    ClientRequest::GetRows {
+                        session_id, offset, ..
+                    } => ResponsePayload::RowsResult {
+                        session_id,
+                        offset: offset + 1,
+                        rows: Vec::new(),
+                    },
+                    ClientRequest::Rescan { .. } => ResponsePayload::RescanAck {
+                        volume_id: Some(9),
+                        success: true,
+                    },
+                    ClientRequest::RescanSource { source_id } => ResponsePayload::RescanSourceAck {
+                        source_id: SourceId(source_id.0 + 1),
+                        success: true,
+                    },
+                    other => panic!("unexpected stub request: {other:?}"),
+                };
+                write_stub_response(&mut server, reply).await;
+            }
+        });
+
+        let query = client
+            .query(
+                4,
+                "notes",
+                QueryDefaults::default(),
+                &SortSpec::default(),
+                10,
+                None,
+            )
+            .await;
+        assert!(
+            matches!(query, Err(ClientError::ResponseMismatch { .. })),
+            "a different query_id must be rejected, got {query:?}"
+        );
+        let rows = client.get_rows(7, 100, 50).await;
+        assert!(
+            matches!(rows, Err(ClientError::ResponseMismatch { .. })),
+            "a different offset must be rejected, got {rows:?}"
+        );
+        let rescan = client.rescan(Some(2)).await;
+        assert!(
+            matches!(rescan, Err(ClientError::ResponseMismatch { .. })),
+            "a different volume_id must be rejected, got {rescan:?}"
+        );
+        let rescan_source = client.rescan_source(SourceId(1_000)).await;
+        assert!(
+            matches!(rescan_source, Err(ClientError::ResponseMismatch { .. })),
+            "a different source_id must be rejected, got {rescan_source:?}"
+        );
+
+        drop(client);
+        server_task.await.expect("stub server");
+    }
+
+    #[tokio::test]
+    #[cfg(windows)]
+    async fn dropping_an_in_flight_request_poisons_the_connection() {
+        with_test_timeout(dropping_an_in_flight_request_poisons_the_connection_body()).await;
+    }
+
+    #[cfg(windows)]
+    async fn dropping_an_in_flight_request_poisons_the_connection_body() {
+        let (server, mut client) =
+            stub_pipe_pair(r"\\.\pipe\cairn.client.stub.cancelled_request").await;
+        server.connect().await.expect("stub connect");
+        client.set_io_timeout(Duration::from_secs(30));
+
+        let payload = "x".repeat(1024 * 1024);
+        let mut pending = Box::pin(client.submit_service_config(&payload));
+        if tokio::time::timeout(Duration::from_millis(50), &mut pending)
+            .await
+            .is_ok()
+        {
+            panic!("the stub never answers the request");
+        }
+        drop(pending);
+
+        let error = client.get_status().await;
+        assert!(
+            matches!(error, Err(ClientError::ConnectionPoisoned)),
+            "a cancelled exchange must never leave a reusable connection, got {error:?}"
+        );
+    }
+
+    #[tokio::test]
+    #[cfg(windows)]
+    async fn a_timed_out_request_poisons_the_connection() {
+        with_test_timeout(a_timed_out_request_poisons_the_connection_body()).await;
+    }
+
+    #[cfg(windows)]
+    async fn a_timed_out_request_poisons_the_connection_body() {
+        let (server, mut client) =
+            stub_pipe_pair(r"\\.\pipe\cairn.client.stub.write_deadline").await;
+        server.connect().await.expect("stub connect");
+        client.set_io_timeout(Duration::from_millis(150));
+
+        let unanswered = client.submit_service_config(&"x".repeat(1024 * 1024)).await;
+        assert!(
+            matches!(unanswered, Err(ClientError::Timeout)),
+            "a server that never reads must time out, got {unanswered:?}"
+        );
+
+        let fail_fast = client.get_status().await;
+        assert!(
+            matches!(fail_fast, Err(ClientError::ConnectionPoisoned)),
+            "a poisoned connection must reject further requests, got {fail_fast:?}"
+        );
+        let still_fail_fast = client
+            .query(
+                1,
+                "notes",
+                QueryDefaults::default(),
+                &SortSpec::default(),
+                10,
+                None,
+            )
+            .await;
+        assert!(
+            matches!(still_fail_fast, Err(ClientError::ConnectionPoisoned)),
+            "poisoning must cover every request, got {still_fail_fast:?}"
+        );
+
+        drop(server);
     }
 
     #[tokio::test]

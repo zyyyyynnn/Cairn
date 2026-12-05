@@ -63,7 +63,7 @@ fn ensure_content_runtime_resumes_and_clear_inline_leaves_clean_state() {
             .index_document_deferred(1, 2, 11, 100, "C:\\sample.txt", "hello world")
             .unwrap();
         writer.commit().unwrap();
-        writer.finish().unwrap();
+        writer.wait_for_merges().unwrap();
     }
 
     let engine = Arc::new(MultiVolumeEngine::with_paths(

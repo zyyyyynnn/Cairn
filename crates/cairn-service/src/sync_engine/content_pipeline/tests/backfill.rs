@@ -31,7 +31,11 @@ fn service_data_files_are_never_content_tasks() {
     for (i, frn) in frns.iter().take(5).enumerate() {
         assert!(
             engine
-                .content_task(&volume, index_of(&volume, *frn), &ContentRules::new(&cfg))
+                .content_task(
+                    &volume,
+                    index_of(&volume, *frn),
+                    &ContentRules::new(&cfg, &engine.self_data_dirs)
+                )
                 .is_none(),
             "the service's own data (case {i}) must never reach the content worker"
         );
@@ -40,14 +44,15 @@ fn service_data_files_are_never_content_tasks() {
         .content_task(
             &volume,
             index_of(&volume, frns[5]),
-            &ContentRules::new(&cfg),
+            &ContentRules::new(&cfg, &engine.self_data_dirs),
         )
         .expect("a user file outside the data root stays eligible");
     assert_eq!(user_task.path, r"C:\Users\Public\notes.json");
 
     engine.add_volume(volume);
     let changes = HashMap::from([('C', frns.iter().copied().collect::<HashSet<_>>())]);
-    let (tasks, deletions) = engine.changed_content_tasks(&changes, &ContentRules::new(&cfg));
+    let (tasks, deletions) =
+        engine.changed_content_tasks(&changes, &ContentRules::new(&cfg, &engine.self_data_dirs));
     assert_eq!(tasks.len(), 1, "only the user file is an incremental task");
     assert_eq!(tasks[0].path, r"C:\Users\Public\notes.json");
     assert!(
@@ -77,7 +82,7 @@ fn a_sibling_of_the_service_data_root_is_not_excluded() {
         .content_task(
             &volume,
             index_of(&volume, frns[0]),
-            &ContentRules::new(&engine.get_config()),
+            &ContentRules::new(&engine.get_config(), &engine.self_data_dirs),
         )
         .expect("a directory whose name merely starts with Cairn is user content");
     assert_eq!(task.path, r"C:\ProgramData\Cairn2\notes.json");
@@ -104,7 +109,7 @@ fn reparse_point_records_are_never_content_tasks() {
             .content_task(
                 &volume,
                 index_of(&volume, frns[0]),
-                &ContentRules::new(&cfg)
+                &ContentRules::new(&cfg, &engine.self_data_dirs)
             )
             .is_none(),
         "a reparse point must not be opened through the worker"
@@ -114,7 +119,7 @@ fn reparse_point_records_are_never_content_tasks() {
             .content_task(
                 &volume,
                 index_of(&volume, frns[1]),
-                &ContentRules::new(&cfg)
+                &ContentRules::new(&cfg, &engine.self_data_dirs)
             )
             .is_some(),
         "a regular file beside the reparse point stays eligible"
@@ -122,7 +127,8 @@ fn reparse_point_records_are_never_content_tasks() {
 
     engine.add_volume(volume);
     let changes = HashMap::from([('C', frns.iter().copied().collect::<HashSet<_>>())]);
-    let (tasks, _) = engine.changed_content_tasks(&changes, &ContentRules::new(&cfg));
+    let (tasks, _) =
+        engine.changed_content_tasks(&changes, &ContentRules::new(&cfg, &engine.self_data_dirs));
     assert_eq!(tasks.len(), 1);
     assert_eq!(tasks[0].path, r"C:\Users\Public\real.txt");
 }
@@ -147,7 +153,7 @@ fn a_created_reparse_point_never_becomes_a_content_task() {
         parent_frn: public_frn,
         name: "link.txt".to_string(),
         is_dir: false,
-        attributes: FILE_ATTRIBUTE_REPARSE_POINT,
+        attributes: FILE_ATTRIBUTE_REPARSE_POINT.0,
         ts: 5,
     }]);
 
@@ -162,8 +168,10 @@ fn a_created_reparse_point_never_becomes_a_content_task() {
     let engine = MultiVolumeEngine::with_index_dir_and_drives(index_dir.path(), vec![]);
     engine.add_volume(volume);
     let changes = HashMap::from([('C', HashSet::from([900u64]))]);
-    let (tasks, deletions) =
-        engine.changed_content_tasks(&changes, &ContentRules::new(&engine.get_config()));
+    let (tasks, deletions) = engine.changed_content_tasks(
+        &changes,
+        &ContentRules::new(&engine.get_config(), &engine.self_data_dirs),
+    );
     assert!(
         tasks.is_empty(),
         "a created reparse point must not reach the content worker"
@@ -191,14 +199,22 @@ fn content_exclusions_skip_system_dependency_and_cache_trees() {
     let record_index = |frn: u64| volume.first_record_index_for_frn(frn).expect("record") as usize;
 
     let keep = engine
-        .content_task(&volume, record_index(frns[0]), &ContentRules::new(&cfg))
+        .content_task(
+            &volume,
+            record_index(frns[0]),
+            &ContentRules::new(&cfg, &engine.self_data_dirs),
+        )
         .expect("a user document must stay eligible");
     assert!(keep.path.contains("Documents"));
 
     for (position, frn) in frns.iter().enumerate().skip(1) {
         assert!(
             engine
-                .content_task(&volume, record_index(*frn), &ContentRules::new(&cfg))
+                .content_task(
+                    &volume,
+                    record_index(*frn),
+                    &ContentRules::new(&cfg, &engine.self_data_dirs)
+                )
                 .is_none(),
             "content task {position} is under an excluded tree"
         );
@@ -213,7 +229,7 @@ fn a_basic_info_change_to_a_reparse_point_queues_a_deletion() {
     volume.apply_usn_changes([UsnChange::BasicInfoChanged {
         frn,
         ts: 2,
-        attributes: FILE_ATTRIBUTE_REPARSE_POINT,
+        attributes: FILE_ATTRIBUTE_REPARSE_POINT.0,
     }]);
 
     let record = volume
@@ -238,8 +254,10 @@ fn a_basic_info_change_to_a_reparse_point_queues_a_deletion() {
     let engine = MultiVolumeEngine::with_index_dir_and_drives(index_dir.path(), vec![]);
     engine.add_volume(volume);
     let changes = HashMap::from([('C', HashSet::from([frn]))]);
-    let (tasks, deletions) =
-        engine.changed_content_tasks(&changes, &ContentRules::new(&engine.get_config()));
+    let (tasks, deletions) = engine.changed_content_tasks(
+        &changes,
+        &ContentRules::new(&engine.get_config(), &engine.self_data_dirs),
+    );
     assert!(
         tasks.is_empty(),
         "a record that became a reparse point must not be re-extracted"
@@ -305,7 +323,8 @@ fn compaction_keeps_pending_work_replayed_before_startup() {
     engine.add_volume(volume);
 
     let changes = engine.drain_pending_data_changes();
-    let (tasks, ineligible) = engine.changed_content_tasks(&changes, &ContentRules::new(&cfg));
+    let (tasks, ineligible) =
+        engine.changed_content_tasks(&changes, &ContentRules::new(&cfg, &engine.self_data_dirs));
     assert_eq!(
         tasks.len(),
         1,
@@ -315,7 +334,8 @@ fn compaction_keeps_pending_work_replayed_before_startup() {
 
     let mut pending = engine.drain_pending_content_deletions();
     pending.extend(ineligible);
-    let deletions = engine.resolve_content_deletions(pending, &ContentRules::new(&cfg));
+    let deletions =
+        engine.resolve_content_deletions(pending, &ContentRules::new(&cfg, &engine.self_data_dirs));
     assert_eq!(
         deletions,
         vec![(2, gone)],
@@ -571,13 +591,21 @@ fn excluded_paths_are_not_sent_to_the_content_worker() {
 
     assert!(
         engine
-            .content_task(&volume, index_of(keep_frn), &ContentRules::new(&cfg))
+            .content_task(
+                &volume,
+                index_of(keep_frn),
+                &ContentRules::new(&cfg, &engine.self_data_dirs)
+            )
             .is_some(),
         "an eligible file outside the rules must be indexed"
     );
     assert!(
         engine
-            .content_task(&volume, index_of(secret_frn), &ContentRules::new(&cfg))
+            .content_task(
+                &volume,
+                index_of(secret_frn),
+                &ContentRules::new(&cfg, &engine.self_data_dirs)
+            )
             .is_none(),
         "a file under an excluded path must never reach the content worker"
     );
@@ -745,12 +773,12 @@ fn backfill_marker_for(config: &ServiceConfig) -> BackfillMarker {
 fn engine_with_completed_backfill(index_dir: &Path, config: &ServiceConfig) -> MultiVolumeEngine {
     let engine =
         MultiVolumeEngine::with_index_dir_drives_and_config(index_dir, vec![], config.clone());
-    let writer = ContentIndex::open_or_create(engine.content_dir()).expect("content index");
+    let writer = ContentWriter::open_or_create(engine.content_dir()).expect("content index");
     writer
         .index_document_deferred(2, 101, 7, 1, r"C:\docs\note.txt", "resumable needle")
         .expect("index document");
     writer.commit().expect("commit content index");
-    writer.finish().expect("finish content index");
+    writer.wait_for_merges().expect("finish content index");
     engine.reopen_content_index_ready();
     assert!(engine.content_index_status().state.is_ready());
     engine.write_backfill_marker(config);
@@ -764,12 +792,12 @@ fn the_backfill_marker_keeps_the_configuration_the_backfill_ran_with() {
     let config = backfill_config();
     let engine =
         MultiVolumeEngine::with_index_dir_drives_and_config(index.path(), vec![], config.clone());
-    let writer = ContentIndex::open_or_create(engine.content_dir()).expect("content index");
+    let writer = ContentWriter::open_or_create(engine.content_dir()).expect("content index");
     writer
         .index_document_deferred(2, 101, 7, 1, r"C:\docs\note.txt", "resumable needle")
         .expect("index document");
     writer.commit().expect("commit content index");
-    writer.finish().expect("finish content index");
+    writer.wait_for_merges().expect("finish content index");
     engine.reopen_content_index_ready();
     assert!(engine.content_index_status().state.is_ready());
 
@@ -822,10 +850,6 @@ fn a_failed_incremental_batch_keeps_the_ready_snapshot() {
     let before = engine.content_index_status();
     assert_eq!(before.state, ContentIndexState::Ready);
     assert!(engine.backfill_marker_path().exists());
-    let searcher = engine
-        .content_searcher()
-        .expect("a completed backfill publishes a searcher");
-
     let tasks = vec![ContentIndexTask {
         volume_id: 2,
         frn: 101,
@@ -843,9 +867,10 @@ fn a_failed_incremental_batch_keeps_the_ready_snapshot() {
     let retained = engine
         .content_searcher()
         .expect("the last committed snapshot must keep serving queries");
-    assert!(
-        Arc::ptr_eq(&searcher, &retained),
-        "the failure must not replace the published searcher"
+    assert_eq!(
+        retained.search("needle", 10).expect("search").len(),
+        1,
+        "the failed batch must leave the published snapshot searchable"
     );
     assert!(
         !engine.backfill_marker_path().exists(),
@@ -966,8 +991,8 @@ fn a_marker_without_a_usable_index_is_discarded() {
     let empty = tempfile::tempdir().expect("index");
     let engine =
         MultiVolumeEngine::with_index_dir_drives_and_config(empty.path(), vec![], config.clone());
-    let writer = ContentIndex::open_or_create(engine.content_dir()).expect("content index");
-    writer.finish().expect("finish empty index");
+    let writer = ContentWriter::open_or_create(engine.content_dir()).expect("content index");
+    writer.wait_for_merges().expect("finish empty index");
     engine.reopen_content_index_ready();
     assert!(engine.content_index_status().state.is_ready());
     engine.write_backfill_marker(&config);
@@ -988,23 +1013,23 @@ fn an_incremental_commit_keeps_the_index_searchable_until_reopen() {
         backfill_config(),
     );
 
-    let writer = ContentIndex::open_or_create(engine.content_dir()).expect("content index");
+    let writer = ContentWriter::open_or_create(engine.content_dir()).expect("content index");
     writer
         .index_document_deferred(2, 101, 7, 1, r"C:\docs\first.txt", "first needle")
         .expect("index first document");
     writer.commit().expect("commit content index");
-    writer.finish().expect("finish content index");
+    writer.wait_for_merges().expect("finish content index");
     engine.reopen_content_index_ready();
     assert!(engine.content_index_status().state.is_ready());
     assert!(engine.content_index_status().state.is_ready());
 
     let worker =
-        ContentIndex::open_or_create(engine.content_dir()).expect("incremental content index");
+        ContentWriter::open_or_create(engine.content_dir()).expect("incremental content index");
     worker
         .index_document_deferred(2, 102, 7, 1, r"C:\docs\second.txt", "second needle")
         .expect("index second document");
     worker.commit().expect("commit incremental batch");
-    worker.finish().expect("finish incremental batch");
+    worker.wait_for_merges().expect("finish incremental batch");
 
     assert!(
         engine.content_index_status().state.is_ready(),
@@ -1309,7 +1334,7 @@ fn worker_port_full_backfill_retries_transient_failure_without_sleeping() {
             }
             if !tasks.is_empty() || clear {
                 let writer =
-                    ContentIndex::open_or_create(self.engine.content_dir()).expect("content dir");
+                    ContentWriter::open_or_create(self.engine.content_dir()).expect("content dir");
                 if clear {
                     writer.clear().expect("clear");
                 }
@@ -1326,9 +1351,12 @@ fn worker_port_full_backfill_retries_transient_failure_without_sleeping() {
                         .expect("index doc");
                 }
                 writer.commit().expect("commit");
-                writer.finish().expect("finish");
+                writer.wait_for_merges().expect("wait for merges");
             }
-            BatchOutcome::Completed
+            BatchOutcome::Completed(WorkerBatchSummary {
+                processed: tasks.len() as u64,
+                failed: 0,
+            })
         }
 
         fn wait_before_retry(&self) -> bool {

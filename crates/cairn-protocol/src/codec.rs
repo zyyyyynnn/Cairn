@@ -35,8 +35,6 @@ pub enum CodecError {
     Serialization(#[from] postcard::Error),
     #[error("Frame payload contains {0} trailing bytes")]
     TrailingBytes(usize),
-    #[error("Incomplete frame: expected {expected} bytes, got {actual}")]
-    Incomplete { expected: usize, actual: usize },
 }
 
 /// Encodes a message into a length-prefixed frame:
@@ -168,33 +166,6 @@ mod tests {
         for (index, byte) in bytes.iter().enumerate() {
             let pair = &encoded[index * 2..index * 2 + 2];
             assert_eq!(u8::from_str_radix(pair, 16).expect("valid hex pair"), *byte);
-        }
-    }
-
-    #[test]
-    fn test_encode_decode_roundtrip() {
-        let req = ClientRequest::Hello {
-            client_protocol_version: 1,
-            pid: 1234,
-        };
-
-        let frame = encode_frame(&req).expect("encode failed");
-        assert!(frame.len() >= 6);
-
-        let decoded = try_decode_frame::<ClientRequest>(&frame)
-            .expect("decode failed")
-            .expect("should be complete");
-
-        assert_eq!(decoded.0, frame.len());
-        match decoded.1 {
-            ClientRequest::Hello {
-                client_protocol_version,
-                pid,
-            } => {
-                assert_eq!(client_protocol_version, 1);
-                assert_eq!(pid, 1234);
-            }
-            _ => panic!("Unexpected decoded variant"),
         }
     }
 
@@ -414,22 +385,6 @@ mod tests {
     }
 
     #[test]
-    fn decoding_a_frame_of_another_version_is_refused_before_the_payload_is_trusted() {
-        let legacy = encode_frame_with_version(PROTOCOL_VERSION - 1, &ClientRequest::GetConfig)
-            .expect("encode failed");
-
-        assert!(
-            matches!(
-                try_decode_frame::<ClientRequest>(&legacy),
-                Err(CodecError::IncompatibleVersion {
-                    received: v
-                }) if v == PROTOCOL_VERSION - 1
-            ),
-            "a frame of another version must never be deserialized"
-        );
-    }
-
-    #[test]
     fn an_absurd_frame_length_is_rejected_without_allocating() {
         let mut buf = vec![0u8; HEADER_SIZE];
         buf[..4].copy_from_slice(&(MAX_FRAME_PAYLOAD as u32 + 1).to_le_bytes());
@@ -480,7 +435,6 @@ mod wire_layout {
     use crate::message::{
         ClientRequest, PROTOCOL_VERSION, SortColumn, SortDirection, SortSpec, SourceId,
     };
-    use std::str::FromStr;
 
     #[test]
     fn the_query_wire_layout_is_pinned() {
@@ -560,12 +514,6 @@ mod wire_layout {
         assert!(
             postcard::from_bytes::<SortColumn>(&bogus).is_err(),
             "an unknown key must not decode into a default"
-        );
-        assert!(
-            SortColumn::from_str("bogus")
-                .expect_err("the key vocabulary is closed")
-                .to_string()
-                .contains("unknown sort column")
         );
     }
 

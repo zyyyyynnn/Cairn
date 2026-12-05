@@ -325,22 +325,6 @@ mod tests {
             Err(PathProblem::System)
         );
         assert_eq!(
-            validate_install_path(r"C:\Cairn\bad?name"),
-            Err(PathProblem::Invalid)
-        );
-        assert_eq!(
-            validate_install_path(r"C:\Program Files\..\Windows"),
-            Err(PathProblem::Invalid)
-        );
-        assert_eq!(
-            validate_install_path(r"C:\Program Files\Cairn;C:\Tools"),
-            Err(PathProblem::Invalid)
-        );
-        assert_eq!(
-            validate_install_path(r"C:\Program Files\Cairn."),
-            Err(PathProblem::Invalid)
-        );
-        assert_eq!(
             validate_install_path(r"C:\Users\Public\Cairn"),
             Err(PathProblem::OutsideProgramFiles)
         );

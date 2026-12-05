@@ -90,7 +90,8 @@ bin-only crate、`pub(crate)` 模块与 `#[cfg(test)]` 项的 rustdoc 不属于�
 | 变更路径 | 执行内容 |
 | --- | --- |
 | `push` 到 `main` / `merge_group` | 无条件执行全量门禁、完整 ThinLTO 发布构建与 WiX 打包。 |
-| 纯后端引擎或非打包 `xtask` | 引擎测试、基准校验与 `Release / Engine` 构建。 |
+| 纯后端引擎 | 引擎测试、基准校验与 `Release / Engine` 构建。 |
+| 仅工具链 `xtask`（非打包、版本、构建入口或基准文件） | Repository Gates 与 `Test / Service & Tooling`；不触发引擎、基准或打包构建。 |
 | `cairn-core`、`cairn-protocol`、`cairn-client` 等共享 crate | 并行追加桌面与安装库测试，不触发桌面发布构建与 WiX 打包。 |
 | 桌面、安装器、打包脚本、根配置、工作流或未分类路径 | 全量执行。 |
 

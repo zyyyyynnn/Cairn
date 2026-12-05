@@ -11,12 +11,19 @@
 
 #[cfg(feature = "gui")]
 pub(crate) mod app;
+pub mod args;
 #[cfg(feature = "gui")]
 pub(crate) mod i18n;
 #[cfg(feature = "gui")]
+pub(crate) mod install_dir;
+#[cfg(feature = "gui")]
 pub mod install_path;
 #[cfg(feature = "gui")]
+pub(crate) mod installation;
+#[cfg(feature = "gui")]
 pub(crate) mod installed;
+#[cfg(feature = "gui")]
+pub(crate) mod log_dialog;
 #[cfg(feature = "gui")]
 pub(crate) mod model;
 #[cfg(feature = "gui")]
@@ -47,7 +54,7 @@ pub mod payload;
 #[cfg(feature = "gui")]
 pub(crate) mod platform;
 #[cfg(feature = "gui")]
-mod preview;
+pub(crate) mod preview;
 #[cfg(feature = "gui")]
 pub mod quiet;
 #[cfg(feature = "gui")]
@@ -55,21 +62,42 @@ pub(crate) mod registry;
 #[cfg(feature = "gui")]
 pub mod run;
 #[cfg(feature = "gui")]
+pub(crate) mod service;
+#[cfg(feature = "gui")]
 pub(crate) mod view;
 
 /// The product upgrade code the MSI and the uninstaller agree on.
 pub const MSI_UPGRADE_CODE: &str = "4C65A8E1-7F89-4D12-9A4B-3D8F42D8E6C0";
 
-/// The six product executables: the MSI installs five, while `CairnSetup.exe` is the outer
-/// installer that packaging stages and the forced cleanup removes if an old install left it.
-/// The packaging step and the uninstaller share this list.
+/// The `HKLM` key the MSI registers as the one visible Apps & features entry.
+pub const ARP_REGISTRY_KEY: &str = r"Software\Microsoft\Windows\CurrentVersion\Uninstall\Cairn";
+
+/// The product's own `HKLM` key for the installed version, install folder, and product code.
+pub const PRODUCT_REGISTRY_KEY: &str = r"Software\Cairn";
+
+/// The installed desktop application.
+pub const PRODUCT_APP: &str = "Cairn.exe";
+/// The LocalSystem indexing service host.
+pub const PRODUCT_SERVICE: &str = "CairnService.exe";
+/// The command-line client.
+pub const PRODUCT_CLI: &str = "CairnCli.exe";
+/// The property-extraction worker.
+pub const PRODUCT_WORKER: &str = "CairnWorker.exe";
+/// The outer installer that carries the MSI payload and is never installed by the MSI.
+pub const PRODUCT_SETUP: &str = "CairnSetup.exe";
+/// The product-owned Apps & features entry.
+pub const PRODUCT_UNINSTALLER: &str = "CairnUninstall.exe";
+
+/// Every file packaging stages into one release. It is the single source for the MSI file
+/// entries, the install-folder cleanup after uninstall, and the staging copy step, so a rename
+/// can never leave a component out of the package.
 pub const PRODUCT_FILES: [&str; 6] = [
-    "Cairn.exe",
-    "CairnService.exe",
-    "CairnCli.exe",
-    "CairnWorker.exe",
-    "CairnSetup.exe",
-    "CairnUninstall.exe",
+    PRODUCT_APP,
+    PRODUCT_SERVICE,
+    PRODUCT_CLI,
+    PRODUCT_WORKER,
+    PRODUCT_SETUP,
+    PRODUCT_UNINSTALLER,
 ];
 
 #[cfg(feature = "gui")]

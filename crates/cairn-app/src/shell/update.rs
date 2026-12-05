@@ -228,10 +228,7 @@ fn release_from_json(body: &str) -> Result<ReleaseInfo, UpdateError> {
 }
 
 async fn download_and_verify(release: &ReleaseInfo) -> Result<(PathBuf, String), UpdateError> {
-    use std::sync::atomic::{AtomicU64, Ordering};
     use tokio::io::AsyncWriteExt as _;
-
-    static TEMP_SEQ: AtomicU64 = AtomicU64::new(0);
 
     let sums_url = validate_release_url(&release.sums_url).map_err(|_| UpdateError::Download)?;
     let setup_url = validate_release_url(&release.setup_url).map_err(|_| UpdateError::Download)?;
@@ -255,20 +252,9 @@ async fn download_and_verify(release: &ReleaseInfo) -> Result<(PathBuf, String),
     );
     let setup_path = dir.join(format!("{stem}.exe"));
 
-    let (mut file, temp_path) = loop {
-        let seq = TEMP_SEQ.fetch_add(1, Ordering::Relaxed);
-        let candidate = dir.join(format!("{stem}.{}.{seq}.tmp", std::process::id()));
-        match tokio::fs::OpenOptions::new()
-            .write(true)
-            .create_new(true)
-            .open(&candidate)
-            .await
-        {
-            Ok(file) => break (file, candidate),
-            Err(err) if err.kind() == std::io::ErrorKind::AlreadyExists => continue,
-            Err(_) => return Err(UpdateError::Download),
-        }
-    };
+    let (staged, file) = crate::shell::staged_file::StagedFile::create(&dir, &stem)
+        .map_err(|_| UpdateError::Download)?;
+    let mut file = tokio::fs::File::from_std(file);
 
     let result = async {
         let mut response = client
@@ -308,14 +294,10 @@ async fn download_and_verify(release: &ReleaseInfo) -> Result<(PathBuf, String),
     .await;
 
     drop(file);
-    if let Err(err) = result {
-        let _ = std::fs::remove_file(&temp_path);
-        return Err(err);
-    }
-    if crate::shell::os::atomic_replace_file(&temp_path, &setup_path).is_err() {
-        let _ = std::fs::remove_file(&temp_path);
-        return Err(UpdateError::Download);
-    }
+    result?;
+    staged
+        .commit(&setup_path)
+        .map_err(|_| UpdateError::Download)?;
     Ok((setup_path, expected))
 }
 
@@ -909,7 +891,7 @@ mod tests {
         use crate::shell::command_groups::MenuGroup;
         use gpui_kit::AppContext;
 
-        gpui_kit::application().run(|cx: &mut gpui_kit::gpui::App| {
+        crate::app::test_support::with_test_app(|cx: &mut gpui_kit::gpui::App| {
             gpui_kit::init(cx);
             let _ = gpui_kit::open_window(
                 gpui_kit::gpui::WindowOptions {

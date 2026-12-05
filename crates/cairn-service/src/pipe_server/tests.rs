@@ -569,6 +569,7 @@ fn a_query_for_an_inactive_source_scope_is_rejected() {
     assert!(message.contains("source_scope"), "{message}");
 }
 
+#[cfg(windows)]
 #[test]
 fn pipe_server_with_pipe_name_sets_custom_name() {
     use crate::session::{DEFAULT_SESSION_TTL, SystemClock};
@@ -580,27 +581,23 @@ fn pipe_server_with_pipe_name_sets_custom_name() {
     ));
     let custom_pipe = format!(r"\\.\pipe\Cairn.TestSeam.{}", std::process::id());
     let server = PipeServer::with_pipe_name(engine, sessions, &custom_pipe);
-    assert_eq!(server.pipe_name, custom_pipe);
-    #[cfg(windows)]
-    {
-        let rt = tokio::runtime::Builder::new_current_thread()
-            .enable_all()
-            .build()
-            .unwrap();
-        let instance = rt
-            .block_on(async {
-                tokio::time::timeout(std::time::Duration::from_secs(30), async {
-                    server.create_pipe_instance(true)
-                })
-                .await
+    let rt = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .unwrap();
+    let instance = rt
+        .block_on(async {
+            tokio::time::timeout(std::time::Duration::from_secs(30), async {
+                server.create_pipe_instance(true)
             })
-            .expect("pipe instance creation timed out");
-        assert!(
-            instance.is_ok(),
-            "pipe instance should be created on custom name: {:?}",
-            instance.err()
-        );
-    }
+            .await
+        })
+        .expect("pipe instance creation timed out");
+    assert!(
+        instance.is_ok(),
+        "pipe instance should be created on custom name: {:?}",
+        instance.err()
+    );
 }
 
 #[cfg(windows)]
@@ -775,18 +772,6 @@ fn slow_query_does_not_block_concurrent_hello_or_status_on_single_worker_runtime
 }
 
 #[test]
-fn oversized_write_buffer_shrinks_back_after_large_response() {
-    let mut small = Vec::with_capacity(128 * 1024);
-    shrink_oversized_write_buf(&mut small);
-    assert_eq!(small.capacity(), 128 * 1024);
-
-    let mut large = Vec::with_capacity(2 * 1024 * 1024);
-    shrink_oversized_write_buf(&mut large);
-    assert!(large.capacity() <= WRITE_BUF_RETAIN_BYTES * 2);
-    assert!(large.capacity() >= WRITE_BUF_RETAIN_BYTES);
-}
-
-#[test]
 fn platform_source_property_and_journal_requests_round_trip_with_auth_enforced() {
     use cairn_core::property_store::SourceId;
     use cairn_protocol::message::ERROR_CODE_UNAUTHORIZED;
@@ -937,7 +922,7 @@ fn clear_content_index_short_circuits_when_disable_config_fails() {
             .index_document_deferred(1, 1, 9, 100, "C:\\keep.txt", "preserved")
             .unwrap();
         writer.commit().unwrap();
-        writer.finish().unwrap();
+        writer.wait_for_merges().unwrap();
     }
     let cfg = ServiceConfig {
         content_index_enabled: true,

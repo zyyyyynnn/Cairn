@@ -11,7 +11,9 @@
 //! `LocalSystem` service's address space, so a malformed document cannot take the service down.
 
 use cairn_content::ContentSearcher;
-use cairn_protocol::status::{ContentIndexState, ContentIndexStatus, ContentIndexTask};
+use cairn_protocol::status::{
+    ContentIndexState, ContentIndexStatus, ContentIndexTask, WorkerBatchSummary,
+};
 use serde::{Deserialize, Serialize};
 use std::path::{Path, PathBuf};
 #[cfg(test)]
@@ -23,7 +25,6 @@ mod backfill;
 mod status;
 mod worker_process;
 
-use self::status::content_dir_bytes;
 use self::worker_process::worker_exit_is_transient;
 
 pub(in crate::sync_engine) struct ContentPipeline {
@@ -54,7 +55,7 @@ impl ContentPipeline {
         } else {
             ContentIndexStatus {
                 state: ContentIndexState::Disabled,
-                index_bytes: content_dir_bytes(dir),
+                index_bytes: cairn_content::directory_size_bytes(dir),
                 ..Default::default()
             }
         };
@@ -124,12 +125,14 @@ impl crate::sync_engine::MultiVolumeEngine {
     }
 }
 
+#[derive(Debug)]
 enum BatchOutcome {
-    Completed,
+    Completed(WorkerBatchSummary),
     Cancelled,
     Failed(WorkerFailure),
 }
 
+#[derive(Debug)]
 struct WorkerFailure {
     message: String,
     transient: bool,

@@ -8,35 +8,13 @@ use super::{
 };
 use cairn_content::{ContentIndexError, ContentSearcher, ContentWriter};
 use cairn_protocol::status::{ContentIndexState, ContentIndexStatus};
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 use std::sync::Arc;
 use std::sync::atomic::Ordering;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use crate::config::ServiceConfig;
 use crate::sync_engine::MultiVolumeEngine;
-
-pub(super) fn content_dir_bytes(path: &Path) -> u64 {
-    fn walk(dir: &Path) -> u64 {
-        let Ok(entries) = std::fs::read_dir(dir) else {
-            return 0;
-        };
-        entries
-            .flatten()
-            .filter_map(|entry| {
-                let file_type = entry.file_type().ok()?;
-                if file_type.is_file() {
-                    entry.metadata().ok().map(|meta| meta.len())
-                } else if file_type.is_dir() {
-                    Some(walk(&entry.path()))
-                } else {
-                    None
-                }
-            })
-            .sum()
-    }
-    walk(path)
-}
 
 impl ContentPipeline {
     pub(super) fn send_command(&self, command: ContentCommand) -> bool {
@@ -137,7 +115,7 @@ impl ContentPipeline {
         self.remove_backfill_marker();
         let index = ContentWriter::open_or_create(&self.dir)?;
         let cleared = index.clear();
-        let finished = index.finish();
+        let finished = index.wait_for_merges();
         cleared?;
         finished
     }
@@ -149,7 +127,7 @@ impl ContentPipeline {
     }
 
     pub(super) fn set_disabled(&self) {
-        let bytes = content_dir_bytes(&self.dir);
+        let bytes = cairn_content::directory_size_bytes(&self.dir);
         {
             let mut status = self.status.write().unwrap();
             status.state = ContentIndexState::Disabled;
@@ -579,7 +557,7 @@ impl MultiVolumeEngine {
         self.remove_backfill_marker();
         self.set_content_progress(0, 0);
         match self.run_worker_batch_with(port, &[], &[], true) {
-            BatchOutcome::Completed => self.content_pipeline.clear_disabled(),
+            BatchOutcome::Completed(_) => self.content_pipeline.clear_disabled(),
             BatchOutcome::Cancelled => self.set_content_state(ContentIndexState::Disabled),
             BatchOutcome::Failed(failure) => self.set_content_error(failure.message),
         }

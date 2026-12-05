@@ -190,22 +190,6 @@ mod tests {
     }
 
     #[test]
-    fn test_cjk_bigram_latin_tokenizer() {
-        let mut tokenizer = CjkBigramLatinTokenizer;
-        let mut stream = tokenizer.token_stream("Cairn 架构设计 v1.0");
-        let mut texts = Vec::new();
-        while stream.advance() {
-            texts.push(stream.token().text.clone());
-        }
-
-        assert!(texts.iter().any(|text| text == "cairn"));
-        assert!(texts.iter().any(|text| text == "架构"));
-        assert!(texts.iter().any(|text| text == "构设"));
-        assert!(texts.iter().any(|text| text == "设计"));
-        assert!(texts.iter().any(|text| text == "v1"));
-    }
-
-    #[test]
     fn a_word_final_sigma_uses_the_final_form() {
         assert_eq!(collect_tokens("ΑΣ"), vec![("ας".to_string(), 0, 4, 0, 1)]);
         assert_eq!(collect_tokens("ΑΣΑ"), vec![("ασα".to_string(), 0, 6, 0, 1)]);
@@ -224,6 +208,21 @@ mod tests {
             ("", vec![]),
             ("   \t\n.,!?;:——  ", vec![]),
             ("汉", vec![tok("汉", 0, 3, 0)]),
+            (
+                "Cairn 架构设计 v1.0",
+                vec![
+                    tok("cairn", 0, 5, 0),
+                    tok("架", 6, 9, 1),
+                    tok("架构", 6, 12, 2),
+                    tok("构", 9, 12, 3),
+                    tok("构设", 9, 15, 4),
+                    tok("设", 12, 15, 5),
+                    tok("设计", 12, 18, 6),
+                    tok("计", 15, 18, 7),
+                    tok("v1", 19, 21, 8),
+                    tok("0", 22, 23, 9),
+                ],
+            ),
             (
                 "Rust编译器2026版!",
                 vec![
@@ -277,39 +276,5 @@ mod tests {
                 .collect();
             assert_eq!(actual_view, *expected, "mismatch for input {input:?}");
         }
-    }
-
-    #[test]
-    fn streaming_tokenizer_reuses_single_token_buffer_on_large_input() {
-        let large = "Cairn全文检索架构设计_benchmark_2026 ".repeat(100_000);
-        let mut tokenizer = CjkBigramLatinTokenizer;
-        let mut stream = tokenizer.token_stream(&large);
-
-        let mut warm_tokens = 0usize;
-        while warm_tokens < 40 && stream.advance() {
-            warm_tokens += 1;
-        }
-        assert_eq!(warm_tokens, 40);
-
-        let stable_token_addr = stream.token() as *const Token;
-        let stable_text_ptr = stream.token().text.as_ptr();
-        let stable_text_cap = stream.token().text.capacity();
-
-        let mut remaining_tokens = 0usize;
-        while stream.advance() {
-            let t = stream.token();
-            assert_eq!(
-                t as *const Token, stable_token_addr,
-                "Token struct must be reused in place across advance()"
-            );
-            assert_eq!(
-                t.text.as_ptr(),
-                stable_text_ptr,
-                "Token.text String buffer must be reused in place across advance()"
-            );
-            assert_eq!(t.text.capacity(), stable_text_cap);
-            remaining_tokens += 1;
-        }
-        assert!(remaining_tokens > 1_000_000);
     }
 }

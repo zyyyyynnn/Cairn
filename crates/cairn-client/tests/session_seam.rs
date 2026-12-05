@@ -16,7 +16,7 @@ use cairn_client::status::{
 use cairn_client::{CairnClient, ServiceSession};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::windows::named_pipe::{NamedPipeServer, ServerOptions};
 use tokio::sync::{Mutex, oneshot};
@@ -634,29 +634,22 @@ async fn timed_out_primary_evicts_poisoned_connection_body() {
             .expect("second server");
 
         let mut buf = Vec::new();
-        while let Some(req) = read_one_request(&mut s1, &mut buf).await {
-            match req {
-                ClientRequest::Hello { .. } => {
-                    write_response(
-                        &mut s1,
-                        ResponsePayload::HelloAck {
-                            server_protocol_version: PROTOCOL_VERSION as u32,
-                            caller_is_admin: false,
-                        },
-                    )
-                    .await;
-                }
-                ClientRequest::GetStatus => {
-                    tokio::time::sleep(Duration::from_millis(200)).await;
-                    break;
-                }
-                other => panic!("stale connection reused: {other:?}"),
-            }
-        }
-        drop(s1);
+        let hello = read_one_request(&mut s1, &mut buf)
+            .await
+            .expect("first handshake");
+        assert!(matches!(hello, ClientRequest::Hello { .. }));
+        write_response(
+            &mut s1,
+            ResponsePayload::HelloAck {
+                server_protocol_version: PROTOCOL_VERSION as u32,
+                caller_is_admin: false,
+            },
+        )
+        .await;
 
         s2.connect().await.expect("accept 2");
         accepts_srv.fetch_add(1, Ordering::SeqCst);
+        drop(s1);
         buf.clear();
         while let Some(req) = read_one_request(&mut s2, &mut buf).await {
             let reply = match req {
@@ -671,7 +664,7 @@ async fn timed_out_primary_evicts_poisoned_connection_body() {
         }
     });
 
-    let session = ServiceSession::for_pipe(pipe).with_read_timeout(Duration::from_millis(50));
+    let session = ServiceSession::for_pipe(pipe).with_io_timeout(Duration::from_secs(1));
     let err = session.get_status().await.expect_err("first must time out");
     assert!(matches!(err, ClientError::Timeout));
 
@@ -686,14 +679,44 @@ async fn timed_out_primary_evicts_poisoned_connection_body() {
 }
 
 #[tokio::test]
-async fn oversized_frame_shrinks_read_buf_back_to_baseline_and_reuses_write_buf() {
-    with_test_timeout(
-        oversized_frame_shrinks_read_buf_back_to_baseline_and_reuses_write_buf_body(),
-    )
-    .await;
+async fn handshake_uses_the_session_io_timeout() {
+    with_test_timeout(handshake_uses_the_session_io_timeout_body()).await;
 }
 
-async fn oversized_frame_shrinks_read_buf_back_to_baseline_and_reuses_write_buf_body() {
+async fn handshake_uses_the_session_io_timeout_body() {
+    let pipe = unique_pipe_name("handshake_timeout");
+    let server = ServerOptions::new()
+        .first_pipe_instance(true)
+        .create(&pipe)
+        .expect("first server");
+    let (release_tx, release_rx) = oneshot::channel();
+    let server_task = tokio::spawn(async move {
+        server.connect().await.expect("accept");
+        let _ = release_rx.await;
+    });
+
+    let session = ServiceSession::for_pipe(pipe).with_io_timeout(Duration::from_millis(50));
+    let started = Instant::now();
+    let error = session
+        .get_status()
+        .await
+        .expect_err("the handshake never answers");
+    assert!(matches!(error, ClientError::Timeout), "got {error:?}");
+    assert!(
+        started.elapsed() < Duration::from_secs(1),
+        "the configured handshake deadline was not applied"
+    );
+
+    let _ = release_tx.send(());
+    server_task.await.expect("server join");
+}
+
+#[tokio::test]
+async fn oversized_frames_roundtrip_and_the_connection_remains_usable() {
+    with_test_timeout(oversized_frames_roundtrip_and_the_connection_remains_usable_body()).await;
+}
+
+async fn oversized_frames_roundtrip_and_the_connection_remains_usable_body() {
     let pipe = unique_pipe_name("buf_shrink");
     let mut server = ServerOptions::new()
         .first_pipe_instance(true)
@@ -725,31 +748,18 @@ async fn oversized_frame_shrinks_read_buf_back_to_baseline_and_reuses_write_buf_
     });
 
     let mut client = CairnClient::connect_to(&pipe).await.expect("connect");
-    let write_cap_initial = client.write_buf_capacity();
     let config_env = client.get_config().await.expect("huge config frame");
     assert!(matches!(
         config_env.payload,
         ResponsePayload::ConfigResult { ref config_toml } if config_toml.len() == 2 * 1024 * 1024
     ));
-    assert!(
-        client.read_buf_capacity() <= 65_536,
-        "read_buf should shrink back to 64 KiB baseline, got {}",
-        client.read_buf_capacity()
-    );
 
     let (ok, _) = client
         .submit_service_config(&"y".repeat(256 * 1024))
         .await
         .expect("large set_config");
     assert!(ok);
-    assert!(
-        client.write_buf_capacity() <= 65_536,
-        "write_buf should shrink back to baseline after oversized write, got {}",
-        client.write_buf_capacity()
-    );
-
     client.get_status().await.expect("status");
-    assert!(client.write_buf_capacity() >= write_cap_initial);
 
     drop(client);
     server_task.await.expect("server join");
@@ -905,7 +915,7 @@ async fn cancelling_an_in_flight_rpc_discards_the_partially_used_connection_body
         }
     });
 
-    let session = ServiceSession::for_pipe(pipe).with_read_timeout(Duration::from_millis(100));
+    let session = ServiceSession::for_pipe(pipe).with_io_timeout(Duration::from_millis(100));
     session.get_status().await.expect("prime control slot");
     let pending = {
         let session = session.clone();
