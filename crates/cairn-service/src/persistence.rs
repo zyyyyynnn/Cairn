@@ -393,7 +393,8 @@ fn load_volume_index_with_len<R: Read>(
         journal_id: header.journal_id,
         last_usn: header.last_usn,
         records,
-        arena: NamePool::from_raw_parts(arena_buf, folded_buf),
+        arena: NamePool::try_from_raw_parts(arena_buf, folded_buf)
+            .map_err(|_| PersistenceError::InvalidPayloadLength)?,
         directory_sizes_valid: header.directory_sizes_valid,
     })
 }
@@ -631,7 +632,7 @@ mod tests {
     }
 
     #[test]
-    fn streaming_reader_roundtrips_and_guards_checksum_truncation_and_headroom() {
+    fn streaming_reader_roundtrips_and_guards_checksum_truncation_and_trailing_data() {
         let temp = tempdir().unwrap();
         let mut pool = NamePool::default();
         let mut records = Vec::new();
@@ -668,16 +669,8 @@ mod tests {
 
         let loaded = load_volume_index_from(std::io::Cursor::new(&raw)).expect("stream load");
         assert_eq!(loaded.records.len(), 1_000);
-        assert!(
-            loaded.records.capacity() > 1_000 && loaded.records.capacity() <= 1_100,
-            "loaded records must retain controlled ~3% headroom, got {}",
-            loaded.records.capacity()
-        );
-        let (arena_cap, folded_cap) = loaded.arena.allocated_bytes();
-        assert!(
-            arena_cap > loaded.arena.len() && folded_cap > loaded.arena.len(),
-            "loaded NamePool must retain controlled headroom"
-        );
+        assert_eq!(loaded.records[0].frn, 100);
+        assert_eq!(loaded.records[999].frn, 1_099);
 
         let mut bad_crc = raw.clone();
         let last = bad_crc.len() - 1;

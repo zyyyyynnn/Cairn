@@ -16,7 +16,7 @@ fn engine_with_indexed_content() -> (MultiVolumeEngine, tempfile::TempDir) {
     };
     let engine = MultiVolumeEngine::with_index_dir_drives_and_config(dir.path(), vec![], config);
     let writer =
-        cairn_content::ContentIndex::open_or_create(engine.content_dir()).expect("content index");
+        cairn_content::ContentWriter::open_or_create(engine.content_dir()).expect("content index");
     for (frn, path, body) in [
         (101, r"C:\docs\report.txt", "resumable needle"),
         (102, r"C:\docs\report-draft.txt", "quarterly summary"),
@@ -28,7 +28,7 @@ fn engine_with_indexed_content() -> (MultiVolumeEngine, tempfile::TempDir) {
             .expect("index document");
     }
     writer.commit().expect("commit content index");
-    writer.finish().expect("finish content index");
+    writer.wait_for_merges().expect("finish content index");
     engine.reopen_content_index_ready();
     assert!(engine.content_index_status().state.is_ready());
 
@@ -74,7 +74,7 @@ fn engine_with_hardlinked_content() -> (MultiVolumeEngine, tempfile::TempDir) {
     };
     let engine = MultiVolumeEngine::with_index_dir_drives_and_config(dir.path(), vec![], config);
     let writer =
-        cairn_content::ContentIndex::open_or_create(engine.content_dir()).expect("content index");
+        cairn_content::ContentWriter::open_or_create(engine.content_dir()).expect("content index");
     for (frn, path, body) in [
         (201, r"C:\docs\link-a.txt", "alpha needle"),
         (202, r"C:\docs\plain.txt", "beta filler"),
@@ -84,7 +84,7 @@ fn engine_with_hardlinked_content() -> (MultiVolumeEngine, tempfile::TempDir) {
             .expect("index document");
     }
     writer.commit().expect("commit content index");
-    writer.finish().expect("finish content index");
+    writer.wait_for_merges().expect("finish content index");
     engine.reopen_content_index_ready();
     assert!(engine.content_index_status().state.is_ready());
 

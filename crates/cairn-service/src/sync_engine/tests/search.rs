@@ -421,11 +421,12 @@ fn test_presorted_order_rejects_dirty_or_missing_columns() {
 
 #[test]
 fn a_cached_usn_outside_the_current_journal_window_is_not_usable() {
-    let current = cairn_ntfs::usn::UsnJournalData {
-        journal_id: 7,
-        first_usn: 100,
-        next_usn: 200,
-        lowest_valid_usn: 100,
+    let current = cairn_ntfs::usn::USN_JOURNAL_DATA_V0 {
+        UsnJournalID: 7,
+        FirstUsn: 100,
+        NextUsn: 200,
+        LowestValidUsn: 100,
+        ..Default::default()
     };
     assert!(MultiVolumeEngine::cached_position_is_usable(
         7, 150, &current

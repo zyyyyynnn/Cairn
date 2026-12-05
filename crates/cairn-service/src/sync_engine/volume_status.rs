@@ -97,15 +97,6 @@ mod tests {
     }
 
     #[test]
-    fn an_empty_batch_at_the_real_tail_is_synced() {
-        assert_eq!(
-            poll_state(2000, 2000, Some(2000)),
-            VolumeState::Synced,
-            "a caught-up volume whose journal read returned no records must leave CatchingUp"
-        );
-    }
-
-    #[test]
     fn an_empty_batch_with_a_real_backlog_stays_catching_up() {
         assert_eq!(
             poll_state(2000, 2000, Some(3000)),

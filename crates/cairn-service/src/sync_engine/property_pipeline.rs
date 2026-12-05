@@ -10,21 +10,20 @@
 //! property system is never queried from the elevated worker.
 
 use super::folder_source::FolderSource;
+pub use super::property_collector::is_property_eligible_extension;
+use super::property_collector::{PlannedPropertyRefresh, PropertyCollector, drive_is_indexed};
 use super::property_refresh::{PropertyRefresh, PropertyRefreshHandles, PropertySpawner};
 use super::volume_index::VolumeIndex;
 pub use super::worker_runner::PropertyIsolationOutcome;
 use super::worker_runner::extract_properties_isolated;
 use super::{MultiVolumeEngine, unix_now_secs};
-use crate::config::ServiceConfig;
-use crate::exclusion::{ExclusionPath, ExclusionRules};
-use cairn_core::SourceView;
 use cairn_core::model::FileRecord;
-use cairn_core::property_store::{PROPERTY_INDEX_EXTENSIONS, PropertySideTables, SourceId};
+use cairn_core::property_store::{PropertySideTables, SourceId};
 use cairn_protocol::status::{
     ContentIndexState, PropertyExtractResult, PropertyExtractTask, PropertyIndexStatus,
 };
 use std::collections::{HashMap, HashSet};
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Condvar, Mutex, RwLock, RwLockReadGuard};
 use std::time::Duration;
@@ -324,28 +323,35 @@ impl PropertyPipeline {
         generation: u64,
         results: &[PropertyExtractResult],
         is_current_record: impl Fn(&PropertyExtractResult) -> bool,
-    ) -> bool {
+    ) -> (bool, u64) {
         let mut tables = self.tables.write().unwrap();
         if !tables.is_enabled()
             || self.stopped.load(Ordering::SeqCst)
             || self.generation.load(Ordering::SeqCst) != generation
         {
-            return false;
+            return (false, 0);
         }
         let mut stale = 0u64;
+        let mut unreadable = 0u64;
         let mut removed_any = false;
         for item in results {
             if !is_current_record(item) {
                 stale += 1;
                 continue;
             }
-            match &item.properties {
-                Some(props) => {
-                    if !tables.upsert(item.source_id, item.record_key, props, item.modified_ts) {
+            match &item.extraction {
+                cairn_protocol::status::PropertyExtraction::Failed { .. } => unreadable += 1,
+                cairn_protocol::status::PropertyExtraction::Found { properties } => {
+                    if !tables.upsert(
+                        item.source_id,
+                        item.record_key,
+                        properties,
+                        item.modified_ts,
+                    ) {
                         removed_any = true;
                     }
                 }
-                None => {
+                cairn_protocol::status::PropertyExtraction::NoProperties => {
                     if tables.remove(item.source_id, item.record_key) {
                         removed_any = true;
                     }
@@ -356,12 +362,9 @@ impl PropertyPipeline {
             tables.compact_strings();
         }
         if stale > 0 {
-            tracing::debug!(
-                stale,
-                "property results dropped because their records changed during extraction"
-            );
+            tracing::debug!(stale, "property results dropped for records that changed");
         }
-        true
+        (true, unreadable)
     }
 }
 
@@ -383,20 +386,6 @@ impl Drop for WorkerRunGuard<'_> {
         *self.active.lock().unwrap() = false;
         self.idle.notify_one();
     }
-}
-
-pub fn is_property_eligible_extension(ext: &str) -> bool {
-    !ext.is_empty()
-        && PROPERTY_INDEX_EXTENSIONS
-            .iter()
-            .any(|candidate| candidate.eq_ignore_ascii_case(ext))
-}
-
-struct PlannedPropertyRefresh {
-    tasks: Vec<PropertyExtractTask>,
-    source_live_keys: Vec<(SourceId, HashSet<u64>)>,
-    stale_records: Vec<(SourceId, u64)>,
-    present_sources: Option<HashSet<u32>>,
 }
 
 pub trait PropertyWorkerPort: Send + Sync {
@@ -575,7 +564,6 @@ impl MultiVolumeEngine {
             return Ok(self.property_index_status());
         };
         let full_pass = requests.is_full();
-
         let planned = self.plan_property_refresh_with_scope(&requests);
         let Some(tasks) = self
             .property_pipeline
@@ -770,7 +758,7 @@ impl MultiVolumeEngine {
             &self.property_pipeline.stopped,
         ) {
             PropertyIsolationOutcome::Completed(results) => {
-                self.commit_property_results(
+                run.failed += self.commit_property_results(
                     &results,
                     chunk.len() as u64,
                     run.total,
@@ -802,9 +790,7 @@ impl MultiVolumeEngine {
                         | PropertyIsolationOutcome::TimedOut { reason } => reason,
                         PropertyIsolationOutcome::Completed(_)
                         | PropertyIsolationOutcome::Cancelled
-                        | PropertyIsolationOutcome::IsolationFailed { .. } => {
-                            unreachable!()
-                        }
+                        | PropertyIsolationOutcome::IsolationFailed { .. } => unreachable!(),
                     };
                     tracing::warn!(
                         path = %super::log_safe(&chunk[0].path),
@@ -832,13 +818,13 @@ impl MultiVolumeEngine {
         chunk_len: u64,
         total: u64,
         generation: u64,
-    ) {
+    ) -> u64 {
         if !self.property_pipeline.is_run_current(generation) {
-            return;
+            return 0;
         }
         let volumes = self.volumes.read().unwrap();
         let folders = self.folder_sources.read().unwrap();
-        let committed =
+        let (committed, unreadable) =
             self.property_pipeline
                 .commit_results_if_current(generation, results, |item| {
                     result_record_is_current(&volumes, &folders, item)
@@ -847,120 +833,7 @@ impl MultiVolumeEngine {
         if committed {
             self.advance_property_progress(chunk_len, total, generation);
         }
-    }
-}
-
-fn drive_is_indexed(cfg: &ServiceConfig, drive: char) -> bool {
-    !cfg.excluded_drives
-        .iter()
-        .any(|excluded| excluded.eq_ignore_ascii_case(&drive))
-}
-
-struct PropertyCollector {
-    path_rules: ExclusionRules,
-    content_rules: ExclusionRules,
-    self_dirs: Vec<String>,
-}
-
-impl PropertyCollector {
-    fn new(cfg: &ServiceConfig, self_data_dirs: &[PathBuf]) -> Self {
-        Self {
-            path_rules: ExclusionRules::parse(&cfg.excluded_paths),
-            content_rules: ExclusionRules::parse(&cfg.content_excluded_paths),
-            self_dirs: self_data_dirs
-                .iter()
-                .map(|dir| {
-                    let lower = dir.to_string_lossy().to_ascii_lowercase();
-                    if lower.ends_with('\\') {
-                        lower
-                    } else {
-                        format!("{lower}\\")
-                    }
-                })
-                .collect(),
-        }
-    }
-
-    fn collect_source(
-        &self,
-        source_id: SourceId,
-        view: &SourceView<'_>,
-        seen: &mut HashSet<(u32, u64)>,
-        selected_sources: &mut HashSet<u32>,
-        planned: &mut PlannedPropertyRefresh,
-    ) {
-        selected_sources.insert(source_id.0);
-        if let Some(present_sources) = &mut planned.present_sources {
-            present_sources.insert(source_id.0);
-        }
-        let mut live_keys = HashSet::new();
-        for (index, record) in view.records.iter().enumerate() {
-            if let Some(task) = self.task_for_source(source_id, view, index as u32, record)
-                && seen.insert((source_id.0, record.frn))
-            {
-                live_keys.insert(record.frn);
-                planned.tasks.push(task);
-            }
-        }
-        planned.source_live_keys.push((source_id, live_keys));
-    }
-
-    fn task_for_frn(
-        &self,
-        source_id: SourceId,
-        view: &SourceView<'_>,
-        indices: Option<&[u32]>,
-    ) -> Option<PropertyExtractTask> {
-        indices?.iter().find_map(|&index| {
-            view.records
-                .get(index as usize)
-                .filter(|record| !record.is_tombstone())
-                .and_then(|record| self.task_for_source(source_id, view, index, record))
-        })
-    }
-
-    fn task_for_source(
-        &self,
-        source_id: SourceId,
-        view: &SourceView<'_>,
-        index: u32,
-        record: &FileRecord,
-    ) -> Option<PropertyExtractTask> {
-        if !is_property_candidate(record) {
-            return None;
-        }
-        let ext = view
-            .arena
-            .get_ext(record.name_offset, record.name_len, record.ext_offset);
-        if !is_property_eligible_extension(ext) {
-            return None;
-        }
-        let path = view.path_cache.get_full_path_with_root(
-            view.records,
-            view.arena,
-            view.root_prefix,
-            index,
-        );
-        if self.is_excluded(&path) {
-            return None;
-        }
-        Some(PropertyExtractTask {
-            source_id,
-            record_key: record.frn,
-            modified_ts: record.modified_ts,
-            path,
-        })
-    }
-
-    fn is_excluded(&self, path: &str) -> bool {
-        let prepared = ExclusionPath::new(path);
-        let lower = path.to_ascii_lowercase();
-        self.path_rules.excludes(&prepared)
-            || self.content_rules.excludes(&prepared)
-            || self.self_dirs.iter().any(|dir| {
-                let root = dir.trim_end_matches('\\');
-                lower == root || lower.starts_with(dir)
-            })
+        unreadable
     }
 }
 
@@ -1001,13 +874,78 @@ fn record_list_matches(
     })
 }
 
-fn is_property_candidate(rec: &FileRecord) -> bool {
-    !rec.is_tombstone() && !rec.is_dir() && !rec.is_reparse_point() && rec.size > 0
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::config::ServiceConfig;
+    use cairn_protocol::{PropertyExtractFailure, PropertyExtractFailureKind};
+    use std::path::PathBuf;
+
+    #[test]
+    fn unreadable_results_keep_indexed_properties_while_no_property_results_drop_them() {
+        let temp = tempfile::tempdir().unwrap();
+        let service = temp.path().join("service");
+        let engine = MultiVolumeEngine::with_paths(
+            &service.join("index"),
+            &service.join("content"),
+            &service.join("service.toml"),
+            vec![],
+            ServiceConfig {
+                property_index_enabled: true,
+                ..Default::default()
+            },
+        );
+        let source_id = SourceId(2000);
+        let previous = cairn_core::property_store::RecordPropertyData {
+            author: Some("old".to_string()),
+            ..Default::default()
+        };
+        {
+            let mut tables = engine.property_pipeline.tables.write().unwrap();
+            assert!(tables.upsert(source_id, 7, &previous, 100));
+            assert!(tables.upsert(source_id, 8, &previous, 100));
+        }
+        let generation = engine.property_pipeline.generation.load(Ordering::SeqCst);
+        let results = vec![
+            PropertyExtractResult {
+                source_id,
+                record_key: 7,
+                modified_ts: 100,
+                extraction: cairn_protocol::status::PropertyExtraction::Failed {
+                    error: PropertyExtractFailure::new(
+                        PropertyExtractFailureKind::AccessDenied,
+                        "access is denied",
+                    ),
+                },
+            },
+            PropertyExtractResult {
+                source_id,
+                record_key: 8,
+                modified_ts: 100,
+                extraction: cairn_protocol::status::PropertyExtraction::NoProperties,
+            },
+        ];
+
+        let (committed, unreadable) =
+            engine
+                .property_pipeline
+                .commit_results_if_current(generation, &results, |_| true);
+        assert!(committed);
+        assert_eq!(unreadable, 1);
+
+        let tables = engine.property_pipeline.tables.read().unwrap();
+        assert_eq!(
+            tables
+                .get(source_id, 7, 100)
+                .map(cairn_core::RecordPropertyView::to_owned),
+            Some(previous.clone()),
+            "an unreadable file must keep its previously indexed properties"
+        );
+        assert!(
+            tables.get(source_id, 8, 100).is_none(),
+            "a readable no-property file drops stale properties"
+        );
+    }
 
     fn wait_for_run_idle(engine: &MultiVolumeEngine, timeout: Duration) {
         let deadline = std::time::Instant::now() + timeout;
@@ -1177,6 +1115,13 @@ mod tests {
         );
         assert!(engine.property_pipeline.refresh.lock().unwrap().has_work());
         assert!(!engine.property_pipeline.is_run_current(gen_before));
+        assert_eq!(
+            engine
+                .property_pipeline
+                .commit_results_if_current(gen_before, &[], |_| true),
+            (false, 0),
+            "a stale generation must not commit into the refreshed property tables"
+        );
 
         engine.stop_property_extraction();
         engine.property_pipeline.refresh.lock().unwrap().mark_full();
