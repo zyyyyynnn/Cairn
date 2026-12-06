@@ -31,6 +31,11 @@ jobs:
         uses: ./.github/actions/cargo-cache # zizmor: ignore[self-repository]
         with:
           shared-key: windows-mutants
+          fallback-keys: windows-test-engine
+          r2-bucket: ${{ secrets.KACHE_R2_BUCKET }}
+          r2-endpoint: ${{ secrets.KACHE_R2_ENDPOINT }}
+          r2-access-key-id: ${{ secrets.KACHE_R2_ACCESS_KEY_ID }}
+          r2-secret-access-key: ${{ secrets.KACHE_R2_SECRET_ACCESS_KEY }}
       - name: Install cargo-mutants
         uses: taiki-e/install-action@073e1fd0bc889c9aee68dbaaa927cde1b5653a83 # v2
         with:

@@ -1,0 +1,319 @@
+import fs from "node:fs";
+import path from "node:path";
+
+import {
+  ARCHIVE_FORMAT,
+  appendSummary,
+  buildKeys,
+  formatMiB,
+  formatSec,
+  getInput,
+  getState,
+  resolveRustPaths,
+  uploadR2Archive,
+  warn,
+} from "./common.mjs";
+import { writeWorkspaceManifest } from "./manifest.mjs";
+import { R2Client } from "./s3.mjs";
+
+const TARGET_EXCLUDES = [
+  "*.pdb",
+  "target/doc",
+  "target/tmp",
+  "target/nextest",
+  "target/*/incremental",
+  "target/.rustc_info.json",
+];
+
+async function hasMatchingRemote(client, keys, metaKey, expectedValue) {
+  for (const key of keys) {
+    const head = await client.headObject(key);
+    if (
+      head.exists &&
+      head.size > 0 &&
+      head.meta["archive-format"] === ARCHIVE_FORMAT &&
+      head.meta[metaKey] === expectedValue
+    ) {
+      return true;
+    }
+  }
+  return false;
+}
+
+async function saveToolchain(client, { keys, isPr, toolchainHash, toolchainHit, rustupHome, toolchainDirName }) {
+  if (process.platform !== "win32") return "skip (non-windows)";
+  if (toolchainHit) return "skip (hit)";
+
+  const tcRoot = path.join(rustupHome, "toolchains", toolchainDirName);
+  if (!fs.existsSync(path.join(tcRoot, "bin", "rustc.exe"))) {
+    return "skip (not installed)";
+  }
+
+  const probeKeys = isPr ? [keys.toolchainMain, keys.toolchainPr] : [keys.toolchainMain];
+  if (await hasMatchingRemote(client, probeKeys, "toolchain-hash", toolchainHash)) {
+    return "skip (present)";
+  }
+
+  const items = [];
+  for (const sub of ["bin", "lib", "libexec", "etc"]) {
+    if (fs.existsSync(path.join(tcRoot, sub))) {
+      items.push(`toolchains/${toolchainDirName}/${sub}`);
+    }
+  }
+  if (fs.existsSync(path.join(rustupHome, "update-hashes", toolchainDirName))) {
+    items.push(`update-hashes/${toolchainDirName}`);
+  }
+  if (items.length === 0) return "skip (empty)";
+
+  const start = Date.now();
+  const res = await uploadR2Archive(client, keys.toolchainWrite, rustupHome, items, [], {
+    "toolchain-hash": toolchainHash,
+    "saved-at": String(Date.now()),
+  });
+  return `uploaded ${formatMiB(res.bytes)} (${res.parts}p, ${formatSec(Date.now() - start)})`;
+}
+
+async function saveSources(client, { keys, isPr, lockHash, sourcesHit, cargoHome }) {
+  if (sourcesHit) return "skip (hit)";
+
+  const required = ["registry/index", "registry/cache", "registry/src"];
+  for (const rel of required) {
+    if (!fs.existsSync(path.join(cargoHome, rel))) {
+      return `skip (missing ${rel})`;
+    }
+  }
+
+  const probeKeys = isPr ? [keys.sourcesMain, keys.sourcesPr] : [keys.sourcesMain];
+  if (await hasMatchingRemote(client, probeKeys, "lock-hash", lockHash)) {
+    return "skip (present)";
+  }
+
+  const items = [...required];
+  for (const optional of ["git/db", "git/checkouts"]) {
+    if (fs.existsSync(path.join(cargoHome, optional))) {
+      items.push(optional);
+    }
+  }
+
+  const start = Date.now();
+  const res = await uploadR2Archive(client, keys.sourcesWrite, cargoHome, items, [], {
+    "lock-hash": lockHash,
+    "saved-at": String(Date.now()),
+  });
+  return `uploaded ${formatMiB(res.bytes)} (${res.parts}p, ${formatSec(Date.now() - start)})`;
+}
+
+function hasArtifactWritesSince(dir, thresholdMs, depth = 0) {
+  if (depth > 4 || !fs.existsSync(dir)) return false;
+  const entries = fs.readdirSync(dir, { withFileTypes: true });
+  for (const entry of entries) {
+    if (
+      entry.name.startsWith(".cargo-") ||
+      entry.name.startsWith("doc-") ||
+      entry.name === ".cairn-src-manifest.json" ||
+      entry.name === ".rustc_info.json" ||
+      entry.name === "CACHEDIR.TAG" ||
+      entry.name === "doc" ||
+      entry.name === "tmp" ||
+      entry.name === "nextest" ||
+      entry.name === "incremental"
+    ) {
+      continue;
+    }
+    const full = path.join(dir, entry.name);
+    const stat = fs.statSync(full);
+    if (entry.isFile()) {
+      if (!entry.name.endsWith(".pdb") && stat.mtimeMs >= thresholdMs) return true;
+    } else if (entry.isDirectory()) {
+      if (hasArtifactWritesSince(full, thresholdMs, depth + 1)) return true;
+    }
+  }
+  return false;
+}
+
+function hasTargetWritesSince(targetDir, thresholdMs) {
+  for (const profile of ["debug", "release"]) {
+    const profileDir = path.join(targetDir, profile);
+    if (!fs.existsSync(profileDir)) continue;
+    for (const sub of ["deps", ".fingerprint", "build"]) {
+      if (hasArtifactWritesSince(path.join(profileDir, sub), thresholdMs, 0)) {
+        return true;
+      }
+    }
+  }
+  return false;
+}
+
+async function saveTarget(
+  client,
+  {
+    keys,
+    isPr,
+    workspace,
+    buildStartMs,
+    configHash,
+    lockHash,
+    fromFallback,
+    restoredTier,
+    restoredLockHash,
+    restoredWsHash,
+    restoredConfigHash,
+  },
+) {
+  const targetDir = path.join(workspace, "target");
+  if (!fs.existsSync(targetDir)) return "skip (no target/)";
+
+  const targetChanged = hasTargetWritesSince(targetDir, buildStartMs);
+  const savedAtMs = Date.now();
+  const scanned = writeWorkspaceManifest(workspace, { buildStartMs, savedAtMs, lockHash });
+  const unchanged =
+    !fromFallback &&
+    !targetChanged &&
+    restoredConfigHash === configHash &&
+    restoredLockHash === lockHash &&
+    restoredWsHash === scanned.workspaceSrcHash &&
+    (restoredTier === keys.writeTier || (isPr && restoredTier === "main"));
+
+  if (unchanged) {
+    return "skip (unchanged)";
+  }
+
+  const start = Date.now();
+  const res = await uploadR2Archive(client, keys.targetWrite, workspace, ["target"], TARGET_EXCLUDES, {
+    "config-hash": configHash,
+    "lock-hash": lockHash,
+    "ws-hash": scanned.workspaceSrcHash,
+    "saved-at": String(savedAtMs),
+  });
+  return `uploaded ${formatMiB(res.bytes)} (${res.parts}p, ${formatSec(Date.now() - start)})`;
+}
+
+function writeSummary({ slot, writeTier, tcSave, srcSave, tgtSave, saveMs }) {
+  const tcRestore = getState("restore_tc_status", "n/a");
+  const srcRestore = getState("restore_src_status", "n/a");
+  const tgtRestore = getState("restore_tgt_status", "n/a");
+  const mtimeNote = getState("restore_mtime_note", "n/a");
+  const restoreMs = Number(getState("restore_total_ms", "0"));
+
+  const lines = [
+    `### R2 Cache (${slot} · ${writeTier})`,
+    "",
+    "| Layer | Restore | Save |",
+    "| --- | --- | --- |",
+    `| Toolchain | ${tcRestore} | ${tcSave} |`,
+    `| Cargo sources | ${srcRestore} | ${srcSave} |`,
+    `| Target | ${tgtRestore} | ${tgtSave} |`,
+    "",
+    `Workspace mtimes: ${mtimeNote} · Restore wall: ${formatSec(restoreMs)} · Save wall: ${formatSec(saveMs)}`,
+  ];
+  appendSummary(lines.join("\n"));
+}
+
+async function main() {
+  const start = Date.now();
+  const workspace = process.env.GITHUB_WORKSPACE || process.cwd();
+  const slot = getState("slot");
+  if (!slot) return;
+
+  const isPr = process.env.GITHUB_EVENT_NAME === "pull_request";
+  const keys = buildKeys({ slot, isPr });
+  const saveCache = getInput("save-cache", "true") === "true";
+
+  if (!saveCache) {
+    console.log(`R2 cache (${slot}): read-only mode, skipping upload.`);
+    writeSummary({
+      slot,
+      writeTier: "readonly",
+      tcSave: "skip (readonly)",
+      srcSave: "skip (readonly)",
+      tgtSave: "skip (readonly)",
+      saveMs: 0,
+    });
+    return;
+  }
+
+  const bucket = getInput("r2-bucket");
+  const endpoint = getInput("r2-endpoint");
+  const accessKeyId = getInput("r2-access-key-id");
+  const secretAccessKey = getInput("r2-secret-access-key");
+  if (!bucket || !endpoint || !accessKeyId || !secretAccessKey) return;
+
+  const toolchainHash = getState("toolchain_hash");
+  const lockHash = getState("lock_hash");
+  const configHash = getState("config_hash");
+  const buildStartMs = Number(getState("build_start_ms", String(Date.now())));
+  const toolchainHit = getState("toolchain_hit") === "true";
+  const sourcesHit = getState("sources_hit") === "true";
+  const fromFallback = getState("target_from_fallback") === "true";
+  const restoredTier = getState("target_restored_tier");
+  const restoredLockHash = getState("target_restored_lock_hash");
+  const restoredWsHash = getState("target_restored_ws_hash");
+  const restoredConfigHash = getState("target_restored_config_hash");
+  const { cargoHome, rustupHome, toolchainDirName } = resolveRustPaths(workspace);
+
+  const client = new R2Client({ endpoint, bucket, accessKeyId, secretAccessKey });
+  let tcSave = "skip";
+  let srcSave = "skip";
+  let tgtSave = "skip";
+
+  try {
+    try {
+      tcSave = await saveToolchain(client, {
+        keys,
+        isPr,
+        toolchainHash,
+        toolchainHit,
+        rustupHome,
+        toolchainDirName,
+      });
+    } catch (err) {
+      tcSave = `error (${err.message})`;
+      warn(`R2 toolchain save failed; continuing: ${err.message}`);
+    }
+
+    try {
+      srcSave = await saveSources(client, {
+        keys,
+        isPr,
+        lockHash,
+        sourcesHit,
+        cargoHome,
+      });
+    } catch (err) {
+      srcSave = `error (${err.message})`;
+      warn(`R2 cargo sources save failed; continuing: ${err.message}`);
+    }
+
+    try {
+      tgtSave = await saveTarget(client, {
+        keys,
+        isPr,
+        workspace,
+        buildStartMs,
+        configHash,
+        lockHash,
+        fromFallback,
+        restoredTier,
+        restoredLockHash,
+        restoredWsHash,
+        restoredConfigHash,
+      });
+    } catch (err) {
+      tgtSave = `error (${err.message})`;
+      warn(`R2 target save failed; continuing: ${err.message}`);
+    }
+  } finally {
+    client.destroy();
+  }
+
+  const saveMs = Date.now() - start;
+  console.log(`R2 cache save (${slot}, tier=${keys.writeTier}) finished in ${formatSec(saveMs)}:`);
+  console.log(`  Toolchain : ${tcSave}`);
+  console.log(`  Sources   : ${srcSave}`);
+  console.log(`  Target    : ${tgtSave}`);
+  writeSummary({ slot, writeTier: keys.writeTier, tcSave, srcSave, tgtSave, saveMs });
+}
+
+main().catch((err) => {
+  warn(`R2 cache save aborted gracefully: ${err.message}`);
+});
