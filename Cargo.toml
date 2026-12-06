@@ -52,7 +52,7 @@ tokio = { version = "1.54", features = ["rt-multi-thread", "sync", "time", "io-u
 
 # Windows OS APIs
 windows = { version = "0.101.0" }
-windows-sys = { version = "0.61", default-features = false }
+windows-sys = { version = "0.101", default-features = false }
 windows-service = "0.8.1"
 
 # Content Search & Text
