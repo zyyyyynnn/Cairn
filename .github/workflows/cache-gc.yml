@@ -54,6 +54,7 @@ jobs:
           scanned = 0
           preserved_open = 0
           deleted = 0
+          already_gone = 0
 
           for line in list_proc.stdout.splitlines():
               line = line.strip()
@@ -93,11 +94,16 @@ jobs:
                   text=True,
               )
               if del_proc.returncode != 0:
-                  sys.exit(f"Failed to delete cache {cache_id} (PR #{pr_num}): {del_proc.stderr.strip()}")
+                  detail = f"{del_proc.stdout}\n{del_proc.stderr}".strip()
+                  if "404" in detail or "not found" in detail.lower():
+                      print(f"Cache {cache_id} (PR #{pr_num}) already gone; skipping.")
+                      already_gone += 1
+                      continue
+                  sys.exit(f"Failed to delete cache {cache_id} (PR #{pr_num}): {detail}")
               deleted += 1
 
           print(
               f"PR cache GC complete: scanned={scanned}, "
-              f"deleted_closed={deleted}, preserved_open={preserved_open}."
+              f"deleted_closed={deleted}, already_gone={already_gone}, preserved_open={preserved_open}."
           )
           PY
