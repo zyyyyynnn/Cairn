@@ -59,7 +59,7 @@ cargo run -p xtask -- package
 
 ### 5.2 发布协调状态机与令牌
 
-`release-coordinator.yml` 启动后先 fail-closed 校验仓库 Secret `RELEASE_BOT_TOKEN` 非空（不回退 `GITHUB_TOKEN`），随后按单一状态机分流：
+`release-coordinator.yml` 先使用只读权限（`contents: read`）按单一状态机评估发布动作；仅在需要写操作（维护发版 PR 或推送 Tag）时 fail-closed 校验仓库 Secret `RELEASE_BOT_TOKEN` 非空（不回退 `GITHUB_TOKEN`）：
 
 | 条件 | 执行动作 |
 | --- | --- |
