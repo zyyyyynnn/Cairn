@@ -7,6 +7,7 @@
 pub mod detector;
 pub mod extractor;
 pub mod property_extract;
+pub mod runner;
 
 pub use detector::decode_bytes_to_string;
 pub use extractor::{

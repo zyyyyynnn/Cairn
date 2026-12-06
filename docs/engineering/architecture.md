@@ -18,7 +18,8 @@ graph TD
     CLI --> Protocol
     CLI --> Core
     CLI --> NTFS
-    SetupBin[cairn-setup-bin 安装/卸载/守卫入口] --> Setup[cairn-setup 安装逻辑]
+    SetupBin[cairn-setup-bin 安装/卸载入口] --> Setup[cairn-setup 安装逻辑]
+    InstallGuard[cairn-install-guard MSI 目录守卫] --> Setup
     Setup --> UI
     Setup --> Protocol
     Client --> Protocol

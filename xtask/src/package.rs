@@ -6,7 +6,9 @@
 //! Builds a WiX v5 MSI and wraps it in the GPUI setup front end (`CairnSetup.exe`). The MSI remains
 //! the transaction engine; the setup binary carries it as a verified payload and owns the visible
 //! maintenance flow. Packaging is fail-closed: a missing WiX toolset, manifest tool, binary, or a
-//! failed build leaves the previous release untouched.
+//! failed build leaves the previous release untouched. Post-link `mt.exe` manifest injection stays
+//! required for `CairnSetup.exe` and `CairnUninstall.exe` because upstream `gpui-pre` embeds an
+//! `asInvoker` manifest inside `gpui.lib` ahead of crate resources.
 
 use std::error::Error;
 use std::fs;
@@ -62,6 +64,7 @@ pub const LOGO_NAME: &str = "cairn-64.png";
 /// workspace. The WiX executable is taken from `CAIRN_WIX` when set, otherwise from `PATH`.
 pub fn run_package<P: AsRef<Path>>(out_dir: P) -> Result<(), Box<dyn Error>> {
     validate_package_version()?;
+    let compression = msi_compression_from_env()?;
     let workspace_root = workspace_root();
     let bin_dir = std::env::var_os("CAIRN_BIN_DIR").map_or_else(
         || workspace_root.join("target").join("release"),
@@ -73,6 +76,7 @@ pub fn run_package<P: AsRef<Path>>(out_dir: P) -> Result<(), Box<dyn Error>> {
         &bin_dir,
         &wix_executable(),
         &mt_executable(),
+        compression,
     )
 }
 
@@ -115,11 +119,39 @@ fn mt_executable() -> PathBuf {
     PathBuf::from("mt.exe")
 }
 
+fn msi_compression_level(raw: Option<&str>) -> Result<Option<&'static str>, Box<dyn Error>> {
+    let Some(raw) = raw.map(str::trim).filter(|value| !value.is_empty()) else {
+        return Ok(None);
+    };
+    match raw.to_ascii_lowercase().as_str() {
+        "none" => Ok(Some("none")),
+        "low" => Ok(Some("low")),
+        "medium" => Ok(Some("medium")),
+        "high" => Ok(Some("high")),
+        "mszip" => Ok(Some("mszip")),
+        _ => Err(format!(
+            "invalid CAIRN_MSI_COMPRESSION value `{raw}` (expected none, low, medium, high, or mszip)"
+        )
+        .into()),
+    }
+}
+
+fn msi_compression_from_env() -> Result<Option<&'static str>, Box<dyn Error>> {
+    let Some(raw) = std::env::var_os("CAIRN_MSI_COMPRESSION") else {
+        return Ok(None);
+    };
+    let text = raw
+        .into_string()
+        .map_err(|_| "CAIRN_MSI_COMPRESSION must be valid UTF-8")?;
+    msi_compression_level(Some(&text))
+}
+
 fn run_package_with(
     out_dir: &Path,
     bin_dir: &Path,
     wix: &Path,
     mt: &Path,
+    msi_compression: Option<&str>,
 ) -> Result<(), Box<dyn Error>> {
     fs::create_dir_all(out_dir)?;
     let out_dir = absolute_path(out_dir)?;
@@ -137,7 +169,7 @@ fn run_package_with(
     println!("WiX: {}", wix.display());
 
     let staging_dir = create_staging_dir(&out_dir)?;
-    let outcome = build_package(&staging_dir, &bin_dir, wix, mt)
+    let outcome = build_package(&staging_dir, &bin_dir, wix, mt, msi_compression)
         .and_then(|()| publish_package(&staging_dir, &out_dir));
     let succeeded = outcome.is_ok();
     let backup_remaining = staging_dir
@@ -167,6 +199,7 @@ fn build_package(
     bin_dir: &Path,
     wix: &Path,
     mt: &Path,
+    msi_compression: Option<&str>,
 ) -> Result<(), Box<dyn Error>> {
     let wxs_path = staging_dir.join(WIX_TEMPLATE_NAME);
     generate_wix_template(&wxs_path)?;
@@ -217,7 +250,11 @@ fn build_package(
         .current_dir(staging_dir)
         .arg("build")
         .args(["-arch", "x64"])
-        .args(["-pdbtype", "none"])
+        .args(["-pdbtype", "none"]);
+    if let Some(level) = msi_compression {
+        msi_cmd.args(["-dcl", level]);
+    }
+    msi_cmd
         .arg("-ext")
         .arg("WixToolset.Util.wixext")
         .arg("-bindpath")
@@ -929,6 +966,7 @@ mod tests {
             &bin_dir,
             Path::new("cairn-wix-does-not-exist.exe"),
             Path::new("mt.exe"),
+            None,
         )
         .expect_err("packaging must fail when WiX is unavailable");
 
@@ -942,30 +980,65 @@ mod tests {
         let bin_dir = temp_dir.path().join("bin");
         write_fake_binaries(&bin_dir);
 
+        let args_log = temp_dir.path().join("wix-args.txt");
         let fake_wix = temp_dir.path().join("fake-wix.cmd");
         fs::write(
             &fake_wix,
-            "@echo off\r\n\
-             if \"%~1\"==\"--version\" (\r\n\
-               echo 5.0.2\r\n\
-               exit /b 0\r\n\
-             )\r\n\
-             echo simulated WiX build failure 1>&2\r\n\
-             exit /b 1\r\n",
+            format!(
+                "@echo off\r\n\
+                 if \"%~1\"==\"--version\" (\r\n\
+                   echo 5.0.2\r\n\
+                   exit /b 0\r\n\
+                 )\r\n\
+                 echo %* > \"{}\"\r\n\
+                 echo simulated WiX build failure 1>&2\r\n\
+                 exit /b 1\r\n",
+                args_log.display()
+            ),
         )
         .expect("write fake WiX");
 
         let dist = temp_dir.path().join("dist");
         let (old_msi, old_setup) = write_old_release(&dist);
 
-        let err = run_package_with(&dist, &bin_dir, &fake_wix, &fake_mt(temp_dir.path()))
-            .expect_err("a failing WiX build must fail packaging");
+        let err = run_package_with(
+            &dist,
+            &bin_dir,
+            &fake_wix,
+            &fake_mt(temp_dir.path()),
+            Some("none"),
+        )
+        .expect_err("a failing WiX build must fail packaging");
 
         assert!(
             err.to_string().contains("WiX MSI build"),
             "unexpected error: {err}"
         );
+        let recorded_args = fs::read_to_string(&args_log).expect("read recorded wix args");
+        assert!(
+            recorded_args.contains("-dcl none"),
+            "expected `-dcl none` in WiX args, got: {recorded_args}"
+        );
         assert_old_release(&dist, &old_msi, &old_setup);
+    }
+
+    #[test]
+    fn msi_compression_level_accepts_known_levels_and_rejects_unknown() {
+        assert_eq!(msi_compression_level(None).expect("unset"), None);
+        assert_eq!(msi_compression_level(Some("   ")).expect("blank"), None);
+        assert_eq!(
+            msi_compression_level(Some("NONE")).expect("case-insensitive"),
+            Some("none")
+        );
+        assert_eq!(
+            msi_compression_level(Some("mszip")).expect("mszip"),
+            Some("mszip")
+        );
+        let err = msi_compression_level(Some("ultra")).expect_err("reject invalid level");
+        assert!(
+            err.to_string().contains("CAIRN_MSI_COMPRESSION"),
+            "unexpected error: {err}"
+        );
     }
 
     #[test]
@@ -987,6 +1060,7 @@ mod tests {
             &bin_dir,
             &failing_exe,
             Path::new("mt.exe"),
+            None,
         )
         .expect_err("a failing WiX process must fail packaging");
 
@@ -1001,6 +1075,7 @@ mod tests {
             &temp_dir.path().join("empty-bin"),
             Path::new("wix"),
             Path::new("mt.exe"),
+            None,
         )
         .expect_err("packaging must fail when release binaries are missing");
 
@@ -1195,6 +1270,11 @@ mod tests {
         assert!(
             setup_text.contains("PerMonitorV2"),
             "CairnSetup.exe does not declare per-monitor DPI awareness"
+        );
+        let guard_bytes = fs::read(&guard).expect("read install guard executable");
+        assert!(
+            !String::from_utf8_lossy(&guard_bytes).contains("requireAdministrator"),
+            "CairnInstallGuard.exe must not embed requireAdministrator"
         );
 
         let decompiled_path = temp_dir.path().join("decompiled.wxs");

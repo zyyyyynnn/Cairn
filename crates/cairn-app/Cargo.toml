@@ -34,7 +34,7 @@ reqwest.workspace = true
 gpui-pre = { package = "gpui-pre", version = "=0.3.15", features = ["test-support"] }
 tempfile.workspace = true
 
-[build-dependencies]
+[target.'cfg(windows)'.build-dependencies]
 winresource.workspace = true
 
 [dependencies.windows]

@@ -9,10 +9,12 @@ publish.workspace = true
 [lib]
 name = "cairn_worker"
 path = "src/lib.rs"
+doctest = false
 
 [[bin]]
 name = "CairnWorker"
 path = "src/main.rs"
+test = false
 
 [dependencies]
 cairn-core.workspace = true
@@ -32,7 +34,7 @@ zip.workspace = true
 [target.'cfg(windows)'.dependencies]
 windows = { workspace = true, features = ["Win32_Storage_FileSystem", "Win32_System_Threading"] }
 
-[build-dependencies]
+[target.'cfg(windows)'.build-dependencies]
 winresource.workspace = true
 
 [dev-dependencies]

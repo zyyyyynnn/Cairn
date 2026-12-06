@@ -288,6 +288,28 @@ fn run_cargo(workspace: &Path, mode: OutputMode, args: &[String]) -> Result<(), 
     }
 }
 
+fn verify_test_args(packages: &[String], use_nextest: bool) -> Vec<String> {
+    let mut args = if use_nextest {
+        vec!["nextest".to_string(), "run".to_string()]
+    } else {
+        vec!["test".to_string()]
+    };
+    args.extend(package_target_args(packages));
+    args
+}
+
+fn has_cargo_nextest(workspace: &Path) -> bool {
+    let cargo = env::var_os("CARGO").unwrap_or_else(|| OsString::from("cargo"));
+    Command::new(cargo)
+        .args(["nextest", "--version"])
+        .current_dir(workspace)
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .status()
+        .is_ok_and(|status| status.success())
+}
+
 fn run_verify(
     workspace: PathBuf,
     packages: Vec<String>,
@@ -327,8 +349,7 @@ fn run_verify(
     }
 
     if !skip_tests {
-        let mut test_args = vec!["test".to_string()];
-        test_args.extend(package_target_args(&packages));
+        let test_args = verify_test_args(&packages, has_cargo_nextest(&workspace));
         let tests = runner.run_step("test", || run_cargo(&workspace, mode, &test_args));
         if tests.is_err() && !keep_going {
             return runner.finish();
@@ -411,4 +432,28 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     }
 
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::verify_test_args;
+
+    #[test]
+    fn verify_test_args_selects_nextest_when_available_or_falls_back_to_cargo_test() {
+        assert_eq!(
+            verify_test_args(&[], true),
+            vec!["nextest", "run", "--workspace"]
+        );
+        assert_eq!(verify_test_args(&[], false), vec!["test", "--workspace"]);
+
+        let packages = vec!["cairn-core".to_string(), "cairn-ntfs".to_string()];
+        assert_eq!(
+            verify_test_args(&packages, true),
+            vec!["nextest", "run", "-p", "cairn-core", "-p", "cairn-ntfs"]
+        );
+        assert_eq!(
+            verify_test_args(&packages, false),
+            vec!["test", "-p", "cairn-core", "-p", "cairn-ntfs"]
+        );
+    }
 }

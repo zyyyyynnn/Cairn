@@ -28,10 +28,12 @@ const FORBID_UNSAFE_ENTRYPOINTS: &[&str] = &[
     "crates/cairn-worker/src/detector.rs",
     "crates/cairn-worker/src/extractor.rs",
     "crates/cairn-worker/src/property_extract.rs",
+    "crates/cairn-worker/src/runner.rs",
     "crates/cairn-service/src/main.rs",
+    "crates/cairn-service/src/service_log.rs",
     "crates/cairn-setup-bin/src/bin/cairn-setup.rs",
     "crates/cairn-setup-bin/src/bin/cairn-uninstall.rs",
-    "crates/cairn-setup-bin/src/bin/cairn-install-guard.rs",
+    "crates/cairn-install-guard/src/main.rs",
     "xtask/src/lib.rs",
     "xtask/src/main.rs",
 ];
