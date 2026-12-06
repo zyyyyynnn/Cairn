@@ -8,6 +8,7 @@ import zlib from "node:zlib";
 
 export const R2_PREFIX = "ci-cache";
 export const TARGET_PLATFORM = "x86_64-pc-windows-msvc";
+export const ARCHIVE_FORMAT = "tar-zstd-verified";
 
 export function getInput(name, fallback = "") {
   const key = `INPUT_${name.replace(/ /g, "_").toUpperCase()}`;
@@ -65,6 +66,20 @@ export function sanitizeSlot(raw) {
     .toLowerCase()
     .replace(/[^a-z0-9._-]+/g, "-")
     .replace(/^-+|-+$/g, "");
+}
+
+export function parseFallbackSlots(raw, primarySlot) {
+  if (!raw) return [];
+  const seen = new Set([primarySlot]);
+  const out = [];
+  for (const token of raw.split(/[\s,]+/)) {
+    const slot = sanitizeSlot(token);
+    if (slot && !seen.has(slot)) {
+      seen.add(slot);
+      out.push(slot);
+    }
+  }
+  return out;
 }
 
 export function parseToolchainChannel(workspace) {
@@ -159,27 +174,29 @@ export async function uploadR2Archive(client, key, cwd, items, excludes, meta) {
   const stderrChunks = [];
   tar.stderr.on("data", (chunk) => stderrChunks.push(chunk));
 
-  const workers = Math.max(1, Math.min(os.availableParallelism(), 4));
   const comp = zlib.createZstdCompress({
     params: {
       [zlib.constants.ZSTD_c_compressionLevel]: 3,
-      [zlib.constants.ZSTD_c_nbWorkers]: workers,
     },
   });
 
   const tarExit = waitForProcess(tar, `tar archive (${key})`, stderrChunks);
   const pipeDone = pipeline(tar.stdout, comp).catch((err) => {
     tar.kill();
+    comp.destroy(err);
     throw err;
   });
+  tarExit.catch(() => {});
+  pipeDone.catch(() => {});
 
   try {
-    const [result] = await Promise.all([
-      client.uploadFromStream(key, comp, { meta }),
-      pipeDone,
-      tarExit,
-    ]);
-    return result;
+    return await client.uploadFromStream(key, comp, {
+      meta: { ...meta, "archive-format": ARCHIVE_FORMAT },
+      beforeCommit: async () => {
+        await pipeDone;
+        await tarExit;
+      },
+    });
   } catch (err) {
     tar.kill();
     comp.destroy(err);

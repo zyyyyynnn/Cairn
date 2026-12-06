@@ -2,6 +2,7 @@ import fs from "node:fs";
 import path from "node:path";
 
 import {
+  ARCHIVE_FORMAT,
   appendSummary,
   buildKeys,
   formatMiB,
@@ -27,7 +28,12 @@ const TARGET_EXCLUDES = [
 async function hasMatchingRemote(client, keys, metaKey, expectedValue) {
   for (const key of keys) {
     const head = await client.headObject(key);
-    if (head.exists && head.meta[metaKey] === expectedValue) {
+    if (
+      head.exists &&
+      head.size > 0 &&
+      head.meta["archive-format"] === ARCHIVE_FORMAT &&
+      head.meta[metaKey] === expectedValue
+    ) {
       return true;
     }
   }
@@ -146,6 +152,7 @@ async function saveTarget(
     buildStartMs,
     configHash,
     lockHash,
+    fromFallback,
     restoredTier,
     restoredLockHash,
     restoredWsHash,
@@ -159,6 +166,7 @@ async function saveTarget(
   const savedAtMs = Date.now();
   const scanned = writeWorkspaceManifest(workspace, { buildStartMs, savedAtMs, lockHash });
   const unchanged =
+    !fromFallback &&
     !targetChanged &&
     restoredConfigHash === configHash &&
     restoredLockHash === lockHash &&
@@ -235,6 +243,7 @@ async function main() {
   const buildStartMs = Number(getState("build_start_ms", String(Date.now())));
   const toolchainHit = getState("toolchain_hit") === "true";
   const sourcesHit = getState("sources_hit") === "true";
+  const fromFallback = getState("target_from_fallback") === "true";
   const restoredTier = getState("target_restored_tier");
   const restoredLockHash = getState("target_restored_lock_hash");
   const restoredWsHash = getState("target_restored_ws_hash");
@@ -269,6 +278,7 @@ async function main() {
       buildStartMs,
       configHash,
       lockHash,
+      fromFallback,
       restoredTier,
       restoredLockHash,
       restoredWsHash,

@@ -73,7 +73,9 @@ export class R2Client {
     const { amzDate, dateStamp } = formatAmzDate(now);
     const payloadHash = body.length === 0 ? EMPTY_SHA256 : sha256Hex(body);
     const basePath = this.endpointUrl.pathname.replace(/\/+$/, "");
-    const canonicalUri = `${basePath}/${encodeRfc3986(this.bucket)}/${encodePath(key)}`;
+    const canonicalUri = key
+      ? `${basePath}/${encodeRfc3986(this.bucket)}/${encodePath(key)}`
+      : `${basePath}/${encodeRfc3986(this.bucket)}`;
 
     const queryPairs = Object.entries(query)
       .sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0))
@@ -194,6 +196,73 @@ export class R2Client {
         req.end();
       }
     });
+  }
+
+  async listObjects(prefix = "") {
+    const items = [];
+    let continuationToken = "";
+    while (true) {
+      const query = { "list-type": "2", "max-keys": "1000" };
+      if (prefix) query.prefix = prefix;
+      if (continuationToken) query["continuation-token"] = continuationToken;
+      const res = await this.rawRequest({ method: "GET", key: "", query, timeoutMs: 30_000 });
+      if (res.status !== 200) {
+        throw new Error(`R2 ListObjectsV2 failed with HTTP ${res.status}`);
+      }
+      const xml = res.body.toString("utf8");
+      const contentRe = /<Contents>([\s\S]*?)<\/Contents>/g;
+      let m;
+      while ((m = contentRe.exec(xml)) !== null) {
+        const block = m[1];
+        const keyMatch = block.match(/<Key>([\s\S]*?)<\/Key>/);
+        const sizeMatch = block.match(/<Size>(\d+)<\/Size>/);
+        const lmMatch = block.match(/<LastModified>([^<]+)<\/LastModified>/);
+        if (keyMatch) {
+          items.push({
+            key: keyMatch[1]
+              .replaceAll("&amp;", "&")
+              .replaceAll("&lt;", "<")
+              .replaceAll("&gt;", ">")
+              .replaceAll("&quot;", '"')
+              .replaceAll("&apos;", "'"),
+            size: sizeMatch ? Number(sizeMatch[1]) : 0,
+            lastModified: lmMatch ? lmMatch[1] : "",
+          });
+        }
+      }
+      const truncMatch = xml.match(/<IsTruncated>(true|false)<\/IsTruncated>/);
+      const tokenMatch = xml.match(/<NextContinuationToken>([\s\S]*?)<\/NextContinuationToken>/);
+      if (truncMatch?.[1] === "true" && tokenMatch?.[1]) {
+        continuationToken = tokenMatch[1].replaceAll("&amp;", "&");
+      } else {
+        break;
+      }
+    }
+    return items;
+  }
+
+  async deleteObject(key) {
+    const res = await this.rawRequest({ method: "DELETE", key, timeoutMs: 20_000 });
+    if (res.status !== 204 && res.status !== 200 && res.status !== 404) {
+      throw new Error(`R2 DELETE ${key} failed with HTTP ${res.status}`);
+    }
+  }
+
+  async copyObjectInPlace(key, meta = {}) {
+    const headers = {
+      "x-amz-copy-source": `/${encodeRfc3986(this.bucket)}/${encodePath(key)}`,
+      "x-amz-metadata-directive": "REPLACE",
+      "content-type": "application/zstd",
+    };
+    for (const [k, v] of Object.entries(meta)) {
+      if (v !== undefined && v !== null) {
+        headers[`x-amz-meta-${k.toLowerCase()}`] = String(v);
+      }
+    }
+    const res = await this.rawRequest({ method: "PUT", key, headers, timeoutMs: 60_000 });
+    if (res.status !== 200) {
+      throw new Error(`R2 CopyObject ${key} failed with HTTP ${res.status}`);
+    }
   }
 
   async headObject(key) {
@@ -329,7 +398,7 @@ export class R2Client {
   async uploadFromStream(
     key,
     readable,
-    { meta = {}, partSize = 32 * 1024 * 1024, concurrency = 4 } = {},
+    { meta = {}, partSize = 32 * 1024 * 1024, concurrency = 4, beforeCommit = null } = {},
   ) {
     const metaHeaders = {};
     for (const [k, v] of Object.entries(meta)) {
@@ -417,6 +486,10 @@ export class R2Client {
       }
 
       if (!uploadId) {
+        if (beforeCommit) await beforeCommit();
+        if (totalBytes === 0) {
+          throw new Error(`Refusing to upload empty archive for ${key}`);
+        }
         const singleBody = pendingBytes > 0 ? Buffer.concat(pendingChunks, pendingBytes) : Buffer.alloc(0);
         const res = await this.rawRequest({
           method: "PUT",
@@ -437,6 +510,7 @@ export class R2Client {
       }
       await Promise.all(inFlight);
       if (partError) throw partError;
+      if (beforeCommit) await beforeCommit();
 
       completedParts.sort((a, b) => a.partNumber - b.partNumber);
       const xmlBody =

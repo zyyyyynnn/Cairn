@@ -6,6 +6,10 @@ inputs:
   shared-key:
     description: Logical cache slot for this build configuration
     required: true
+  fallback-keys:
+    description: Optional comma-separated sibling cache slots to fall back to on cold miss
+    required: false
+    default: ""
   save-cache:
     description: Whether to upload updated caches in the post step
     required: false

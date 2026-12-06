@@ -279,19 +279,58 @@ fn run_check(workspace: &Path, docs_only: bool, fail_fast: bool) -> Result<(), S
     runner.finish()
 }
 
-fn collect_gate_failures(workspace: &Path) -> Result<(), String> {
+fn collect_gate_summary(workspace: &Path) -> Result<String, String> {
     let all = gates();
+    let mut summaries = Vec::with_capacity(all.len());
     let mut failures = Vec::new();
     for (name, _, outcome) in run_gates_parallel(workspace, &all) {
         match outcome {
-            Ok(summary) => println!("{summary}"),
+            Ok(summary) => summaries.push(summary),
             Err(error) => failures.push(format!("{name}:\n{error}")),
         }
     }
     if failures.is_empty() {
-        Ok(())
+        Ok(summaries.join("\n"))
     } else {
         Err(failures.join("\n\n"))
+    }
+}
+
+fn run_cargo_captured(
+    workspace: &Path,
+    mode: OutputMode,
+    args: &[String],
+) -> Result<String, String> {
+    let cargo = env::var_os("CARGO").unwrap_or_else(|| OsString::from("cargo"));
+    let output = Command::new(cargo)
+        .args(args)
+        .current_dir(workspace)
+        .env("CARGO_TERM_COLOR", mode.cargo_color_arg())
+        .stdin(Stdio::null())
+        .output()
+        .map_err(|error| format!("could not run cargo {}: {error}", args.join(" ")))?;
+    let stdout = String::from_utf8_lossy(&output.stdout)
+        .trim_end()
+        .to_string();
+    let stderr = String::from_utf8_lossy(&output.stderr)
+        .trim_end()
+        .to_string();
+    if output.status.success() {
+        Ok(stdout)
+    } else {
+        let mut details = Vec::new();
+        if !stdout.is_empty() {
+            details.push(stdout);
+        }
+        if !stderr.is_empty() {
+            details.push(stderr);
+        }
+        details.push(format!(
+            "cargo {} exited with {}",
+            args.join(" "),
+            output.status
+        ));
+        Err(details.join("\n"))
     }
 }
 
@@ -365,12 +404,41 @@ fn run_verify(
         "--all".to_string(),
         "--check".to_string(),
     ];
-    let fmt = runner.run_step("fmt", || run_cargo(&workspace, mode, &fmt_args));
-    if fmt.is_err() && !keep_going {
+    let ((fmt_elapsed, fmt_result), (gates_elapsed, gates_result), use_nextest) =
+        std::thread::scope(|scope| {
+            let fmt_handle = scope.spawn(|| {
+                let started = std::time::Instant::now();
+                let res = run_cargo_captured(&workspace, mode, &fmt_args);
+                (started.elapsed(), res)
+            });
+            let gates_handle = scope.spawn(|| {
+                let started = std::time::Instant::now();
+                let res = collect_gate_summary(&workspace);
+                (started.elapsed(), res)
+            });
+            let nextest_handle = scope.spawn(|| !skip_tests && has_cargo_nextest(&workspace));
+            let fmt_out = fmt_handle.join().unwrap_or_else(|_| {
+                (
+                    std::time::Duration::ZERO,
+                    Err("fmt thread panicked".to_string()),
+                )
+            });
+            let gates_out = gates_handle.join().unwrap_or_else(|_| {
+                (
+                    std::time::Duration::ZERO,
+                    Err("repository-gates thread panicked".to_string()),
+                )
+            });
+            let nextest = nextest_handle.join().unwrap_or(false);
+            (fmt_out, gates_out, nextest)
+        });
+
+    runner.record_completed_step("fmt", fmt_elapsed, &fmt_result);
+    if fmt_result.is_err() && !keep_going {
         return runner.finish();
     }
 
-    let gates_result = runner.run_step("repository-gates", || collect_gate_failures(&workspace));
+    runner.record_completed_step("repository-gates", gates_elapsed, &gates_result);
     if gates_result.is_err() && !keep_going {
         return runner.finish();
     }
@@ -389,7 +457,7 @@ fn run_verify(
     }
 
     if !skip_tests {
-        let test_args = verify_test_args(&packages, has_cargo_nextest(&workspace));
+        let test_args = verify_test_args(&packages, use_nextest);
         let tests = runner.run_step("test", || run_cargo(&workspace, mode, &test_args));
         if tests.is_err() && !keep_going {
             return runner.finish();
