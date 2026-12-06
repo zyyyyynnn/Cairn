@@ -52,14 +52,14 @@ cargo run -p xtask -- package
 | --- | --- | --- |
 | [ci.yml](../../.github/workflows/ci.yml) | `pull_request`、`merge_group`、`workflow_dispatch` | 仓库门禁、静态检查、全套测试、回归基准与安装包预检。 |
 | [pr-title.yml](../../.github/workflows/pr-title.yml) | `pull_request`（含标题编辑） | 校验 Conventional Commits 标题格式。 |
-| [release-coordinator.yml](../../.github/workflows/release-coordinator.yml) | `push`（`main` 触及 `CHANGELOG.md` 或 `Cargo.toml`）、`workflow_dispatch` | 基于 `RELEASE_BOT_TOKEN` 协调发版 PR 维护与版本 Tag 推送。 |
+| [release-coordinator.yml](../../.github/workflows/release-coordinator.yml) | `push`（`main` 触及 `CHANGELOG.md` 或 `Cargo.toml`）、`workflow_dispatch` | 基于私有 GitHub App 短效令牌协调发版 PR 维护与版本 Tag 推送。 |
 | [release.yml](../../.github/workflows/release.yml) | `push`（`v*.*.*` Tag）、`workflow_dispatch`（指定已有 Tag） | 校验 Tag 一致性、构建发布二进制并上传 GitHub Release 产物。 |
 | [cache-gc.yml](../../.github/workflows/cache-gc.yml) | 每周定时 `schedule`、`workflow_dispatch` | 清理已关闭/合并 PR 的 Actions 缓存，保留开放 PR 缓存。 |
 | [mutants.yml](../../.github/workflows/mutants.yml) | `workflow_dispatch` | 按需执行 `cargo mutants` 变异测试。 |
 
 ### 5.2 发布协调状态机与令牌
 
-`release-coordinator.yml` 启动后先 fail-closed 校验仓库 Secret `RELEASE_BOT_TOKEN` 非空（不回退 `GITHUB_TOKEN`），随后按单一状态机分流：
+`release-coordinator.yml` 先使用只读权限（`contents: read`）按单一状态机评估发布动作；仅在需要写操作（维护发版 PR 或推送 Tag）时 fail-closed 校验仓库 Secret `RELEASE_APP_CLIENT_ID` 与 `RELEASE_APP_PRIVATE_KEY` 非空（不回退 `GITHUB_TOKEN`），并通过 `actions/create-github-app-token` 签发作业结束后自动撤销的短效安装令牌：
 
 | 条件 | 执行动作 |
 | --- | --- |
@@ -68,7 +68,7 @@ cargo run -p xtask -- package
 | `## Unreleased` 为空且当前 Tag 已存在 | 输出日志并直接返回成功，不触发下游作业。 |
 
 - **发布准备分支**：固定维护 `release/prepare`，合入后自动清理。
-- **`RELEASE_BOT_TOKEN` 最小权限**：单仓库 Fine-grained PAT 或 GitHub App，仅授权 `zyyyyynnn/Cairn`，授予 `Contents: Read and write` 与 `Pull requests: Read and write`（`Metadata: Read-only` 自动附带），用于避开 `GITHUB_TOKEN` 防递归限制。
+- **发布 GitHub App 最小权限**：仅限本账号可见的单仓库私有 GitHub App（仅安装于 `zyyyyynnn/Cairn`，关闭 Webhook），授予 `Contents: Read and write` 与 `Pull requests: Read and write`（`Metadata: Read-only` 自动附带）；仓库 Secrets 存放 `RELEASE_APP_CLIENT_ID` 与 `RELEASE_APP_PRIVATE_KEY`，运行时按需签发短效安装令牌并在作业结束后自动撤销，无需人工续期，同时避开 `GITHUB_TOKEN` 防递归限制。
 
 ## 6. 版本与兼容性
 
