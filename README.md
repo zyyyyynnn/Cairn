@@ -52,7 +52,6 @@ Cairn 将本地文件检索与多来源索引收敛于同一桌面工作台。�
 
 - Windows 10 / 11（x64）与 PowerShell 7+
 - Rust nightly（见 `rust-toolchain.toml`；`x86_64-pc-windows-msvc`）
-- CMake 与 NASM（`aws-lc-rs` 的 Windows 汇编后端构建依赖）
 - WiX Toolset v5（构建安装包）
 
 ### 本地开发与运行
@@ -106,7 +105,8 @@ cargo run -p xtask -- package
 | `cairn-cli` | 命令行检索与 CSV / JSON 导出工具 |
 | `cairn-ui` | 共享品牌、主题令牌与组件主题适配 |
 | `cairn-setup` | GPUI 安装/卸载前端与 MSI 载荷 |
-| `cairn-setup-bin` | `CairnSetup.exe`、`CairnUninstall.exe` 与 `CairnInstallGuard.exe` 入口 |
+| `cairn-setup-bin` | `CairnSetup.exe` 与 `CairnUninstall.exe` 入口 |
+| `cairn-install-guard` | `CairnInstallGuard.exe` MSI 安装目录校验入口 |
 
 | 目录 | 职责 |
 | --- | --- |

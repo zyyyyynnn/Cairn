@@ -63,7 +63,6 @@ document text and writes the Tantivy index.
 
 - Windows 10 / 11 (x64) and PowerShell 7+
 - Rust nightly (see `rust-toolchain.toml`; `x86_64-pc-windows-msvc`)
-- CMake and NASM (Windows assembly backend for `aws-lc-rs`)
 - WiX Toolset v5 (installer builds)
 
 ### Local Development
@@ -117,7 +116,8 @@ See [testing.md](docs/engineering/testing.md) for `#[ignore]` cases and Worker e
 | `cairn-cli` | Command-line search and CSV / JSON export tool |
 | `cairn-ui` | Shared brand, theme tokens, and component theme adaptation |
 | `cairn-setup` | GPUI install and uninstall frontend and MSI payload |
-| `cairn-setup-bin` | Entry points for `CairnSetup.exe`, `CairnUninstall.exe`, and `CairnInstallGuard.exe` |
+| `cairn-setup-bin` | Entry points for `CairnSetup.exe` and `CairnUninstall.exe` |
+| `cairn-install-guard` | `CairnInstallGuard.exe` MSI install-directory guard entry point |
 
 | Directory | Responsibility |
 | --- | --- |

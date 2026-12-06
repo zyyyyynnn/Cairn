@@ -7,8 +7,51 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
+use std::thread;
 
 use syn::{Attribute, Item};
+
+pub(crate) fn parallel_try_map<T, U, F>(items: &[T], f: F) -> Result<Vec<U>, String>
+where
+    T: Sync,
+    U: Send,
+    F: Fn(&T) -> Result<U, String> + Sync,
+{
+    if items.is_empty() {
+        return Ok(Vec::new());
+    }
+    let workers = thread::available_parallelism()
+        .map(std::num::NonZeroUsize::get)
+        .unwrap_or(1)
+        .min(items.len());
+    if workers <= 1 {
+        return items.iter().map(&f).collect();
+    }
+    let chunk_size = items.len().div_ceil(workers);
+    let f = &f;
+    thread::scope(|scope| {
+        let handles: Vec<_> = items
+            .chunks(chunk_size)
+            .map(|chunk| {
+                scope.spawn(move || {
+                    let mut out = Vec::with_capacity(chunk.len());
+                    for item in chunk {
+                        out.push(f(item)?);
+                    }
+                    Ok::<Vec<U>, String>(out)
+                })
+            })
+            .collect();
+        let mut results = Vec::with_capacity(items.len());
+        for handle in handles {
+            let chunk = handle
+                .join()
+                .map_err(|_| "xtask worker thread panicked".to_string())??;
+            results.extend(chunk);
+        }
+        Ok(results)
+    })
+}
 
 pub(crate) fn normalize_rel(workspace: &Path, path: &Path) -> String {
     path.strip_prefix(workspace)
@@ -305,5 +348,23 @@ mod tests {
             Path::new(r"C:\repo\crates\demo\src\lib.rs"),
         );
         assert_eq!(rel, "crates/demo/src/lib.rs");
+    }
+
+    #[test]
+    fn parallel_try_map_preserves_order_and_propagates_errors() {
+        let inputs: Vec<usize> = (0..64).collect();
+        let doubled = parallel_try_map(&inputs, |&n| Ok(n * 2)).expect("parallel map succeeds");
+        let expected: Vec<usize> = (0..64).map(|n| n * 2).collect();
+        assert_eq!(doubled, expected);
+
+        let err = parallel_try_map(&inputs, |&n| {
+            if n == 37 {
+                Err("boom at 37".to_string())
+            } else {
+                Ok(n)
+            }
+        })
+        .expect_err("error propagates");
+        assert_eq!(err, "boom at 37");
     }
 }

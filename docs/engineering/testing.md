@@ -13,7 +13,7 @@
 | `cargo run --release -p xtask -- bench-query --check` | release 编译后运行内存与查询延迟回归门禁（阈值见 [performance.md](performance.md)）。 |
 | `cargo xtask check` | 运行全部轻量仓库门禁；默认全部执行并汇总，`--fail-fast` 遇首个失败停止。 |
 | `cargo xtask check --docs-only` | 仅运行文档、卫生、版本与变更日志等仅文档门禁。 |
-| `cargo xtask verify` | 本地提交前一站式入口（依次运行 `fmt`、`repository-gates`、`clippy` 与 `test`；支持 `-p <crate>`、`--skip-tests`、`--keep-going`、`--fail-fast`）。 |
+| `cargo xtask verify` | 本地提交前一站式入口（依次运行 `fmt`、`repository-gates`、`clippy` 与 `test`；检测到 `cargo-nextest` 时优先使用 [.config/nextest.toml](../../.config/nextest.toml) 运行 `nextest`，未安装时回退 `cargo test`；支持 `-p <crate>`、`--skip-tests`、`--keep-going`、`--fail-fast`）。 |
 
 `cargo xtask` 是 [.cargo/config.toml](../../.cargo/config.toml) 中的轻量别名，不启用 `bench` / `package` 特性；`bench-query` 与 `package` 仍使用 `cargo run -p xtask -- ...`。`verify <path>` 会把子进程工作目录设置为给定路径。
 
@@ -25,7 +25,7 @@
 | --- | --- | --- |
 | 1 | `check-i18n` | 排除测试代码后的中英 `.ftl` 文案键值对齐与插值变量一致性。 |
 | 2 | `check-size` | 单文件总行数与纯生产行数上限，并对存量文件实施双向棘轮。 |
-| 3 | `check-tests` | 拦截静默跳过、裸 `is_err()` 断言、非虚拟时钟 `sleep`、无兜底条件断言与原始 GPUI 颜色字面量（存量双向棘轮）。 |
+| 3 | `check-tests` | 拦截静默跳过、裸 `is_err()` 断言、非虚拟时钟 `sleep`、无兜底条件断言、原始 GPUI 颜色字面量，以及 `doctest = false` 库中的可运行 docstring 代码块与多集成测试入口。 |
 | 4 | `check-comments` | 强制许可证头与注释豁免分类（实现见 [comment_check.rs](../../xtask/src/comment_check.rs)）。 |
 | 5 | `check-docs` | 校验必需文档页面存在与工作区相对链接可解析。 |
 | 6 | `check-hygiene` | 校验 `[workspace.lints]` 继承、纯安全入口 `#![forbid(unsafe_code)]`、`cairn-service` / `cairn-content` 解析依赖隔离、反抑制 lint、`#[ignore]` 台账同步与文案符号规范。 |
@@ -36,22 +36,15 @@ Rust 注释只保留许可证头、crate/module 文档、公开模块链或重�
 
 ### CI 路径分流
 
-CI（[.github/workflows/ci.yml](../../.github/workflows/ci.yml)）与 PR 标题校验（[.github/workflows/pr-title.yml](../../.github/workflows/pr-title.yml)）仅覆盖 `pull_request`、`merge_group` 与手动 `workflow_dispatch`，按改动路径分流并维持必需检查 fail-closed：PR 构建使用 `lto=off`（`opt-level=3`）以缩短反馈，`Benchmark / Query`、`merge_group` 与 `workflow_dispatch` 保持 ThinLTO 全量验证。`main` 的发版 PR 维护与 Tag 触发由 [.github/workflows/release-coordinator.yml](../../.github/workflows/release-coordinator.yml) 负责，Tag 打包发布由 [.github/workflows/release.yml](../../.github/workflows/release.yml) 承担，旧 PR 缓存由 [.github/workflows/cache-gc.yml](../../.github/workflows/cache-gc.yml) 定期回收。
+CI（[.github/workflows/ci.yml](../../.github/workflows/ci.yml)）与 PR 标题校验（[.github/workflows/pr-title.yml](../../.github/workflows/pr-title.yml)）仅覆盖 `pull_request`、`merge_group` 与手动 `workflow_dispatch`，按改动路径分流并维持必需检查 fail-closed：桌面端与纯打包改动跳过引擎测试与查询基准，纯 `xtask` 门禁改动仅以 `--no-default-features` 运行 `xtask` 测试，所有测试作业启用 `NEXTEST_PROFILE=ci`；PR 构建（含 `Benchmark / Query` 与 `CAIRN_MSI_COMPRESSION=none` 安装包验证）使用 `lto=off`（`opt-level=3`）以缩短反馈，`merge_group` 与 `workflow_dispatch` 保持 ThinLTO 全量验证。`main` 的发版 PR 维护与 Tag 触发由 [.github/workflows/release-coordinator.yml](../../.github/workflows/release-coordinator.yml) 负责，Tag 打包发布由 [.github/workflows/release.yml](../../.github/workflows/release.yml) 承担，旧 PR 缓存由 [.github/workflows/cache-gc.yml](../../.github/workflows/cache-gc.yml) 定期回收。
 
 ## 构建产物与本机环境
 
 根 `[profile.dev]` 使用 `debug = "line-tables-only"` 保留堆栈文件名与行号并减小调试体积；查看局部变量时临时设 `CARGO_PROFILE_DEV_DEBUG=true`。`dev-ui` 继承同一配置。
 
-优先使用独立维护的 `lld-link.exe`；复用工具链自带 `rust-lld.exe` 时仅在当前开发会话注入环境变量（避免写入用户级 `.cargo/config.toml` 影响其他项目与随 `rustup` 升级过期）：
+[.cargo/config.toml](../../.cargo/config.toml) 在 `x86_64-pc-windows-msvc` 默认启用工具链内置 `rust-lld` 链接器与并行前端（`--jobs-frontend=2`），[rust-toolchain.toml](../../rust-toolchain.toml) 锁定固定的 nightly 日期以稳定缓存。各构建脚本默认仅在 `release` 或设置非零 `CAIRN_EMBED_WINRES` 时执行 Windows 资源编译与嵌入，减少 `dev` / `test` 增量链接开销。
 
-```powershell
-$lldDir = Join-Path $env:TEMP 'cairn-lld'
-New-Item -ItemType Directory -Force -Path $lldDir | Out-Null
-Copy-Item -LiteralPath (Join-Path (rustc --print sysroot) 'lib\rustlib\x86_64-pc-windows-msvc\bin\rust-lld.exe') -Destination (Join-Path $lldDir 'lld-link.exe') -Force
-$env:CARGO_TARGET_X86_64_PC_WINDOWS_MSVC_LINKER = Join-Path $lldDir 'lld-link.exe'
-```
-
-Windows Defender 排除项只在管理员会话中可靠读取（先用 `WindowsPrincipal` 判权再读取 `(Get-MpPreference).ExclusionPath`，按 `$env:CARGO_HOME` 回退 `%USERPROFILE%\.cargo`），需要新增时先确认目录再提权执行 `Add-MpPreference`。
+建议将仓库目录（优先使用 ReFS Dev Drive）与 `$env:CARGO_HOME`（回退 `%USERPROFILE%\.cargo`）纳入 Windows Defender 排除列表，避免新链接的测试可执行文件触发实时扫描锁（`os error 32`）；排除项只在管理员会话中可靠读取与写入（先用 `WindowsPrincipal` 判权再检查 `(Get-MpPreference).ExclusionPath`，确认目录后再提权执行 `Add-MpPreference`）。
 
 ## 分层测试与强制规则
 

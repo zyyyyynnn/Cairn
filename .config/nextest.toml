@@ -1,0 +1,22 @@
+[profile.default]
+slow-timeout = { period = "30s", terminate-after = 4 }
+leak-timeout = "2s"
+
+[test-groups.named-pipe]
+max-threads = 4
+
+[test-groups.worker-process]
+max-threads = 2
+
+[[profile.default.overrides]]
+filter = "package(cairn-client) | (package(cairn-service) & test(/^pipe_server::/))"
+test-group = "named-pipe"
+
+[[profile.default.overrides]]
+filter = "(package(cairn-service) & (test(/^sync_engine::(worker_runner|content_pipeline)::/) | test(=property_index_extracts_through_real_worker_and_recovers_from_corrupt_files))) | (package(cairn-worker) & test(=real_worker_binary_extracts_properties_batch))"
+test-group = "worker-process"
+
+[profile.ci]
+slow-timeout = { period = "30s", terminate-after = 4 }
+leak-timeout = "2s"
+fail-fast = false

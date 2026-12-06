@@ -152,12 +152,12 @@ impl CairnClient {
     fn open_pipe_to(pipe_name: &str) -> std::io::Result<NamedPipeClient> {
         #[cfg(windows)]
         {
-            use windows::Win32::Storage::FileSystem::{
+            use windows_sys::Win32::Storage::FileSystem::{
                 SECURITY_IMPERSONATION, SECURITY_SQOS_PRESENT,
             };
             // See docs/engineering/ipc-security.md#3-授权与协议
             ClientOptions::new()
-                .security_qos_flags(SECURITY_IMPERSONATION.0 | SECURITY_SQOS_PRESENT.0)
+                .security_qos_flags(SECURITY_IMPERSONATION | SECURITY_SQOS_PRESENT)
                 .open(pipe_name)
         }
         #[cfg(not(windows))]

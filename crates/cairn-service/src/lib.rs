@@ -12,6 +12,7 @@ pub mod persistence;
 pub mod pipe_server;
 pub mod security;
 pub mod service;
+pub mod service_log;
 pub mod session;
 pub mod startup;
 pub mod sync_engine;

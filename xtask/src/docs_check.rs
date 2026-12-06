@@ -30,6 +30,12 @@ const REQUIRED: &[&str] = &[
 ];
 
 pub fn check_docs(workspace: &Path) -> Result<(), String> {
+    let summary = check_docs_summary(workspace)?;
+    println!("{summary}");
+    Ok(())
+}
+
+pub(crate) fn check_docs_summary(workspace: &Path) -> Result<String, String> {
     let mut files = Vec::new();
     collect_markdown(workspace, &mut files);
     files.sort();
@@ -71,12 +77,11 @@ pub fn check_docs(workspace: &Path) -> Result<(), String> {
             broken.join("\n  ")
         ));
     }
-    println!(
+    Ok(format!(
         "documentation check passed: {} Markdown files, {} relative links",
         files.len(),
         relative_links
-    );
-    Ok(())
+    ))
 }
 
 fn collect_markdown(dir: &Path, files: &mut Vec<PathBuf>) {
