@@ -40,7 +40,7 @@ const FORBID_UNSAFE_ENTRYPOINTS: &[&str] = &[
 
 pub fn check_hygiene(workspace: &Path) -> Result<(), String> {
     let summary = check_hygiene_summary(workspace)?;
-    println!("{summary}");
+    xtask::output::print_gate_pass(xtask::output::OutputMode::from_env(), "hygiene", &summary);
     Ok(())
 }
 
@@ -61,11 +61,8 @@ pub(crate) fn check_hygiene_summary(workspace: &Path) -> Result<String, String> 
     }
 
     Ok(format!(
-        "hygiene check passed: {} crates opt into workspace lints, {} ignored tests registered, {} Rust files & {} copy/spec files clean",
-        member_count,
-        ignored_count,
-        rust_files.len(),
-        copy_count
+        "{member_count} crates, {ignored_count} ignored tests, {} Rust & {copy_count} copy/spec files clean",
+        xtask::output::format_count(rust_files.len())
     ))
 }
 

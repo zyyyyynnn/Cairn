@@ -32,7 +32,7 @@ const PROD_BASELINE: &[(&str, usize)] = &[
 
 pub fn check_size(workspace: &Path) -> Result<(), String> {
     let summary = check_size_summary(workspace)?;
-    println!("{summary}");
+    xtask::output::print_gate_pass(xtask::output::OutputMode::from_env(), "size", &summary);
     Ok(())
 }
 
@@ -94,9 +94,9 @@ fn check_with_baseline_summary(
         ));
     }
     Ok(format!(
-        "size check passed: {} source files, max {} lines ({})",
-        files.len(),
-        largest.0,
+        "{} files, max {} lines ({})",
+        xtask::output::format_count(files.len()),
+        xtask::output::format_count(largest.0),
         largest.1
     ))
 }

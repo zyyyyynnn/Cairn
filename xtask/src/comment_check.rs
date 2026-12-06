@@ -32,7 +32,7 @@ struct PreScannedCommentFile {
 
 pub(crate) fn check_comments(workspace: &Path) -> Result<(), String> {
     let summary = check_comments_summary(workspace)?;
-    println!("{summary}");
+    xtask::output::print_gate_pass(xtask::output::OutputMode::from_env(), "comments", &summary);
     Ok(())
 }
 
@@ -163,8 +163,8 @@ pub(crate) fn check_comments_summary(workspace: &Path) -> Result<String, String>
     let violations: Vec<String> = per_file_violations.into_iter().flatten().collect();
     if violations.is_empty() {
         return Ok(format!(
-            "comment check passed: {} Rust files clean",
-            files.len()
+            "{} Rust files clean",
+            xtask::output::format_count(files.len())
         ));
     }
     Err(format!(
