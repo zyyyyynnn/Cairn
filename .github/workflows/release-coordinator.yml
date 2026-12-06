@@ -19,11 +19,11 @@ jobs:
     name: Coordinate Release
     runs-on: ubuntu-latest
     timeout-minutes: 15
-    permissions: {}
+    permissions:
+      contents: read
     steps:
-      - name: Verify target branch and release bot token
+      - name: Verify target branch
         env:
-          RELEASE_BOT_TOKEN: ${{ secrets.RELEASE_BOT_TOKEN }}
           EVENT_REF: ${{ github.ref }}
         run: |
           set -euo pipefail
@@ -31,21 +31,16 @@ jobs:
             echo "::error::Release Coordinator must run on refs/heads/main (got ${EVENT_REF})."
             exit 1
           fi
-          if [[ -z "${RELEASE_BOT_TOKEN:-}" ]]; then
-            echo "::error::Missing required repository secret RELEASE_BOT_TOKEN."
-            exit 1
-          fi
 
       - name: Checkout repository
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
-          token: ${{ secrets.RELEASE_BOT_TOKEN }}
           persist-credentials: false
 
       - name: Evaluate release coordination plan
         id: plan
         env:
-          GH_TOKEN: ${{ secrets.RELEASE_BOT_TOKEN }}
+          GH_TOKEN: ${{ github.token }}
           GH_REPO: ${{ github.repository }}
         run: |
           set -euo pipefail
@@ -56,7 +51,6 @@ jobs:
           import subprocess
           import sys
           import tomllib
-          from datetime import datetime, timezone
           from pathlib import Path
 
           changelog_path = Path("CHANGELOG.md")
@@ -68,17 +62,10 @@ jobs:
 
           after_header = text[unreleased_match.end():]
           next_section = re.search(r"^## ", after_header, re.MULTILINE)
-          if next_section:
-              raw_unreleased = after_header[:next_section.start()]
-              tail = after_header[next_section.start():]
-          else:
-              raw_unreleased = after_header
-              tail = ""
-
+          raw_unreleased = after_header[:next_section.start()] if next_section else after_header
           stripped = re.sub(r"<!--.*?-->", "", raw_unreleased, flags=re.DOTALL).strip()
 
-          cargo_path = Path("Cargo.toml")
-          manifest = tomllib.loads(cargo_path.read_text(encoding="utf-8"))
+          manifest = tomllib.loads(Path("Cargo.toml").read_text(encoding="utf-8"))
           current = manifest["workspace"]["package"]["version"]
           parts = current.split(".")
           if len(parts) != 3 or not all(p.isdigit() for p in parts):
@@ -97,7 +84,8 @@ jobs:
                   text=True,
               )
               if probe.returncode == 0:
-                  return True
+                  payload = json.loads(probe.stdout)
+                  return isinstance(payload, dict) and payload.get("ref") == f"refs/tags/{tag_name}"
               combined = f"{probe.stdout}\n{probe.stderr}"
               if "404" in combined or "Not Found" in combined:
                   return False
@@ -111,48 +99,6 @@ jobs:
               next_tag = f"v{next_version}"
               if remote_tag_exists(next_tag):
                   sys.exit(f"Target release tag `{next_tag}` already exists on origin.")
-
-              release_date = datetime.now(timezone.utc).strftime("%Y-%m-%d")
-
-              cargo_lines = cargo_path.read_text(encoding="utf-8").splitlines(keepends=True)
-              in_ws_pkg = False
-              replaced = 0
-              updated_cargo = []
-              for line in cargo_lines:
-                  header = line.strip()
-                  if header.startswith("[") and header.endswith("]"):
-                      in_ws_pkg = header == "[workspace.package]"
-                  elif in_ws_pkg and re.match(r'^version\s*=\s*"[^"]*"', header):
-                      line = re.sub(r'^(\s*version\s*=\s*")[^"]*(")', rf'\g<1>{next_version}\g<2>', line, count=1)
-                      replaced += 1
-                  updated_cargo.append(line)
-              if replaced != 1:
-                  sys.exit(f"Expected 1 version replacement in [workspace.package], got {replaced}")
-              cargo_path.write_text("".join(updated_cargo), encoding="utf-8")
-
-              head = text[:unreleased_match.end()].rstrip("\r\n")
-              tail_part = f"\n\n{tail.lstrip()}" if tail.strip() else "\n"
-              new_changelog = (
-                  f"{head}\n\n"
-                  f"## [{next_version}] - {release_date}\n\n"
-                  f"{stripped}"
-                  f"{tail_part}"
-              )
-              if not new_changelog.endswith("\n"):
-                  new_changelog += "\n"
-              changelog_path.write_text(new_changelog, encoding="utf-8")
-
-              body_path = Path(os.environ["RUNNER_TEMP"]) / "release-pr-body.md"
-              body = (
-                  f"## Release `{next_tag}`\n\n"
-                  f"Automated release preparation for `{next_tag}` ({release_date}).\n\n"
-                  f"### Release Notes\n\n"
-                  f"{stripped}\n\n"
-                  f"### Merge Instructions\n\n"
-                  f"- CI and pull request title checks trigger automatically via `RELEASE_BOT_TOKEN`.\n"
-                  f"- Once all required checks pass, merge this pull request to create tag `{next_tag}` and publish the Windows installer release.\n"
-              )
-              body_path.write_text(body, encoding="utf-8")
 
               with output_path.open("a", encoding="utf-8") as fh:
                   fh.write("mode=prepare_pr\n")
@@ -183,6 +129,106 @@ jobs:
               fh.write(f"version={current}\n")
               fh.write(f"tag={current_tag}\n")
           print(f"Planned release tag creation for `{current_tag}`.")
+          PY
+
+      - name: Verify release bot token
+        if: steps.plan.outputs.mode != 'noop'
+        env:
+          RELEASE_BOT_TOKEN: ${{ secrets.RELEASE_BOT_TOKEN }}
+          PLAN_MODE: ${{ steps.plan.outputs.mode }}
+          PLAN_TAG: ${{ steps.plan.outputs.tag }}
+        run: |
+          set -euo pipefail
+          case "${PLAN_MODE:-}" in
+            prepare_pr|tag_release) ;;
+            *)
+              echo "::error::Unexpected release coordination mode '${PLAN_MODE:-}'."
+              exit 1
+              ;;
+          esac
+          token="${RELEASE_BOT_TOKEN:-}"
+          if [[ -z "${token//[[:space:]]/}" ]]; then
+            echo "::error::Release action '${PLAN_MODE}' for ${PLAN_TAG} requires repository secret RELEASE_BOT_TOKEN (cannot fall back to GITHUB_TOKEN because GitHub Actions suppresses downstream workflow triggers)."
+            exit 1
+          fi
+
+      - name: Prepare version bump and release notes
+        if: steps.plan.outputs.mode == 'prepare_pr'
+        env:
+          NEXT_VERSION: ${{ steps.plan.outputs.version }}
+          NEXT_TAG: ${{ steps.plan.outputs.tag }}
+        run: |
+          set -euo pipefail
+          python3 - <<'PY'
+          import os
+          import re
+          import sys
+          from datetime import datetime, timezone
+          from pathlib import Path
+
+          next_version = os.environ["NEXT_VERSION"]
+          next_tag = os.environ["NEXT_TAG"]
+          release_date = datetime.now(timezone.utc).strftime("%Y-%m-%d")
+
+          changelog_path = Path("CHANGELOG.md")
+          text = changelog_path.read_text(encoding="utf-8")
+          unreleased_match = re.search(r"^## Unreleased\r?$", text, re.MULTILINE)
+          if not unreleased_match:
+              sys.exit("CHANGELOG.md is missing `## Unreleased`")
+
+          after_header = text[unreleased_match.end():]
+          next_section = re.search(r"^## ", after_header, re.MULTILINE)
+          if next_section:
+              raw_unreleased = after_header[:next_section.start()]
+              tail = after_header[next_section.start():]
+          else:
+              raw_unreleased = after_header
+              tail = ""
+
+          stripped = re.sub(r"<!--.*?-->", "", raw_unreleased, flags=re.DOTALL).strip()
+          if not stripped:
+              sys.exit("CHANGELOG.md `## Unreleased` is empty during release PR preparation.")
+
+          cargo_path = Path("Cargo.toml")
+          cargo_lines = cargo_path.read_text(encoding="utf-8").splitlines(keepends=True)
+          in_ws_pkg = False
+          replaced = 0
+          updated_cargo = []
+          for line in cargo_lines:
+              header = line.strip()
+              if header.startswith("[") and header.endswith("]"):
+                  in_ws_pkg = header == "[workspace.package]"
+              elif in_ws_pkg and re.match(r'^version\s*=\s*"[^"]*"', header):
+                  line = re.sub(r'^(\s*version\s*=\s*")[^"]*(")', rf'\g<1>{next_version}\g<2>', line, count=1)
+                  replaced += 1
+              updated_cargo.append(line)
+          if replaced != 1:
+              sys.exit(f"Expected 1 version replacement in [workspace.package], got {replaced}")
+          cargo_path.write_text("".join(updated_cargo), encoding="utf-8")
+
+          head = text[:unreleased_match.end()].rstrip("\r\n")
+          tail_part = f"\n\n{tail.lstrip()}" if tail.strip() else "\n"
+          new_changelog = (
+              f"{head}\n\n"
+              f"## [{next_version}] - {release_date}\n\n"
+              f"{stripped}"
+              f"{tail_part}"
+          )
+          if not new_changelog.endswith("\n"):
+              new_changelog += "\n"
+          changelog_path.write_text(new_changelog, encoding="utf-8")
+
+          body_path = Path(os.environ["RUNNER_TEMP"]) / "release-pr-body.md"
+          body = (
+              f"## Release `{next_tag}`\n\n"
+              f"Automated release preparation for `{next_tag}` ({release_date}).\n\n"
+              f"### Release Notes\n\n"
+              f"{stripped}\n\n"
+              f"### Merge Instructions\n\n"
+              f"- CI and pull request title checks trigger automatically via `RELEASE_BOT_TOKEN`.\n"
+              f"- Once all required checks pass, merge this pull request to create tag `{next_tag}` and publish the Windows installer release.\n"
+          )
+          body_path.write_text(body, encoding="utf-8")
           PY
 
       - name: Resolve Rust toolchain
