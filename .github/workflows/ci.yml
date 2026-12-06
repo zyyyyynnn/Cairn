@@ -94,7 +94,7 @@ jobs:
             case "$file" in
               Cargo.toml|Cargo.lock|rust-toolchain.toml|.cargo/config.toml|.github/workflows/ci.yml|.github/actions/*) shared=true ;;
               .config/nextest.toml) engine=true; desktop_tests=true; tools=true ;;
-              clippy.toml|deny.toml|.github/workflows/*|.github/dependabot.yml|.github/pull_request_template.md|.github/ISSUE_TEMPLATE/*) tools=true ;;
+              clippy.toml|deny.toml|.github/workflows/*|.github/pull_request_template.md|.github/ISSUE_TEMPLATE/*) tools=true ;;
               crates/cairn-service/Cargo.toml|crates/cairn-service/build.rs) engine=true; bench=true; packaging=true ;;
               crates/cairn-cli/Cargo.toml|crates/cairn-cli/build.rs|crates/cairn-worker/Cargo.toml|crates/cairn-worker/build.rs) engine=true; packaging=true ;;
               crates/cairn-setup/*) packaging=true; desktop_tests=true ;;
