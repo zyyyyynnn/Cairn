@@ -16,7 +16,6 @@ pub mod args;
 pub(crate) mod i18n;
 #[cfg(feature = "gui")]
 pub(crate) mod install_dir;
-#[cfg(feature = "gui")]
 pub mod install_path;
 #[cfg(feature = "gui")]
 pub(crate) mod installation;
@@ -31,18 +30,22 @@ pub(crate) mod motion;
 #[cfg(feature = "gui")]
 pub(crate) mod msi;
 /// Loads Win32 setup binaries with DLL search restricted to System32.
-#[cfg(all(windows, feature = "gui"))]
+#[cfg(windows)]
 pub fn enable_safe_dll_search() -> std::io::Result<()> {
-    use windows::Win32::System::LibraryLoader::{
+    use windows_sys::Win32::System::LibraryLoader::{
         LOAD_LIBRARY_SEARCH_SYSTEM32, SetDefaultDllDirectories,
     };
 
-    // SAFETY: `LOAD_LIBRARY_SEARCH_SYSTEM32` is a bitmask flag with no pointer arguments.
-    unsafe { SetDefaultDllDirectories(LOAD_LIBRARY_SEARCH_SYSTEM32) }
-        .map_err(|error| std::io::Error::other(error.to_string()))
+    // SAFETY: `LOAD_LIBRARY_SEARCH_SYSTEM32` is a constant bitmask flag with no pointer arguments.
+    let ok = unsafe { SetDefaultDllDirectories(LOAD_LIBRARY_SEARCH_SYSTEM32) };
+    if ok == 0 {
+        return Err(std::io::Error::last_os_error());
+    }
+    Ok(())
 }
 
-#[cfg(not(all(windows, feature = "gui")))]
+/// No-op fallback on non-Windows hosts where `SetDefaultDllDirectories` does not exist.
+#[cfg(not(windows))]
 pub fn enable_safe_dll_search() -> std::io::Result<()> {
     Ok(())
 }

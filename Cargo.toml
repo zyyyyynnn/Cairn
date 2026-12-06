@@ -13,6 +13,7 @@ members = [
     "crates/cairn-ui",
     "crates/cairn-setup",
     "crates/cairn-setup-bin",
+    "crates/cairn-install-guard",
     "xtask",
 ]
 
@@ -51,6 +52,7 @@ tokio = { version = "1.54", features = ["rt-multi-thread", "macros", "sync", "ti
 
 # Windows OS APIs
 windows = { version = "0.101.0" }
+windows-sys = { version = "0.61", default-features = false }
 windows-service = "0.8.1"
 
 # Content Search & Text
@@ -158,6 +160,18 @@ opt-level = 2
 [profile.dev.package.lopdf]
 opt-level = 2
 
+[profile.dev.package.syn]
+opt-level = 2
+
+[profile.dev.package.proc-macro2]
+opt-level = 2
+
+[profile.dev.package.toml]
+opt-level = 2
+
+[profile.dev.package.toml_parser]
+opt-level = 2
+
 # The local GUI build (README) needs optimized dependencies: unoptimized GPUI
 # repaints the table at a few frames per second. CI keeps the plain dev profile.
 [profile.dev-ui]
@@ -165,7 +179,7 @@ inherits = "dev"
 opt-level = 1
 
 [profile.dev-ui.package."*"]
-opt-level = 3
+opt-level = 2
 
 [profile.release]
 opt-level = 3

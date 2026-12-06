@@ -106,7 +106,8 @@ cargo run -p xtask -- package
 | `cairn-cli` | 命令行检索与 CSV / JSON 导出工具 |
 | `cairn-ui` | 共享品牌、主题令牌与组件主题适配 |
 | `cairn-setup` | GPUI 安装/卸载前端与 MSI 载荷 |
-| `cairn-setup-bin` | `CairnSetup.exe`、`CairnUninstall.exe` 与 `CairnInstallGuard.exe` 入口 |
+| `cairn-setup-bin` | `CairnSetup.exe` 与 `CairnUninstall.exe` 入口 |
+| `cairn-install-guard` | `CairnInstallGuard.exe` MSI 安装目录校验入口 |
 
 | 目录 | 职责 |
 | --- | --- |

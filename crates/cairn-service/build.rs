@@ -3,8 +3,22 @@
 // SPDX-License-Identifier: Apache-2.0
 
 use std::env;
-use std::path::{Path, PathBuf};
+use std::path::Path;
+#[cfg(windows)]
+use std::path::PathBuf;
+#[cfg(windows)]
 use std::process::Command;
+
+#[cfg(windows)]
+fn should_embed_winres() -> bool {
+    if env::var("PROFILE").as_deref() == Ok("release") {
+        return true;
+    }
+    env::var("CAIRN_EMBED_WINRES").ok().is_some_and(|v| {
+        let trimmed = v.trim();
+        !trimmed.is_empty() && trimmed != "0" && !trimmed.eq_ignore_ascii_case("false")
+    })
+}
 
 fn main() {
     let manifest_dir = env::var("CARGO_MANIFEST_DIR").unwrap_or_default();
@@ -12,8 +26,10 @@ fn main() {
     let icon_path = root_dir.join("assets").join("icons").join("cairn.ico");
     println!("cargo:rerun-if-changed={}", icon_path.display());
     println!("cargo:rerun-if-changed=build.rs");
+    println!("cargo:rerun-if-env-changed=CAIRN_EMBED_WINRES");
 
-    if env::var("CARGO_CFG_TARGET_OS").unwrap_or_default() == "windows" {
+    #[cfg(windows)]
+    if should_embed_winres() && env::var("CARGO_CFG_TARGET_OS").unwrap_or_default() == "windows" {
         let out_dir = env::var("OUT_DIR").unwrap_or_default();
         let rc_path = Path::new(&out_dir).join("CairnService.rc");
         let res_path = Path::new(&out_dir).join("CairnService.res");
@@ -55,6 +71,7 @@ fn main() {
     }
 }
 
+#[cfg(windows)]
 fn find_rc_exe() -> Option<PathBuf> {
     let roots = [
         r"C:\Program Files (x86)\Windows Kits\10\bin",

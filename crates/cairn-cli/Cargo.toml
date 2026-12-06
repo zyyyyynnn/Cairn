@@ -20,7 +20,7 @@ serde_json.workspace = true
 csv.workspace = true
 tokio.workspace = true
 
-[build-dependencies]
+[target.'cfg(windows)'.build-dependencies]
 winresource.workspace = true
 
 [dev-dependencies]

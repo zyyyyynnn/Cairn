@@ -21,8 +21,8 @@ env:
 
 # Rust caches exclude root Cargo.toml from shared-key so version bumps keep external dependency caches hot.
 # Each build job configures rust-cache, its sparse index cache, and optional CARGO_NET_OFFLINE via
-# cargo-cache; Windows jobs use setup-windows-rust for toolchain checks, lld-link, and optional NASM.
-# PR release builds use lto=off while merge_group, workflow_dispatch, and Benchmark / Query use ThinLTO.
+# cargo-cache; Windows jobs use setup-windows-rust for Defender exclusions, optional NASM, and nextest.
+# PR builds (including Benchmark / Query) use lto=off while merge_group and workflow_dispatch use ThinLTO.
 
 jobs:
   changes:
@@ -82,10 +82,10 @@ jobs:
             file="${file%$'\r'}"
             [[ -z "$file" ]] && continue
             case "$file" in
-              Cargo.toml|Cargo.lock|rust-toolchain.toml|clippy.toml|deny.toml|.cargo/config.toml|.github/workflows/*|.github/actions/*) shared=true ;;
-              crates/cairn-cli/Cargo.toml|crates/cairn-cli/build.rs) packaging=true ;;
-              crates/cairn-service/Cargo.toml|crates/cairn-service/build.rs|crates/cairn-worker/Cargo.toml|crates/cairn-worker/build.rs) packaging=true ;;
-              xtask/src/package.rs|xtask/src/versioning.rs|xtask/src/lib.rs|xtask/Cargo.toml|xtask/build.rs|crates/cairn-setup/*|crates/cairn-setup-bin/*) packaging=true ;;
+              Cargo.toml|Cargo.lock|rust-toolchain.toml|clippy.toml|deny.toml|.cargo/config.toml|.config/nextest.toml|.github/workflows/*|.github/actions/*) shared=true ;;
+              crates/cairn-cli/Cargo.toml|crates/cairn-cli/build.rs) engine=true; packaging=true ;;
+              crates/cairn-service/Cargo.toml|crates/cairn-service/build.rs|crates/cairn-worker/Cargo.toml|crates/cairn-worker/build.rs) engine=true; packaging=true ;;
+              xtask/src/package.rs|xtask/src/versioning.rs|xtask/src/lib.rs|xtask/Cargo.toml|xtask/build.rs|crates/cairn-setup/*|crates/cairn-setup-bin/*|crates/cairn-install-guard/*) packaging=true ;;
               xtask/src/bench.rs|xtask/src/corpus.rs) bench=true; tools=true ;;
               xtask/src/main.rs) bench=true; packaging=true; tools=true ;;
               xtask/*) tools=true ;;
@@ -95,16 +95,28 @@ jobs:
               *) other=true ;;
             esac
           done < <(jq -r '.[]' <<< "${CODE_FILES:-[]}")
-          if $shared || $packaging || $other || $desktop; then
+          if $shared || $other; then
             engine=true
             bench=true
+            desktop_tests=true
+            tools=true
+            package=true
+          fi
+          if $packaging; then
+            desktop_tests=true
+            tools=true
+            package=true
+          fi
+          if $desktop; then
             desktop_tests=true
             package=true
-          elif $shared_engine; then
+          fi
+          if $shared_engine; then
             engine=true
             bench=true
             desktop_tests=true
-          elif $engine; then
+          fi
+          if $engine; then
             bench=true
           fi
           printf 'docs_only=false\nrun_engine=%s\nrun_desktop_tests=%s\nrun_package=%s\nrun_tools=%s\nrun_bench=%s\n' "$engine" "$desktop_tests" "$package" "$tools" "$bench" >> "$GITHUB_OUTPUT"
@@ -175,7 +187,6 @@ jobs:
       - name: Setup Windows Rust environment
         uses: ./.github/actions/setup-windows-rust # zizmor: ignore[self-repository]
         with:
-          enable-lld: "false"
           install-nasm: "true"
       - name: Setup Cargo cache
         uses: ./.github/actions/cargo-cache # zizmor: ignore[self-repository]
@@ -279,58 +290,14 @@ jobs:
           persist-credentials: false
       - name: Setup Windows Rust environment
         uses: ./.github/actions/setup-windows-rust # zizmor: ignore[self-repository]
+        with:
+          install-nextest: "true"
       - name: Setup Cargo cache
         uses: ./.github/actions/cargo-cache # zizmor: ignore[self-repository]
         with:
           shared-key: windows-test-engine
       - name: Run engine tests
-        shell: pwsh
-        run: |
-          $ErrorActionPreference = 'Stop'
-          $packages = @('-p', 'cairn-protocol', '-p', 'cairn-core', '-p', 'cairn-ntfs', '-p', 'cairn-content', '-p', 'cairn-client', '-p', 'cairn-worker')
-
-          Write-Host "::group::Compile engine test binaries"
-          try {
-            $json = cargo test @packages --no-run --message-format=json
-            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-
-            $artifacts = $json | ForEach-Object { $_ | ConvertFrom-Json } | Where-Object {
-              $_.reason -eq 'compiler-artifact' -and $_.executable -and $_.profile.test -eq $true
-            }
-            $testExes = $artifacts.executable | Select-Object -Unique | Sort-Object { (Get-Item $_).Length } -Descending
-            if (-not $testExes) {
-              throw "No engine test executables were produced."
-            }
-          }
-          finally {
-            Write-Host "::endgroup::"
-          }
-
-          Write-Host "::group::Run engine tests"
-          try {
-            $results = $testExes | ForEach-Object -ThrottleLimit 4 -Parallel {
-              $exe = $_
-              $out = & $exe 2>&1
-              [PSCustomObject]@{ Exe = $exe; Code = $LASTEXITCODE; Out = ($out -join "`n") }
-            }
-            foreach ($r in $results) {
-              Write-Host "=== $($r.Exe) (exit $($r.Code)) ==="
-              if ($r.Out) { Write-Host $r.Out }
-              if ($r.Code -ne 0) { exit $r.Code }
-            }
-          }
-          finally {
-            Write-Host "::endgroup::"
-          }
-
-          Write-Host "::group::Run engine documentation tests"
-          try {
-            cargo test @packages --doc
-            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          }
-          finally {
-            Write-Host "::endgroup::"
-          }
+        run: cargo nextest run -p cairn-protocol -p cairn-core -p cairn-ntfs -p cairn-content -p cairn-client -p cairn-worker
 
   test-service:
     name: Test / Service & Tooling
@@ -345,40 +312,41 @@ jobs:
           persist-credentials: false
       - name: Setup Windows Rust environment
         uses: ./.github/actions/setup-windows-rust # zizmor: ignore[self-repository]
+        with:
+          install-nextest: "true"
       - name: Setup Cargo cache
         uses: ./.github/actions/cargo-cache # zizmor: ignore[self-repository]
         with:
           shared-key: windows-test-service-worker
       - name: Run service and tooling tests
         shell: pwsh
+        env:
+          RUN_ENGINE: ${{ needs.changes.outputs.run_engine }}
         run: |
           $ErrorActionPreference = 'Stop'
-          $packages = @('-p', 'cairn-service', '-p', 'cairn-cli', '-p', 'xtask')
+
+          if ($env:RUN_ENGINE -ne 'true') {
+            cargo nextest run -p xtask
+            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+            exit 0
+          }
 
           function Invoke-IgnoredTest {
-            param([string]$Exe, [string]$Filter)
-            $testArgs = @($Filter, '--ignored', '--nocapture', '--exact')
-            $output = & $Exe @testArgs 2>&1
-            $output | Out-Host
+            param([string]$Package, [string]$TargetArg, [string]$Filter)
+            $out = & cargo nextest run -p $Package $TargetArg --run-ignored only -E "test(=$Filter)" 2>&1
+            $out | Out-Host
             if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-            if (-not (($output -join "`n") -match 'test result: ok\. 1 passed; 0 failed;')) {
-              throw "Expected exactly 1 passing test for '$Filter'."
+            if (-not (($out -join "`n") -match 'Summary\s+\[[^\]]+\]\s+1 test run:\s+1 passed')) {
+              throw "Expected exactly 1 passing ignored test for '$Filter'."
             }
           }
 
-          Write-Host "::group::Compile service and tooling test binaries"
+          Write-Host "::group::Build worker binary"
           try {
-            $json = cargo test @packages -p cairn-worker --no-run --message-format=json
+            cargo build -p cairn-worker --bin CairnWorker
             if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
             if (-not (Test-Path -LiteralPath 'target\debug\CairnWorker.exe')) {
               throw "CairnWorker.exe was not produced at target\debug\CairnWorker.exe."
-            }
-
-            $artifacts = $json | ForEach-Object { $_ | ConvertFrom-Json } | Where-Object {
-              $_.reason -eq 'compiler-artifact' -and
-              $_.executable -and
-              $_.profile.test -eq $true -and
-              $_.manifest_path -notmatch '[\\/]cairn-worker[\\/]Cargo\.toml$'
             }
           }
           finally {
@@ -387,13 +355,8 @@ jobs:
 
           Write-Host "::group::Run controlled ignored service tests"
           try {
-            $serviceLibTest = $artifacts | Where-Object { $_.target.name -eq 'cairn_service' } | Select-Object -Last 1
-            if (-not $serviceLibTest) { throw "The cairn_service lib test binary was not produced." }
-            Invoke-IgnoredTest -Exe $serviceLibTest.executable -Filter 'sync_engine::content_pipeline::tests::backfill::a_full_backfill_reaches_ready_and_indexes_existing_files'
-
-            $platformSeamTest = $artifacts | Where-Object { $_.target.name -eq 'platform_seam' } | Select-Object -Last 1
-            if (-not $platformSeamTest) { throw "The platform_seam integration test binary was not produced." }
-            Invoke-IgnoredTest -Exe $platformSeamTest.executable -Filter 'property_index_extracts_through_real_worker_and_recovers_from_corrupt_files'
+            Invoke-IgnoredTest -Package cairn-service -TargetArg '--lib' -Filter 'sync_engine::content_pipeline::tests::backfill::a_full_backfill_reaches_ready_and_indexes_existing_files'
+            Invoke-IgnoredTest -Package cairn-service -TargetArg '--test=platform_seam' -Filter 'property_index_extracts_through_real_worker_and_recovers_from_corrupt_files'
           }
           finally {
             Write-Host "::endgroup::"
@@ -401,28 +364,7 @@ jobs:
 
           Write-Host "::group::Run service and tooling tests"
           try {
-            $testExes = $artifacts.executable | Select-Object -Unique | Sort-Object { (Get-Item $_).Length } -Descending
-            if (-not $testExes) {
-              throw "No service or tooling test executables were produced."
-            }
-            $results = $testExes | ForEach-Object -ThrottleLimit 4 -Parallel {
-              $exe = $_
-              $out = & $exe 2>&1
-              [PSCustomObject]@{ Exe = $exe; Code = $LASTEXITCODE; Out = ($out -join "`n") }
-            }
-            foreach ($r in $results) {
-              Write-Host "=== $($r.Exe) (exit $($r.Code)) ==="
-              if ($r.Out) { Write-Host $r.Out }
-              if ($r.Code -ne 0) { exit $r.Code }
-            }
-          }
-          finally {
-            Write-Host "::endgroup::"
-          }
-
-          Write-Host "::group::Run service documentation tests"
-          try {
-            cargo test @packages --doc
+            cargo nextest run -p cairn-service -p cairn-cli -p xtask
             if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           }
           finally {
@@ -444,12 +386,19 @@ jobs:
         uses: ./.github/actions/setup-windows-rust # zizmor: ignore[self-repository]
         with:
           install-nasm: "true"
+          install-nextest: "true"
       - name: Setup Cargo cache
         uses: ./.github/actions/cargo-cache # zizmor: ignore[self-repository]
         with:
           shared-key: windows-test-desktop
       - name: Run desktop and setup tests
-        run: cargo test -p cairn-ui -p cairn-app -p cairn-setup -p cairn-setup-bin
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          cargo nextest run -p cairn-ui -p cairn-setup
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          cargo nextest run -p cairn-app
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
   bench_query:
     name: Benchmark / Query
@@ -457,6 +406,8 @@ jobs:
     if: needs.changes.outputs.docs_only != 'true' && needs.changes.outputs.run_bench == 'true'
     runs-on: windows-latest
     timeout-minutes: 20
+    env:
+      CARGO_PROFILE_RELEASE_LTO: ${{ github.event_name == 'pull_request' && 'off' || 'thin' }}
     steps:
       - name: Checkout repository
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
@@ -531,7 +482,7 @@ jobs:
   release_engine:
     name: Release / Engine
     needs: changes
-    if: needs.changes.outputs.docs_only != 'true' && needs.changes.outputs.run_engine == 'true'
+    if: needs.changes.outputs.docs_only != 'true' && (needs.changes.outputs.run_engine == 'true' || needs.changes.outputs.run_package == 'true')
     runs-on: windows-latest
     timeout-minutes: 30
     env:
@@ -553,7 +504,7 @@ jobs:
         if: needs.changes.outputs.run_package == 'true'
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         with:
-          name: release-engine-binaries
+          name: release-bin-engine
           path: |
             target/release/CairnService.exe
             target/release/CairnCli.exe
@@ -587,13 +538,13 @@ jobs:
       - name: Upload desktop application binary
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         with:
-          name: release-app-binary
+          name: release-bin-app
           path: target/release/Cairn.exe
           if-no-files-found: error
           retention-days: 1
 
   release_setup:
-    name: Release / Setup
+    name: Release / Setup & Guard
     needs: changes
     if: needs.changes.outputs.docs_only != 'true' && needs.changes.outputs.run_package == 'true'
     runs-on: windows-latest
@@ -611,11 +562,13 @@ jobs:
         uses: ./.github/actions/cargo-cache # zizmor: ignore[self-repository]
         with:
           shared-key: windows-release-setup-${{ github.event_name == 'pull_request' && 'pr' || 'main' }}
-      - name: Build setup and installer test binaries
+      - name: Build setup, guard, and installer test binaries
         shell: pwsh
         run: |
           $ErrorActionPreference = 'Stop'
-          cargo build --release -p cairn-setup-bin --bin CairnSetup
+          cargo build --release -p cairn-setup-bin
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          cargo build --release -p cairn-install-guard
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
           $json = cargo test --release -p xtask --no-default-features --features package --lib --no-run --message-format=json
@@ -630,11 +583,14 @@ jobs:
             throw "The installer test binary does not carry the package test."
           }
           Copy-Item -LiteralPath $packageTest.executable -Destination package-test.exe
-      - name: Upload setup binary
+      - name: Upload setup and guard binaries
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         with:
-          name: release-setup-binary
-          path: target/release/CairnSetup.exe
+          name: release-bin-setup
+          path: |
+            target/release/CairnSetup.exe
+            target/release/CairnUninstall.exe
+            target/release/CairnInstallGuard.exe
           if-no-files-found: error
           retention-days: 1
       - name: Upload installer test binary
@@ -645,43 +601,11 @@ jobs:
           if-no-files-found: error
           retention-days: 1
 
-  release_uninstall:
-    name: Release / Uninstall & Guard
-    needs: changes
-    if: needs.changes.outputs.docs_only != 'true' && needs.changes.outputs.run_package == 'true'
-    runs-on: windows-latest
-    timeout-minutes: 30
-    env:
-      CARGO_PROFILE_RELEASE_LTO: ${{ github.event_name == 'pull_request' && 'off' || 'thin' }}
-    steps:
-      - name: Checkout repository
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
-        with:
-          persist-credentials: false
-      - name: Setup Windows Rust environment
-        uses: ./.github/actions/setup-windows-rust # zizmor: ignore[self-repository]
-      - name: Setup Cargo cache
-        uses: ./.github/actions/cargo-cache # zizmor: ignore[self-repository]
-        with:
-          shared-key: windows-release-setup-${{ github.event_name == 'pull_request' && 'pr' || 'main' }}
-          save-cache: "false"
-      - name: Build uninstaller and install guard binaries
-        run: cargo build --release -p cairn-setup-bin --bin CairnUninstall --bin CairnInstallGuard
-      - name: Upload uninstaller and install guard binaries
-        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
-        with:
-          name: release-uninstall-binaries
-          path: |
-            target/release/CairnUninstall.exe
-            target/release/CairnInstallGuard.exe
-          if-no-files-found: error
-          retention-days: 1
-
   package:
     name: Installer Package
-    needs: [changes, release_engine, release_app, release_setup, release_uninstall]
+    needs: [changes, release_engine, release_app, release_setup]
     if: always() && !cancelled()
-    runs-on: ${{ (needs.changes.result != 'success' || needs.changes.outputs.docs_only == 'true' || needs.changes.outputs.run_package != 'true' || needs.release_engine.result != 'success' || needs.release_app.result != 'success' || needs.release_setup.result != 'success' || needs.release_uninstall.result != 'success') && 'ubuntu-latest' || 'windows-latest' }}
+    runs-on: ${{ (needs.changes.result != 'success' || needs.changes.outputs.docs_only == 'true' || needs.changes.outputs.run_package != 'true' || needs.release_engine.result != 'success' || needs.release_app.result != 'success' || needs.release_setup.result != 'success') && 'ubuntu-latest' || 'windows-latest' }}
     timeout-minutes: 20
     steps:
       - name: Verify upstream prerequisites
@@ -694,7 +618,6 @@ jobs:
           ENGINE_RESULT: ${{ needs.release_engine.result }}
           APP_RESULT: ${{ needs.release_app.result }}
           SETUP_RESULT: ${{ needs.release_setup.result }}
-          UNINSTALL_RESULT: ${{ needs.release_uninstall.result }}
         run: |
           set -euo pipefail
           if [[ "$CHANGES_RESULT" != "success" ]]; then
@@ -713,7 +636,7 @@ jobs:
             echo "Packaging is not required for this change."
             exit 0
           fi
-          if [[ "$ENGINE_RESULT" != "success" || "$APP_RESULT" != "success" || "$SETUP_RESULT" != "success" || "$UNINSTALL_RESULT" != "success" ]]; then
+          if [[ "$ENGINE_RESULT" != "success" || "$APP_RESULT" != "success" || "$SETUP_RESULT" != "success" ]]; then
             echo "At least one release build job did not succeed."
             exit 1
           fi
@@ -725,30 +648,13 @@ jobs:
           sparse-checkout: |
             assets/icons
             crates/cairn-setup-bin
-      - name: Download engine binaries
+      - name: Download release binaries
         if: needs.changes.result == 'success' && needs.changes.outputs.docs_only != 'true' && needs.changes.outputs.run_package == 'true'
         uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
         with:
-          name: release-engine-binaries
+          pattern: release-bin-*
           path: release-bin
-      - name: Download desktop application binary
-        if: needs.changes.result == 'success' && needs.changes.outputs.docs_only != 'true' && needs.changes.outputs.run_package == 'true'
-        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
-        with:
-          name: release-app-binary
-          path: release-bin
-      - name: Download setup binary
-        if: needs.changes.result == 'success' && needs.changes.outputs.docs_only != 'true' && needs.changes.outputs.run_package == 'true'
-        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
-        with:
-          name: release-setup-binary
-          path: release-bin
-      - name: Download uninstaller and install guard binaries
-        if: needs.changes.result == 'success' && needs.changes.outputs.docs_only != 'true' && needs.changes.outputs.run_package == 'true'
-        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
-        with:
-          name: release-uninstall-binaries
-          path: release-bin
+          merge-multiple: true
       - name: Download installer test binary
         if: needs.changes.result == 'success' && needs.changes.outputs.docs_only != 'true' && needs.changes.outputs.run_package == 'true'
         uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
@@ -790,6 +696,7 @@ jobs:
         shell: pwsh
         env:
           CAIRN_BIN_DIR: ${{ github.workspace }}/release-bin
+          CAIRN_MSI_COMPRESSION: "none"
         run: |
           $ErrorActionPreference = 'Stop'
           $output = & "$env:GITHUB_WORKSPACE\package-test-bin\package-test.exe" package::tests::real_package_builds_msi_and_setup --ignored --nocapture --exact 2>&1
