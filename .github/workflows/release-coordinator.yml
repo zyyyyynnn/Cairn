@@ -131,10 +131,11 @@ jobs:
           print(f"Planned release tag creation for `{current_tag}`.")
           PY
 
-      - name: Verify release bot token
+      - name: Verify release app credentials
         if: steps.plan.outputs.mode != 'noop'
         env:
-          RELEASE_BOT_TOKEN: ${{ secrets.RELEASE_BOT_TOKEN }}
+          RELEASE_APP_CLIENT_ID: ${{ secrets.RELEASE_APP_CLIENT_ID }}
+          RELEASE_APP_PRIVATE_KEY: ${{ secrets.RELEASE_APP_PRIVATE_KEY }}
           PLAN_MODE: ${{ steps.plan.outputs.mode }}
           PLAN_TAG: ${{ steps.plan.outputs.tag }}
         run: |
@@ -146,11 +147,41 @@ jobs:
               exit 1
               ;;
           esac
-          token="${RELEASE_BOT_TOKEN:-}"
-          if [[ -z "${token//[[:space:]]/}" ]]; then
-            echo "::error::Release action '${PLAN_MODE}' for ${PLAN_TAG} requires repository secret RELEASE_BOT_TOKEN (cannot fall back to GITHUB_TOKEN because GitHub Actions suppresses downstream workflow triggers)."
+          client_id="${RELEASE_APP_CLIENT_ID:-}"
+          private_key="${RELEASE_APP_PRIVATE_KEY:-}"
+          if [[ -z "${client_id//[[:space:]]/}" || -z "${private_key//[[:space:]]/}" ]]; then
+            echo "::error::Release action '${PLAN_MODE}' for ${PLAN_TAG} requires repository secrets RELEASE_APP_CLIENT_ID and RELEASE_APP_PRIVATE_KEY (cannot fall back to GITHUB_TOKEN because GitHub Actions suppresses downstream workflow triggers)."
             exit 1
           fi
+
+      - name: Mint release app installation token
+        id: app-token
+        if: steps.plan.outputs.mode != 'noop'
+        uses: actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc # v3.4.0
+        with:
+          client-id: ${{ secrets.RELEASE_APP_CLIENT_ID }}
+          private-key: ${{ secrets.RELEASE_APP_PRIVATE_KEY }}
+          owner: ${{ github.repository_owner }}
+          repositories: ${{ github.event.repository.name }}
+          permission-contents: write
+          permission-pull-requests: write
+
+      - name: Resolve release app git identity
+        id: app-identity
+        if: steps.plan.outputs.mode != 'noop'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          APP_SLUG: ${{ steps.app-token.outputs.app-slug }}
+        run: |
+          set -euo pipefail
+          bot_login="${APP_SLUG}[bot]"
+          bot_id="$(gh api "users/${APP_SLUG}%5Bbot%5D" --jq '.id')"
+          bot_email="${bot_id}+${bot_login}@users.noreply.github.com"
+          {
+            printf 'name=%s\n' "$bot_login"
+            printf 'email=%s\n' "$bot_email"
+            printf 'git_actor=%s <%s>\n' "$bot_login" "$bot_email"
+          } >> "$GITHUB_OUTPUT"
 
       - name: Prepare version bump and release notes
         if: steps.plan.outputs.mode == 'prepare_pr'
@@ -225,7 +256,7 @@ jobs:
               f"### Release Notes\n\n"
               f"{stripped}\n\n"
               f"### Merge Instructions\n\n"
-              f"- CI and pull request title checks trigger automatically via `RELEASE_BOT_TOKEN`.\n"
+              f"- CI and pull request title checks trigger automatically via the release GitHub App installation token.\n"
               f"- Once all required checks pass, merge this pull request to create tag `{next_tag}` and publish the Windows installer release.\n"
           )
           body_path.write_text(body, encoding="utf-8")
@@ -288,7 +319,7 @@ jobs:
         if: steps.plan.outputs.mode == 'prepare_pr'
         uses: peter-evans/create-pull-request@3ffccacd46053766916f087ce41d627c0b8cf2d1 # v8.1.3
         with:
-          token: ${{ secrets.RELEASE_BOT_TOKEN }}
+          token: ${{ steps.app-token.outputs.token }}
           add-paths: |
             Cargo.toml
             Cargo.lock
@@ -297,21 +328,23 @@ jobs:
           base: main
           delete-branch: true
           commit-message: "chore(release): prepare ${{ steps.plan.outputs.tag }}"
-          committer: github-actions[bot] <41898282+github-actions[bot]@users.noreply.github.com>
-          author: github-actions[bot] <41898282+github-actions[bot]@users.noreply.github.com>
+          committer: ${{ steps.app-identity.outputs.git_actor }}
+          author: ${{ steps.app-identity.outputs.git_actor }}
           title: "chore(release): prepare ${{ steps.plan.outputs.tag }}"
           body-path: ${{ runner.temp }}/release-pr-body.md
 
       - name: Tag release commit and trigger release workflow
         if: steps.plan.outputs.mode == 'tag_release'
         env:
-          RELEASE_BOT_TOKEN: ${{ secrets.RELEASE_BOT_TOKEN }}
+          RELEASE_APP_TOKEN: ${{ steps.app-token.outputs.token }}
+          GIT_TAGGER_NAME: ${{ steps.app-identity.outputs.name }}
+          GIT_TAGGER_EMAIL: ${{ steps.app-identity.outputs.email }}
           RELEASE_TAG: ${{ steps.plan.outputs.tag }}
           TARGET_SHA: ${{ github.sha }}
         run: |
           set -euo pipefail
-          git -c user.name='github-actions[bot]' \
-              -c user.email='41898282+github-actions[bot]@users.noreply.github.com' \
+          git -c user.name="${GIT_TAGGER_NAME}" \
+              -c user.email="${GIT_TAGGER_EMAIL}" \
               tag -a "${RELEASE_TAG}" -m "Cairn ${RELEASE_TAG}" "${TARGET_SHA}"
 
           askpass="$(mktemp)"
@@ -320,7 +353,7 @@ jobs:
           #!/usr/bin/env bash
           case "$1" in
             Username*) printf '%s\n' 'x-access-token' ;;
-            Password*) printf '%s\n' "$RELEASE_BOT_TOKEN" ;;
+            Password*) printf '%s\n' "$RELEASE_APP_TOKEN" ;;
           esac
           EOF
           chmod 0700 "$askpass"
