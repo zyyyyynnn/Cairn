@@ -439,7 +439,7 @@ jobs:
       - name: Setup Cargo cache
         uses: ./.github/actions/cargo-cache # zizmor: ignore[self-repository]
         with:
-          shared-key: windows-bench-query
+          shared-key: windows-bench-query-${{ github.event_name == 'pull_request' && 'pr' || 'main' }}
       - name: Build and run query regression benchmark
         shell: pwsh
         run: |
@@ -715,7 +715,7 @@ jobs:
         shell: pwsh
         env:
           CAIRN_BIN_DIR: ${{ github.workspace }}/release-bin
-          CAIRN_MSI_COMPRESSION: "none"
+          CAIRN_MSI_COMPRESSION: ${{ github.event_name == 'pull_request' && 'none' || '' }}
         run: |
           $ErrorActionPreference = 'Stop'
           $output = & "$env:GITHUB_WORKSPACE\package-test-bin\package-test.exe" package::tests::real_package_builds_msi_and_setup --ignored --nocapture --exact 2>&1
