@@ -44,7 +44,7 @@ pub fn generate_synthetic_corpus<P: AsRef<Path>>(
         let parent = match i % 5 {
             0 => r"C:\Windows\System32\drivers",
             1 => r"C:\Users\User\Documents\Work\2026",
-            2 => r"C:\Workspace\Projects\Cairn\crates",
+            2 => r"C:\Work\Cairn\src",
             3 => r"C:\Program Files\Common Files\System",
             _ => r"C:\Data\Archives\Logs\Monthly",
         };

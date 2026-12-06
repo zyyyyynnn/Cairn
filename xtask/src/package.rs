@@ -10,12 +10,16 @@
 //! required for `CairnSetup.exe` and `CairnUninstall.exe` because upstream `gpui-pre` embeds an
 //! `asInvoker` manifest inside `gpui.lib` ahead of crate resources.
 
+use crate::output::{
+    Cell, KeyValues, OutputMode, Table, clean_path, format_bytes, format_duration, print_section,
+    print_title, print_verdict, print_warning,
+};
 use std::error::Error;
 use std::fs;
 use std::io::{BufReader, Read};
 use std::path::{Path, PathBuf};
 use std::process::Command;
-use std::time::{SystemTime, UNIX_EPOCH};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 pub const CAIRN_VERSION: &str = env!("CARGO_PKG_VERSION");
 
@@ -147,6 +151,13 @@ fn msi_compression_from_env() -> Result<Option<&'static str>, Box<dyn Error>> {
     msi_compression_level(Some(&text))
 }
 
+struct BuildMetrics {
+    manifest_elapsed: Duration,
+    msi_elapsed: Duration,
+    setup_elapsed: Duration,
+    sums_elapsed: Duration,
+}
+
 fn run_package_with(
     out_dir: &Path,
     bin_dir: &Path,
@@ -154,24 +165,32 @@ fn run_package_with(
     mt: &Path,
     msi_compression: Option<&str>,
 ) -> Result<(), Box<dyn Error>> {
+    let mode = OutputMode::from_env();
+    let started = Instant::now();
     fs::create_dir_all(out_dir)?;
     let out_dir = absolute_path(out_dir)?;
     let bin_dir = absolute_path(bin_dir)?;
 
-    println!(
-        "=== Packaging Cairn v{CAIRN_VERSION} to {} ===",
-        out_dir.display()
+    print_title(mode, "Cairn Package", Some(&format!("v{CAIRN_VERSION}")));
+    let mut cfg = KeyValues::new();
+    cfg.push("Output", clean_path(&out_dir));
+    cfg.push("Binaries", clean_path(&bin_dir));
+    cfg.push(
+        "WiX",
+        format!(
+            "{} (compression={})",
+            clean_path(wix),
+            msi_compression.unwrap_or("default")
+        ),
     );
+    print!("{}", cfg.render(mode, 2));
 
     check_binaries(&bin_dir)?;
-    println!("Binaries: {}", bin_dir.display());
-
     check_wix(wix)?;
-    println!("WiX: {}", wix.display());
 
     let staging_dir = create_staging_dir(&out_dir)?;
     let outcome = build_package(&staging_dir, &bin_dir, wix, mt, msi_compression)
-        .and_then(|()| publish_package(&staging_dir, &out_dir));
+        .and_then(|metrics| publish_package(&staging_dir, &out_dir).map(|()| metrics));
     let succeeded = outcome.is_ok();
     let backup_remaining = staging_dir
         .join(".previous")
@@ -180,15 +199,52 @@ fn run_package_with(
     if succeeded || !backup_remaining {
         let _ = fs::remove_dir_all(&staging_dir);
     } else {
-        eprintln!(
-            "warning: the previous release was not fully restored; kept {} for recovery",
-            staging_dir.display()
+        print_warning(
+            mode,
+            &format!(
+                "the previous release was not fully restored; kept {} for recovery",
+                clean_path(&staging_dir)
+            ),
         );
     }
 
     match outcome {
-        Ok(()) => {
-            println!("Packaging completed successfully.");
+        Ok(metrics) => {
+            let msi_final = out_dir.join(MSI_NAME);
+            let setup_final = out_dir.join(SETUP_EXE_NAME);
+            let sums_final = out_dir.join(SHA256SUMS_NAME);
+
+            let mut table = Table::new(&["ARTIFACT", "SIZE", "ELAPSED", "PATH"]);
+            table.push_row(vec![
+                Cell::plain(MSI_NAME),
+                Cell::plain(format_bytes(fs::metadata(&msi_final)?.len())),
+                Cell::plain(format_duration(metrics.msi_elapsed)),
+                Cell::plain(clean_path(&msi_final)),
+            ]);
+            table.push_row(vec![
+                Cell::plain(SETUP_EXE_NAME),
+                Cell::plain(format_bytes(fs::metadata(&setup_final)?.len())),
+                Cell::plain(format_duration(
+                    metrics.manifest_elapsed + metrics.setup_elapsed,
+                )),
+                Cell::plain(clean_path(&setup_final)),
+            ]);
+            table.push_row(vec![
+                Cell::plain(SHA256SUMS_NAME),
+                Cell::plain(format_bytes(fs::metadata(&sums_final)?.len())),
+                Cell::plain(format_duration(metrics.sums_elapsed)),
+                Cell::plain(clean_path(&sums_final)),
+            ]);
+            print_section(mode, "Artifacts");
+            print!("{}", table.render(mode, 2));
+            print_verdict(
+                mode,
+                true,
+                &format!(
+                    "3 artifacts published ({} wall)",
+                    format_duration(started.elapsed())
+                ),
+            );
             Ok(())
         }
         Err(err) => Err(err),
@@ -201,7 +257,7 @@ fn build_package(
     wix: &Path,
     mt: &Path,
     msi_compression: Option<&str>,
-) -> Result<(), Box<dyn Error>> {
+) -> Result<BuildMetrics, Box<dyn Error>> {
     let wxs_path = staging_dir.join(WIX_TEMPLATE_NAME);
     generate_wix_template(&wxs_path)?;
 
@@ -239,10 +295,11 @@ fn build_package(
     let manifest_path = staging_dir.join(INSTALLER_MANIFEST_NAME);
     fs::copy(&manifest_source, &manifest_path)?;
 
-    println!("Injecting installer manifest...");
+    let manifest_started = Instant::now();
     inject_manifests_parallel(staging_dir, mt, &manifest_path)?;
+    let manifest_elapsed = manifest_started.elapsed();
 
-    println!("Building MSI...");
+    let msi_started = Instant::now();
     let msi_path = staging_dir.join(MSI_NAME);
     let mut msi_cmd = Command::new(wix);
     msi_cmd
@@ -267,26 +324,25 @@ fn build_package(
         .arg(&wxs_path);
     run_command(&mut msi_cmd, "WiX MSI build")?;
     require_artifact(&msi_path, "WiX MSI build")?;
-    println!(
-        "Built MSI: {} ({} bytes)",
-        msi_path.display(),
-        fs::metadata(&msi_path)?.len()
-    );
+    let msi_elapsed = msi_started.elapsed();
 
+    let setup_started = Instant::now();
     let setup_path = staging_dir.join(SETUP_EXE_NAME);
     cairn_setup::payload::append_payload(&setup_path, &msi_path)
         .map_err(|error| format!("embed the MSI into {}: {error}", setup_path.display()))?;
-    println!(
-        "Built installer: {} ({} bytes)",
-        setup_path.display(),
-        fs::metadata(&setup_path)?.len()
-    );
+    let setup_elapsed = setup_started.elapsed();
 
+    let sums_started = Instant::now();
     let sums_path = staging_dir.join(SHA256SUMS_NAME);
     generate_sha256sums(staging_dir, &sums_path)?;
-    println!("Generated SHA256 checksums: {}", sums_path.display());
+    let sums_elapsed = sums_started.elapsed();
 
-    Ok(())
+    Ok(BuildMetrics {
+        manifest_elapsed,
+        msi_elapsed,
+        setup_elapsed,
+        sums_elapsed,
+    })
 }
 
 fn wix_cab_threads() -> usize {
@@ -436,9 +492,13 @@ fn publish_package(staging_dir: &Path, out_dir: &Path) -> Result<(), Box<dyn Err
 }
 
 fn restore_previous(backup_dir: &Path, out_dir: &Path, names: &[&str]) {
+    let mode = OutputMode::from_env();
     for name in names.iter().rev() {
         if let Err(err) = fs::rename(backup_dir.join(*name), out_dir.join(*name)) {
-            eprintln!("warning: could not restore the previous {name}: {err}");
+            print_warning(
+                mode,
+                &format!("could not restore the previous {name}: {err}"),
+            );
         }
     }
 }
@@ -1343,9 +1403,17 @@ mod tests {
                 "--program-files",
                 r"C:\Program Files",
             ])
-            .status()
+            .output()
             .expect("run install guard");
-        assert!(!bad.success(), "the guard accepted a user-writable folder");
+        assert!(
+            !bad.status.success(),
+            "the guard accepted a user-writable folder"
+        );
+        let bad_stderr = String::from_utf8_lossy(&bad.stderr);
+        assert!(
+            bad_stderr.contains("path_outside_program_files"),
+            "unexpected guard stderr for rejected path: {bad_stderr}"
+        );
         let program_files =
             std::env::var_os("ProgramFiles").unwrap_or_else(|| r"C:\Program Files".into());
         let good = Command::new(&guard)
@@ -1353,9 +1421,13 @@ mod tests {
             .arg(Path::new(&program_files).join("Cairn"))
             .arg("--program-files")
             .arg(&program_files)
-            .status()
+            .output()
             .expect("run install guard");
-        assert!(good.success(), "the guard rejected Program Files");
+        assert!(
+            good.status.success(),
+            "the guard rejected Program Files: {}",
+            String::from_utf8_lossy(&good.stderr)
+        );
 
         let setup_bytes = fs::read(&setup_path).expect("read setup executable");
         let setup_text = String::from_utf8_lossy(&setup_bytes);

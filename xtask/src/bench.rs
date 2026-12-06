@@ -22,6 +22,10 @@ use std::fs::File;
 use std::io::{BufRead, BufReader};
 use std::path::Path;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
+use xtask::output::{
+    Cell, KeyValues, OutputMode, Table, TableFooter, clean_path, format_bytes, format_count,
+    format_duration, format_latency_ms, format_mib, print_section, print_title,
+};
 
 const CHECK_FIXTURE_COUNT: usize = 100_000;
 const MEMORY_BUDGET_BYTES_PER_RECORD: f64 = 125.0;
@@ -54,7 +58,7 @@ const BENCHMARK_EXTS: [&str; 12] = [
 const BENCHMARK_PARENTS: [&str; 5] = [
     r"C:\Windows\System32\drivers",
     r"C:\Users\User\Documents\Work\2026",
-    r"C:\Workspace\Projects\Cairn\crates",
+    r"C:\Work\Cairn\src",
     r"C:\Program Files\Common Files\System",
     r"C:\Data\Archives\Logs\Monthly",
 ];
@@ -285,7 +289,7 @@ fn build_property_tables(
 fn measure_cache_load(
     engine: &MultiVolumeEngine,
     index_dir: &Path,
-) -> Result<(), Box<dyn std::error::Error>> {
+) -> Result<(Duration, Duration, usize), Box<dyn std::error::Error>> {
     let cache_dir = index_dir.join("cache-load");
     trace_stage("cache-start");
     let save_start = Instant::now();
@@ -297,13 +301,7 @@ fn measure_cache_load(
     restored.restore_from_loaded(loaded);
     let load_elapsed = load_start.elapsed();
     trace_stage("cache-end");
-    println!(
-        "Cache round trip (OS-warm): save {:?} | load + validate + FRN rebuild {:?} | {} records",
-        save_elapsed,
-        load_elapsed,
-        restored.records().len()
-    );
-    Ok(())
+    Ok((save_elapsed, load_elapsed, restored.records().len()))
 }
 
 fn measure_property_index(
@@ -312,7 +310,8 @@ fn measure_property_index(
     cancel: &CancellationToken,
     property_ratio: f64,
     unique_strings: bool,
-) -> Result<(), Box<dyn std::error::Error>> {
+    mode: OutputMode,
+) -> Result<(bool, String), Box<dyn std::error::Error>> {
     let coverage_stride = (1.0 / property_ratio).round() as u64;
     let mut tables = PropertySideTables::new(true);
     let mut property_bytes = 0usize;
@@ -329,7 +328,7 @@ fn measure_property_index(
 
     engine.with_volumes(|vols| -> Result<(), Box<dyn std::error::Error>> {
         let vol = &vols[&'C'];
-        println!("--- Property Build ---");
+        print_section(mode, "Property Index");
         trace_stage("property-build-start");
         let property_build_start = Instant::now();
         tables = build_property_tables(vol, coverage_stride, unique_strings);
@@ -337,20 +336,33 @@ fn measure_property_index(
         trace_stage("property-build-end");
         property_bytes = tables.allocated_bytes();
         let covered = tables.record_count();
-        println!("Property build: {property_build_elapsed:?} | {covered} records");
-        println!(
-            "Property coverage: {covered} of {} eligible records (1 in {coverage_stride})",
-            vol.records()
-                .iter()
-                .filter(|rec| {
-                    !rec.is_dir() && !rec.is_tombstone() && !rec.is_reparse_point() && rec.size > 0
-                })
-                .count(),
+        let eligible = vol
+            .records()
+            .iter()
+            .filter(|rec| {
+                !rec.is_dir() && !rec.is_tombstone() && !rec.is_reparse_point() && rec.size > 0
+            })
+            .count();
+
+        let mut build_kv = KeyValues::new();
+        build_kv.push(
+            "Build",
+            format!(
+                "{} ({} records)",
+                format_duration(property_build_elapsed),
+                format_count(covered)
+            ),
         );
-        println!(
-            "Property string cardinality: {}",
-            if unique_strings { "unique" } else { "low" }
+        build_kv.push(
+            "Coverage",
+            format!(
+                "{} / {} eligible (1 in {coverage_stride})",
+                format_count(covered),
+                format_count(eligible)
+            ),
         );
+        build_kv.push("Cardinality", if unique_strings { "unique" } else { "low" });
+        print!("{}", build_kv.render(mode, 2));
 
         let view = SourceView {
             source_id: SourceId::for_drive('C').expect("drive letter maps to a SourceId"),
@@ -361,15 +373,11 @@ fn measure_property_index(
             generation: vol.generation(),
         };
 
-        println!(
-            "
---- Property Query Latency (Warmup 2x, Samples {runs}x) ---"
+        print_section(
+            mode,
+            &format!("Property Query Latency (warmup 2x · samples {runs}x)"),
         );
-        println!(
-            "{:<28} {:<12} {:<12} {:<10}",
-            "Query", "Matches", "Median", "P95"
-        );
-        println!("{}", "-".repeat(66));
+        let mut table = Table::new(&["MATCHES", "MEDIAN", "P95", "QUERY"]);
 
         for &q in &property_queries {
             let expr = parse_query_with(q, &defaults);
@@ -381,14 +389,14 @@ fn measure_property_index(
             if matches == 0 {
                 return Err(format!("property benchmark query {q:?} returned no matches").into());
             }
-            println!(
-                "{q:<28} {matches:<12} {:<12?} {:<10?}",
-                median(&latencies),
-                p95(&latencies)
-            );
+            table.push_row(vec![
+                Cell::plain(format_count(matches)),
+                Cell::plain(format_latency_ms(median(&latencies))),
+                Cell::plain(format_latency_ms(p95(&latencies))),
+                Cell::plain(q),
+            ]);
         }
 
-        println!("--- Property Sort ---");
         trace_stage("property-sort-start");
         let expr = parse_query_with("", &defaults);
         let policy = QueryPolicy {
@@ -399,64 +407,55 @@ fn measure_property_index(
             let _ = execute_query(&view, &tables, &expr, &policy, cancel);
         });
         trace_stage("property-sort-end");
-        println!(
-            "{:<28} {:<12} {:<12?} {:<10?}",
-            "<all sorted by author>",
-            vol.live_count(),
-            median(&latencies),
-            p95(&latencies),
-        );
+        table.push_row(vec![
+            Cell::plain(format_count(
+                usize::try_from(vol.live_count()).unwrap_or(usize::MAX),
+            )),
+            Cell::plain(format_latency_ms(median(&latencies))),
+            Cell::plain(format_latency_ms(p95(&latencies))),
+            Cell::plain("<all sorted by author>"),
+        ]);
+        print!("{}", table.render(mode, 2));
         Ok(())
     })?;
 
     let fp = engine.memory_footprint();
     let per_record = (fp.total_bytes() + property_bytes) as f64 / fp.record_count.max(1) as f64;
-    println!(
-        "
---- Property Memory Ledger ---"
+    print_section(mode, "Property Memory Ledger");
+    let mut mem_kv = KeyValues::new();
+    mem_kv.push("Base Index", format!("{:.2} B/rec", fp.bytes_per_record()));
+    mem_kv.push(
+        "Property Tables",
+        format!(
+            "{} ({:.2} B/rec at {property_ratio:.3} coverage)",
+            format_bytes(property_bytes as u64),
+            property_bytes as f64 / fp.record_count.max(1) as f64
+        ),
     );
-    println!(
-        "Base index {:.2} B/record | property tables {:.2} MB ({:.2} B/record at {property_ratio:.3} coverage) | combined {:.2} B/record vs {:.2} B/record budget",
-        fp.bytes_per_record(),
-        property_bytes as f64 / (1024.0 * 1024.0),
-        property_bytes as f64 / fp.record_count.max(1) as f64,
-        per_record,
-        PROPERTY_BUDGET_BYTES_PER_RECORD,
+    mem_kv.push(
+        "Combined",
+        format!("{per_record:.2} B/rec (budget <= {PROPERTY_BUDGET_BYTES_PER_RECORD:.2} B/rec)"),
     );
-    if per_record > PROPERTY_BUDGET_BYTES_PER_RECORD {
-        return Err(format!(
-            "Property budget exceeded: combined {per_record:.2} B/record > {PROPERTY_BUDGET_BYTES_PER_RECORD} B/record"
-        )
-        .into());
-    }
-    Ok(())
+    print!("{}", mem_kv.render(mode, 2));
+
+    let ok = per_record <= PROPERTY_BUDGET_BYTES_PER_RECORD;
+    let detail = format!(
+        "combined {per_record:.2} B/rec (budget <= {PROPERTY_BUDGET_BYTES_PER_RECORD:.2} B/rec)"
+    );
+    Ok((ok, detail))
 }
 
-fn print_footprint(label: &str, fp: &IndexMemoryFootprint) {
-    let mb = |bytes: usize| bytes as f64 / (1024.0 * 1024.0);
-    println!("\n--- {label} Memory Ledger ---");
-    println!(
-        "Records: {} (live {}), FileRecord={} B, Total={:.2} MB ({:.2} B/record)",
-        fp.record_count,
-        fp.live_count,
-        size_of::<FileRecord>(),
-        mb(fp.total_bytes()),
-        fp.bytes_per_record()
-    );
-    println!(
-        "  records={:.2} MB | arena={:.2} MB | folded={:.2} MB | frn_lookup={:.2} MB",
-        mb(fp.records_bytes),
-        mb(fp.arena_bytes),
-        mb(fp.folded_arena_bytes),
-        mb(fp.frn_lookup_bytes),
-    );
-    println!(
-        "  presorted={:.2} MB | dir_sizes={:.2} MB | path_cache={:.2} MB | scratch={:.2} MB",
-        mb(fp.presorted_bytes),
-        mb(fp.directory_sizes_bytes),
-        mb(fp.path_cache_bytes),
-        mb(fp.scratch_bytes),
-    );
+fn memory_ledger_row(stage: &str, fp: &IndexMemoryFootprint) -> Vec<Cell> {
+    vec![
+        Cell::plain(stage),
+        Cell::plain(format_mib(fp.total_bytes())),
+        Cell::plain(format!("{:.2} B/rec", fp.bytes_per_record())),
+        Cell::plain(format_mib(fp.records_bytes)),
+        Cell::plain(format_mib(fp.arena_bytes)),
+        Cell::plain(format_mib(fp.folded_arena_bytes)),
+        Cell::plain(format_mib(fp.frn_lookup_bytes)),
+        Cell::plain(format_mib(fp.presorted_bytes)),
+    ]
 }
 
 fn validate_check_thresholds(
@@ -516,6 +515,8 @@ pub fn run_benchmark(
     property_ratio: f64,
     unique_property_strings: bool,
 ) -> Result<(), Box<dyn std::error::Error>> {
+    let bench_started = Instant::now();
+    let mode = OutputMode::from_env();
     let effective_runs = runs.max(1);
     let fixture_count = if check {
         CHECK_FIXTURE_COUNT
@@ -524,13 +525,10 @@ pub fn run_benchmark(
     };
     let use_corpus = if check { None } else { Some(corpus_path) };
 
-    println!("=== Cairn Engine Benchmark ===");
-    match use_corpus.filter(|p| p.exists()) {
-        Some(p) => println!("Loading synthetic corpus from {p:?}..."),
-        None => {
-            println!("Generating {fixture_count} deterministic multi-level records in memory...")
-        }
-    }
+    let fixture_desc = match use_corpus.filter(|p| p.exists()) {
+        Some(p) => format!("corpus ({})", clean_path(p)),
+        None => "synthetic in-memory".to_string(),
+    };
 
     let start_load = Instant::now();
     let items = build_fixture_items(use_corpus, fixture_count)?;
@@ -540,12 +538,37 @@ pub fn run_benchmark(
     let load_dur = start_load.elapsed();
 
     let idle_footprint = engine.memory_footprint();
-    println!(
-        "Loaded {} records in {:?}",
-        idle_footprint.record_count, load_dur
+    let (cache_save_dur, cache_load_dur, _) = measure_cache_load(&engine, temp_dir.path())?;
+
+    let subtitle = if check {
+        format!(
+            "{} records · check gate",
+            format_count(idle_footprint.record_count)
+        )
+    } else {
+        format!("{} records", format_count(idle_footprint.record_count))
+    };
+    print_title(mode, "Cairn Engine Benchmark", Some(&subtitle));
+    let mut meta = KeyValues::new();
+    meta.push("Fixture", fixture_desc);
+    meta.push(
+        "Records",
+        format!(
+            "{} live · FileRecord {} B",
+            format_count(idle_footprint.live_count),
+            size_of::<FileRecord>()
+        ),
     );
-    print_footprint("Idle (Lazy Presort)", &idle_footprint);
-    measure_cache_load(&engine, temp_dir.path())?;
+    meta.push("Index Build", format_duration(load_dur));
+    meta.push(
+        "Cache I/O",
+        format!(
+            "save {} · load+rebuild {}",
+            format_latency_ms(cache_save_dur),
+            format_latency_ms(cache_load_dur),
+        ),
+    );
+    print!("{}", meta.render(mode, 2));
 
     let benchmark_queries = [
         "cairn",
@@ -560,22 +583,16 @@ pub fn run_benchmark(
         "ext:rs size:<500kb",
         "Documents\\",
         "path:cairn",
-        r"C:\Workspace\Projects\Cairn\crates ext:rs",
+        r"C:\Work\Cairn\src ext:rs",
         "",
     ];
-
-    println!("\n--- Query Latency Benchmark (Warmup 2x, Samples {effective_runs}x) ---");
-    println!(
-        "{:<25} {:<12} {:<12} {:<10}",
-        "Query", "Matches", "Median", "P95"
-    );
-    println!("{}", "-".repeat(62));
 
     let defaults = QueryDefaults::default();
     let sort_spec = SortSpec::default();
     let cancel = CancellationToken::new();
     let _ = engine.execute_search_multi("", &defaults, &sort_spec, &cancel);
     let mut measurements = Vec::with_capacity(benchmark_queries.len());
+    let mut query_table = Table::new(&["MATCHES", "MEDIAN", "P95", "QUERY"]);
 
     for &q in &benchmark_queries {
         let mut match_count = 0usize;
@@ -583,31 +600,126 @@ pub fn run_benchmark(
             let outcome = engine.execute_search_multi(q, &defaults, &sort_spec, &cancel);
             match_count = outcome.total;
         });
-        let median = median(&latencies);
-        let p95 = p95(&latencies);
+        let median_dur = median(&latencies);
+        let p95_dur = p95(&latencies);
 
         let label = if q.is_empty() { "<all>" } else { q };
-        println!("{label:<25} {match_count:<12} {median:<12?} {p95:<10?}");
+        query_table.push_row(vec![
+            Cell::plain(format_count(match_count)),
+            Cell::plain(format_latency_ms(median_dur)),
+            Cell::plain(format_latency_ms(p95_dur)),
+            Cell::plain(label),
+        ]);
         measurements.push(QueryMeasurement {
             query: label,
             matches: match_count,
-            p95,
+            p95: p95_dur,
         });
     }
 
     let warm_footprint = engine.memory_footprint();
-    print_footprint("Warm (Post-Query + SortColumn::Name)", &warm_footprint);
+    let mem_ok = idle_footprint.record_count > 0
+        && idle_footprint.presorted_bytes == 0
+        && idle_footprint.bytes_per_record() <= MEMORY_BUDGET_BYTES_PER_RECORD
+        && (!check || warm_footprint.bytes_per_record() <= MEMORY_BUDGET_BYTES_PER_RECORD);
+    let mem_detail = format!(
+        "idle {:.2} B/rec · warm {:.2} B/rec (budget <= {MEMORY_BUDGET_BYTES_PER_RECORD:.2} B/rec)",
+        idle_footprint.bytes_per_record(),
+        warm_footprint.bytes_per_record()
+    );
 
-    if property_index {
-        measure_property_index(
+    print_section(mode, "Memory Ledger");
+    let mut mem_table = Table::new(&[
+        "STAGE",
+        "TOTAL",
+        "PER RECORD",
+        "RECORDS",
+        "ARENA",
+        "FOLDED",
+        "FRN",
+        "PRESORT",
+    ]);
+    mem_table.push_row(memory_ledger_row("Idle", &idle_footprint));
+    mem_table.push_row(memory_ledger_row("Warm", &warm_footprint));
+    print!("{}", mem_table.render(mode, 2));
+
+    let worst_p95 = measurements
+        .iter()
+        .map(|m| m.p95)
+        .max()
+        .unwrap_or(Duration::ZERO);
+    let latency_budget = Duration::from_millis(CHECK_P95_BUDGET_MS);
+    let latency_ok = measurements
+        .iter()
+        .all(|m| m.matches > 0 && (!check || m.p95 <= latency_budget));
+    let latency_detail = format!(
+        "{} queries · worst P95 {} (budget <= {CHECK_P95_BUDGET_MS}.00ms)",
+        measurements.len(),
+        format_latency_ms(worst_p95)
+    );
+
+    print_section(
+        mode,
+        &format!("Query Latency (warmup 2x · samples {effective_runs}x)"),
+    );
+    print!("{}", query_table.render(mode, 2));
+
+    let property_result = if property_index {
+        Some(measure_property_index(
             &engine,
             effective_runs,
             &cancel,
             property_ratio,
             unique_property_strings,
-        )?;
-    }
+            mode,
+        )?)
+    } else {
+        None
+    };
 
+    let mut summary = Table::new(&["STATUS", "CHECK", "DETAIL"]);
+    summary.push_row(vec![
+        if mem_ok { Cell::pass() } else { Cell::fail() },
+        Cell::plain("memory"),
+        Cell::plain(mem_detail),
+    ]);
+    summary.push_row(vec![
+        if latency_ok {
+            Cell::pass()
+        } else {
+            Cell::fail()
+        },
+        Cell::plain("latency"),
+        Cell::plain(latency_detail),
+    ]);
+    let mut total_checks = 2usize;
+    let mut passed_checks = usize::from(mem_ok) + usize::from(latency_ok);
+    if let Some((prop_ok, ref prop_detail)) = property_result {
+        total_checks += 1;
+        passed_checks += usize::from(prop_ok);
+        summary.push_row(vec![
+            if prop_ok { Cell::pass() } else { Cell::fail() },
+            Cell::plain("property"),
+            Cell::plain(prop_detail),
+        ]);
+    }
+    let wall = format_duration(bench_started.elapsed());
+    let failed_checks = total_checks - passed_checks;
+    let summary_footer = if failed_checks == 0 {
+        TableFooter::pass(format!(
+            "{passed_checks}/{total_checks} passed ({wall} wall)"
+        ))
+    } else {
+        TableFooter::fail(format!(
+            "{passed_checks} passed, {failed_checks} failed ({wall} wall)"
+        ))
+    };
+    print_section(mode, "Summary");
+    print!("{}", summary.render_with_footer(mode, 2, &summary_footer));
+
+    if let Some((false, prop_detail)) = property_result {
+        return Err(format!("Property budget exceeded: {prop_detail}").into());
+    }
     if check {
         validate_check_thresholds(&idle_footprint, &warm_footprint, &measurements)
             .map_err(|err| -> Box<dyn std::error::Error> { err.into() })?;
@@ -620,7 +732,6 @@ pub fn run_benchmark(
         .into());
     }
 
-    println!("\nBenchmark completed successfully.");
     Ok(())
 }
 
