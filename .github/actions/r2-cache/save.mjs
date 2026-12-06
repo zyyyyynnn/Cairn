@@ -256,36 +256,51 @@ async function main() {
   let tgtSave = "skip";
 
   try {
-    tcSave = await saveToolchain(client, {
-      keys,
-      isPr,
-      toolchainHash,
-      toolchainHit,
-      rustupHome,
-      toolchainDirName,
-    });
-    srcSave = await saveSources(client, {
-      keys,
-      isPr,
-      lockHash,
-      sourcesHit,
-      cargoHome,
-    });
-    tgtSave = await saveTarget(client, {
-      keys,
-      isPr,
-      workspace,
-      buildStartMs,
-      configHash,
-      lockHash,
-      fromFallback,
-      restoredTier,
-      restoredLockHash,
-      restoredWsHash,
-      restoredConfigHash,
-    });
-  } catch (err) {
-    warn(`R2 cache save encountered an error; continuing: ${err.message}`);
+    try {
+      tcSave = await saveToolchain(client, {
+        keys,
+        isPr,
+        toolchainHash,
+        toolchainHit,
+        rustupHome,
+        toolchainDirName,
+      });
+    } catch (err) {
+      tcSave = `error (${err.message})`;
+      warn(`R2 toolchain save failed; continuing: ${err.message}`);
+    }
+
+    try {
+      srcSave = await saveSources(client, {
+        keys,
+        isPr,
+        lockHash,
+        sourcesHit,
+        cargoHome,
+      });
+    } catch (err) {
+      srcSave = `error (${err.message})`;
+      warn(`R2 cargo sources save failed; continuing: ${err.message}`);
+    }
+
+    try {
+      tgtSave = await saveTarget(client, {
+        keys,
+        isPr,
+        workspace,
+        buildStartMs,
+        configHash,
+        lockHash,
+        fromFallback,
+        restoredTier,
+        restoredLockHash,
+        restoredWsHash,
+        restoredConfigHash,
+      });
+    } catch (err) {
+      tgtSave = `error (${err.message})`;
+      warn(`R2 target save failed; continuing: ${err.message}`);
+    }
   } finally {
     client.destroy();
   }
