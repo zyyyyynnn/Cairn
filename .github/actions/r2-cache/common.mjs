@@ -9,6 +9,15 @@ import zlib from "node:zlib";
 export const R2_PREFIX = "ci-cache";
 export const TARGET_PLATFORM = "x86_64-pc-windows-msvc";
 export const ARCHIVE_FORMAT = "tar-zstd-verified";
+export const TARGET_LAYOUT = "runner-temp-cargo";
+
+export function computeWorkspaceHashes(workspace) {
+  const toolchainHash = hashFileShort(path.join(workspace, "rust-toolchain.toml"));
+  const lockHash = hashFileShort(path.join(workspace, "Cargo.lock"));
+  const cargoConfigHash = hashFileShort(path.join(workspace, ".cargo", "config.toml"));
+  const configHash = sha256Short(`${toolchainHash}:${cargoConfigHash}:${TARGET_LAYOUT}`);
+  return { toolchainHash, lockHash, configHash };
+}
 
 export function getInput(name, fallback = "") {
   const key = `INPUT_${name.replace(/ /g, "_").toUpperCase()}`;
@@ -101,12 +110,28 @@ export function resolveRustPaths(workspace) {
   return { cargoHome, rustupHome, channel, toolchainDirName };
 }
 
-export function tarExecutable() {
+export function archiveTarExecutable() {
   if (process.platform === "win32") {
     const candidates = [
+      process.env.CAIRN_TAR_ARCHIVE_BIN,
       process.env.CAIRN_TAR_BIN,
       path.join(process.env.ProgramFiles || "C:\\Program Files", "Git", "usr", "bin", "tar.exe"),
       path.join(process.env.SystemRoot || "C:\\Windows", "System32", "tar.exe"),
+    ];
+    for (const candidate of candidates) {
+      if (candidate && fs.existsSync(candidate)) return candidate;
+    }
+  }
+  return "tar";
+}
+
+export function extractTarExecutable() {
+  if (process.platform === "win32") {
+    const candidates = [
+      process.env.CAIRN_TAR_EXTRACT_BIN,
+      process.env.CAIRN_TAR_BIN,
+      path.join(process.env.SystemRoot || "C:\\Windows", "System32", "tar.exe"),
+      path.join(process.env.ProgramFiles || "C:\\Program Files", "Git", "usr", "bin", "tar.exe"),
     ];
     for (const candidate of candidates) {
       if (candidate && fs.existsSync(candidate)) return candidate;
@@ -140,7 +165,7 @@ function waitForProcess(child, label, stderrChunks) {
 
 export async function extractR2Archive(client, key, totalSize, destDir) {
   fs.mkdirSync(destDir, { recursive: true });
-  const tar = cp.spawn(tarExecutable(), ["-xf", "-"], {
+  const tar = cp.spawn(extractTarExecutable(), ["-xf", "-"], {
     cwd: destDir,
     stdio: ["pipe", "ignore", "pipe"],
   });
@@ -174,7 +199,7 @@ export async function uploadR2Archive(client, key, cwd, items, excludes, meta) {
   }
   args.push("-cf", "-", ...items);
 
-  const tar = cp.spawn(tarExecutable(), args, {
+  const tar = cp.spawn(archiveTarExecutable(), args, {
     cwd,
     stdio: ["ignore", "pipe", "pipe"],
   });

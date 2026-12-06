@@ -7,17 +7,16 @@ import {
   R2_PREFIX,
   TARGET_PLATFORM,
   buildKeys,
+  computeWorkspaceHashes,
   exportEnv,
   extractR2Archive,
   formatMiB,
   formatSec,
   getInput,
-  hashFileShort,
   parseFallbackSlots,
   resolveRustPaths,
   sanitizeSlot,
   saveState,
-  sha256Short,
   warn,
 } from "./common.mjs";
 import { restoreWorkspaceMtimes } from "./manifest.mjs";
@@ -239,10 +238,7 @@ async function main() {
   const keys = buildKeys({ slot, isPr });
   const { cargoHome, rustupHome, toolchainDirName } = resolveRustPaths(workspace);
 
-  const toolchainHash = hashFileShort(path.join(workspace, "rust-toolchain.toml"));
-  const lockHash = hashFileShort(path.join(workspace, "Cargo.lock"));
-  const cargoConfigHash = hashFileShort(path.join(workspace, ".cargo", "config.toml"));
-  const configHash = sha256Short(`${toolchainHash}:${cargoConfigHash}`);
+  const { toolchainHash, lockHash, configHash } = computeWorkspaceHashes(workspace);
 
   const client = new R2Client({ endpoint, bucket, accessKeyId, secretAccessKey });
   let tcRes = { hit: false, status: "miss", bytes: 0, ms: 0 };
