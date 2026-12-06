@@ -1,0 +1,34 @@
+name: Cloudflare R2 Cargo Cache
+
+description: Stream Rust toolchain, Cargo sources, and Cargo target caches over Cloudflare R2 with main/pr isolation.
+
+inputs:
+  shared-key:
+    description: Logical cache slot for this build configuration
+    required: true
+  fallback-keys:
+    description: Optional comma-separated sibling cache slots to fall back to on cold miss
+    required: false
+    default: ""
+  save-cache:
+    description: Whether to upload updated caches in the post step
+    required: false
+    default: "true"
+  r2-bucket:
+    description: Cloudflare R2 bucket name
+    required: true
+  r2-endpoint:
+    description: Cloudflare R2 S3-compatible endpoint URL
+    required: true
+  r2-access-key-id:
+    description: Cloudflare R2 access key ID
+    required: true
+  r2-secret-access-key:
+    description: Cloudflare R2 secret access key
+    required: true
+
+runs:
+  using: "node24"
+  main: "restore.mjs"
+  post: "save.mjs"
+  post-if: "success()"

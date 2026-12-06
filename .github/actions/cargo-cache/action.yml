@@ -1,26 +1,59 @@
 name: Setup Cargo Cache
 
-description: Restore Cargo cache and sparse registry index, and enable offline builds on full hit.
+description: Restore streaming Cloudflare R2 Rust caches with automatic Swatinem/rust-cache fallback when R2 credentials are absent.
 
 inputs:
   shared-key:
-    description: Shared key passed to Swatinem/rust-cache and sparse index prefix
+    description: Shared cache slot key for R2 cache or Swatinem/rust-cache fallback
     required: true
+  fallback-keys:
+    description: Optional comma-separated sibling R2 cache slots to fall back to on cold miss
+    required: false
+    default: ""
   cache-workspace-crates:
-    description: Pass through cache-workspace-crates to Swatinem/rust-cache
+    description: Pass through cache-workspace-crates to Swatinem/rust-cache fallback
     required: false
     default: "false"
   save-cache:
-    description: Whether to save Cargo and sparse index caches after the job
+    description: Whether to save remote and registry caches after the job
     required: false
     default: "true"
+  r2-bucket:
+    description: Cloudflare R2 bucket name for remote build cache
+    required: false
+    default: ""
+  r2-endpoint:
+    description: Cloudflare R2 S3-compatible endpoint URL
+    required: false
+    default: ""
+  r2-access-key-id:
+    description: Cloudflare R2 access key ID
+    required: false
+    default: ""
+  r2-secret-access-key:
+    description: Cloudflare R2 secret access key
+    required: false
+    default: ""
 
 runs:
   using: "composite"
   steps:
+    - name: Cloudflare R2 build cache
+      if: inputs.r2-bucket != '' && inputs.r2-endpoint != '' && inputs.r2-access-key-id != '' && inputs.r2-secret-access-key != ''
+      uses: ./.github/actions/r2-cache # zizmor: ignore[self-repository]
+      with:
+        shared-key: ${{ inputs.shared-key }}
+        fallback-keys: ${{ inputs.fallback-keys }}
+        save-cache: ${{ inputs.save-cache }}
+        r2-bucket: ${{ inputs.r2-bucket }}
+        r2-endpoint: ${{ inputs.r2-endpoint }}
+        r2-access-key-id: ${{ inputs.r2-access-key-id }}
+        r2-secret-access-key: ${{ inputs.r2-secret-access-key }}
+
     - name: Rust cache
       id: rust-cache
-      uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
+      if: inputs.r2-bucket == '' || inputs.r2-endpoint == '' || inputs.r2-access-key-id == '' || inputs.r2-secret-access-key == ''
+      uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0
       with:
         shared-key: ${{ inputs.shared-key }}
         add-job-id-key: false
@@ -29,8 +62,8 @@ runs:
         save-if: ${{ inputs.save-cache }}
     - name: Cache Cargo registry index
       id: cargo-index-save
-      if: inputs.save-cache == 'true'
-      uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+      if: (inputs.r2-bucket == '' || inputs.r2-endpoint == '' || inputs.r2-access-key-id == '' || inputs.r2-secret-access-key == '') && inputs.save-cache == 'true'
+      uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9
       with:
         path: ${{ env.CARGO_HOME }}/registry/index
         key: cargo-index-${{ runner.os }}-${{ hashFiles('Cargo.lock') }}
@@ -38,15 +71,16 @@ runs:
           cargo-index-${{ runner.os }}-
     - name: Restore Cargo registry index
       id: cargo-index-restore
-      if: inputs.save-cache != 'true'
-      uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+      if: (inputs.r2-bucket == '' || inputs.r2-endpoint == '' || inputs.r2-access-key-id == '' || inputs.r2-secret-access-key == '') && inputs.save-cache != 'true'
+      uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9
       with:
         path: ${{ env.CARGO_HOME }}/registry/index
         key: cargo-index-${{ runner.os }}-${{ hashFiles('Cargo.lock') }}
         restore-keys: |
           cargo-index-${{ runner.os }}-
+
     - name: Enable offline Cargo
       if: steps.rust-cache.outputs.cache-hit == 'true' && (steps.cargo-index-save.outputs.cache-hit == 'true' || steps.cargo-index-restore.outputs.cache-hit == 'true')
       shell: bash
-      # Writes only a constant offline flag when both caches hit.
+      # Writes only a constant offline flag when the fallback cache mode hits cleanly.
       run: echo "CARGO_NET_OFFLINE=true" >> "$GITHUB_ENV" # zizmor: ignore[github-env]
