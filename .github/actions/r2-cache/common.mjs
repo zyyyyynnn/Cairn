@@ -103,9 +103,14 @@ export function resolveRustPaths(workspace) {
 
 export function tarExecutable() {
   if (process.platform === "win32") {
-    const sysRoot = process.env.SystemRoot || "C:\\Windows";
-    const sysTar = path.join(sysRoot, "System32", "tar.exe");
-    if (fs.existsSync(sysTar)) return sysTar;
+    const candidates = [
+      process.env.CAIRN_TAR_BIN,
+      path.join(process.env.ProgramFiles || "C:\\Program Files", "Git", "usr", "bin", "tar.exe"),
+      path.join(process.env.SystemRoot || "C:\\Windows", "System32", "tar.exe"),
+    ];
+    for (const candidate of candidates) {
+      if (candidate && fs.existsSync(candidate)) return candidate;
+    }
   }
   return "tar";
 }
@@ -135,7 +140,8 @@ function waitForProcess(child, label, stderrChunks) {
 
 export async function extractR2Archive(client, key, totalSize, destDir) {
   fs.mkdirSync(destDir, { recursive: true });
-  const tar = cp.spawn(tarExecutable(), ["-C", destDir, "-xf", "-"], {
+  const tar = cp.spawn(tarExecutable(), ["-xf", "-"], {
+    cwd: destDir,
     stdio: ["pipe", "ignore", "pipe"],
   });
   const stderrChunks = [];
@@ -162,13 +168,14 @@ export async function extractR2Archive(client, key, totalSize, destDir) {
 }
 
 export async function uploadR2Archive(client, key, cwd, items, excludes, meta) {
-  const args = ["-C", cwd];
+  const args = [];
   for (const pattern of excludes) {
     args.push(`--exclude=${pattern}`);
   }
   args.push("-cf", "-", ...items);
 
   const tar = cp.spawn(tarExecutable(), args, {
+    cwd,
     stdio: ["ignore", "pipe", "pipe"],
   });
   const stderrChunks = [];
