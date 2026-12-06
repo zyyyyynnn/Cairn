@@ -20,8 +20,11 @@ runs:
         "CARGO_HOME=$cargoHome" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
 
         $excludePaths = @($env:GITHUB_WORKSPACE, $cargoHome)
-        if ($env:TEMP) {
+        if ($env:TEMP -and ($excludePaths -notcontains $env:TEMP)) {
           $excludePaths += $env:TEMP
+        }
+        if ($env:RUNNER_TEMP -and ($excludePaths -notcontains $env:RUNNER_TEMP)) {
+          $excludePaths += $env:RUNNER_TEMP
         }
         Add-MpPreference -ExclusionPath $excludePaths
     - name: Install cargo-nextest

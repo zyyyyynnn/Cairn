@@ -138,6 +138,10 @@ jobs:
         with:
           shared-key: windows-release-engine-main
           save-cache: "false"
+          r2-bucket: ${{ secrets.KACHE_R2_BUCKET }}
+          r2-endpoint: ${{ secrets.KACHE_R2_ENDPOINT }}
+          r2-access-key-id: ${{ secrets.KACHE_R2_ACCESS_KEY_ID }}
+          r2-secret-access-key: ${{ secrets.KACHE_R2_SECRET_ACCESS_KEY }}
       - name: Build engine release binaries
         run: cargo build --release -p cairn-service -p cairn-cli -p cairn-worker
       - name: Upload engine binaries
@@ -171,6 +175,10 @@ jobs:
         with:
           shared-key: windows-release-app-main
           save-cache: "false"
+          r2-bucket: ${{ secrets.KACHE_R2_BUCKET }}
+          r2-endpoint: ${{ secrets.KACHE_R2_ENDPOINT }}
+          r2-access-key-id: ${{ secrets.KACHE_R2_ACCESS_KEY_ID }}
+          r2-secret-access-key: ${{ secrets.KACHE_R2_SECRET_ACCESS_KEY }}
       - name: Build desktop application binary
         run: cargo build --release -p cairn-app
       - name: Upload desktop application binary
@@ -201,6 +209,10 @@ jobs:
         with:
           shared-key: windows-release-setup-main
           save-cache: "false"
+          r2-bucket: ${{ secrets.KACHE_R2_BUCKET }}
+          r2-endpoint: ${{ secrets.KACHE_R2_ENDPOINT }}
+          r2-access-key-id: ${{ secrets.KACHE_R2_ACCESS_KEY_ID }}
+          r2-secret-access-key: ${{ secrets.KACHE_R2_SECRET_ACCESS_KEY }}
       - name: Build setup, guard, and packager binaries
         shell: pwsh
         run: |
