@@ -21,9 +21,10 @@ env:
   NEXTEST_PROFILE: ci
 
 # Rust caches exclude root Cargo.toml from shared-key so version bumps keep external dependency caches hot.
-# Each build job configures rust-cache, its sparse index cache, and optional CARGO_NET_OFFLINE via
-# cargo-cache; Windows jobs use setup-windows-rust for Defender exclusions and optional nextest.
-# PR builds (including Benchmark / Query) use lto=off while merge_group and workflow_dispatch use ThinLTO.
+# Windows jobs use R2 kache content-addressed caching via cargo-cache (automatically falling back to
+# Swatinem/rust-cache when R2 secrets are absent) plus setup-windows-rust for Defender exclusions and nextest.
+# PR release_* jobs use lto=off and opt-level=1; Benchmark / Query keeps opt-level=3 with lto=off on PRs;
+# merge_group and workflow_dispatch keep ThinLTO and opt-level=3.
 
 jobs:
   changes:
@@ -189,6 +190,10 @@ jobs:
         uses: ./.github/actions/cargo-cache # zizmor: ignore[self-repository]
         with:
           shared-key: windows-lint-${{ hashFiles('clippy.toml') }}
+          r2-bucket: ${{ secrets.KACHE_R2_BUCKET }}
+          r2-endpoint: ${{ secrets.KACHE_R2_ENDPOINT }}
+          r2-access-key-id: ${{ secrets.KACHE_R2_ACCESS_KEY_ID }}
+          r2-secret-access-key: ${{ secrets.KACHE_R2_SECRET_ACCESS_KEY }}
       - name: Clippy lint
         run: cargo clippy --workspace --all-targets -- -D warnings
       - name: Rust documentation
@@ -293,6 +298,10 @@ jobs:
         uses: ./.github/actions/cargo-cache # zizmor: ignore[self-repository]
         with:
           shared-key: windows-test-engine
+          r2-bucket: ${{ secrets.KACHE_R2_BUCKET }}
+          r2-endpoint: ${{ secrets.KACHE_R2_ENDPOINT }}
+          r2-access-key-id: ${{ secrets.KACHE_R2_ACCESS_KEY_ID }}
+          r2-secret-access-key: ${{ secrets.KACHE_R2_SECRET_ACCESS_KEY }}
       - name: Run engine tests
         run: cargo nextest run -p cairn-protocol -p cairn-core -p cairn-ntfs -p cairn-content -p cairn-client -p cairn-worker
 
@@ -315,6 +324,10 @@ jobs:
         uses: ./.github/actions/cargo-cache # zizmor: ignore[self-repository]
         with:
           shared-key: windows-test-service-worker
+          r2-bucket: ${{ secrets.KACHE_R2_BUCKET }}
+          r2-endpoint: ${{ secrets.KACHE_R2_ENDPOINT }}
+          r2-access-key-id: ${{ secrets.KACHE_R2_ACCESS_KEY_ID }}
+          r2-secret-access-key: ${{ secrets.KACHE_R2_SECRET_ACCESS_KEY }}
       - name: Run service and tooling tests
         shell: pwsh
         env:
@@ -418,6 +431,10 @@ jobs:
         uses: ./.github/actions/cargo-cache # zizmor: ignore[self-repository]
         with:
           shared-key: windows-test-desktop
+          r2-bucket: ${{ secrets.KACHE_R2_BUCKET }}
+          r2-endpoint: ${{ secrets.KACHE_R2_ENDPOINT }}
+          r2-access-key-id: ${{ secrets.KACHE_R2_ACCESS_KEY_ID }}
+          r2-secret-access-key: ${{ secrets.KACHE_R2_SECRET_ACCESS_KEY }}
       - name: Run desktop and setup tests
         run: cargo nextest run -p cairn-ui -p cairn-setup -p cairn-app
 
@@ -440,6 +457,10 @@ jobs:
         uses: ./.github/actions/cargo-cache # zizmor: ignore[self-repository]
         with:
           shared-key: windows-bench-query-${{ github.event_name == 'pull_request' && 'pr' || 'main' }}
+          r2-bucket: ${{ secrets.KACHE_R2_BUCKET }}
+          r2-endpoint: ${{ secrets.KACHE_R2_ENDPOINT }}
+          r2-access-key-id: ${{ secrets.KACHE_R2_ACCESS_KEY_ID }}
+          r2-secret-access-key: ${{ secrets.KACHE_R2_SECRET_ACCESS_KEY }}
       - name: Build and run query regression benchmark
         shell: pwsh
         run: |
@@ -508,6 +529,7 @@ jobs:
     timeout-minutes: 30
     env:
       CARGO_PROFILE_RELEASE_LTO: ${{ github.event_name == 'pull_request' && 'off' || 'thin' }}
+      CARGO_PROFILE_RELEASE_OPT_LEVEL: ${{ github.event_name == 'pull_request' && '1' || '3' }}
     steps:
       - name: Checkout repository
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
@@ -519,6 +541,10 @@ jobs:
         uses: ./.github/actions/cargo-cache # zizmor: ignore[self-repository]
         with:
           shared-key: windows-release-engine-${{ github.event_name == 'pull_request' && 'pr' || 'main' }}
+          r2-bucket: ${{ secrets.KACHE_R2_BUCKET }}
+          r2-endpoint: ${{ secrets.KACHE_R2_ENDPOINT }}
+          r2-access-key-id: ${{ secrets.KACHE_R2_ACCESS_KEY_ID }}
+          r2-secret-access-key: ${{ secrets.KACHE_R2_SECRET_ACCESS_KEY }}
       - name: Build engine release binaries
         run: cargo build --release -p cairn-service -p cairn-cli -p cairn-worker
       - name: Upload engine binaries
@@ -541,6 +567,7 @@ jobs:
     timeout-minutes: 30
     env:
       CARGO_PROFILE_RELEASE_LTO: ${{ github.event_name == 'pull_request' && 'off' || 'thin' }}
+      CARGO_PROFILE_RELEASE_OPT_LEVEL: ${{ github.event_name == 'pull_request' && '1' || '3' }}
     steps:
       - name: Checkout repository
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
@@ -552,6 +579,10 @@ jobs:
         uses: ./.github/actions/cargo-cache # zizmor: ignore[self-repository]
         with:
           shared-key: windows-release-app-${{ github.event_name == 'pull_request' && 'pr' || 'main' }}
+          r2-bucket: ${{ secrets.KACHE_R2_BUCKET }}
+          r2-endpoint: ${{ secrets.KACHE_R2_ENDPOINT }}
+          r2-access-key-id: ${{ secrets.KACHE_R2_ACCESS_KEY_ID }}
+          r2-secret-access-key: ${{ secrets.KACHE_R2_SECRET_ACCESS_KEY }}
       - name: Build desktop application binary
         run: cargo build --release -p cairn-app
       - name: Upload desktop application binary
@@ -570,6 +601,7 @@ jobs:
     timeout-minutes: 30
     env:
       CARGO_PROFILE_RELEASE_LTO: ${{ github.event_name == 'pull_request' && 'off' || 'thin' }}
+      CARGO_PROFILE_RELEASE_OPT_LEVEL: ${{ github.event_name == 'pull_request' && '1' || '3' }}
     steps:
       - name: Checkout repository
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
@@ -581,6 +613,10 @@ jobs:
         uses: ./.github/actions/cargo-cache # zizmor: ignore[self-repository]
         with:
           shared-key: windows-release-setup-${{ github.event_name == 'pull_request' && 'pr' || 'main' }}
+          r2-bucket: ${{ secrets.KACHE_R2_BUCKET }}
+          r2-endpoint: ${{ secrets.KACHE_R2_ENDPOINT }}
+          r2-access-key-id: ${{ secrets.KACHE_R2_ACCESS_KEY_ID }}
+          r2-secret-access-key: ${{ secrets.KACHE_R2_SECRET_ACCESS_KEY }}
       - name: Build setup, guard, and installer test binaries
         shell: pwsh
         run: |
