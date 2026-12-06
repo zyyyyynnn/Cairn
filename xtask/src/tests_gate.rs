@@ -812,7 +812,7 @@ fn check_crate_doctests_and_entrypoints(
 
 pub fn check_tests(workspace: &Path) -> Result<(), String> {
     let summary = check_tests_summary(workspace)?;
-    println!("{summary}");
+    xtask::output::print_gate_pass(xtask::output::OutputMode::from_env(), "tests", &summary);
     Ok(())
 }
 
@@ -868,8 +868,8 @@ pub(crate) fn check_tests_summary(workspace: &Path) -> Result<String, String> {
     ));
     if report.failures.is_empty() {
         return Ok(format!(
-            "[tests_gate] ok: scanned {} files, is_err={}, sleep={}, cond_assert={}",
-            report.scanned,
+            "{} files scanned (is_err={}, sleep={}, cond={})",
+            xtask::output::format_count(report.scanned),
             report.is_err.values().sum::<usize>(),
             report.sleep.values().sum::<usize>(),
             report.cond.values().sum::<usize>(),

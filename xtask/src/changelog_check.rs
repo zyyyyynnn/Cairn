@@ -71,7 +71,7 @@ impl SectionState {
 
 pub(crate) fn check_changelog(workspace: &Path) -> Result<(), String> {
     let summary = check_changelog_summary(workspace)?;
-    println!("{summary}");
+    xtask::output::print_gate_pass(xtask::output::OutputMode::from_env(), "changelog", &summary);
     Ok(())
 }
 
@@ -86,7 +86,8 @@ pub(crate) fn check_changelog_summary(workspace: &Path) -> Result<String, String
         .map_err(|err| format!("{CHANGELOG_FILE}: could not read file: {err}"))?;
     let releases = validate_changelog_text(&text)?;
     Ok(format!(
-        "changelog check passed: {releases} released section(s) valid"
+        "{releases} released {} valid",
+        xtask::output::plural(releases, "section", "sections")
     ))
 }
 

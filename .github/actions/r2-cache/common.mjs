@@ -252,3 +252,144 @@ export function buildKeys({ slot, isPr }) {
     targetWrite: `${R2_PREFIX}/target/${writeTier}/${slot}.tar.zst`,
   };
 }
+
+const ANSI = {
+  reset: "\x1b[0m",
+  bold: "\x1b[1m",
+  dim: "\x1b[2m",
+  pass: "\x1b[1;32m",
+  fail: "\x1b[1;31m",
+  warn: "\x1b[33m",
+  accent: "\x1b[36m",
+};
+
+export function getOutputMode() {
+  const noColor = Boolean(process.env.NO_COLOR);
+  if (noColor) return "plain";
+  if (process.env.GITHUB_ACTIONS === "true") return "github";
+  if (process.stdout.isTTY || (process.env.CLICOLOR_FORCE && process.env.CLICOLOR_FORCE !== "0")) {
+    return "terminal";
+  }
+  return "plain";
+}
+
+export function paint(mode, tone, text) {
+  if (mode === "plain" || !tone || tone === "normal" || !text) return String(text);
+  const code = ANSI[tone];
+  return code ? `${code}${text}${ANSI.reset}` : String(text);
+}
+
+function stripAnsi(text) {
+  return String(text).replace(/\x1b\[[0-9;]*[A-Za-z]/g, "");
+}
+
+function charDisplayWidth(cp) {
+  if (
+    cp < 0x20 ||
+    cp === 0x7f ||
+    (cp >= 0x0300 && cp <= 0x036f) ||
+    (cp >= 0x1ab0 && cp <= 0x1aff) ||
+    (cp >= 0x1dc0 && cp <= 0x1dff) ||
+    (cp >= 0x20d0 && cp <= 0x20ff) ||
+    (cp >= 0xfe20 && cp <= 0xfe2f)
+  ) {
+    return 0;
+  }
+  if (
+    (cp >= 0x1100 && cp <= 0x115f) ||
+    cp === 0x2329 ||
+    cp === 0x232a ||
+    (cp >= 0x2e80 && cp <= 0x303e) ||
+    (cp >= 0x3040 && cp <= 0xa4cf) ||
+    (cp >= 0xac00 && cp <= 0xd7a3) ||
+    (cp >= 0xf900 && cp <= 0xfaff) ||
+    (cp >= 0xfe10 && cp <= 0xfe19) ||
+    (cp >= 0xfe30 && cp <= 0xfe6f) ||
+    (cp >= 0xff00 && cp <= 0xff60) ||
+    (cp >= 0xffe0 && cp <= 0xffe6) ||
+    (cp >= 0x20000 && cp <= 0x3fffd)
+  ) {
+    return 2;
+  }
+  return 1;
+}
+
+export function displayWidth(text) {
+  let width = 0;
+  for (const ch of stripAnsi(text)) {
+    width += charDisplayWidth(ch.codePointAt(0));
+  }
+  return width;
+}
+
+function padLeft(text, width) {
+  const visible = displayWidth(text);
+  return visible >= width ? text : `${text}${" ".repeat(width - visible)}`;
+}
+
+export function formatTitle(mode, title, subtitle = "") {
+  const head = paint(mode, "bold", title);
+  return subtitle ? `${head} ${paint(mode, "dim", `(${subtitle})`)}` : head;
+}
+
+export function renderTable(mode, headers, rows, { indent = 2, footer = null } = {}) {
+  const gap = "  ";
+  const prefix = " ".repeat(indent);
+  const cols = headers.length;
+  const widths = headers.map((h) => displayWidth(h));
+  for (const row of rows) {
+    for (let i = 0; i < cols; i++) {
+      const cell = row[i];
+      const text = typeof cell === "object" && cell !== null ? String(cell.text ?? "") : String(cell ?? "");
+      const w = displayWidth(text);
+      if (w > widths[i]) widths[i] = w;
+    }
+  }
+  if (footer?.tag) {
+    const tagWidth = displayWidth(footer.tag);
+    if (tagWidth > widths[0]) widths[0] = tagWidth;
+  }
+
+  const ruleChar = mode === "plain" ? "-" : "─";
+  const tableWidth = widths.reduce((sum, w) => sum + w, 0) + gap.length * Math.max(0, cols - 1);
+  const footerWidth = footer
+    ? (cols === 1 ? displayWidth(footer.tag) : widths[0]) + gap.length + displayWidth(footer.detail)
+    : 0;
+  const totalWidth = Math.max(tableWidth, footerWidth);
+  const lines = [];
+
+  const headerLine = headers
+    .map((h, i) => {
+      const styled = paint(mode, "dim", h);
+      return i + 1 === cols ? styled : padLeft(styled, widths[i]);
+    })
+    .join(gap);
+  lines.push(`${prefix}${headerLine}`);
+
+  const underlineLine = widths.map((w) => paint(mode, "dim", ruleChar.repeat(w))).join(gap);
+  lines.push(`${prefix}${underlineLine}`);
+
+  for (const row of rows) {
+    const rowLine = headers
+      .map((_, i) => {
+        const cell = row[i];
+        const raw = typeof cell === "object" && cell !== null ? String(cell.text ?? "") : String(cell ?? "");
+        const tone = typeof cell === "object" && cell !== null ? cell.tone : "normal";
+        const styled = paint(mode, tone, raw);
+        return i + 1 === cols ? styled : padLeft(styled, widths[i]);
+      })
+      .join(gap);
+    lines.push(`${prefix}${rowLine}`);
+  }
+
+  lines.push(`${prefix}${paint(mode, "dim", ruleChar.repeat(totalWidth))}`);
+  if (footer) {
+    const styledTag = paint(mode, footer.tone || "normal", footer.tag);
+    if (cols === 1) {
+      lines.push(`${prefix}${styledTag}${gap}${footer.detail}`);
+    } else {
+      lines.push(`${prefix}${padLeft(styledTag, widths[0])}${gap}${footer.detail}`);
+    }
+  }
+  return lines.join("\n");
+}

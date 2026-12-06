@@ -31,7 +31,7 @@ const REQUIRED: &[&str] = &[
 
 pub fn check_docs(workspace: &Path) -> Result<(), String> {
     let summary = check_docs_summary(workspace)?;
-    println!("{summary}");
+    xtask::output::print_gate_pass(xtask::output::OutputMode::from_env(), "docs", &summary);
     Ok(())
 }
 
@@ -78,9 +78,9 @@ pub(crate) fn check_docs_summary(workspace: &Path) -> Result<String, String> {
         ));
     }
     Ok(format!(
-        "documentation check passed: {} Markdown files, {} relative links",
-        files.len(),
-        relative_links
+        "{} Markdown files, {} relative links valid",
+        xtask::output::format_count(files.len()),
+        xtask::output::format_count(relative_links)
     ))
 }
 

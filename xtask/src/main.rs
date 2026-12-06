@@ -15,7 +15,6 @@ mod docs_check;
 mod gate_common;
 mod hygiene_check;
 mod i18n_check;
-mod output;
 mod size_check;
 mod tests_gate;
 mod version_check;
@@ -26,11 +25,15 @@ use std::env;
 use std::ffi::OsString;
 use std::io::{self, Write};
 use std::path::{Path, PathBuf};
-use std::process::{Command, Stdio};
+use std::process::{Command, ExitCode, Stdio};
+use std::time::Instant;
+use xtask::output::{
+    Cell, KeyValues, OutputMode, StepRecord, StepRunner, StepStatus, Table, TableFooter,
+    clean_path, finish_check_report, format_count, format_duration, plural, print_command_failure,
+    print_title, print_verdict, strip_workspace_prefix, summarize_error_for_table,
+};
 #[cfg(feature = "package")]
 use xtask::package;
-
-use crate::output::{OutputMode, StepRunner};
 
 #[derive(Parser)]
 #[command(name = "CairnXtask", about = "Cairn engineering automation tasks")]
@@ -79,6 +82,9 @@ enum Commands {
         /// Skip cargo test.
         #[arg(long, default_value_t = false)]
         skip_tests: bool,
+        /// Show individual passing tests instead of concise summary output.
+        #[arg(short = 'v', long, default_value_t = false)]
+        verbose: bool,
     },
     /// Check that every locale pair is aligned, and that the code reading them agrees
     CheckI18n {
@@ -174,6 +180,7 @@ enum Commands {
 struct Gate {
     name: &'static str,
     docs_only: bool,
+    repro: &'static str,
     run: fn(&Path) -> Result<String, String>,
 }
 
@@ -182,41 +189,49 @@ fn gates() -> [Gate; 8] {
         Gate {
             name: "i18n",
             docs_only: false,
+            repro: "cargo xtask check-i18n",
             run: i18n_check::check_i18n_summary,
         },
         Gate {
             name: "size",
             docs_only: false,
+            repro: "cargo xtask check-size",
             run: size_check::check_size_summary,
         },
         Gate {
             name: "tests",
             docs_only: false,
+            repro: "cargo xtask check-tests",
             run: tests_gate::check_tests_summary,
         },
         Gate {
             name: "comments",
             docs_only: false,
+            repro: "cargo xtask check-comments",
             run: comment_check::check_comments_summary,
         },
         Gate {
             name: "docs",
             docs_only: true,
+            repro: "cargo xtask check-docs",
             run: docs_check::check_docs_summary,
         },
         Gate {
             name: "hygiene",
             docs_only: true,
+            repro: "cargo xtask check-hygiene",
             run: hygiene_check::check_hygiene_summary,
         },
         Gate {
             name: "version",
             docs_only: true,
+            repro: "cargo xtask check-hygiene",
             run: version_check::check_versions_summary,
         },
         Gate {
             name: "changelog",
             docs_only: true,
+            repro: "cargo xtask check-changelog",
             run: changelog_check::check_changelog_summary,
         },
     ]
@@ -225,27 +240,26 @@ fn gates() -> [Gate; 8] {
 fn run_gates_parallel(
     workspace: &Path,
     selected: &[Gate],
-) -> Vec<(&'static str, std::time::Duration, Result<String, String>)> {
+) -> Vec<(Gate, std::time::Duration, Result<String, String>)> {
     std::thread::scope(|scope| {
         let handles: Vec<_> = selected
             .iter()
             .map(|gate| {
-                let name = gate.name;
                 let run = gate.run;
                 scope.spawn(move || {
-                    let started = std::time::Instant::now();
+                    let started = Instant::now();
                     let outcome = run(workspace);
-                    (name, started.elapsed(), outcome)
+                    (started.elapsed(), outcome)
                 })
             })
             .collect();
         handles
             .into_iter()
-            .zip(selected)
+            .zip(selected.iter().copied())
             .map(|(handle, gate)| match handle.join() {
-                Ok(result) => result,
+                Ok((elapsed, outcome)) => (gate, elapsed, outcome),
                 Err(_) => (
-                    gate.name,
+                    gate,
                     std::time::Duration::ZERO,
                     Err(format!("gate `{}` panicked", gate.name)),
                 ),
@@ -254,43 +268,98 @@ fn run_gates_parallel(
     })
 }
 
-fn run_check(workspace: &Path, docs_only: bool, fail_fast: bool) -> Result<(), String> {
+fn gate_record(
+    workspace: &Path,
+    gate: Gate,
+    elapsed: std::time::Duration,
+    outcome: Result<String, String>,
+) -> StepRecord {
+    match outcome {
+        Ok(summary) => StepRecord {
+            name: gate.name.to_string(),
+            status: StepStatus::Pass,
+            elapsed,
+            summary,
+            repro: Some(gate.repro.to_string()),
+            error: None,
+        },
+        Err(raw_error) => {
+            let error = strip_workspace_prefix(&raw_error, workspace);
+            let summary = summarize_error_for_table(&error);
+            StepRecord {
+                name: gate.name.to_string(),
+                status: StepStatus::Fail,
+                elapsed,
+                summary,
+                repro: Some(gate.repro.to_string()),
+                error: Some(error),
+            }
+        }
+    }
+}
+
+fn run_check(workspace: &Path, docs_only: bool, fail_fast: bool) -> bool {
+    let mode = OutputMode::from_env();
+    let started = Instant::now();
     let selected: Vec<Gate> = gates()
         .into_iter()
         .filter(|gate| !docs_only || gate.docs_only)
         .collect();
-    let mut runner = StepRunner::new(OutputMode::from_env(), selected.len());
+    let mut records = Vec::with_capacity(selected.len());
     if fail_fast {
         for gate in selected {
-            let result = runner.run_step(gate.name, || {
-                let summary = (gate.run)(workspace)?;
-                println!("{summary}");
-                Ok(())
-            });
-            if result.is_err() {
+            let gate_started = Instant::now();
+            let outcome = (gate.run)(workspace);
+            let failed = outcome.is_err();
+            records.push(gate_record(
+                workspace,
+                gate,
+                gate_started.elapsed(),
+                outcome,
+            ));
+            if failed {
                 break;
             }
         }
     } else {
-        for (name, elapsed, outcome) in run_gates_parallel(workspace, &selected) {
-            runner.record_completed_step(name, elapsed, &outcome);
+        for (gate, elapsed, outcome) in run_gates_parallel(workspace, &selected) {
+            records.push(gate_record(workspace, gate, elapsed, outcome));
         }
     }
-    runner.finish()
+    finish_check_report(mode, &records, started.elapsed(), !fail_fast)
 }
 
-fn collect_gate_summary(workspace: &Path) -> Result<String, String> {
+fn collect_gate_summary(workspace: &Path, mode: OutputMode) -> Result<String, String> {
     let all = gates();
-    let mut summaries = Vec::with_capacity(all.len());
+    let started = Instant::now();
+    let mut table = Table::new(&["STATUS", "GATE", "ELAPSED", "DETAIL"]);
     let mut failures = Vec::new();
-    for (name, _, outcome) in run_gates_parallel(workspace, &all) {
+    for (gate, elapsed, outcome) in run_gates_parallel(workspace, &all) {
         match outcome {
-            Ok(summary) => summaries.push(summary),
-            Err(error) => failures.push(format!("{name}:\n{error}")),
+            Ok(summary) => table.push_row(vec![
+                Cell::pass(),
+                Cell::plain(gate.name),
+                Cell::plain(format_duration(elapsed)),
+                Cell::plain(summary),
+            ]),
+            Err(raw_error) => {
+                let error = strip_workspace_prefix(&raw_error, workspace);
+                failures.push(format!("{}:\n{error}", gate.name));
+            }
         }
     }
     if failures.is_empty() {
-        Ok(summaries.join("\n"))
+        let footer = TableFooter::pass(format!(
+            "{}/{} {} passed ({} wall)",
+            all.len(),
+            all.len(),
+            plural(all.len(), "gate", "gates"),
+            format_duration(started.elapsed())
+        ));
+        Ok(table
+            .render_with_footer(mode, 4, &footer)
+            .trim_end_matches('\n')
+            .to_string())
     } else {
         Err(failures.join("\n\n"))
     }
@@ -367,13 +436,20 @@ fn run_cargo(workspace: &Path, mode: OutputMode, args: &[String]) -> Result<(), 
     }
 }
 
-fn verify_test_args(packages: &[String], use_nextest: bool) -> Vec<String> {
+fn verify_test_args(packages: &[String], use_nextest: bool, verbose: bool) -> Vec<String> {
     let mut args = if use_nextest {
-        vec!["nextest".to_string(), "run".to_string()]
+        let mut nextest = vec!["nextest".to_string(), "run".to_string()];
+        if verbose {
+            nextest.extend(["--status-level".to_string(), "pass".to_string()]);
+        }
+        nextest
     } else {
         vec!["test".to_string()]
     };
     args.extend(package_target_args(packages));
+    if !use_nextest && !verbose {
+        args.extend(["--".to_string(), "--quiet".to_string()]);
+    }
     args
 }
 
@@ -394,8 +470,15 @@ fn run_verify(
     packages: Vec<String>,
     keep_going: bool,
     skip_tests: bool,
-) -> Result<(), String> {
+    verbose: bool,
+) -> bool {
     let mode = OutputMode::from_env();
+    let scope_label = if packages.is_empty() {
+        "workspace".to_string()
+    } else {
+        packages.join(", ")
+    };
+    print_title(mode, "Cairn Verify", Some(&scope_label));
     let total = if skip_tests { 3 } else { 4 };
     let mut runner = StepRunner::new(mode, total);
 
@@ -407,13 +490,13 @@ fn run_verify(
     let ((fmt_elapsed, fmt_result), (gates_elapsed, gates_result), use_nextest) =
         std::thread::scope(|scope| {
             let fmt_handle = scope.spawn(|| {
-                let started = std::time::Instant::now();
+                let started = Instant::now();
                 let res = run_cargo_captured(&workspace, mode, &fmt_args);
                 (started.elapsed(), res)
             });
             let gates_handle = scope.spawn(|| {
-                let started = std::time::Instant::now();
-                let res = collect_gate_summary(&workspace);
+                let started = Instant::now();
+                let res = collect_gate_summary(&workspace, mode);
                 (started.elapsed(), res)
             });
             let nextest_handle = scope.spawn(|| !skip_tests && has_cargo_nextest(&workspace));
@@ -433,12 +516,24 @@ fn run_verify(
             (fmt_out, gates_out, nextest)
         });
 
-    runner.record_completed_step("fmt", fmt_elapsed, &fmt_result);
+    runner.record_completed_step(
+        "fmt",
+        fmt_elapsed,
+        "formatting clean",
+        Some("cargo fmt --all --check".to_string()),
+        &fmt_result,
+    );
     if fmt_result.is_err() && !keep_going {
         return runner.finish();
     }
 
-    runner.record_completed_step("repository-gates", gates_elapsed, &gates_result);
+    runner.record_completed_step(
+        "repository-gates",
+        gates_elapsed,
+        "8/8 gates passed",
+        Some("cargo xtask check".to_string()),
+        &gates_result,
+    );
     if gates_result.is_err() && !keep_going {
         return runner.finish();
     }
@@ -451,14 +546,25 @@ fn run_verify(
         "-D".to_string(),
         "warnings".to_string(),
     ]);
-    let clippy = runner.run_step("clippy", || run_cargo(&workspace, mode, &clippy_args));
+    let clippy_repro = format!("cargo {}", clippy_args.join(" "));
+    let clippy = runner.run_step("clippy", "0 warnings", Some(clippy_repro), || {
+        run_cargo(&workspace, mode, &clippy_args)
+    });
     if clippy.is_err() && !keep_going {
         return runner.finish();
     }
 
     if !skip_tests {
-        let test_args = verify_test_args(&packages, use_nextest);
-        let tests = runner.run_step("test", || run_cargo(&workspace, mode, &test_args));
+        let test_args = verify_test_args(&packages, use_nextest, verbose);
+        let test_repro = format!("cargo {}", test_args.join(" "));
+        let runner_label = if use_nextest {
+            "nextest passed"
+        } else {
+            "cargo test passed"
+        };
+        let tests = runner.run_step("test", runner_label, Some(test_repro), || {
+            run_cargo(&workspace, mode, &test_args)
+        });
         if tests.is_err() && !keep_going {
             return runner.finish();
         }
@@ -467,8 +573,25 @@ fn run_verify(
     runner.finish()
 }
 
-fn main() -> Result<(), Box<dyn std::error::Error>> {
+fn finish_standalone(
+    mode: OutputMode,
+    command: &str,
+    workspace: Option<&Path>,
+    result: Result<(), String>,
+) -> ExitCode {
+    match result {
+        Ok(()) => ExitCode::SUCCESS,
+        Err(err) => {
+            let cleaned = workspace.map_or(err.clone(), |ws| strip_workspace_prefix(&err, ws));
+            print_command_failure(mode, command, &cleaned);
+            ExitCode::FAILURE
+        }
+    }
+}
+
+fn main() -> ExitCode {
     let cli = Cli::parse();
+    let mode = OutputMode::from_env();
 
     match cli.command {
         Commands::Check {
@@ -476,46 +599,96 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             docs_only,
             fail_fast,
         } => {
-            run_check(&workspace, docs_only, fail_fast)?;
+            if run_check(&workspace, docs_only, fail_fast) {
+                ExitCode::SUCCESS
+            } else {
+                ExitCode::FAILURE
+            }
         }
         Commands::Verify {
             workspace,
             packages,
             keep_going,
             skip_tests,
+            verbose,
         } => {
-            run_verify(workspace, packages, keep_going, skip_tests)?;
+            if run_verify(workspace, packages, keep_going, skip_tests, verbose) {
+                ExitCode::SUCCESS
+            } else {
+                ExitCode::FAILURE
+            }
         }
-        Commands::CheckI18n { workspace } => {
-            i18n_check::check_i18n(&workspace)?;
-        }
-        Commands::CheckDocs { workspace } => {
-            docs_check::check_docs(&workspace)?;
-        }
-        Commands::CheckSize { workspace } => {
-            size_check::check_size(&workspace)?;
-        }
-        Commands::CheckTests { workspace } => {
-            tests_gate::check_tests(&workspace)?;
-        }
-        Commands::CheckHygiene { workspace } => {
-            hygiene_check::check_hygiene(&workspace)?;
-            version_check::check_versions(&workspace)?;
-        }
-        Commands::CheckChangelog { workspace } => {
-            changelog_check::check_changelog(&workspace)?;
-        }
-        Commands::CheckComments { workspace } => {
-            comment_check::check_comments(&workspace)?;
-        }
+        Commands::CheckI18n { workspace } => finish_standalone(
+            mode,
+            "check-i18n",
+            Some(&workspace),
+            i18n_check::check_i18n(&workspace),
+        ),
+        Commands::CheckDocs { workspace } => finish_standalone(
+            mode,
+            "check-docs",
+            Some(&workspace),
+            docs_check::check_docs(&workspace),
+        ),
+        Commands::CheckSize { workspace } => finish_standalone(
+            mode,
+            "check-size",
+            Some(&workspace),
+            size_check::check_size(&workspace),
+        ),
+        Commands::CheckTests { workspace } => finish_standalone(
+            mode,
+            "check-tests",
+            Some(&workspace),
+            tests_gate::check_tests(&workspace),
+        ),
+        Commands::CheckHygiene { workspace } => finish_standalone(
+            mode,
+            "check-hygiene",
+            Some(&workspace),
+            hygiene_check::check_hygiene(&workspace)
+                .and_then(|()| version_check::check_versions(&workspace).map(|_| ())),
+        ),
+        Commands::CheckChangelog { workspace } => finish_standalone(
+            mode,
+            "check-changelog",
+            Some(&workspace),
+            changelog_check::check_changelog(&workspace),
+        ),
+        Commands::CheckComments { workspace } => finish_standalone(
+            mode,
+            "check-comments",
+            Some(&workspace),
+            comment_check::check_comments(&workspace),
+        ),
         #[cfg(feature = "package")]
-        Commands::Package { out_dir } => {
-            package::run_package(out_dir)?;
-        }
+        Commands::Package { out_dir } => finish_standalone(
+            mode,
+            "package",
+            None,
+            package::run_package(out_dir).map_err(|err| err.to_string()),
+        ),
         Commands::GenCorpus { output, count } => {
-            println!("Generating {count} synthetic records to {output:?}...");
-            corpus::generate_synthetic_corpus(&output, count)?;
-            println!("Done.");
+            let started = Instant::now();
+            print_title(mode, "Cairn GenCorpus", None);
+            let mut kv = KeyValues::new();
+            kv.push("Output", clean_path(&output));
+            kv.push("Records", format_count(count));
+            print!("{}", kv.render(mode, 2));
+            let result = corpus::generate_synthetic_corpus(&output, count)
+                .map(|()| {
+                    print_verdict(
+                        mode,
+                        true,
+                        &format!(
+                            "Generated {} records ({})",
+                            format_count(count),
+                            format_duration(started.elapsed())
+                        ),
+                    );
+                })
+                .map_err(|err| err.to_string());
+            finish_standalone(mode, "gen-corpus", None, result)
         }
         #[cfg(feature = "bench")]
         Commands::BenchQuery {
@@ -526,7 +699,10 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             property_index,
             property_ratio,
             unique_property_strings,
-        } => {
+        } => finish_standalone(
+            mode,
+            "bench-query",
+            None,
             bench::run_benchmark(
                 &corpus,
                 runs,
@@ -535,11 +711,10 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                 property_index,
                 property_ratio,
                 unique_property_strings,
-            )?;
-        }
+            )
+            .map_err(|err| err.to_string()),
+        ),
     }
-
-    Ok(())
 }
 
 #[cfg(test)]
@@ -549,19 +724,38 @@ mod tests {
     #[test]
     fn verify_test_args_selects_nextest_when_available_or_falls_back_to_cargo_test() {
         assert_eq!(
-            verify_test_args(&[], true),
+            verify_test_args(&[], true, false),
             vec!["nextest", "run", "--workspace"]
         );
-        assert_eq!(verify_test_args(&[], false), vec!["test", "--workspace"]);
+        assert_eq!(
+            verify_test_args(&[], true, true),
+            vec!["nextest", "run", "--status-level", "pass", "--workspace"]
+        );
+        assert_eq!(
+            verify_test_args(&[], false, false),
+            vec!["test", "--workspace", "--", "--quiet"]
+        );
+        assert_eq!(
+            verify_test_args(&[], false, true),
+            vec!["test", "--workspace"]
+        );
 
         let packages = vec!["cairn-core".to_string(), "cairn-ntfs".to_string()];
         assert_eq!(
-            verify_test_args(&packages, true),
+            verify_test_args(&packages, true, false),
             vec!["nextest", "run", "-p", "cairn-core", "-p", "cairn-ntfs"]
         );
         assert_eq!(
-            verify_test_args(&packages, false),
-            vec!["test", "-p", "cairn-core", "-p", "cairn-ntfs"]
+            verify_test_args(&packages, false, false),
+            vec![
+                "test",
+                "-p",
+                "cairn-core",
+                "-p",
+                "cairn-ntfs",
+                "--",
+                "--quiet"
+            ]
         );
     }
 }

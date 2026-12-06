@@ -24,7 +24,7 @@ const LOCALE_NAMES: [&str; 2] = ["zh-CN", "en-US"];
 
 pub fn check_i18n(workspace: &Path) -> Result<(), String> {
     let summary = check_i18n_summary(workspace)?;
-    println!("{summary}");
+    xtask::output::print_gate_pass(xtask::output::OutputMode::from_env(), "i18n", &summary);
     Ok(())
 }
 
@@ -55,8 +55,10 @@ pub(crate) fn check_i18n_summary(workspace: &Path) -> Result<String, String> {
     }
 
     Ok(format!(
-        "i18n check passed: {checked} crate(s) aligned between {} and {}.",
-        LOCALE_NAMES[0], LOCALE_NAMES[1]
+        "{checked} {} aligned ({} / {})",
+        xtask::output::plural(checked, "crate", "crates"),
+        LOCALE_NAMES[0],
+        LOCALE_NAMES[1]
     ))
 }
 

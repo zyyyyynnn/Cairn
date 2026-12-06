@@ -91,7 +91,7 @@ const EXTERNAL_CONTEXT: &[&str] = &[
 
 pub(crate) fn check_versions(workspace: &Path) -> Result<usize, String> {
     let (scanned, summary) = check_versions_inner(workspace)?;
-    println!("{summary}");
+    xtask::output::print_gate_pass(xtask::output::OutputMode::from_env(), "version", &summary);
     Ok(scanned)
 }
 
@@ -118,7 +118,8 @@ fn check_versions_inner(workspace: &Path) -> Result<(usize, String), String> {
     Ok((
         scanned,
         format!(
-            "version check passed: product `{version}`, {members} member manifest(s), {scanned} file(s) scanned"
+            "product {version}, {members} workspace members, {} files aligned",
+            xtask::output::format_count(scanned)
         ),
     ))
 }
