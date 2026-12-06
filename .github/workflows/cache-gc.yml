@@ -2,7 +2,7 @@ name: Actions Cache GC
 
 on:
   schedule:
-    - cron: "0 3 * * 0"
+    - cron: "0 3 */4 * *"
   workflow_dispatch:
 
 permissions: {}
@@ -18,8 +18,20 @@ jobs:
     timeout-minutes: 10
     permissions:
       actions: write
+      contents: read
       pull-requests: read
     steps:
+      - name: Checkout repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+      - name: Maintain Cloudflare R2 cache
+        env:
+          R2_BUCKET: ${{ secrets.KACHE_R2_BUCKET }}
+          R2_ENDPOINT: ${{ secrets.KACHE_R2_ENDPOINT }}
+          R2_ACCESS_KEY_ID: ${{ secrets.KACHE_R2_ACCESS_KEY_ID }}
+          R2_SECRET_ACCESS_KEY: ${{ secrets.KACHE_R2_SECRET_ACCESS_KEY }}
+        run: node .github/actions/r2-cache/maintain.mjs
       - name: Delete caches for closed pull requests
         env:
           GH_TOKEN: ${{ github.token }}

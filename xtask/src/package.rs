@@ -12,6 +12,7 @@
 
 use std::error::Error;
 use std::fs;
+use std::io::{BufReader, Read};
 use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::time::{SystemTime, UNIX_EPOCH};
@@ -239,9 +240,7 @@ fn build_package(
     fs::copy(&manifest_source, &manifest_path)?;
 
     println!("Injecting installer manifest...");
-    for name in [UNINSTALLER_NAME, SETUP_EXE_NAME] {
-        inject_manifest(&staging_dir.join(name), mt, &manifest_path)?;
-    }
+    inject_manifests_parallel(staging_dir, mt, &manifest_path)?;
 
     println!("Building MSI...");
     let msi_path = staging_dir.join(MSI_NAME);
@@ -253,6 +252,10 @@ fn build_package(
         .args(["-pdbtype", "none"]);
     if let Some(level) = msi_compression {
         msi_cmd.args(["-dcl", level]);
+    }
+    if msi_compression != Some("none") {
+        let threads = wix_cab_threads();
+        msi_cmd.args(["-ct", &threads.to_string()]);
     }
     msi_cmd
         .arg("-ext")
@@ -286,15 +289,72 @@ fn build_package(
     Ok(())
 }
 
-fn copy_binaries(bin_dir: &Path, staging_dir: &Path) -> Result<(), Box<dyn Error>> {
-    for name in package_binaries() {
-        let source = bin_dir.join(name);
-        if !source.is_file() {
-            return Err(format!("missing release binary: {}", source.display()).into());
-        }
-        fs::copy(&source, staging_dir.join(name))?;
+fn wix_cab_threads() -> usize {
+    std::thread::available_parallelism()
+        .map(std::num::NonZeroUsize::get)
+        .unwrap_or(2)
+        .clamp(1, 8)
+}
+
+fn stage_binary(source: &Path, dest: &Path, mutable: bool) -> Result<(), String> {
+    if !source.is_file() {
+        return Err(format!("missing release binary: {}", source.display()));
     }
-    Ok(())
+    if !mutable && fs::hard_link(source, dest).is_ok() {
+        return Ok(());
+    }
+    fs::copy(source, dest)
+        .map(|_| ())
+        .map_err(|err| format!("failed to copy {}: {err}", source.display()))
+}
+
+fn copy_binaries(bin_dir: &Path, staging_dir: &Path) -> Result<(), Box<dyn Error>> {
+    let names: Vec<&'static str> = package_binaries().collect();
+    std::thread::scope(|scope| {
+        let handles: Vec<_> = names
+            .into_iter()
+            .map(|name| {
+                let source = bin_dir.join(name);
+                let dest = staging_dir.join(name);
+                let mutable = matches!(name, SETUP_EXE_NAME | UNINSTALLER_NAME);
+                scope.spawn(move || stage_binary(&source, &dest, mutable))
+            })
+            .collect();
+        for handle in handles {
+            match handle.join() {
+                Ok(Ok(())) => {}
+                Ok(Err(err)) => return Err(err.into()),
+                Err(_) => return Err("binary staging thread panicked".into()),
+            }
+        }
+        Ok(())
+    })
+}
+
+fn inject_manifests_parallel(
+    staging_dir: &Path,
+    mt: &Path,
+    manifest: &Path,
+) -> Result<(), Box<dyn Error>> {
+    std::thread::scope(|scope| {
+        let handles: Vec<_> = [UNINSTALLER_NAME, SETUP_EXE_NAME]
+            .into_iter()
+            .map(|name| {
+                let exe = staging_dir.join(name);
+                scope.spawn(move || {
+                    inject_manifest(&exe, mt, manifest).map_err(|err| err.to_string())
+                })
+            })
+            .collect();
+        for handle in handles {
+            match handle.join() {
+                Ok(Ok(())) => {}
+                Ok(Err(err)) => return Err(err.into()),
+                Err(_) => return Err("manifest injection thread panicked".into()),
+            }
+        }
+        Ok(())
+    })
 }
 
 fn inject_manifest(exe: &Path, mt: &Path, manifest: &Path) -> Result<(), Box<dyn Error>> {
@@ -765,19 +825,55 @@ fn generate_wix_template(wxs_path: &Path) -> Result<(), Box<dyn Error>> {
     Ok(())
 }
 
-fn generate_sha256sums(staging_dir: &Path, sums_path: &Path) -> Result<(), Box<dyn Error>> {
-    let mut entries = Vec::new();
+fn sha256_file_digest(path: &Path) -> Result<String, String> {
+    use sha2::{Digest, Sha256};
 
-    for file_name in RELEASE_ARTIFACTS {
-        if file_name == SHA256SUMS_NAME {
-            continue;
+    let file =
+        fs::File::open(path).map_err(|err| format!("failed to open {}: {err}", path.display()))?;
+    let mut reader = BufReader::with_capacity(64 * 1024, file);
+    let mut hasher = Sha256::new();
+    let mut buf = [0u8; 64 * 1024];
+    loop {
+        let read = reader
+            .read(&mut buf)
+            .map_err(|err| format!("failed to read {}: {err}", path.display()))?;
+        if read == 0 {
+            break;
         }
-        let file_path = staging_dir.join(file_name);
-        require_artifact(&file_path, "SHA-256 manifest")?;
-        let bytes = fs::read(&file_path)?;
-        let digest = sha256_digest(&bytes);
-        entries.push(format!("{digest}  {file_name}"));
+        hasher.update(&buf[..read]);
     }
+    Ok(cairn_protocol::encode_lower_hex(&hasher.finalize()))
+}
+
+fn generate_sha256sums(staging_dir: &Path, sums_path: &Path) -> Result<(), Box<dyn Error>> {
+    let targets: Vec<&'static str> = RELEASE_ARTIFACTS
+        .into_iter()
+        .filter(|name| *name != SHA256SUMS_NAME)
+        .collect();
+    for file_name in &targets {
+        require_artifact(&staging_dir.join(file_name), "SHA-256 manifest")?;
+    }
+
+    let entries = std::thread::scope(|scope| {
+        let handles: Vec<_> = targets
+            .into_iter()
+            .map(|file_name| {
+                let file_path = staging_dir.join(file_name);
+                scope.spawn(move || {
+                    sha256_file_digest(&file_path).map(|digest| format!("{digest}  {file_name}"))
+                })
+            })
+            .collect();
+        let mut results = Vec::with_capacity(handles.len());
+        for handle in handles {
+            match handle.join() {
+                Ok(Ok(line)) => results.push(line),
+                Ok(Err(err)) => return Err::<Vec<String>, Box<dyn Error>>(err.into()),
+                Err(_) => return Err("SHA-256 hashing thread panicked".into()),
+            }
+        }
+        Ok(results)
+    })?;
 
     let sums_content = entries.join("\n") + "\n";
     fs::write(sums_path, sums_content)?;

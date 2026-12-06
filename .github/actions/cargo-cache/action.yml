@@ -6,6 +6,10 @@ inputs:
   shared-key:
     description: Shared cache slot key for R2 cache or Swatinem/rust-cache fallback
     required: true
+  fallback-keys:
+    description: Optional comma-separated sibling R2 cache slots to fall back to on cold miss
+    required: false
+    default: ""
   cache-workspace-crates:
     description: Pass through cache-workspace-crates to Swatinem/rust-cache fallback
     required: false
@@ -39,6 +43,7 @@ runs:
       uses: ./.github/actions/r2-cache # zizmor: ignore[self-repository]
       with:
         shared-key: ${{ inputs.shared-key }}
+        fallback-keys: ${{ inputs.fallback-keys }}
         save-cache: ${{ inputs.save-cache }}
         r2-bucket: ${{ inputs.r2-bucket }}
         r2-endpoint: ${{ inputs.r2-endpoint }}
