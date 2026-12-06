@@ -469,7 +469,7 @@ jobs:
         uses: ./.github/actions/cargo-cache # zizmor: ignore[self-repository]
         with:
           shared-key: windows-bench-query-${{ github.event_name == 'pull_request' && 'pr' || 'main' }}
-          fallback-keys: windows-release-engine-${{ github.event_name == 'pull_request' && 'pr' || 'main' }}
+          fallback-keys: ${{ github.event_name != 'pull_request' && 'windows-release-engine-main' || '' }}
           r2-bucket: ${{ secrets.KACHE_R2_BUCKET }}
           r2-endpoint: ${{ secrets.KACHE_R2_ENDPOINT }}
           r2-access-key-id: ${{ secrets.KACHE_R2_ACCESS_KEY_ID }}

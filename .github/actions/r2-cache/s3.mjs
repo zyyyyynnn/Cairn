@@ -48,6 +48,18 @@ function escapeXml(value) {
     .replaceAll("'", "&apos;");
 }
 
+const XML_ENTITIES = {
+  "&amp;": "&",
+  "&lt;": "<",
+  "&gt;": ">",
+  "&quot;": '"',
+  "&apos;": "'",
+};
+
+function unescapeXml(value) {
+  return value.replace(/&(?:amp|lt|gt|quot|apos);/g, (entity) => XML_ENTITIES[entity]);
+}
+
 export class R2Client {
   constructor({ endpoint, bucket, accessKeyId, secretAccessKey }) {
     const normalized = endpoint.replace(/\/+$/, "");
@@ -219,12 +231,7 @@ export class R2Client {
         const lmMatch = block.match(/<LastModified>([^<]+)<\/LastModified>/);
         if (keyMatch) {
           items.push({
-            key: keyMatch[1]
-              .replaceAll("&amp;", "&")
-              .replaceAll("&lt;", "<")
-              .replaceAll("&gt;", ">")
-              .replaceAll("&quot;", '"')
-              .replaceAll("&apos;", "'"),
+            key: unescapeXml(keyMatch[1]),
             size: sizeMatch ? Number(sizeMatch[1]) : 0,
             lastModified: lmMatch ? lmMatch[1] : "",
           });
@@ -233,7 +240,7 @@ export class R2Client {
       const truncMatch = xml.match(/<IsTruncated>(true|false)<\/IsTruncated>/);
       const tokenMatch = xml.match(/<NextContinuationToken>([\s\S]*?)<\/NextContinuationToken>/);
       if (truncMatch?.[1] === "true" && tokenMatch?.[1]) {
-        continuationToken = tokenMatch[1].replaceAll("&amp;", "&");
+        continuationToken = unescapeXml(tokenMatch[1]);
       } else {
         break;
       }
