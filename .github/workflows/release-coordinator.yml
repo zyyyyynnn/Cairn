@@ -166,30 +166,6 @@ jobs:
           permission-contents: write
           permission-pull-requests: write
 
-      - name: Resolve release app git identity
-        id: app-identity
-        if: steps.plan.outputs.mode != 'noop'
-        env:
-          GH_TOKEN: ${{ github.token }}
-          APP_SLUG: ${{ steps.app-token.outputs.app-slug }}
-        run: |
-          set -euo pipefail
-          bot_id=""
-          if [[ -n "${APP_SLUG:-}" ]]; then
-            bot_id="$(gh api "users/${APP_SLUG}%5Bbot%5D" --jq '.id')"
-          fi
-          if [[ -z "${APP_SLUG:-}" || ! "${bot_id:-}" =~ ^[0-9]+$ ]]; then
-            echo "::error::Failed to resolve valid GitHub App bot identity (slug='${APP_SLUG:-}', id='${bot_id:-}')."
-            exit 1
-          fi
-          bot_login="${APP_SLUG}[bot]"
-          bot_email="${bot_id}+${bot_login}@users.noreply.github.com"
-          {
-            printf 'name=%s\n' "$bot_login"
-            printf 'email=%s\n' "$bot_email"
-            printf 'git_actor=%s <%s>\n' "$bot_login" "$bot_email"
-          } >> "$GITHUB_OUTPUT"
-
       - name: Prepare version bump and release notes
         if: steps.plan.outputs.mode == 'prepare_pr'
         env:
@@ -335,8 +311,8 @@ jobs:
           base: main
           delete-branch: true
           commit-message: "chore(release): prepare ${{ steps.plan.outputs.tag }}"
-          committer: ${{ steps.app-identity.outputs.git_actor }}
-          author: ${{ steps.app-identity.outputs.git_actor }}
+          committer: zyyyyynnn <1974447317@qq.com>
+          author: zyyyyynnn <1974447317@qq.com>
           title: "chore(release): prepare ${{ steps.plan.outputs.tag }}"
           body-path: ${{ runner.temp }}/release-pr-body.md
 
@@ -344,8 +320,8 @@ jobs:
         if: steps.plan.outputs.mode == 'tag_release'
         env:
           RELEASE_APP_TOKEN: ${{ steps.app-token.outputs.token }}
-          GIT_TAGGER_NAME: ${{ steps.app-identity.outputs.name }}
-          GIT_TAGGER_EMAIL: ${{ steps.app-identity.outputs.email }}
+          GIT_TAGGER_NAME: zyyyyynnn
+          GIT_TAGGER_EMAIL: 1974447317@qq.com
           RELEASE_TAG: ${{ steps.plan.outputs.tag }}
           TARGET_SHA: ${{ github.sha }}
         run: |
