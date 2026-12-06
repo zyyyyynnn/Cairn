@@ -1,0 +1,198 @@
+import crypto from "node:crypto";
+import fs from "node:fs";
+import path from "node:path";
+
+export const MANIFEST_REL_PATH = path.join("target", ".cairn-src-manifest.json");
+
+const ROOT_FILES = [
+  "Cargo.toml",
+  "Cargo.lock",
+  "clippy.toml",
+  "rust-toolchain.toml",
+  ".cargo/config.toml",
+];
+
+const WALK_DIRS = ["crates", "xtask", "assets"];
+
+function toPosix(rel) {
+  return rel.split(path.sep).join("/");
+}
+
+function sha256File(absPath) {
+  return crypto.createHash("sha256").update(fs.readFileSync(absPath)).digest("hex");
+}
+
+function walkFiles(workspace, relDir, out) {
+  const absDir = path.join(workspace, relDir);
+  if (!fs.existsSync(absDir)) return;
+  const entries = fs.readdirSync(absDir, { withFileTypes: true });
+  for (const entry of entries) {
+    if (entry.name === ".git" || entry.name === "target" || entry.name === "node_modules") {
+      continue;
+    }
+    const childRel = path.join(relDir, entry.name);
+    if (entry.isDirectory()) {
+      walkFiles(workspace, childRel, out);
+    } else if (entry.isFile()) {
+      out.push(toPosix(childRel));
+    }
+  }
+}
+
+export function collectTrackedFiles(workspace) {
+  const files = [];
+  for (const rel of ROOT_FILES) {
+    if (fs.existsSync(path.join(workspace, rel))) {
+      files.push(rel);
+    }
+  }
+  for (const dir of WALK_DIRS) {
+    walkFiles(workspace, dir, files);
+  }
+  files.sort();
+  return files;
+}
+
+export function scanWorkspaceSources(workspace) {
+  const relFiles = collectTrackedFiles(workspace);
+  const files = {};
+  const wsHasher = crypto.createHash("sha256");
+  for (const rel of relFiles) {
+    const abs = path.join(workspace, rel);
+    const stat = fs.statSync(abs);
+    const sha256 = sha256File(abs);
+    files[rel] = { sha256, mtimeMs: Math.floor(stat.mtimeMs) };
+    wsHasher.update(`${rel}\0${sha256}\n`);
+  }
+  const clippyHash = files["clippy.toml"] ? files["clippy.toml"].sha256.slice(0, 16) : "none";
+  return {
+    files,
+    clippyHash,
+    workspaceSrcHash: wsHasher.digest("hex").slice(0, 16),
+  };
+}
+
+export function writeWorkspaceManifest(workspace, { buildStartMs, savedAtMs, lockHash }) {
+  const scanned = scanWorkspaceSources(workspace);
+  const manifest = {
+    buildStartMs,
+    savedAtMs,
+    lockHash,
+    clippyHash: scanned.clippyHash,
+    workspaceSrcHash: scanned.workspaceSrcHash,
+    files: scanned.files,
+  };
+  const outPath = path.join(workspace, MANIFEST_REL_PATH);
+  fs.mkdirSync(path.dirname(outPath), { recursive: true });
+  fs.writeFileSync(outPath, JSON.stringify(manifest), "utf8");
+  return scanned;
+}
+
+function findEnclosingManifest(workspace, relPath) {
+  const parts = relPath.split("/");
+  for (let len = parts.length - 1; len >= 1; len--) {
+    const candidate = path.join(workspace, ...parts.slice(0, len), "Cargo.toml");
+    if (fs.existsSync(candidate)) {
+      return candidate;
+    }
+  }
+  const rootManifest = path.join(workspace, "Cargo.toml");
+  return fs.existsSync(rootManifest) ? rootManifest : null;
+}
+
+export function restoreWorkspaceMtimes(workspace) {
+  const manifestPath = path.join(workspace, MANIFEST_REL_PATH);
+  const scanned = scanWorkspaceSources(workspace);
+  if (!fs.existsSync(manifestPath)) {
+    return {
+      restored: 0,
+      modified: 0,
+      added: 0,
+      deleted: 0,
+      skippedReason: "manifest absent",
+      workspaceSrcHash: scanned.workspaceSrcHash,
+    };
+  }
+
+  let manifest;
+  try {
+    manifest = JSON.parse(fs.readFileSync(manifestPath, "utf8"));
+  } catch {
+    return {
+      restored: 0,
+      modified: 0,
+      added: 0,
+      deleted: 0,
+      skippedReason: "manifest unreadable",
+      workspaceSrcHash: scanned.workspaceSrcHash,
+    };
+  }
+
+  if (manifest.clippyHash !== scanned.clippyHash) {
+    return {
+      restored: 0,
+      modified: Object.keys(scanned.files).length,
+      added: 0,
+      deleted: 0,
+      skippedReason: "clippy.toml changed",
+      workspaceSrcHash: scanned.workspaceSrcHash,
+    };
+  }
+
+  const prevFiles = manifest.files || {};
+  const nowMs = Date.now();
+  const buildStartMs = Number(manifest.buildStartMs || manifest.savedAtMs || 0);
+  const savedAtMs = Number(manifest.savedAtMs || buildStartMs || 0);
+  if (savedAtMs > nowMs + 2_000) {
+    return {
+      restored: 0,
+      modified: Object.keys(scanned.files).length,
+      added: 0,
+      deleted: 0,
+      skippedReason: "clock skew detected",
+      workspaceSrcHash: scanned.workspaceSrcHash,
+    };
+  }
+  const safeFreshMs = Math.max(0, Math.min(buildStartMs, nowMs) - 5_000);
+  const dirtyDate = new Date(nowMs);
+
+  let restored = 0;
+  let modified = 0;
+  let added = 0;
+  let deleted = 0;
+
+  for (const [rel, cur] of Object.entries(scanned.files)) {
+    const abs = path.join(workspace, rel);
+    const prev = prevFiles[rel];
+    if (prev && prev.sha256 === cur.sha256) {
+      const targetMs = Math.min(Number(prev.mtimeMs || safeFreshMs), safeFreshMs);
+      const freshDate = new Date(targetMs);
+      fs.utimesSync(abs, freshDate, freshDate);
+      restored++;
+    } else {
+      if (prev) modified++;
+      else added++;
+    }
+  }
+
+  const touchedManifests = new Set();
+  for (const prevRel of Object.keys(prevFiles)) {
+    if (!Object.prototype.hasOwnProperty.call(scanned.files, prevRel)) {
+      deleted++;
+      const crateToml = findEnclosingManifest(workspace, prevRel);
+      if (crateToml && !touchedManifests.has(crateToml)) {
+        fs.utimesSync(crateToml, dirtyDate, dirtyDate);
+        touchedManifests.add(crateToml);
+      }
+    }
+  }
+
+  return {
+    restored,
+    modified,
+    added,
+    deleted,
+    skippedReason: "",
+    workspaceSrcHash: scanned.workspaceSrcHash,
+  };
+}
