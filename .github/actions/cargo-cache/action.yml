@@ -34,6 +34,45 @@ inputs:
 runs:
   using: "composite"
   steps:
+    - name: Write kache remote policy config
+      if: inputs.r2-bucket != '' && inputs.r2-endpoint != '' && inputs.r2-access-key-id != '' && inputs.r2-secret-access-key != ''
+      shell: bash
+      env:
+        R2_BUCKET: ${{ inputs.r2-bucket }}
+        R2_ENDPOINT: ${{ inputs.r2-endpoint }}
+        SAVE_CACHE: ${{ inputs.save-cache }}
+      # Writes non-secret R2 prefix/policy config under RUNNER_TEMP and exports KACHE_CONFIG.
+      run: | # zizmor: ignore[github-env]
+        set -euo pipefail
+        node - <<'JS'
+        const fs = require("node:fs");
+        const path = require("node:path");
+        const cacheDir = path.join(process.env.RUNNER_TEMP, "kache");
+        fs.mkdirSync(cacheDir, { recursive: true });
+        const configPath = path.join(cacheDir, "cairn-kache.toml");
+        const lines = [
+          "[cache]",
+          'github_writes = ["schedule", "merge_group"]',
+          "s3_concurrency = 32",
+          "compression_level = 3",
+        ];
+        if (process.env.SAVE_CACHE !== "true") {
+          lines.push("remote_readonly = true");
+        }
+        lines.push(
+          "",
+          "[cache.remote]",
+          'type = "s3"',
+          `bucket = ${JSON.stringify(process.env.R2_BUCKET)}`,
+          'region = "auto"',
+          'prefix = "cairn"',
+          'pull_request_prefix = "cairn-pr"',
+          `endpoint = ${JSON.stringify(process.env.R2_ENDPOINT)}`,
+          "",
+        );
+        fs.writeFileSync(configPath, lines.join("\n"), { mode: 0o600 });
+        fs.appendFileSync(process.env.GITHUB_ENV, `KACHE_CONFIG=${configPath}\n`);
+        JS
     - name: Kache remote build cache
       if: inputs.r2-bucket != '' && inputs.r2-endpoint != '' && inputs.r2-access-key-id != '' && inputs.r2-secret-access-key != ''
       uses: kunobi-ninja/kache-action@061011817fd04b0e460f79d6bb3c115b1fc8f029
@@ -46,6 +85,7 @@ runs:
         s3-secret-access-key: ${{ inputs.r2-secret-access-key }}
         cache-dir: ${{ runner.temp }}/kache
         manifest-key: ${{ inputs.shared-key }}
+        min-compile-ms: "300"
         warm: "true"
         github-cache: "false"
         save-cache: ${{ inputs.save-cache }}
