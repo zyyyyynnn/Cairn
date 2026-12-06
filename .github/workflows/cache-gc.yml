@@ -114,8 +114,27 @@ jobs:
                   sys.exit(f"Failed to delete cache {cache_id} (PR #{pr_num}): {detail}")
               deleted += 1
 
-          print(
-              f"PR cache GC complete: scanned={scanned}, "
-              f"deleted_closed={deleted}, already_gone={already_gone}, preserved_open={preserved_open}."
-          )
+          rows = [
+              ("Scanned", f"{scanned} PR caches"),
+              ("Deleted", f"{deleted} closed PR caches"),
+              ("Missing", f"{already_gone} already gone"),
+              ("Preserved", f"{preserved_open} open PR caches"),
+          ]
+          col0 = max(len("METRIC"), len("PASS"), max(len(k) for k, _ in rows))
+          col1 = max(len("VALUE"), max(len(v) for _, v in rows))
+          footer_detail = f"deleted {deleted}, preserved {preserved_open}"
+          total_w = max(col0 + 2 + col1, col0 + 2 + len(footer_detail))
+          use_color = os.environ.get("GITHUB_ACTIONS") == "true" and not os.environ.get("NO_COLOR")
+          ch = "─" if use_color else "-"
+          bold = "\x1b[1m" if use_color else ""
+          dim = "\x1b[2m" if use_color else ""
+          green = "\x1b[1;32m" if use_color else ""
+          reset = "\x1b[0m" if use_color else ""
+          print(f"{bold}GitHub Actions PR Cache GC{reset}\n")
+          print(f"  {dim}{'METRIC':<{col0}}  VALUE{reset}")
+          print(f"  {dim}{ch * col0}  {ch * col1}{reset}")
+          for key, value in rows:
+              print(f"  {key:<{col0}}  {value}")
+          print(f"  {dim}{ch * total_w}{reset}")
+          print(f"  {green}{'PASS':<{col0}}{reset}  {footer_detail}")
           PY

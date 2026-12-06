@@ -151,7 +151,7 @@ jobs:
           curl -fsSL "https://github.com/rhysd/actionlint/releases/download/v1.7.12/actionlint_1.7.12_linux_amd64.tar.gz" | tar -xz -C "${RUNNER_TEMP}" actionlint
           "${RUNNER_TEMP}/actionlint"
       - name: Audit GitHub Actions
-        run: zizmor .github/workflows .github/actions
+        run: zizmor -q --no-progress --offline .github/workflows .github/actions
       - name: Resolve Rust toolchain
         id: rust-toolchain
         run: |
@@ -763,7 +763,7 @@ jobs:
         if: needs.changes.result == 'success' && needs.changes.outputs.docs_only != 'true' && needs.changes.outputs.run_package == 'true'
         shell: pwsh
         env:
-          CAIRN_BIN_DIR: ${{ github.workspace }}/release-bin
+          CAIRN_BIN_DIR: ${{ github.workspace }}\release-bin
           CAIRN_MSI_COMPRESSION: ${{ github.event_name == 'pull_request' && 'none' || '' }}
         run: |
           $ErrorActionPreference = 'Stop'

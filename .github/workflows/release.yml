@@ -306,7 +306,7 @@ jobs:
       - name: Package Windows installer
         shell: pwsh
         env:
-          CAIRN_BIN_DIR: ${{ github.workspace }}/release-bin
+          CAIRN_BIN_DIR: ${{ github.workspace }}\release-bin
           GITHUB_REF_TYPE: tag
           GITHUB_REF_NAME: ${{ needs.tag.outputs.tag }}
         run: |

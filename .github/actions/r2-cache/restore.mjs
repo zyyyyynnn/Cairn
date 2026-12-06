@@ -12,8 +12,11 @@ import {
   extractR2Archive,
   formatMiB,
   formatSec,
+  formatTitle,
   getInput,
+  getOutputMode,
   parseFallbackSlots,
+  renderTable,
   resolveRustPaths,
   sanitizeSlot,
   saveState,
@@ -196,7 +199,6 @@ async function restoreTarget(client, { slot, fallbackSlots, isPr, configHash, lo
 
 function populateCargoSources(workspace) {
   const start = Date.now();
-  console.log("Populating complete Windows Cargo sources on cache miss...");
   const result = cp.spawnSync(
     "cargo",
     [
@@ -207,14 +209,15 @@ function populateCargoSources(workspace) {
       "--format-version",
       "1",
     ],
-    { cwd: workspace, stdio: ["ignore", "ignore", "inherit"] },
+    { cwd: workspace, stdio: ["ignore", "ignore", "pipe"], encoding: "utf8" },
   );
+  const elapsedMs = Date.now() - start;
   if (result.status !== 0) {
-    warn(`cargo metadata pre-fetch exited with status ${result.status}; continuing build.`);
-    return Date.now() - start;
+    const detail = (result.stderr || "").trim();
+    warn(`cargo metadata pre-fetch exited with status ${result.status}${detail ? `: ${detail}` : ""}; continuing build.`);
+    return { ok: false, ms: elapsedMs };
   }
-  console.log(`Populated Cargo sources in ${formatSec(Date.now() - start)}.`);
-  return Date.now() - start;
+  return { ok: true, ms: elapsedMs };
 }
 
 async function main() {
@@ -268,8 +271,14 @@ async function main() {
     client.destroy();
   }
 
+  let prefetchRes = null;
   if (!srcRes.hit && saveCache) {
-    populateCargoSources(workspace);
+    prefetchRes = populateCargoSources(workspace);
+    srcRes = {
+      ...srcRes,
+      ms: srcRes.ms + prefetchRes.ms,
+      status: prefetchRes.ok ? `miss (pre-fetched ${formatSec(prefetchRes.ms)})` : "miss (pre-fetch failed)",
+    };
   }
 
   const buildStartMs = Date.now();
@@ -281,11 +290,53 @@ async function main() {
       : `${tgtRes.mtime.restored} fresh, ${tgtRes.mtime.modified} modified, ${tgtRes.mtime.added} added, ${tgtRes.mtime.deleted} deleted`
     : "n/a";
 
-  console.log(`R2 cache restore (${slot}, tier=${keys.writeTier}) finished in ${formatSec(totalMs)}:`);
-  console.log(`  Toolchain : ${tcRes.status} (${formatSec(tcRes.ms)})`);
-  console.log(`  Sources   : ${srcRes.status} (${formatSec(srcRes.ms)})`);
-  console.log(`  Target    : ${tgtRes.status} (${formatSec(tgtRes.ms)})`);
-  console.log(`  Workspace : ${mtimeNote}`);
+  const mode = getOutputMode();
+  const layerRow = (name, res) => {
+    let badge = { text: "MISS", tone: "warn" };
+    let detail = "cold build";
+    if (res.hit) {
+      badge = { text: "HIT", tone: "pass" };
+      const paren = res.status.match(/^hit \((.+)\)$/);
+      detail = paren ? paren[1].replace(", ", " · ") : res.status;
+    } else if (res.status.startsWith("miss (")) {
+      const paren = res.status.match(/^miss \((.+)\)$/);
+      detail = paren ? `cold build · ${paren[1]}` : "cold build";
+    } else if (res.status.startsWith("skip")) {
+      badge = { text: "SKIP", tone: "dim" };
+      detail = res.status.replace(/^skip\s*\((.+)\)$/, "$1");
+    } else if (res.status.startsWith("error")) {
+      badge = { text: "WARN", tone: "warn" };
+      detail = res.status;
+    }
+    return [badge, name, formatSec(res.ms), detail];
+  };
+
+  const wsBadge = tgtRes.mtime
+    ? tgtRes.mtime.skippedReason
+      ? { text: "SKIP", tone: "dim" }
+      : { text: "FRESH", tone: "pass" }
+    : { text: "SKIP", tone: "dim" };
+
+  const hits = [tcRes, srcRes, tgtRes].filter((r) => r.hit).length;
+  const footer =
+    hits === 3
+      ? { tag: "PASS", tone: "pass", detail: `3/3 cache layers hit (${formatSec(totalMs)} wall)` }
+      : { tag: "INFO", tone: "accent", detail: `${hits}/3 cache layers hit (${formatSec(totalMs)} wall)` };
+
+  console.log(`${formatTitle(mode, "R2 Cache Restore", `${slot} · tier=${keys.writeTier}`)}\n`);
+  console.log(
+    renderTable(
+      mode,
+      ["STATUS", "LAYER", "ELAPSED", "DETAIL"],
+      [
+        layerRow("Toolchain", tcRes),
+        layerRow("Sources", srcRes),
+        layerRow("Target", tgtRes),
+        [wsBadge, "Workspace", "-", mtimeNote],
+      ],
+      { indent: 2, footer },
+    ),
+  );
 
   saveState("slot", slot);
   saveState("toolchain_hash", toolchainHash);

@@ -4,6 +4,10 @@ import {
   appendSummary,
   computeWorkspaceHashes,
   formatMiB,
+  formatTitle,
+  getOutputMode,
+  paint,
+  renderTable,
 } from "./common.mjs";
 import { R2Client } from "./s3.mjs";
 
@@ -77,8 +81,10 @@ async function main() {
   const endpoint = (process.env.R2_ENDPOINT || "").trim();
   const accessKeyId = (process.env.R2_ACCESS_KEY_ID || "").trim();
   const secretAccessKey = (process.env.R2_SECRET_ACCESS_KEY || "").trim();
+  const mode = getOutputMode();
   if (!bucket || !endpoint || !accessKeyId || !secretAccessKey) {
-    console.log("R2 credentials not configured; skipping R2 maintenance.");
+    console.log(`${formatTitle(mode, "Cloudflare R2 Cache Maintenance")}\n`);
+    console.log(`  ${paint(mode, "dim", "SKIP")}  R2 credentials not configured`);
     return;
   }
 
@@ -120,19 +126,35 @@ async function main() {
       }
     });
 
+    const pluralObj = (n) => `${n} ${n === 1 ? "object" : "objects"}`;
+    const rows = [
+      ["Scanned", `${pluralObj(objects.length)} (${formatMiB(totalBytesBefore)})`],
+      ["Refreshed", `${pluralObj(refreshed)} (TTL keep-alive)`],
+      ["Kept", pluralObj(kept)],
+      ["Deleted", `${pluralObj(deleted)} (${formatMiB(deletedBytes)} legacy/stale)`],
+      ["Active", formatMiB(remainingBytes)],
+    ];
+
+    console.log(`${formatTitle(mode, "Cloudflare R2 Cache Maintenance")}\n`);
+    console.log(
+      renderTable(mode, ["METRIC", "VALUE"], rows, {
+        indent: 2,
+        footer: {
+          tag: "PASS",
+          tone: "pass",
+          detail: `Active R2 storage ${formatMiB(remainingBytes)} (${deleted} deleted, ${refreshed} refreshed)`,
+        },
+      }),
+    );
+
     const summary = [
       "### Cloudflare R2 Cache Maintenance",
       "",
       "| Metric | Value |",
       "| --- | --- |",
-      `| Scanned objects | ${objects.length} (${formatMiB(totalBytesBefore)}) |`,
-      `| Refreshed (TTL keep-alive) | ${refreshed} |`,
-      `| Kept as-is | ${kept} |`,
-      `| Deleted (legacy/stale) | ${deleted} (${formatMiB(deletedBytes)}) |`,
-      `| Active R2 storage | ${formatMiB(remainingBytes)} |`,
+      ...rows.map(([metric, value]) => `| ${metric} | ${value} |`),
     ].join("\n");
 
-    console.log(summary);
     appendSummary(summary);
   } finally {
     client.destroy();
@@ -140,6 +162,10 @@ async function main() {
 }
 
 main().catch((err) => {
-  console.error(`R2 maintenance failed: ${err.message}`);
+  const mode = getOutputMode();
+  console.error(`${paint(mode, "fail", "FAIL")}  Cloudflare R2 Cache Maintenance\n  ${err.message}`);
+  if (mode === "github") {
+    console.error(`::error title=R2 Cache Maintenance::${String(err.message).replace(/\r?\n/g, "%0A")}`);
+  }
   process.exit(1);
 });
