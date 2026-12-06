@@ -136,9 +136,15 @@ async function main() {
     ];
 
     console.log(`${formatTitle(mode, "Cloudflare R2 Cache Maintenance")}\n`);
-    console.log(renderTable(mode, ["METRIC", "VALUE"], rows, { indent: 2 }));
     console.log(
-      `\n  ${paint(mode, "pass", "PASS")}  Active R2 storage ${formatMiB(remainingBytes)} (${deleted} deleted, ${refreshed} refreshed)`,
+      renderTable(mode, ["METRIC", "VALUE"], rows, {
+        indent: 2,
+        footer: {
+          tag: "PASS",
+          tone: "pass",
+          detail: `Active R2 storage ${formatMiB(remainingBytes)} (${deleted} deleted, ${refreshed} refreshed)`,
+        },
+      }),
     );
 
     const summary = [

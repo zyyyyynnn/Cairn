@@ -202,12 +202,13 @@ pub fn format_duration(duration: Duration) -> String {
     let total_secs = duration.as_secs_f64();
     if duration < Duration::from_secs(1) {
         format!("{}ms", duration.as_millis())
-    } else if total_secs < 60.0 {
+    } else if (total_secs * 100.0).round() < 6_000.0 {
         format!("{total_secs:.2}s")
     } else {
-        let mins = (total_secs / 60.0).floor() as u64;
-        let rem = total_secs - (mins as f64 * 60.0);
-        format!("{mins}m{rem:04.1}s")
+        let tenths = (total_secs * 10.0).round() as u64;
+        let mins = tenths / 600;
+        let rem = tenths % 600;
+        format!("{mins}m{:02}.{}s", rem / 10, rem % 10)
     }
 }
 
@@ -566,7 +567,9 @@ mod tests {
         assert_eq!(format_duration(Duration::from_millis(42)), "42ms");
         assert_eq!(format_duration(Duration::from_millis(999)), "999ms");
         assert_eq!(format_duration(Duration::from_millis(1_840)), "1.84s");
+        assert_eq!(format_duration(Duration::from_millis(59_996)), "1m00.0s");
         assert_eq!(format_duration(Duration::from_millis(85_800)), "1m25.8s");
+        assert_eq!(format_duration(Duration::from_millis(119_960)), "2m00.0s");
 
         assert_eq!(format_latency_ms(Duration::from_micros(100)), "0.10ms");
         assert_eq!(format_latency_ms(Duration::from_micros(2_247)), "2.25ms");

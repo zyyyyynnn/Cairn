@@ -120,10 +120,10 @@ jobs:
               ("Missing", f"{already_gone} already gone"),
               ("Preserved", f"{preserved_open} open PR caches"),
           ]
-          col0 = max(len("METRIC"), max(len(k) for k, _ in rows))
+          col0 = max(len("METRIC"), len("PASS"), max(len(k) for k, _ in rows))
           col1 = max(len("VALUE"), max(len(v) for _, v in rows))
           footer_detail = f"deleted {deleted}, preserved {preserved_open}"
-          total_w = col0 + 2 + col1
+          total_w = max(col0 + 2 + col1, col0 + 2 + len(footer_detail))
           use_color = os.environ.get("GITHUB_ACTIONS") == "true" and not os.environ.get("NO_COLOR")
           ch = "─" if use_color else "-"
           bold = "\x1b[1m" if use_color else ""
@@ -135,6 +135,6 @@ jobs:
           print(f"  {dim}{ch * col0}  {ch * col1}{reset}")
           for key, value in rows:
               print(f"  {key:<{col0}}  {value}")
-          print(f"  {dim}{ch * total_w}{reset}\n")
-          print(f"  {green}PASS{reset}  {footer_detail}")
+          print(f"  {dim}{ch * total_w}{reset}")
+          print(f"  {green}{'PASS':<{col0}}{reset}  {footer_detail}")
           PY
