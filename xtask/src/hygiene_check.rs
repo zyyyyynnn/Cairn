@@ -12,7 +12,7 @@ use std::path::{Path, PathBuf};
 
 mod source_scan;
 
-pub(crate) use source_scan::{collect_rust_files, scan_rust_source};
+pub(crate) use source_scan::{ScannedSource, collect_rust_files, scan_rust_source};
 
 const TESTING_DOC: &str = "docs/engineering/testing.md";
 const CI_WORKFLOW_DOC: &str = ".github/workflows/ci.yml";
@@ -39,6 +39,12 @@ const FORBID_UNSAFE_ENTRYPOINTS: &[&str] = &[
 ];
 
 pub fn check_hygiene(workspace: &Path) -> Result<(), String> {
+    let summary = check_hygiene_summary(workspace)?;
+    println!("{summary}");
+    Ok(())
+}
+
+pub(crate) fn check_hygiene_summary(workspace: &Path) -> Result<String, String> {
     let mut violations = Vec::new();
 
     let rust_files = collect_rust_files(workspace)?;
@@ -54,14 +60,13 @@ pub fn check_hygiene(workspace: &Path) -> Result<(), String> {
         ));
     }
 
-    println!(
+    Ok(format!(
         "hygiene check passed: {} crates opt into workspace lints, {} ignored tests registered, {} Rust files & {} copy/spec files clean",
         member_count,
         ignored_count,
         rust_files.len(),
         copy_count
-    );
-    Ok(())
+    ))
 }
 
 const WORKSPACE_EDITION: &str = "2024";
@@ -465,13 +470,13 @@ fn check_sources(
     rust_files: &[PathBuf],
     violations: &mut Vec<String>,
 ) -> Result<usize, String> {
-    let mut actual: BTreeSet<(String, String)> = BTreeSet::new();
-
-    for file in rust_files {
+    let per_file = crate::gate_common::parallel_try_map(rust_files, |file| {
         let text = fs::read_to_string(file).map_err(|err| format!("{}: {err}", file.display()))?;
         let rel = rel_display(workspace, file);
         let crate_name = crate_name_for(&rel);
         let scanned = scan_rust_source(&text);
+        let mut file_violations = Vec::new();
+        let mut found_ignored = Vec::new();
 
         for (idx, (line_no, code)) in scanned.code_lines.iter().enumerate() {
             let trimmed = code.trim();
@@ -479,14 +484,14 @@ fn check_sources(
                 .iter()
                 .find(|lint| trimmed.contains(&format!("clippy::{lint}")))
             {
-                violations.push(format!(
+                file_violations.push(format!(
                     "{rel}:{line_no}: forbidden clippy suppression `{trimmed}` (`clippy::{forbidden_lint}`)"
                 ));
             }
             if trimmed.contains(concat!("core::prelude::", "rust_"))
                 || trimmed.contains(concat!("std::prelude::", "rust_"))
             {
-                violations.push(format!(
+                file_violations.push(format!(
                     "{rel}:{line_no}: forbidden edition-tied prelude import `{trimmed}`"
                 ));
             }
@@ -495,7 +500,7 @@ fn check_sources(
             }
             let raw_line = text.lines().nth(line_no.saturating_sub(1)).unwrap_or("");
             if !has_ignore_reason(raw_line) {
-                violations.push(format!(
+                file_violations.push(format!(
                     "{rel}:{line_no}: #[ignore] must include a non-empty reason (e.g. #[ignore = \"...\"])"
                 ));
             }
@@ -508,17 +513,26 @@ fn check_sources(
                         format!("{inline_modules}::{fn_name}")
                     };
                     let qualified = qualified_test_name(&rel, &fn_path);
-                    if !actual.insert((crate_name.clone(), qualified.clone())) {
-                        violations.push(format!(
-                            "{rel}:{line_no}: duplicate #[ignore] test `{crate_name}` `{qualified}`"
-                        ));
-                    }
+                    found_ignored.push((*line_no, crate_name.clone(), qualified));
                 }
                 None => {
-                    violations.push(format!(
+                    file_violations.push(format!(
                         "{rel}:{line_no}: #[ignore] attribute has no following `fn`"
                     ));
                 }
+            }
+        }
+        Ok((rel, file_violations, found_ignored))
+    })?;
+
+    let mut actual: BTreeSet<(String, String)> = BTreeSet::new();
+    for (rel, file_violations, found_ignored) in per_file {
+        violations.extend(file_violations);
+        for (line_no, crate_name, qualified) in found_ignored {
+            if !actual.insert((crate_name.clone(), qualified.clone())) {
+                violations.push(format!(
+                    "{rel}:{line_no}: duplicate #[ignore] test `{crate_name}` `{qualified}`"
+                ));
             }
         }
     }

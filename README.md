@@ -52,7 +52,6 @@ Cairn 将本地文件检索与多来源索引收敛于同一桌面工作台。�
 
 - Windows 10 / 11（x64）与 PowerShell 7+
 - Rust nightly（见 `rust-toolchain.toml`；`x86_64-pc-windows-msvc`）
-- CMake 与 NASM（`aws-lc-rs` 的 Windows 汇编后端构建依赖）
 - WiX Toolset v5（构建安装包）
 
 ### 本地开发与运行

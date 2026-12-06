@@ -18,10 +18,11 @@ env:
   CARGO_TERM_COLOR: always
   CARGO_INCREMENTAL: "0"
   CARGO_HTTP_MULTIPLEXING: "false"
+  NEXTEST_PROFILE: ci
 
 # Rust caches exclude root Cargo.toml from shared-key so version bumps keep external dependency caches hot.
 # Each build job configures rust-cache, its sparse index cache, and optional CARGO_NET_OFFLINE via
-# cargo-cache; Windows jobs use setup-windows-rust for Defender exclusions, optional NASM, and nextest.
+# cargo-cache; Windows jobs use setup-windows-rust for Defender exclusions and optional nextest.
 # PR builds (including Benchmark / Query) use lto=off while merge_group and workflow_dispatch use ThinLTO.
 
 jobs:
@@ -83,15 +84,18 @@ jobs:
             [[ -z "$file" ]] && continue
             case "$file" in
               Cargo.toml|Cargo.lock|rust-toolchain.toml|clippy.toml|deny.toml|.cargo/config.toml|.config/nextest.toml|.github/workflows/*|.github/actions/*) shared=true ;;
-              crates/cairn-cli/Cargo.toml|crates/cairn-cli/build.rs) engine=true; packaging=true ;;
-              crates/cairn-service/Cargo.toml|crates/cairn-service/build.rs|crates/cairn-worker/Cargo.toml|crates/cairn-worker/build.rs) engine=true; packaging=true ;;
-              xtask/src/package.rs|xtask/src/versioning.rs|xtask/src/lib.rs|xtask/Cargo.toml|xtask/build.rs|crates/cairn-setup/*|crates/cairn-setup-bin/*|crates/cairn-install-guard/*) packaging=true ;;
+              crates/cairn-service/Cargo.toml|crates/cairn-service/build.rs) engine=true; bench=true; packaging=true ;;
+              crates/cairn-cli/Cargo.toml|crates/cairn-cli/build.rs|crates/cairn-worker/Cargo.toml|crates/cairn-worker/build.rs) engine=true; packaging=true ;;
+              crates/cairn-setup/*) packaging=true; desktop_tests=true ;;
+              xtask/src/package.rs|xtask/src/versioning.rs|xtask/src/lib.rs|xtask/Cargo.toml|xtask/build.rs|crates/cairn-setup-bin/*|crates/cairn-install-guard/*) packaging=true ;;
               xtask/src/bench.rs|xtask/src/corpus.rs) bench=true; tools=true ;;
               xtask/src/main.rs) bench=true; packaging=true; tools=true ;;
               xtask/*) tools=true ;;
               crates/cairn-ui/*|crates/cairn-app/*|assets/*) desktop=true ;;
-              crates/cairn-core/*|crates/cairn-protocol/*|crates/cairn-client/*) shared_engine=true ;;
-              crates/cairn-ntfs/*|crates/cairn-content/*|crates/cairn-service/*|crates/cairn-worker/*|crates/cairn-cli/*) engine=true ;;
+              crates/cairn-core/*|crates/cairn-protocol/*) shared_engine=true; bench=true ;;
+              crates/cairn-client/*) shared_engine=true ;;
+              crates/cairn-ntfs/*|crates/cairn-content/*|crates/cairn-service/*) engine=true; bench=true ;;
+              crates/cairn-worker/*|crates/cairn-cli/*) engine=true ;;
               *) other=true ;;
             esac
           done < <(jq -r '.[]' <<< "${CODE_FILES:-[]}")
@@ -103,7 +107,6 @@ jobs:
             package=true
           fi
           if $packaging; then
-            desktop_tests=true
             tools=true
             package=true
           fi
@@ -113,11 +116,7 @@ jobs:
           fi
           if $shared_engine; then
             engine=true
-            bench=true
             desktop_tests=true
-          fi
-          if $engine; then
-            bench=true
           fi
           printf 'docs_only=false\nrun_engine=%s\nrun_desktop_tests=%s\nrun_package=%s\nrun_tools=%s\nrun_bench=%s\n' "$engine" "$desktop_tests" "$package" "$tools" "$bench" >> "$GITHUB_OUTPUT"
 
@@ -186,8 +185,6 @@ jobs:
           persist-credentials: false
       - name: Setup Windows Rust environment
         uses: ./.github/actions/setup-windows-rust # zizmor: ignore[self-repository]
-        with:
-          install-nasm: "true"
       - name: Setup Cargo cache
         uses: ./.github/actions/cargo-cache # zizmor: ignore[self-repository]
         with:
@@ -322,23 +319,45 @@ jobs:
         shell: pwsh
         env:
           RUN_ENGINE: ${{ needs.changes.outputs.run_engine }}
+          RUN_BENCH: ${{ needs.changes.outputs.run_bench }}
+          RUN_PACKAGE: ${{ needs.changes.outputs.run_package }}
         run: |
           $ErrorActionPreference = 'Stop'
 
           if ($env:RUN_ENGINE -ne 'true') {
-            cargo nextest run -p xtask
+            $xtaskArgs = @('nextest', 'run', '-p', 'xtask')
+            if ($env:RUN_BENCH -ne 'true' -or $env:RUN_PACKAGE -ne 'true') {
+              $xtaskArgs += '--no-default-features'
+              $features = @()
+              if ($env:RUN_BENCH -eq 'true') { $features += 'bench' }
+              if ($env:RUN_PACKAGE -eq 'true') { $features += 'package' }
+              if ($features.Count -gt 0) {
+                $xtaskArgs += @('--features', ($features -join ','))
+              }
+            }
+            & cargo @xtaskArgs
             if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
             exit 0
           }
 
+          $servicePackages = @('-p', 'cairn-service', '-p', 'cairn-cli', '-p', 'xtask')
+
           function Invoke-IgnoredTest {
-            param([string]$Package, [string]$TargetArg, [string]$Filter)
-            $out = & cargo nextest run -p $Package $TargetArg --run-ignored only -E "test(=$Filter)" 2>&1
-            $out | Out-Host
+            param([string]$Package, [string]$TargetExpr, [string]$Filter)
+            $expr = "package($Package) & ($TargetExpr) & test(=$Filter)"
+            $listJson = & cargo nextest list @servicePackages --run-ignored only -E $expr --message-format json
             if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-            if (-not (($out -join "`n") -match 'Summary\s+\[[^\]]+\]\s+1 test run:\s+1 passed')) {
-              throw "Expected exactly 1 passing ignored test for '$Filter'."
+            $parsed = ($listJson -join "`n") | ConvertFrom-Json
+            $matched = @($parsed.'rust-suites'.PSObject.Properties.Value | ForEach-Object {
+              $_.testcases.PSObject.Properties | Where-Object {
+                $_.Value.ignored -eq $true -and $_.Value.'filter-match'.status -eq 'matches'
+              } | ForEach-Object Name
+            })
+            if ($matched.Count -ne 1) {
+              throw "Expected exactly 1 ignored test matching '$Filter', found $($matched.Count)."
             }
+            cargo nextest run @servicePackages --run-ignored only --no-tests=fail -E $expr
+            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           }
 
           Write-Host "::group::Build worker binary"
@@ -353,10 +372,19 @@ jobs:
             Write-Host "::endgroup::"
           }
 
+          Write-Host "::group::Build service and tooling test binaries"
+          try {
+            cargo nextest run @servicePackages --no-run
+            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          }
+          finally {
+            Write-Host "::endgroup::"
+          }
+
           Write-Host "::group::Run controlled ignored service tests"
           try {
-            Invoke-IgnoredTest -Package cairn-service -TargetArg '--lib' -Filter 'sync_engine::content_pipeline::tests::backfill::a_full_backfill_reaches_ready_and_indexes_existing_files'
-            Invoke-IgnoredTest -Package cairn-service -TargetArg '--test=platform_seam' -Filter 'property_index_extracts_through_real_worker_and_recovers_from_corrupt_files'
+            Invoke-IgnoredTest -Package cairn-service -TargetExpr 'kind(lib)' -Filter 'sync_engine::content_pipeline::tests::backfill::a_full_backfill_reaches_ready_and_indexes_existing_files'
+            Invoke-IgnoredTest -Package cairn-service -TargetExpr 'binary(platform_seam)' -Filter 'property_index_extracts_through_real_worker_and_recovers_from_corrupt_files'
           }
           finally {
             Write-Host "::endgroup::"
@@ -364,7 +392,7 @@ jobs:
 
           Write-Host "::group::Run service and tooling tests"
           try {
-            cargo nextest run -p cairn-service -p cairn-cli -p xtask
+            cargo nextest run @servicePackages
             if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           }
           finally {
@@ -385,20 +413,13 @@ jobs:
       - name: Setup Windows Rust environment
         uses: ./.github/actions/setup-windows-rust # zizmor: ignore[self-repository]
         with:
-          install-nasm: "true"
           install-nextest: "true"
       - name: Setup Cargo cache
         uses: ./.github/actions/cargo-cache # zizmor: ignore[self-repository]
         with:
           shared-key: windows-test-desktop
       - name: Run desktop and setup tests
-        shell: pwsh
-        run: |
-          $ErrorActionPreference = 'Stop'
-          cargo nextest run -p cairn-ui -p cairn-setup
-          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          cargo nextest run -p cairn-app
-          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+        run: cargo nextest run -p cairn-ui -p cairn-setup -p cairn-app
 
   bench_query:
     name: Benchmark / Query
@@ -527,8 +548,6 @@ jobs:
           persist-credentials: false
       - name: Setup Windows Rust environment
         uses: ./.github/actions/setup-windows-rust # zizmor: ignore[self-repository]
-        with:
-          install-nasm: "true"
       - name: Setup Cargo cache
         uses: ./.github/actions/cargo-cache # zizmor: ignore[self-repository]
         with:
@@ -702,6 +721,7 @@ jobs:
           $output = & "$env:GITHUB_WORKSPACE\package-test-bin\package-test.exe" package::tests::real_package_builds_msi_and_setup --ignored --nocapture --exact 2>&1
           $output | Out-Host
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          if (-not (($output -join "`n") -match 'test result: ok\. 1 passed; 0 failed;')) {
+          $plainOutput = ($output -join "`n") -replace "`e\[[0-9;]*[a-zA-Z]", ""
+          if (-not ($plainOutput -match 'test result: ok\. 1 passed; 0 failed;')) {
             throw "Expected exactly 1 passing installer packaging test."
           }

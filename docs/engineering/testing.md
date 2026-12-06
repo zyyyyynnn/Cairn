@@ -36,13 +36,13 @@ Rust 注释只保留许可证头、crate/module 文档、公开模块链或重�
 
 ### CI 路径分流
 
-CI（[.github/workflows/ci.yml](../../.github/workflows/ci.yml)）与 PR 标题校验（[.github/workflows/pr-title.yml](../../.github/workflows/pr-title.yml)）仅覆盖 `pull_request`、`merge_group` 与手动 `workflow_dispatch`，按改动路径分流并维持必需检查 fail-closed：桌面端与打包改动只触发对应桌面/工具测试及打包链，不再冗余执行引擎测试与查询基准；纯 `xtask` 改动仅跑 `xtask` 测试；PR 构建（含 `Benchmark / Query` 与 `CAIRN_MSI_COMPRESSION=none` 安装包验证）使用 `lto=off`（`opt-level=3`）以缩短反馈，`merge_group` 与 `workflow_dispatch` 保持 ThinLTO 全量验证。`main` 的发版 PR 维护与 Tag 触发由 [.github/workflows/release-coordinator.yml](../../.github/workflows/release-coordinator.yml) 负责，Tag 打包发布由 [.github/workflows/release.yml](../../.github/workflows/release.yml) 承担，旧 PR 缓存由 [.github/workflows/cache-gc.yml](../../.github/workflows/cache-gc.yml) 定期回收。
+CI（[.github/workflows/ci.yml](../../.github/workflows/ci.yml)）与 PR 标题校验（[.github/workflows/pr-title.yml](../../.github/workflows/pr-title.yml)）仅覆盖 `pull_request`、`merge_group` 与手动 `workflow_dispatch`，按改动路径分流并维持必需检查 fail-closed：桌面端与纯打包改动跳过引擎测试与查询基准，纯 `xtask` 门禁改动仅以 `--no-default-features` 运行 `xtask` 测试，所有测试作业启用 `NEXTEST_PROFILE=ci`；PR 构建（含 `Benchmark / Query` 与 `CAIRN_MSI_COMPRESSION=none` 安装包验证）使用 `lto=off`（`opt-level=3`）以缩短反馈，`merge_group` 与 `workflow_dispatch` 保持 ThinLTO 全量验证。`main` 的发版 PR 维护与 Tag 触发由 [.github/workflows/release-coordinator.yml](../../.github/workflows/release-coordinator.yml) 负责，Tag 打包发布由 [.github/workflows/release.yml](../../.github/workflows/release.yml) 承担，旧 PR 缓存由 [.github/workflows/cache-gc.yml](../../.github/workflows/cache-gc.yml) 定期回收。
 
 ## 构建产物与本机环境
 
 根 `[profile.dev]` 使用 `debug = "line-tables-only"` 保留堆栈文件名与行号并减小调试体积；查看局部变量时临时设 `CARGO_PROFILE_DEV_DEBUG=true`。`dev-ui` 继承同一配置。
 
-[.cargo/config.toml](../../.cargo/config.toml) 在 `x86_64-pc-windows-msvc` 默认启用工具链内置 `rust-lld` 链接器与并行前端（`--jobs-frontend=8`），[rust-toolchain.toml](../../rust-toolchain.toml) 锁定固定的 nightly 日期以稳定缓存。各构建脚本默认仅在 `release` 或设置非零 `CAIRN_EMBED_WINRES` 时执行 Windows 资源编译与嵌入，减少 `dev` / `test` 增量链接开销。
+[.cargo/config.toml](../../.cargo/config.toml) 在 `x86_64-pc-windows-msvc` 默认启用工具链内置 `rust-lld` 链接器与并行前端（`--jobs-frontend=2`），[rust-toolchain.toml](../../rust-toolchain.toml) 锁定固定的 nightly 日期以稳定缓存。各构建脚本默认仅在 `release` 或设置非零 `CAIRN_EMBED_WINRES` 时执行 Windows 资源编译与嵌入，减少 `dev` / `test` 增量链接开销。
 
 建议将仓库目录（优先使用 ReFS Dev Drive）与 `$env:CARGO_HOME`（回退 `%USERPROFILE%\.cargo`）纳入 Windows Defender 排除列表，避免新链接的测试可执行文件触发实时扫描锁（`os error 32`）；排除项只在管理员会话中可靠读取与写入（先用 `WindowsPrincipal` 判权再检查 `(Get-MpPreference).ExclusionPath`，确认目录后再提权执行 `Add-MpPreference`）。
 

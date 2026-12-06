@@ -168,6 +168,8 @@ fn client_with_timeout(
         }
     });
     reqwest::Client::builder()
+        .https_only(true)
+        .min_tls_version(reqwest::tls::Version::TLS_1_2)
         .user_agent(format!("Cairn/{}", current_version()))
         .timeout(timeout)
         .redirect(policy)

@@ -14,12 +14,8 @@ gpui-kit.workspace = true
 fluent-bundle.workspace = true
 unic-langid.workspace = true
 
-[dependencies.windows]
-workspace = true
-features = [
-    "Win32_Globalization",
-    "Win32_System_Registry",
-]
+[target.'cfg(windows)'.dependencies]
+windows-sys = { workspace = true, features = ["Win32_Foundation", "Win32_Globalization", "Win32_System_Registry"] }
 
 [lints]
 workspace = true
