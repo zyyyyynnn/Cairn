@@ -36,7 +36,7 @@ Rust 注释只保留许可证头、crate/module 文档、公开模块链或重�
 
 ### CI 路径分流
 
-CI（[.github/workflows/ci.yml](../../.github/workflows/ci.yml)）与 PR 标题校验（[.github/workflows/pr-title.yml](../../.github/workflows/pr-title.yml)）按改动路径分流并维持必需检查 fail-closed：PR 构建使用 `lto=off`（`opt-level=3`）以缩短反馈，`Benchmark / Query` 与常规 `main` / `merge_group` 保持 ThinLTO 全量验证；匹配 `chore(release): prepare v` 的 `push` 提交跳过重复 `CI` 构建，由 `release/prepare` PR 合并或 Tag 推送触发的 [.github/workflows/release.yml](../../.github/workflows/release.yml) 接管发布。
+CI（[.github/workflows/ci.yml](../../.github/workflows/ci.yml)）与 PR 标题校验（[.github/workflows/pr-title.yml](../../.github/workflows/pr-title.yml)）仅覆盖 `pull_request`、`merge_group` 与手动 `workflow_dispatch`，按改动路径分流并维持必需检查 fail-closed：PR 构建使用 `lto=off`（`opt-level=3`）以缩短反馈，`Benchmark / Query`、`merge_group` 与 `workflow_dispatch` 保持 ThinLTO 全量验证。`main` 的发版 PR 维护与 Tag 触发由 [.github/workflows/release-coordinator.yml](../../.github/workflows/release-coordinator.yml) 负责，Tag 打包发布由 [.github/workflows/release.yml](../../.github/workflows/release.yml) 承担，旧 PR 缓存由 [.github/workflows/cache-gc.yml](../../.github/workflows/cache-gc.yml) 定期回收。
 
 ## 构建产物与本机环境
 

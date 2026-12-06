@@ -1,0 +1,109 @@
+name: Actions Cache GC
+
+on:
+  schedule:
+    - cron: "0 3 * * 0"
+  workflow_dispatch:
+
+permissions: {}
+
+concurrency:
+  group: ${{ github.workflow }}
+  cancel-in-progress: true
+
+jobs:
+  gc:
+    name: Prune Closed PR Caches
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      actions: write
+      pull-requests: read
+    steps:
+      - name: Delete caches for closed pull requests
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          set -euo pipefail
+          python3 - <<'PY'
+          import json
+          import os
+          import re
+          import subprocess
+          import sys
+
+          repo = os.environ["GH_REPO"]
+          list_proc = subprocess.run(
+              [
+                  "gh",
+                  "api",
+                  "--paginate",
+                  f"/repos/{repo}/actions/caches?per_page=100",
+                  "--jq",
+                  ".actions_caches[] | {id, ref}",
+              ],
+              capture_output=True,
+              text=True,
+          )
+          if list_proc.returncode != 0:
+              sys.exit(f"Failed to list repository caches: {list_proc.stderr.strip()}")
+
+          pr_pattern = re.compile(r"^refs/pull/(\d+)/merge$")
+          pr_states: dict[int, str] = {}
+          scanned = 0
+          preserved_open = 0
+          deleted = 0
+          already_gone = 0
+
+          for line in list_proc.stdout.splitlines():
+              line = line.strip()
+              if not line:
+                  continue
+              entry = json.loads(line)
+              ref = entry.get("ref") or ""
+              m = pr_pattern.match(ref)
+              if not m:
+                  continue
+              scanned += 1
+              pr_num = int(m.group(1))
+              state = pr_states.get(pr_num)
+              if state is None:
+                  pr_proc = subprocess.run(
+                      ["gh", "api", f"/repos/{repo}/pulls/{pr_num}", "--jq", ".state"],
+                      capture_output=True,
+                      text=True,
+                  )
+                  if pr_proc.returncode != 0:
+                      print(f"Skipping PR #{pr_num}: could not read state ({pr_proc.stderr.strip()})")
+                      pr_states[pr_num] = "unknown"
+                      continue
+                  state = pr_proc.stdout.strip()
+                  pr_states[pr_num] = state
+
+              if state == "open":
+                  preserved_open += 1
+                  continue
+              if state != "closed":
+                  continue
+
+              cache_id = entry["id"]
+              del_proc = subprocess.run(
+                  ["gh", "api", "--method", "DELETE", f"/repos/{repo}/actions/caches/{cache_id}"],
+                  capture_output=True,
+                  text=True,
+              )
+              if del_proc.returncode != 0:
+                  detail = f"{del_proc.stdout}\n{del_proc.stderr}".strip()
+                  if "404" in detail or "not found" in detail.lower():
+                      print(f"Cache {cache_id} (PR #{pr_num}) already gone; skipping.")
+                      already_gone += 1
+                      continue
+                  sys.exit(f"Failed to delete cache {cache_id} (PR #{pr_num}): {detail}")
+              deleted += 1
+
+          print(
+              f"PR cache GC complete: scanned={scanned}, "
+              f"deleted_closed={deleted}, already_gone={already_gone}, preserved_open={preserved_open}."
+          )
+          PY
