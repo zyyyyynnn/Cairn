@@ -7,8 +7,11 @@ import {
   buildKeys,
   formatMiB,
   formatSec,
+  formatTitle,
   getInput,
+  getOutputMode,
   getState,
+  renderTable,
   resolveRustPaths,
   uploadR2Archive,
   warn,
@@ -220,7 +223,19 @@ async function main() {
   const saveCache = getInput("save-cache", "true") === "true";
 
   if (!saveCache) {
-    console.log(`R2 cache (${slot}): read-only mode, skipping upload.`);
+    const mode = getOutputMode();
+    const roRows = [
+      [{ text: "SKIP", tone: "dim" }, "Toolchain", "-", "readonly"],
+      [{ text: "SKIP", tone: "dim" }, "Sources", "-", "readonly"],
+      [{ text: "SKIP", tone: "dim" }, "Target", "-", "readonly"],
+    ];
+    console.log(`${formatTitle(mode, "R2 Cache Save", `${slot} · tier=readonly`)}\n`);
+    console.log(
+      renderTable(mode, ["STATUS", "LAYER", "ELAPSED", "DETAIL"], roRows, {
+        indent: 2,
+        footer: { tag: "PASS", tone: "pass", detail: "read-only mode, 0 uploads (0.0s wall)" },
+      }),
+    );
     writeSummary({
       slot,
       writeTier: "readonly",
@@ -307,10 +322,41 @@ async function main() {
   }
 
   const saveMs = Date.now() - start;
-  console.log(`R2 cache save (${slot}, tier=${keys.writeTier}) finished in ${formatSec(saveMs)}:`);
-  console.log(`  Toolchain : ${tcSave}`);
-  console.log(`  Sources   : ${srcSave}`);
-  console.log(`  Target    : ${tgtSave}`);
+  const mode = getOutputMode();
+  const saveRow = (name, raw) => {
+    const up = raw.match(/^uploaded ([^(]+) \((\d+p), ([^)]+)\)$/);
+    if (up) {
+      return [{ text: "SAVED", tone: "pass" }, name, up[3], `${up[1]} · ${up[2]}`];
+    }
+    const skip = raw.match(/^skip \((.+)\)$/);
+    if (skip) {
+      return [{ text: "SKIP", tone: "dim" }, name, "-", skip[1]];
+    }
+    if (raw.startsWith("error")) {
+      return [{ text: "WARN", tone: "warn" }, name, "-", raw];
+    }
+    return [{ text: "SKIP", tone: "dim" }, name, "-", raw];
+  };
+
+  const saveRows = [saveRow("Toolchain", tcSave), saveRow("Sources", srcSave), saveRow("Target", tgtSave)];
+  const savedCount = saveRows.filter((row) => row[0].text === "SAVED").length;
+  const warnCount = saveRows.filter((row) => row[0].text === "WARN").length;
+  const footer =
+    warnCount > 0
+      ? { tag: "WARN", tone: "warn", detail: `${savedCount} saved, ${warnCount} failed (${formatSec(saveMs)} wall)` }
+      : {
+          tag: "PASS",
+          tone: "pass",
+          detail:
+            savedCount === 0
+              ? `unchanged, 0 uploads (${formatSec(saveMs)} wall)`
+              : `${savedCount} ${savedCount === 1 ? "layer" : "layers"} saved (${formatSec(saveMs)} wall)`,
+        };
+
+  console.log(`${formatTitle(mode, "R2 Cache Save", `${slot} · tier=${keys.writeTier}`)}\n`);
+  console.log(
+    renderTable(mode, ["STATUS", "LAYER", "ELAPSED", "DETAIL"], saveRows, { indent: 2, footer }),
+  );
   writeSummary({ slot, writeTier: keys.writeTier, tcSave, srcSave, tgtSave, saveMs });
 }
 
