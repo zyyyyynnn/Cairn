@@ -1,0 +1,274 @@
+import cp from "node:child_process";
+import fs from "node:fs";
+import path from "node:path";
+
+import {
+  TARGET_PLATFORM,
+  buildKeys,
+  exportEnv,
+  extractR2Archive,
+  formatMiB,
+  formatSec,
+  getInput,
+  hashFileShort,
+  resolveRustPaths,
+  sanitizeSlot,
+  saveState,
+  sha256Short,
+  warn,
+} from "./common.mjs";
+import { restoreWorkspaceMtimes } from "./manifest.mjs";
+import { R2Client } from "./s3.mjs";
+
+async function restoreToolchain(client, { keys, isPr, toolchainHash, rustupHome, toolchainDirName }) {
+  if (process.platform !== "win32") {
+    return { hit: false, status: "skip (non-windows)", bytes: 0, ms: 0 };
+  }
+  const start = Date.now();
+  const candidates = isPr
+    ? [
+        { tier: "main", key: keys.toolchainMain },
+        { tier: "pr", key: keys.toolchainPr },
+      ]
+    : [{ tier: "main", key: keys.toolchainMain }];
+
+  for (const cand of candidates) {
+    const head = await client.headObject(cand.key);
+    if (!head.exists || head.meta["toolchain-hash"] !== toolchainHash) continue;
+    try {
+      await extractR2Archive(client, cand.key, head.size, rustupHome);
+      const ms = Date.now() - start;
+      return {
+        hit: true,
+        tier: cand.tier,
+        status: `hit (${cand.tier}, ${formatMiB(head.size)})`,
+        bytes: head.size,
+        ms,
+      };
+    } catch (err) {
+      warn(`R2 toolchain restore failed for ${cand.key}; falling back to rustup: ${err.message}`);
+      fs.rmSync(path.join(rustupHome, "toolchains", toolchainDirName), { recursive: true, force: true });
+      return { hit: false, status: "error (fallback)", bytes: 0, ms: Date.now() - start };
+    }
+  }
+  return { hit: false, status: "miss", bytes: 0, ms: Date.now() - start };
+}
+
+async function restoreSources(client, { keys, isPr, lockHash, cargoHome }) {
+  const start = Date.now();
+  const candidates = isPr
+    ? [
+        { tier: "main", key: keys.sourcesMain },
+        { tier: "pr", key: keys.sourcesPr },
+      ]
+    : [{ tier: "main", key: keys.sourcesMain }];
+
+  for (const cand of candidates) {
+    const head = await client.headObject(cand.key);
+    if (!head.exists || head.meta["lock-hash"] !== lockHash) continue;
+    try {
+      await extractR2Archive(client, cand.key, head.size, cargoHome);
+      exportEnv("CARGO_NET_OFFLINE", "true");
+      const ms = Date.now() - start;
+      return {
+        hit: true,
+        tier: cand.tier,
+        status: `hit (${cand.tier}, ${formatMiB(head.size)})`,
+        bytes: head.size,
+        ms,
+      };
+    } catch (err) {
+      warn(`R2 cargo sources restore failed for ${cand.key}: ${err.message}`);
+      return { hit: false, status: "error (fallback)", bytes: 0, ms: Date.now() - start };
+    }
+  }
+  return { hit: false, status: "miss", bytes: 0, ms: Date.now() - start };
+}
+
+async function restoreTarget(client, { keys, isPr, configHash, lockHash, workspace }) {
+  const start = Date.now();
+  const probeList = isPr
+    ? [
+        { tier: "pr", key: keys.targetPr },
+        { tier: "main", key: keys.targetMain },
+      ]
+    : [{ tier: "main", key: keys.targetMain }];
+
+  const heads = await Promise.all(
+    probeList.map(async (item) => ({ ...item, head: await client.headObject(item.key) })),
+  );
+  const compatible = heads.filter(
+    (entry) => entry.head.exists && entry.head.meta["config-hash"] === configHash,
+  );
+  if (compatible.length === 0) {
+    return {
+      hit: false,
+      tier: "",
+      lockHash: "",
+      wsHash: "",
+      configHash: "",
+      status: "miss",
+      bytes: 0,
+      ms: Date.now() - start,
+      mtime: null,
+    };
+  }
+
+  compatible.sort((a, b) => {
+    const aExact = a.head.meta["lock-hash"] === lockHash ? 1 : 0;
+    const bExact = b.head.meta["lock-hash"] === lockHash ? 1 : 0;
+    if (aExact !== bExact) return bExact - aExact;
+    const aSaved = Number(a.head.meta["saved-at"] || 0);
+    const bSaved = Number(b.head.meta["saved-at"] || 0);
+    if (aSaved !== bSaved) return bSaved - aSaved;
+    return a.tier === "pr" ? -1 : 1;
+  });
+
+  const best = compatible[0];
+  try {
+    await extractR2Archive(client, best.key, best.head.size, workspace);
+    const mtime = restoreWorkspaceMtimes(workspace);
+    const ms = Date.now() - start;
+    const exactLabel = best.head.meta["lock-hash"] === lockHash ? "exact" : "fallback";
+    return {
+      hit: true,
+      tier: best.tier,
+      lockHash: best.head.meta["lock-hash"] || "",
+      wsHash: best.head.meta["ws-hash"] || "",
+      configHash: best.head.meta["config-hash"] || "",
+      status: `hit (${best.tier}/${exactLabel}, ${formatMiB(best.head.size)})`,
+      bytes: best.head.size,
+      ms,
+      mtime,
+    };
+  } catch (err) {
+    warn(`R2 target restore failed for ${best.key}; starting with clean target/: ${err.message}`);
+    fs.rmSync(path.join(workspace, "target"), { recursive: true, force: true });
+    return {
+      hit: false,
+      tier: "",
+      lockHash: "",
+      wsHash: "",
+      configHash: "",
+      status: "error (clean target)",
+      bytes: 0,
+      ms: Date.now() - start,
+      mtime: null,
+    };
+  }
+}
+
+function populateCargoSources(workspace) {
+  const start = Date.now();
+  console.log("Populating complete Windows Cargo sources on cache miss...");
+  const result = cp.spawnSync(
+    "cargo",
+    [
+      "metadata",
+      "--locked",
+      "--filter-platform",
+      TARGET_PLATFORM,
+      "--format-version",
+      "1",
+    ],
+    { cwd: workspace, stdio: ["ignore", "ignore", "inherit"] },
+  );
+  if (result.status !== 0) {
+    warn(`cargo metadata pre-fetch exited with status ${result.status}; continuing build.`);
+    return Date.now() - start;
+  }
+  console.log(`Populated Cargo sources in ${formatSec(Date.now() - start)}.`);
+  return Date.now() - start;
+}
+
+async function main() {
+  const totalStart = Date.now();
+  const workspace = process.env.GITHUB_WORKSPACE || process.cwd();
+  const sharedKey = getInput("shared-key");
+  const saveCache = getInput("save-cache", "true") === "true";
+  const bucket = getInput("r2-bucket");
+  const endpoint = getInput("r2-endpoint");
+  const accessKeyId = getInput("r2-access-key-id");
+  const secretAccessKey = getInput("r2-secret-access-key");
+
+  if (!sharedKey || !bucket || !endpoint || !accessKeyId || !secretAccessKey) {
+    throw new Error("Missing required R2 cache inputs.");
+  }
+
+  const slot = sanitizeSlot(sharedKey);
+  const isPr = process.env.GITHUB_EVENT_NAME === "pull_request";
+  const keys = buildKeys({ slot, isPr });
+  const { cargoHome, rustupHome, toolchainDirName } = resolveRustPaths(workspace);
+
+  const toolchainHash = hashFileShort(path.join(workspace, "rust-toolchain.toml"));
+  const lockHash = hashFileShort(path.join(workspace, "Cargo.lock"));
+  const cargoConfigHash = hashFileShort(path.join(workspace, ".cargo", "config.toml"));
+  const configHash = sha256Short(`${toolchainHash}:${cargoConfigHash}`);
+
+  const client = new R2Client({ endpoint, bucket, accessKeyId, secretAccessKey });
+  let tcRes = { hit: false, status: "miss", bytes: 0, ms: 0 };
+  let srcRes = { hit: false, status: "miss", bytes: 0, ms: 0 };
+  let tgtRes = {
+    hit: false,
+    tier: "",
+    lockHash: "",
+    wsHash: "",
+    configHash: "",
+    status: "miss",
+    bytes: 0,
+    ms: 0,
+    mtime: null,
+  };
+
+  try {
+    [tcRes, srcRes, tgtRes] = await Promise.all([
+      restoreToolchain(client, { keys, isPr, toolchainHash, rustupHome, toolchainDirName }),
+      restoreSources(client, { keys, isPr, lockHash, cargoHome }),
+      restoreTarget(client, { keys, isPr, configHash, lockHash, workspace }),
+    ]);
+  } catch (err) {
+    warn(`R2 cache restore encountered an error; continuing without cache: ${err.message}`);
+  } finally {
+    client.destroy();
+  }
+
+  if (!srcRes.hit && saveCache) {
+    populateCargoSources(workspace);
+  }
+
+  const buildStartMs = Date.now();
+  const totalMs = buildStartMs - totalStart;
+
+  const mtimeNote = tgtRes.mtime
+    ? tgtRes.mtime.skippedReason
+      ? `skipped (${tgtRes.mtime.skippedReason})`
+      : `${tgtRes.mtime.restored} fresh, ${tgtRes.mtime.modified} modified, ${tgtRes.mtime.added} added, ${tgtRes.mtime.deleted} deleted`
+    : "n/a";
+
+  console.log(`R2 cache restore (${slot}, tier=${keys.writeTier}) finished in ${formatSec(totalMs)}:`);
+  console.log(`  Toolchain : ${tcRes.status} (${formatSec(tcRes.ms)})`);
+  console.log(`  Sources   : ${srcRes.status} (${formatSec(srcRes.ms)})`);
+  console.log(`  Target    : ${tgtRes.status} (${formatSec(tgtRes.ms)})`);
+  console.log(`  Workspace : ${mtimeNote}`);
+
+  saveState("slot", slot);
+  saveState("toolchain_hash", toolchainHash);
+  saveState("lock_hash", lockHash);
+  saveState("config_hash", configHash);
+  saveState("build_start_ms", String(buildStartMs));
+  saveState("toolchain_hit", String(tcRes.hit));
+  saveState("sources_hit", String(srcRes.hit));
+  saveState("target_restored_tier", tgtRes.tier);
+  saveState("target_restored_lock_hash", tgtRes.lockHash);
+  saveState("target_restored_ws_hash", tgtRes.wsHash);
+  saveState("target_restored_config_hash", tgtRes.configHash);
+  saveState("restore_tc_status", `${tcRes.status} (${formatSec(tcRes.ms)})`);
+  saveState("restore_src_status", `${srcRes.status} (${formatSec(srcRes.ms)})`);
+  saveState("restore_tgt_status", `${tgtRes.status} (${formatSec(tgtRes.ms)})`);
+  saveState("restore_mtime_note", mtimeNote);
+  saveState("restore_total_ms", String(totalMs));
+}
+
+main().catch((err) => {
+  warn(`R2 cache restore aborted gracefully: ${err.message}`);
+});

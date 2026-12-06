@@ -1,10 +1,10 @@
 name: Setup Cargo Cache
 
-description: Restore R2 kache build cache with automatic Swatinem/rust-cache fallback when R2 credentials are absent.
+description: Restore streaming Cloudflare R2 Rust caches with automatic Swatinem/rust-cache fallback when R2 credentials are absent.
 
 inputs:
   shared-key:
-    description: Shared key passed to kache manifest-key or Swatinem/rust-cache
+    description: Shared cache slot key for R2 cache or Swatinem/rust-cache fallback
     required: true
   cache-workspace-crates:
     description: Pass through cache-workspace-crates to Swatinem/rust-cache fallback
@@ -15,7 +15,7 @@ inputs:
     required: false
     default: "true"
   r2-bucket:
-    description: Cloudflare R2 bucket name for kache remote storage
+    description: Cloudflare R2 bucket name for remote build cache
     required: false
     default: ""
   r2-endpoint:
@@ -34,96 +34,16 @@ inputs:
 runs:
   using: "composite"
   steps:
-    - name: Write kache remote policy config
+    - name: Cloudflare R2 build cache
       if: inputs.r2-bucket != '' && inputs.r2-endpoint != '' && inputs.r2-access-key-id != '' && inputs.r2-secret-access-key != ''
-      shell: bash
-      env:
-        R2_BUCKET: ${{ inputs.r2-bucket }}
-        R2_ENDPOINT: ${{ inputs.r2-endpoint }}
-        SAVE_CACHE: ${{ inputs.save-cache }}
-      # Writes non-secret R2 prefix/policy config under RUNNER_TEMP and exports KACHE_CONFIG.
-      run: | # zizmor: ignore[github-env]
-        set -euo pipefail
-        node - <<'JS'
-        const fs = require("node:fs");
-        const path = require("node:path");
-        const cacheDir = path.join(process.env.RUNNER_TEMP, "kache");
-        fs.mkdirSync(cacheDir, { recursive: true });
-        const configPath = path.join(cacheDir, "cairn-kache.toml");
-        const lines = [
-          "[cache]",
-          'github_writes = ["schedule", "merge_group"]',
-          "s3_concurrency = 32",
-          "compression_level = 3",
-        ];
-        if (process.env.SAVE_CACHE !== "true") {
-          lines.push("remote_readonly = true");
-        }
-        lines.push(
-          "",
-          "[cache.remote]",
-          'type = "s3"',
-          `bucket = ${JSON.stringify(process.env.R2_BUCKET)}`,
-          'region = "auto"',
-          'prefix = "cairn"',
-          'pull_request_prefix = "cairn-pr"',
-          `endpoint = ${JSON.stringify(process.env.R2_ENDPOINT)}`,
-          "",
-        );
-        fs.writeFileSync(configPath, lines.join("\n"), { mode: 0o600 });
-        fs.appendFileSync(process.env.GITHUB_ENV, `KACHE_CONFIG=${configPath}\n`);
-        JS
-    - name: Kache remote build cache
-      if: inputs.r2-bucket != '' && inputs.r2-endpoint != '' && inputs.r2-access-key-id != '' && inputs.r2-secret-access-key != ''
-      uses: kunobi-ninja/kache-action@061011817fd04b0e460f79d6bb3c115b1fc8f029
+      uses: ./.github/actions/r2-cache # zizmor: ignore[self-repository]
       with:
-        s3-bucket: ${{ inputs.r2-bucket }}
-        s3-endpoint: ${{ inputs.r2-endpoint }}
-        s3-region: "auto"
-        s3-prefix: "cairn"
-        s3-access-key-id: ${{ inputs.r2-access-key-id }}
-        s3-secret-access-key: ${{ inputs.r2-secret-access-key }}
-        cache-dir: ${{ runner.temp }}/kache
-        manifest-key: ${{ inputs.shared-key }}
-        min-compile-ms: "300"
-        warm: "true"
-        github-cache: "false"
+        shared-key: ${{ inputs.shared-key }}
         save-cache: ${{ inputs.save-cache }}
-        pr-comment: "false"
-        job-summary: "true"
-        cache-executables: "false"
-        cache-c-cpp: "false"
-    - name: Cache Cargo registry and git sources
-      id: cargo-registry-save
-      if: inputs.r2-bucket != '' && inputs.r2-endpoint != '' && inputs.r2-access-key-id != '' && inputs.r2-secret-access-key != '' && inputs.save-cache == 'true'
-      uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9
-      with:
-        path: |
-          ${{ env.CARGO_HOME }}/registry/index
-          ${{ env.CARGO_HOME }}/registry/cache
-          ${{ env.CARGO_HOME }}/git/db
-        key: cargo-registry-${{ runner.os }}-${{ hashFiles('Cargo.lock') }}
-        restore-keys: |
-          cargo-registry-${{ runner.os }}-
-    - name: Restore Cargo registry and git sources
-      id: cargo-registry-restore
-      if: inputs.r2-bucket != '' && inputs.r2-endpoint != '' && inputs.r2-access-key-id != '' && inputs.r2-secret-access-key != '' && inputs.save-cache != 'true'
-      uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9
-      with:
-        path: |
-          ${{ env.CARGO_HOME }}/registry/index
-          ${{ env.CARGO_HOME }}/registry/cache
-          ${{ env.CARGO_HOME }}/git/db
-        key: cargo-registry-${{ runner.os }}-${{ hashFiles('Cargo.lock') }}
-        restore-keys: |
-          cargo-registry-${{ runner.os }}-
-    - name: Populate complete Cargo source cache on miss
-      if: inputs.r2-bucket != '' && inputs.r2-endpoint != '' && inputs.r2-access-key-id != '' && inputs.r2-secret-access-key != '' && inputs.save-cache == 'true' && steps.cargo-registry-save.outputs.cache-hit != 'true'
-      shell: bash
-      run: |
-        set -euo pipefail
-        host="$(rustc -vV | sed -n 's/^host: //p')"
-        cargo fetch --locked --target "$host"
+        r2-bucket: ${{ inputs.r2-bucket }}
+        r2-endpoint: ${{ inputs.r2-endpoint }}
+        r2-access-key-id: ${{ inputs.r2-access-key-id }}
+        r2-secret-access-key: ${{ inputs.r2-secret-access-key }}
 
     - name: Rust cache
       id: rust-cache
@@ -155,9 +75,7 @@ runs:
           cargo-index-${{ runner.os }}-
 
     - name: Enable offline Cargo
-      if: >-
-        (inputs.r2-bucket != '' && inputs.r2-endpoint != '' && inputs.r2-access-key-id != '' && inputs.r2-secret-access-key != '' && (steps.cargo-registry-save.outputs.cache-hit == 'true' || steps.cargo-registry-restore.outputs.cache-hit == 'true'))
-        || (steps.rust-cache.outputs.cache-hit == 'true' && (steps.cargo-index-save.outputs.cache-hit == 'true' || steps.cargo-index-restore.outputs.cache-hit == 'true'))
+      if: steps.rust-cache.outputs.cache-hit == 'true' && (steps.cargo-index-save.outputs.cache-hit == 'true' || steps.cargo-index-restore.outputs.cache-hit == 'true')
       shell: bash
-      # Writes only a constant offline flag when the active cache mode hits cleanly.
+      # Writes only a constant offline flag when the fallback cache mode hits cleanly.
       run: echo "CARGO_NET_OFFLINE=true" >> "$GITHUB_ENV" # zizmor: ignore[github-env]

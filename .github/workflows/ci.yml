@@ -21,7 +21,8 @@ env:
   NEXTEST_PROFILE: ci
 
 # Rust caches exclude root Cargo.toml from shared-key so version bumps keep external dependency caches hot.
-# Windows jobs use R2 kache content-addressed caching via cargo-cache (cairn base + cairn-pr PR overlay,
+# Windows jobs use streaming Cloudflare R2 fixed-slot caches via cargo-cache (isolated main/pr tiers
+# covering toolchain, pre-unpacked Cargo sources, and target/ with SHA-256 workspace mtime restoration,
 # automatically falling back to Swatinem/rust-cache when R2 secrets are absent) plus setup-windows-rust
 # for Defender exclusions and nextest.
 # PR release_* jobs use lto=off and opt-level=1; Benchmark / Query keeps opt-level=3 with lto=off on PRs;
@@ -192,7 +193,7 @@ jobs:
       - name: Setup Cargo cache
         uses: ./.github/actions/cargo-cache # zizmor: ignore[self-repository]
         with:
-          shared-key: windows-lint-${{ hashFiles('clippy.toml') }}
+          shared-key: windows-lint
           r2-bucket: ${{ secrets.KACHE_R2_BUCKET }}
           r2-endpoint: ${{ secrets.KACHE_R2_ENDPOINT }}
           r2-access-key-id: ${{ secrets.KACHE_R2_ACCESS_KEY_ID }}
