@@ -1,12 +1,9 @@
-import path from "node:path";
-
 import {
   ARCHIVE_FORMAT,
   R2_PREFIX,
   appendSummary,
+  computeWorkspaceHashes,
   formatMiB,
-  hashFileShort,
-  sha256Short,
 } from "./common.mjs";
 import { R2Client } from "./s3.mjs";
 
@@ -86,10 +83,7 @@ async function main() {
   }
 
   const workspace = process.env.GITHUB_WORKSPACE || process.cwd();
-  const toolchainHash = hashFileShort(path.join(workspace, "rust-toolchain.toml"));
-  const lockHash = hashFileShort(path.join(workspace, "Cargo.lock"));
-  const cargoConfigHash = hashFileShort(path.join(workspace, ".cargo", "config.toml"));
-  const configHash = sha256Short(`${toolchainHash}:${cargoConfigHash}`);
+  const { toolchainHash, lockHash, configHash } = computeWorkspaceHashes(workspace);
 
   const client = new R2Client({ endpoint, bucket, accessKeyId, secretAccessKey });
   try {

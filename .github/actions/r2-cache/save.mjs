@@ -109,6 +109,7 @@ function hasArtifactWritesSince(dir, thresholdMs, depth = 0) {
   for (const entry of entries) {
     if (
       entry.name.startsWith(".cargo-") ||
+      entry.name.startsWith("doc-") ||
       entry.name === ".cairn-src-manifest.json" ||
       entry.name === ".rustc_info.json" ||
       entry.name === "CACHEDIR.TAG" ||
