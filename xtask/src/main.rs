@@ -174,7 +174,7 @@ enum Commands {
 struct Gate {
     name: &'static str,
     docs_only: bool,
-    run: fn(&Path) -> Result<(), String>,
+    run: fn(&Path) -> Result<String, String>,
 }
 
 fn gates() -> [Gate; 8] {
@@ -182,48 +182,76 @@ fn gates() -> [Gate; 8] {
         Gate {
             name: "i18n",
             docs_only: false,
-            run: i18n_check::check_i18n,
+            run: i18n_check::check_i18n_summary,
         },
         Gate {
             name: "size",
             docs_only: false,
-            run: size_check::check_size,
+            run: size_check::check_size_summary,
         },
         Gate {
             name: "tests",
             docs_only: false,
-            run: tests_gate::check_tests,
+            run: tests_gate::check_tests_summary,
         },
         Gate {
             name: "comments",
             docs_only: false,
-            run: comment_check::check_comments,
+            run: comment_check::check_comments_summary,
         },
         Gate {
             name: "docs",
             docs_only: true,
-            run: docs_check::check_docs,
+            run: docs_check::check_docs_summary,
         },
         Gate {
             name: "hygiene",
             docs_only: true,
-            run: hygiene_check::check_hygiene,
+            run: hygiene_check::check_hygiene_summary,
         },
         Gate {
             name: "version",
             docs_only: true,
-            run: version_gate,
+            run: version_check::check_versions_summary,
         },
         Gate {
             name: "changelog",
             docs_only: true,
-            run: changelog_check::check_changelog,
+            run: changelog_check::check_changelog_summary,
         },
     ]
 }
 
-fn version_gate(workspace: &Path) -> Result<(), String> {
-    version_check::check_versions(workspace).map(|_| ())
+fn run_gates_parallel(
+    workspace: &Path,
+    selected: &[Gate],
+) -> Vec<(&'static str, std::time::Duration, Result<String, String>)> {
+    std::thread::scope(|scope| {
+        let handles: Vec<_> = selected
+            .iter()
+            .map(|gate| {
+                let name = gate.name;
+                let run = gate.run;
+                scope.spawn(move || {
+                    let started = std::time::Instant::now();
+                    let outcome = run(workspace);
+                    (name, started.elapsed(), outcome)
+                })
+            })
+            .collect();
+        handles
+            .into_iter()
+            .zip(selected)
+            .map(|(handle, gate)| match handle.join() {
+                Ok(result) => result,
+                Err(_) => (
+                    gate.name,
+                    std::time::Duration::ZERO,
+                    Err(format!("gate `{}` panicked", gate.name)),
+                ),
+            })
+            .collect()
+    })
 }
 
 fn run_check(workspace: &Path, docs_only: bool, fail_fast: bool) -> Result<(), String> {
@@ -232,20 +260,32 @@ fn run_check(workspace: &Path, docs_only: bool, fail_fast: bool) -> Result<(), S
         .filter(|gate| !docs_only || gate.docs_only)
         .collect();
     let mut runner = StepRunner::new(OutputMode::from_env(), selected.len());
-    for gate in selected {
-        let result = runner.run_step(gate.name, || (gate.run)(workspace));
-        if result.is_err() && fail_fast {
-            break;
+    if fail_fast {
+        for gate in selected {
+            let result = runner.run_step(gate.name, || {
+                let summary = (gate.run)(workspace)?;
+                println!("{summary}");
+                Ok(())
+            });
+            if result.is_err() {
+                break;
+            }
+        }
+    } else {
+        for (name, elapsed, outcome) in run_gates_parallel(workspace, &selected) {
+            runner.record_completed_step(name, elapsed, &outcome);
         }
     }
     runner.finish()
 }
 
 fn collect_gate_failures(workspace: &Path) -> Result<(), String> {
+    let all = gates();
     let mut failures = Vec::new();
-    for gate in gates() {
-        if let Err(error) = (gate.run)(workspace) {
-            failures.push(format!("{}:\n{}", gate.name, error));
+    for (name, _, outcome) in run_gates_parallel(workspace, &all) {
+        match outcome {
+            Ok(summary) => println!("{summary}"),
+            Err(error) => failures.push(format!("{name}:\n{error}")),
         }
     }
     if failures.is_empty() {
@@ -288,6 +328,28 @@ fn run_cargo(workspace: &Path, mode: OutputMode, args: &[String]) -> Result<(), 
     }
 }
 
+fn verify_test_args(packages: &[String], use_nextest: bool) -> Vec<String> {
+    let mut args = if use_nextest {
+        vec!["nextest".to_string(), "run".to_string()]
+    } else {
+        vec!["test".to_string()]
+    };
+    args.extend(package_target_args(packages));
+    args
+}
+
+fn has_cargo_nextest(workspace: &Path) -> bool {
+    let cargo = env::var_os("CARGO").unwrap_or_else(|| OsString::from("cargo"));
+    Command::new(cargo)
+        .args(["nextest", "--version"])
+        .current_dir(workspace)
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .status()
+        .is_ok_and(|status| status.success())
+}
+
 fn run_verify(
     workspace: PathBuf,
     packages: Vec<String>,
@@ -327,8 +389,7 @@ fn run_verify(
     }
 
     if !skip_tests {
-        let mut test_args = vec!["test".to_string()];
-        test_args.extend(package_target_args(&packages));
+        let test_args = verify_test_args(&packages, has_cargo_nextest(&workspace));
         let tests = runner.run_step("test", || run_cargo(&workspace, mode, &test_args));
         if tests.is_err() && !keep_going {
             return runner.finish();
@@ -411,4 +472,28 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     }
 
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::verify_test_args;
+
+    #[test]
+    fn verify_test_args_selects_nextest_when_available_or_falls_back_to_cargo_test() {
+        assert_eq!(
+            verify_test_args(&[], true),
+            vec!["nextest", "run", "--workspace"]
+        );
+        assert_eq!(verify_test_args(&[], false), vec!["test", "--workspace"]);
+
+        let packages = vec!["cairn-core".to_string(), "cairn-ntfs".to_string()];
+        assert_eq!(
+            verify_test_args(&packages, true),
+            vec!["nextest", "run", "-p", "cairn-core", "-p", "cairn-ntfs"]
+        );
+        assert_eq!(
+            verify_test_args(&packages, false),
+            vec!["test", "-p", "cairn-core", "-p", "cairn-ntfs"]
+        );
+    }
 }

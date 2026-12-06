@@ -14,7 +14,8 @@ use syn::punctuated::Punctuated;
 use syn::spanned::Spanned;
 use syn::visit::{self, Visit};
 use syn::{
-    Attribute, Expr, ExprCall, ExprIf, ExprStruct, ImplItem, Item, StmtMacro, Token, TraitItem,
+    Attribute, Expr, ExprCall, ExprIf, ExprLit, ExprStruct, Field, File, ForeignItem, ImplItem,
+    Item, Lit, Meta, StmtMacro, Token, TraitItem, Variant,
 };
 
 use crate::gate_common::{
@@ -45,7 +46,6 @@ const BARE_IS_ERR_BASELINE: &[(&str, usize)] = &[
     ("crates/cairn-service/src/sync_engine/tests/engine.rs", 1),
     ("crates/cairn-service/tests/platform_seam.rs", 1),
     ("crates/cairn-setup/src/platform.rs", 2),
-    ("crates/cairn-worker/src/main.rs", 1),
 ];
 
 const TEST_SLEEP_BASELINE: &[(&str, usize)] = &[
@@ -65,6 +65,7 @@ struct FileScan {
     is_err: usize,
     sleep: usize,
     cond: usize,
+    doctest_lines: Vec<usize>,
     failures: Vec<String>,
     exemptions: BTreeSet<(String, String)>,
 }
@@ -75,6 +76,7 @@ struct ScanReport {
     is_err: BTreeMap<String, usize>,
     sleep: BTreeMap<String, usize>,
     cond: BTreeMap<String, usize>,
+    doctest_lines: BTreeMap<String, Vec<usize>>,
     failures: Vec<String>,
     exemptions: BTreeSet<(String, String)>,
 }
@@ -564,28 +566,283 @@ fn scan_source(rel: &str, source: &str) -> Result<FileScan, String> {
         syn::parse_file(source).map_err(|err| format!("{rel}: unable to parse Rust: {err}"))?;
     let mut out = FileScan::default();
     walk_items(&parsed.items, is_standalone_test_file(rel), rel, &mut out);
+    let mut doc_visitor = DocFenceVisitor { lines: Vec::new() };
+    doc_visitor.visit_file(&parsed);
+    out.doctest_lines = doc_visitor.lines;
     Ok(out)
 }
 
+fn is_runnable_doctest_info(info: &str) -> bool {
+    let tokens: Vec<String> = info
+        .split(|ch: char| ch == ',' || ch.is_whitespace())
+        .filter(|part| !part.is_empty())
+        .map(str::to_ascii_lowercase)
+        .collect();
+    if tokens.is_empty() {
+        return true;
+    }
+    if tokens.iter().any(|token| token == "ignore") {
+        return false;
+    }
+    tokens.iter().all(|token| {
+        matches!(
+            token.as_str(),
+            "rust"
+                | "no_run"
+                | "should_panic"
+                | "compile_fail"
+                | "standalone_crate"
+                | "test_harness"
+                | "edition2015"
+                | "edition2018"
+                | "edition2021"
+                | "edition2024"
+        )
+    })
+}
+
+fn find_runnable_doctest_lines(attrs: &[Attribute], out: &mut Vec<usize>) {
+    let mut open_ticks: Option<usize> = None;
+    for attr in attrs {
+        if !attr.path().is_ident("doc") {
+            continue;
+        }
+        let Meta::NameValue(nv) = &attr.meta else {
+            continue;
+        };
+        let Expr::Lit(ExprLit {
+            lit: Lit::Str(lit), ..
+        }) = &nv.value
+        else {
+            continue;
+        };
+        let start_line = nv.value.span().start().line;
+        for (offset, line) in lit.value().lines().enumerate() {
+            let trimmed = line.trim_start();
+            let tick_count = trimmed.bytes().take_while(|byte| *byte == b'`').count();
+            if tick_count < 3 {
+                continue;
+            }
+            let rest = &trimmed[tick_count..];
+            if let Some(open) = open_ticks {
+                if tick_count >= open && rest.trim().is_empty() {
+                    open_ticks = None;
+                }
+                continue;
+            }
+            if rest.contains('`') {
+                continue;
+            }
+            open_ticks = Some(tick_count);
+            if is_runnable_doctest_info(rest) {
+                out.push(start_line + offset);
+            }
+        }
+    }
+}
+
+struct DocFenceVisitor {
+    lines: Vec<usize>,
+}
+
+impl<'ast> Visit<'ast> for DocFenceVisitor {
+    fn visit_file(&mut self, node: &'ast File) {
+        find_runnable_doctest_lines(&node.attrs, &mut self.lines);
+        visit::visit_file(self, node);
+    }
+
+    fn visit_item(&mut self, node: &'ast Item) {
+        find_runnable_doctest_lines(item_attrs(node), &mut self.lines);
+        visit::visit_item(self, node);
+    }
+
+    fn visit_impl_item(&mut self, node: &'ast ImplItem) {
+        let attrs = match node {
+            ImplItem::Const(item) => &item.attrs,
+            ImplItem::Fn(item) => &item.attrs,
+            ImplItem::Type(item) => &item.attrs,
+            ImplItem::Macro(item) => &item.attrs,
+            _ => &[][..],
+        };
+        find_runnable_doctest_lines(attrs, &mut self.lines);
+        visit::visit_impl_item(self, node);
+    }
+
+    fn visit_trait_item(&mut self, node: &'ast TraitItem) {
+        let attrs = match node {
+            TraitItem::Const(item) => &item.attrs,
+            TraitItem::Fn(item) => &item.attrs,
+            TraitItem::Type(item) => &item.attrs,
+            TraitItem::Macro(item) => &item.attrs,
+            _ => &[][..],
+        };
+        find_runnable_doctest_lines(attrs, &mut self.lines);
+        visit::visit_trait_item(self, node);
+    }
+
+    fn visit_foreign_item(&mut self, node: &'ast ForeignItem) {
+        let attrs = match node {
+            ForeignItem::Fn(item) => &item.attrs,
+            ForeignItem::Static(item) => &item.attrs,
+            ForeignItem::Type(item) => &item.attrs,
+            ForeignItem::Macro(item) => &item.attrs,
+            _ => &[][..],
+        };
+        find_runnable_doctest_lines(attrs, &mut self.lines);
+        visit::visit_foreign_item(self, node);
+    }
+
+    fn visit_field(&mut self, node: &'ast Field) {
+        find_runnable_doctest_lines(&node.attrs, &mut self.lines);
+        visit::visit_field(self, node);
+    }
+
+    fn visit_variant(&mut self, node: &'ast Variant) {
+        find_runnable_doctest_lines(&node.attrs, &mut self.lines);
+        visit::visit_variant(self, node);
+    }
+}
+
+fn collect_crate_rs_files(dir: &Path, out: &mut Vec<std::path::PathBuf>) -> Result<(), String> {
+    let entries = fs::read_dir(dir).map_err(|err| format!("{}: {err}", dir.display()))?;
+    for entry in entries {
+        let entry = entry.map_err(|err| format!("{}: {err}", dir.display()))?;
+        let path = entry.path();
+        let file_type = entry
+            .file_type()
+            .map_err(|err| format!("{}: {err}", path.display()))?;
+        if file_type.is_dir() {
+            collect_crate_rs_files(&path, out)?;
+        } else if file_type.is_file() && path.extension().and_then(|ext| ext.to_str()) == Some("rs")
+        {
+            out.push(path);
+        }
+    }
+    Ok(())
+}
+
+fn check_crate_doctests_and_entrypoints(
+    workspace: &Path,
+    prescanned_doctests: &BTreeMap<String, Vec<usize>>,
+    failures: &mut Vec<String>,
+) -> Result<(), String> {
+    let manifests = xtask::versioning::workspace_members(workspace)?;
+    for manifest_path in manifests {
+        let rel_manifest = normalize_rel(workspace, &manifest_path);
+        let content =
+            fs::read_to_string(&manifest_path).map_err(|err| format!("{rel_manifest}: {err}"))?;
+        let parsed: toml::Table = content
+            .parse()
+            .map_err(|err| format!("{rel_manifest}: invalid TOML: {err}"))?;
+        let Some(crate_dir) = manifest_path.parent() else {
+            continue;
+        };
+        let crate_rel = normalize_rel(workspace, crate_dir);
+
+        let doctest_disabled = parsed
+            .get("lib")
+            .and_then(toml::Value::as_table)
+            .and_then(|lib| lib.get("doctest"))
+            .and_then(toml::Value::as_bool)
+            == Some(false);
+        if doctest_disabled {
+            let src_dir = crate_dir.join("src");
+            if src_dir.is_dir() {
+                let mut rs_files = Vec::new();
+                collect_crate_rs_files(&src_dir, &mut rs_files)?;
+                rs_files.sort();
+                let bin_dir = src_dir.join("bin");
+                let main_rs = src_dir.join("main.rs");
+                for rs_file in rs_files {
+                    if rs_file == main_rs || rs_file.starts_with(&bin_dir) {
+                        continue;
+                    }
+                    let rel_file = normalize_rel(workspace, &rs_file);
+                    let lines = if let Some(cached) = prescanned_doctests.get(&rel_file) {
+                        cached.clone()
+                    } else {
+                        let source = fs::read_to_string(&rs_file)
+                            .map_err(|err| format!("{rel_file}: {err}"))?;
+                        let syntax = syn::parse_file(&source)
+                            .map_err(|err| format!("{rel_file}: unable to parse Rust: {err}"))?;
+                        let mut visitor = DocFenceVisitor { lines: Vec::new() };
+                        visitor.visit_file(&syntax);
+                        visitor.lines
+                    };
+                    for line in lines {
+                        failures.push(format!(
+                            "{rel_file}:{line}: runnable doctest code block in `[lib]` with `doctest = false` (tag as `text`/`ignore` or remove fence)"
+                        ));
+                    }
+                }
+            }
+        }
+
+        let tests_dir = crate_dir.join("tests");
+        if tests_dir.is_dir() {
+            let mut entrypoints = Vec::new();
+            let entries =
+                fs::read_dir(&tests_dir).map_err(|err| format!("{crate_rel}/tests: {err}"))?;
+            for entry in entries {
+                let entry = entry.map_err(|err| format!("{crate_rel}/tests: {err}"))?;
+                let path = entry.path();
+                let file_type = entry
+                    .file_type()
+                    .map_err(|err| format!("{}: {err}", path.display()))?;
+                if file_type.is_file()
+                    && path.extension().and_then(|ext| ext.to_str()) == Some("rs")
+                {
+                    entrypoints.push(entry.file_name().to_string_lossy().into_owned());
+                } else if file_type.is_dir() && path.join("main.rs").is_file() {
+                    entrypoints.push(format!("{}/main.rs", entry.file_name().to_string_lossy()));
+                }
+            }
+            entrypoints.sort();
+            if entrypoints.len() > 1 {
+                failures.push(format!(
+                    "{crate_rel}/tests has {} integration test targets ({}); consolidate into a single entrypoint",
+                    entrypoints.len(),
+                    entrypoints.join(", ")
+                ));
+            }
+        }
+    }
+    Ok(())
+}
+
 pub fn check_tests(workspace: &Path) -> Result<(), String> {
+    let summary = check_tests_summary(workspace)?;
+    println!("{summary}");
+    Ok(())
+}
+
+pub(crate) fn check_tests_summary(workspace: &Path) -> Result<String, String> {
     let mut files = collect_rust_files(workspace)?;
     files.sort();
     files.dedup();
+    let crate_files: Vec<(std::path::PathBuf, String)> = files
+        .into_iter()
+        .filter_map(|file| {
+            let rel = normalize_rel(workspace, &file);
+            rel.starts_with("crates/").then_some((file, rel))
+        })
+        .collect();
+    let scanned_files = crate::gate_common::parallel_try_map(&crate_files, |(file, rel)| {
+        let source = fs::read_to_string(file).map_err(|err| format!("{rel}: {err}"))?;
+        let scan = scan_source(rel, &source)?;
+        Ok((rel.clone(), scan))
+    })?;
     let mut report = ScanReport::default();
-    for file in files {
-        let rel = normalize_rel(workspace, &file);
-        if !rel.starts_with("crates/") {
-            continue;
-        }
-        let source = fs::read_to_string(&file).map_err(|err| format!("{rel}: {err}"))?;
-        let scan = scan_source(&rel, &source)?;
+    for (rel, scan) in scanned_files {
         report.scanned += 1;
         merge_count(&mut report.is_err, &rel, scan.is_err);
         merge_count(&mut report.sleep, &rel, scan.sleep);
         merge_count(&mut report.cond, &rel, scan.cond);
         report.exemptions.extend(scan.exemptions);
         report.failures.extend(scan.failures);
+        report.doctest_lines.insert(rel, scan.doctest_lines);
     }
+    check_crate_doctests_and_entrypoints(workspace, &report.doctest_lines, &mut report.failures)?;
     report.failures.extend(zero_baseline_ratchet(
         "bare is_err assertion",
         "rewrite as `let err = ...expect_err(...); assert!(matches!(err, ...));`",
@@ -610,14 +867,13 @@ pub fn check_tests(workspace: &Path) -> Result<(), String> {
         &report.exemptions,
     ));
     if report.failures.is_empty() {
-        println!(
+        return Ok(format!(
             "[tests_gate] ok: scanned {} files, is_err={}, sleep={}, cond_assert={}",
             report.scanned,
             report.is_err.values().sum::<usize>(),
             report.sleep.values().sum::<usize>(),
             report.cond.values().sum::<usize>(),
-        );
-        return Ok(());
+        ));
     }
     Err(format!(
         "{} tests gate violation(s):\n  {}",
@@ -847,5 +1103,62 @@ mod tests {
             "fn g() -> Hsla { crate::tokens::surface() }\n",
         );
         assert!(signature_only.failures.is_empty());
+    }
+
+    #[test]
+    fn disabled_doctest_libs_reject_runnable_fences_and_multiple_integration_targets() {
+        let temp = tempfile::tempdir().expect("tempdir");
+        fs::write(
+            temp.path().join("Cargo.toml"),
+            "[workspace]\nmembers = [\"crates/demo\"]\n",
+        )
+        .expect("root cargo");
+        let demo = temp.path().join("crates/demo");
+        fs::create_dir_all(demo.join("src")).expect("src dir");
+        fs::create_dir_all(demo.join("tests/common")).expect("helper dir");
+        fs::create_dir_all(demo.join("tests/suite")).expect("suite dir");
+
+        fs::write(
+            demo.join("Cargo.toml"),
+            "[package]\nname = \"demo\"\nversion = \"0.1.0\"\nedition = \"2024\"\n[lib]\ndoctest = false\n",
+        )
+        .expect("demo cargo");
+        fs::write(
+            demo.join("src/lib.rs"),
+            "/// Safe text fence:\n/// ```text\n/// foo\n/// ```\npub fn ok() {}\n",
+        )
+        .expect("ok lib");
+        fs::write(demo.join("tests/common/mod.rs"), "pub fn helper() {}\n").expect("helper");
+        fs::write(demo.join("tests/alpha.rs"), "#[test]\nfn a() {}\n").expect("alpha");
+
+        let empty_cache = BTreeMap::new();
+        let mut ok_failures = Vec::new();
+        check_crate_doctests_and_entrypoints(temp.path(), &empty_cache, &mut ok_failures)
+            .expect("run check");
+        assert!(
+            ok_failures.is_empty(),
+            "unexpected failures: {ok_failures:?}"
+        );
+
+        fs::write(
+            demo.join("src/lib.rs"),
+            "/// Runnable block:\n/// ```\n/// let x = 1;\n/// ```\npub fn bad() {}\n",
+        )
+        .expect("bad lib");
+        fs::write(demo.join("tests/suite/main.rs"), "#[test]\nfn b() {}\n").expect("suite main");
+
+        let mut failures = Vec::new();
+        check_crate_doctests_and_entrypoints(temp.path(), &empty_cache, &mut failures)
+            .expect("run check");
+        assert!(
+            failures.iter().any(|msg| msg.contains("doctest = false")),
+            "expected doctest gate failure: {failures:?}"
+        );
+        assert!(
+            failures
+                .iter()
+                .any(|msg| msg.contains("integration test targets")),
+            "expected integration entrypoint failure: {failures:?}"
+        );
     }
 }

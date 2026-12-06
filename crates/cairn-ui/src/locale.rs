@@ -18,7 +18,7 @@ pub fn init_layout_direction(cx: &mut gpui_kit::gpui::App) {
 pub fn system_language() -> &'static str {
     #[cfg(windows)]
     {
-        use windows::Win32::Globalization::GetUserDefaultUILanguage;
+        use windows_sys::Win32::Globalization::GetUserDefaultUILanguage;
         // SAFETY: `GetUserDefaultUILanguage` takes no arguments and reads process/user UI language state.
         let langid = unsafe { GetUserDefaultUILanguage() };
         if langid & 0x03ff == 0x04 {
@@ -40,8 +40,11 @@ pub fn system_language() -> &'static str {
 pub fn system_prefers_dark() -> bool {
     #[cfg(windows)]
     {
-        use windows::Win32::System::Registry::{HKEY_CURRENT_USER, RRF_RT_REG_DWORD, RegGetValueW};
-        use windows::core::w;
+        use windows_sys::Win32::Foundation::ERROR_SUCCESS;
+        use windows_sys::Win32::System::Registry::{
+            HKEY_CURRENT_USER, RRF_RT_REG_DWORD, RegGetValueW,
+        };
+        use windows_sys::w;
 
         let mut light_theme = 1u32;
         let mut size = size_of::<u32>() as u32;
@@ -53,12 +56,12 @@ pub fn system_prefers_dark() -> bool {
                 w!(r"Software\Microsoft\Windows\CurrentVersion\Themes\Personalize"),
                 w!("AppsUseLightTheme"),
                 RRF_RT_REG_DWORD,
-                None,
-                Some(&mut light_theme as *mut u32 as *mut core::ffi::c_void),
-                Some(&mut size),
+                std::ptr::null_mut(),
+                (&raw mut light_theme).cast::<core::ffi::c_void>(),
+                &raw mut size,
             )
         };
-        status.is_ok() && light_theme == 0
+        status == ERROR_SUCCESS && light_theme == 0
     }
     #[cfg(not(windows))]
     {

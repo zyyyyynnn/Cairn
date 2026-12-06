@@ -7,11 +7,10 @@ Cairn is a local file search and indexing workbench for Windows built with Rust 
 - Windows 10 / 11 (x64)
 - Rust nightly pinned in [rust-toolchain.toml](rust-toolchain.toml)
 - WiX 5 (`dotnet tool install --global wix`) for installer packaging
-- CMake and NASM (`aws-lc-rs` Windows assembly backend)
 
 ## Local Checks
 
-Run `cargo xtask verify` before submitting changes (`fmt`, repository gates, `clippy`, and workspace tests). For gate definitions, scoped runs, dev-build settings, `lld-link.exe` setup, and elevated manual tests, see [testing.md](docs/engineering/testing.md).
+Run `cargo xtask verify` before submitting changes (`fmt`, repository gates, `clippy`, and workspace tests). For gate definitions, scoped runs, dev-build settings, linker setup, and elevated manual tests, see [testing.md](docs/engineering/testing.md).
 
 ## Engineering Standards
 

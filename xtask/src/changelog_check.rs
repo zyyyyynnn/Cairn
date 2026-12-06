@@ -70,6 +70,12 @@ impl SectionState {
 }
 
 pub(crate) fn check_changelog(workspace: &Path) -> Result<(), String> {
+    let summary = check_changelog_summary(workspace)?;
+    println!("{summary}");
+    Ok(())
+}
+
+pub(crate) fn check_changelog_summary(workspace: &Path) -> Result<String, String> {
     let path = workspace.join(CHANGELOG_FILE);
     if !path.is_file() {
         return Err(format!(
@@ -79,8 +85,9 @@ pub(crate) fn check_changelog(workspace: &Path) -> Result<(), String> {
     let text = fs::read_to_string(&path)
         .map_err(|err| format!("{CHANGELOG_FILE}: could not read file: {err}"))?;
     let releases = validate_changelog_text(&text)?;
-    println!("changelog check passed: {releases} released section(s) valid");
-    Ok(())
+    Ok(format!(
+        "changelog check passed: {releases} released section(s) valid"
+    ))
 }
 
 pub(crate) fn validate_changelog_text(text: &str) -> Result<usize, String> {

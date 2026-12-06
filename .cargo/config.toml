@@ -1,2 +1,6 @@
 [alias]
 xtask = "run --package xtask --no-default-features --"
+
+[target.x86_64-pc-windows-msvc]
+linker = "rust-lld"
+rustflags = ["-Z", "unstable-options", "--jobs-frontend=2"]

@@ -99,13 +99,38 @@ impl StepRunner {
         let started = Instant::now();
         let result = action();
         let elapsed = started.elapsed();
+        self.finish_step(name, elapsed, &result);
+        result
+    }
+
+    pub(crate) fn record_completed_step(
+        &mut self,
+        name: &str,
+        elapsed: Duration,
+        result: &Result<String, String>,
+    ) {
+        let index = self.records.len() + 1;
+        self.open_step(name, index);
+        let mapped = match result {
+            Ok(summary) => {
+                if !summary.is_empty() {
+                    let _ = writeln!(io::stdout(), "{summary}");
+                }
+                Ok(())
+            }
+            Err(error) => Err(error.clone()),
+        };
+        self.finish_step(name, elapsed, &mapped);
+    }
+
+    fn finish_step(&mut self, name: &str, elapsed: Duration, result: &Result<(), String>) {
         let status = if result.is_ok() {
             StepStatus::Pass
         } else {
             StepStatus::Fail
         };
 
-        if let Err(error) = &result {
+        if let Err(error) = result {
             let _ = writeln!(io::stderr(), "{error}");
             let _ = io::stderr().flush();
             if self.mode == OutputMode::GitHubActions {
@@ -124,7 +149,6 @@ impl StepRunner {
             status,
             elapsed,
         });
-        result
     }
 
     pub(crate) fn finish(self) -> Result<(), String> {

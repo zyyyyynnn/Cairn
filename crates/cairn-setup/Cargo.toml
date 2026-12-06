@@ -9,6 +9,7 @@ publish.workspace = true
 [lib]
 name = "cairn_setup"
 path = "src/lib.rs"
+doctest = false
 
 [features]
 default = ["gui"]
@@ -31,6 +32,9 @@ tracing = { workspace = true, optional = true }
 crc32fast.workspace = true
 sha2 = { workspace = true, optional = true }
 thiserror.workspace = true
+
+[target.'cfg(windows)'.dependencies]
+windows-sys = { workspace = true, features = ["Win32_System_LibraryLoader"] }
 
 [dependencies.windows]
 workspace = true
