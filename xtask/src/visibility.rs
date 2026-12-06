@@ -11,6 +11,61 @@ use std::path::{Path, PathBuf};
 use syn::parse::Parser;
 use syn::{Attribute, Item, Meta, UseTree, Visibility};
 
+pub(crate) struct FileVisibility {
+    items: Vec<VisibilityItem>,
+    pub_types: BTreeSet<String>,
+}
+
+enum VisibilityItem {
+    Mod {
+        ident: String,
+        is_public: bool,
+        cfg_test: bool,
+        path_attr: Option<String>,
+        inline: Option<Vec<VisibilityItem>>,
+    },
+    PubUse(Vec<(Vec<String>, UseLeaf)>),
+}
+
+impl FileVisibility {
+    pub(crate) fn extract(file: &syn::File) -> Self {
+        let mut pub_types = BTreeSet::new();
+        collect_pub_type_names(&file.items, &mut pub_types);
+        Self {
+            items: extract_visibility_items(&file.items),
+            pub_types,
+        }
+    }
+}
+
+fn extract_visibility_items(items: &[Item]) -> Vec<VisibilityItem> {
+    let mut out = Vec::new();
+    for item in items {
+        match item {
+            Item::Mod(module) => {
+                let inline = module
+                    .content
+                    .as_ref()
+                    .map(|(_, inner)| extract_visibility_items(inner));
+                out.push(VisibilityItem::Mod {
+                    ident: module.ident.to_string(),
+                    is_public: is_public(&module.vis),
+                    cfg_test: has_cfg_test(&module.attrs),
+                    path_attr: path_attr(&module.attrs),
+                    inline,
+                });
+            }
+            Item::Use(item_use) if is_public(&item_use.vis) => {
+                let mut leaves = Vec::new();
+                flatten_use(&item_use.tree, &mut Vec::new(), &mut leaves);
+                out.push(VisibilityItem::PubUse(leaves));
+            }
+            _ => {}
+        }
+    }
+    out
+}
+
 pub(crate) struct VisibilityIndex {
     public_files: BTreeSet<PathBuf>,
     reexported_names: BTreeMap<PathBuf, BTreeSet<String>>,
@@ -18,17 +73,10 @@ pub(crate) struct VisibilityIndex {
 }
 
 impl VisibilityIndex {
-    pub(crate) fn build(
+    pub(crate) fn build_from_summaries(
         workspace: &Path,
-        parsed: &BTreeMap<PathBuf, &syn::File>,
+        summaries: &BTreeMap<PathBuf, &FileVisibility>,
     ) -> Result<Self, String> {
-        let mut parsed_by_path = BTreeMap::new();
-        for (file, file_ast) in parsed {
-            let canonical =
-                fs::canonicalize(file).map_err(|err| format!("{}: {err}", file.display()))?;
-            parsed_by_path.insert(canonical, *file_ast);
-        }
-
         let mut index = Self {
             public_files: BTreeSet::new(),
             reexported_names: BTreeMap::new(),
@@ -48,11 +96,11 @@ impl VisibilityIndex {
             let Ok(lib_root) = fs::canonicalize(lib_root) else {
                 continue;
             };
-            if !parsed_by_path.contains_key(&lib_root) {
+            if !summaries.contains_key(&lib_root) {
                 continue;
             }
             let base = lib_root.parent().unwrap_or(&crate_root);
-            let mut context = CrateContext::new(&parsed_by_path, base);
+            let mut context = CrateContext::new(summaries, base);
             context.build(&lib_root);
             index.public_files.extend(context.public_files);
             for (file, names) in context.reexported_names {
@@ -68,13 +116,12 @@ impl VisibilityIndex {
         Ok(index)
     }
 
-    pub(crate) fn is_public_file(&self, file: &Path) -> bool {
-        fs::canonicalize(file).is_ok_and(|canonical| self.public_files.contains(&canonical))
+    pub(crate) fn is_public_canonical(&self, canonical: &Path) -> bool {
+        self.public_files.contains(canonical)
     }
 
-    pub(crate) fn reexported_names(&self, file: &Path) -> Option<&BTreeSet<String>> {
-        let canonical = fs::canonicalize(file).ok()?;
-        self.reexported_names.get(&canonical)
+    pub(crate) fn reexported_names_canonical(&self, canonical: &Path) -> Option<&BTreeSet<String>> {
+        self.reexported_names.get(canonical)
     }
 
     pub(crate) fn public_types(&self) -> &BTreeSet<String> {
@@ -98,7 +145,7 @@ fn lib_root(crate_root: &Path) -> Option<PathBuf> {
 }
 
 struct CrateContext<'a> {
-    parsed: &'a BTreeMap<PathBuf, &'a syn::File>,
+    summaries: &'a BTreeMap<PathBuf, &'a FileVisibility>,
     base: &'a Path,
     module_files: BTreeMap<Vec<String>, PathBuf>,
     public_files: BTreeSet<PathBuf>,
@@ -107,9 +154,9 @@ struct CrateContext<'a> {
 }
 
 impl<'a> CrateContext<'a> {
-    fn new(parsed: &'a BTreeMap<PathBuf, &'a syn::File>, base: &'a Path) -> Self {
+    fn new(summaries: &'a BTreeMap<PathBuf, &'a FileVisibility>, base: &'a Path) -> Self {
         Self {
-            parsed,
+            summaries,
             base,
             module_files: BTreeMap::new(),
             public_files: BTreeSet::new(),
@@ -130,35 +177,45 @@ impl<'a> CrateContext<'a> {
             return;
         }
         self.module_files.insert(path.to_vec(), file.to_path_buf());
-        if let Some(file_ast) = self.parsed.get(file) {
-            self.collect_graph_items(&file_ast.items, file, path, visiting);
+        if let Some(summary) = self.summaries.get(file) {
+            self.collect_graph_items(&summary.items, file, path, visiting);
         }
         visiting.remove(file);
     }
 
     fn collect_graph_items(
         &mut self,
-        items: &[Item],
+        items: &[VisibilityItem],
         file: &Path,
         path: &[String],
         visiting: &mut BTreeSet<PathBuf>,
     ) {
         for item in items {
-            let Item::Mod(module) = item else {
+            let VisibilityItem::Mod {
+                ident,
+                path_attr,
+                inline,
+                ..
+            } = item
+            else {
                 continue;
             };
             let mut child_path = path.to_vec();
-            child_path.push(module.ident.to_string());
+            child_path.push(ident.clone());
             if self.module_files.contains_key(&child_path) {
                 continue;
             }
             self.module_files
                 .insert(child_path.clone(), file.to_path_buf());
-            if let Some((_, items)) = &module.content {
-                self.collect_graph_items(items, file, &child_path, visiting);
-            } else if let Some(child_file) =
-                resolve_module_file(module, &child_path, self.base, file, self.parsed)
-            {
+            if let Some(inner) = inline {
+                self.collect_graph_items(inner, file, &child_path, visiting);
+            } else if let Some(child_file) = resolve_module_file(
+                path_attr.as_deref(),
+                &child_path,
+                self.base,
+                file,
+                self.summaries,
+            ) {
                 self.visit_graph(&child_file, &child_path, visiting);
             }
         }
@@ -168,47 +225,51 @@ impl<'a> CrateContext<'a> {
         if public && !cfg_test {
             self.public_files.insert(file.to_path_buf());
         }
-        let Some(file_ast) = self.parsed.get(file) else {
+        let Some(summary) = self.summaries.get(file) else {
             return;
         };
-        self.collect_public_items(&file_ast.items, path, public, cfg_test);
+        self.collect_public_items(&summary.items, path, public, cfg_test);
     }
 
     fn collect_public_items(
         &mut self,
-        items: &[Item],
+        items: &[VisibilityItem],
         path: &[String],
         public: bool,
         cfg_test: bool,
     ) {
         for item in items {
             match item {
-                Item::Mod(module) => {
-                    let cfg_test = cfg_test || has_cfg_test(&module.attrs);
-                    let child_public = public && is_public(&module.vis) && !cfg_test;
+                VisibilityItem::Mod {
+                    ident,
+                    is_public: mod_public,
+                    cfg_test: mod_cfg_test,
+                    inline,
+                    ..
+                } => {
+                    let cfg_test = cfg_test || *mod_cfg_test;
+                    let child_public = public && *mod_public && !cfg_test;
                     let mut child_path = path.to_vec();
-                    child_path.push(module.ident.to_string());
-                    if let Some((_, items)) = &module.content {
-                        self.collect_public_items(items, &child_path, child_public, cfg_test);
+                    child_path.push(ident.clone());
+                    if let Some(inner) = inline {
+                        self.collect_public_items(inner, &child_path, child_public, cfg_test);
                     } else if let Some(child_file) = self.module_files.get(&child_path).cloned() {
                         self.visit_public(&child_file, &child_path, child_public, cfg_test);
                     }
                 }
-                Item::Use(item_use) if public && !cfg_test && is_public(&item_use.vis) => {
-                    self.collect_use(&item_use.tree, path);
+                VisibilityItem::PubUse(leaves) if public && !cfg_test => {
+                    self.collect_use(leaves, path);
                 }
                 _ => {}
             }
         }
     }
 
-    fn collect_use(&mut self, tree: &UseTree, current: &[String]) {
-        let mut leaves = Vec::new();
-        flatten_use(tree, &mut Vec::new(), &mut leaves);
+    fn collect_use(&mut self, leaves: &[(Vec<String>, UseLeaf)], current: &[String]) {
         for (path, leaf) in leaves {
             match leaf {
                 UseLeaf::Glob => {
-                    if let Some(target) = self.resolve_module(&path, current)
+                    if let Some(target) = self.resolve_module(path, current)
                         && let Some(file) = self.module_files.get(&target)
                     {
                         self.public_files.insert(file.clone());
@@ -232,7 +293,7 @@ impl<'a> CrateContext<'a> {
                     let Some(file) = self.module_files.get(&target).cloned() else {
                         continue;
                     };
-                    if let Some(module_file) = self.module_files.get(&path) {
+                    if let Some(module_file) = self.module_files.get(path) {
                         self.public_files.insert(module_file.clone());
                     } else {
                         self.reexported_names
@@ -282,8 +343,8 @@ impl<'a> CrateContext<'a> {
 
     fn collect_public_types(&mut self) {
         for file in &self.public_files {
-            if let Some(file_ast) = self.parsed.get(file) {
-                collect_pub_type_names(&file_ast.items, &mut self.public_types);
+            if let Some(summary) = self.summaries.get(file) {
+                self.public_types.extend(summary.pub_types.iter().cloned());
             }
         }
         for names in self.reexported_names.values() {
@@ -324,29 +385,32 @@ fn flatten_use(tree: &UseTree, prefix: &mut Vec<String>, leaves: &mut Vec<(Vec<S
 }
 
 fn resolve_module_file(
-    module: &syn::ItemMod,
+    explicit_path: Option<&str>,
     module_path: &[String],
     base: &Path,
     parent: &Path,
-    parsed: &BTreeMap<PathBuf, &syn::File>,
+    summaries: &BTreeMap<PathBuf, &FileVisibility>,
 ) -> Option<PathBuf> {
-    if let Some(path) = path_attr(&module.attrs) {
+    if let Some(path) = explicit_path {
         let candidate = parent.parent()?.join(path);
-        return canonical_existing(candidate, parsed);
+        return canonical_existing(candidate, summaries);
     }
     let mut stem = base.to_path_buf();
     for segment in module_path {
         stem.push(segment);
     }
-    if let Some(file) = canonical_existing(stem.with_extension("rs"), parsed) {
+    if let Some(file) = canonical_existing(stem.with_extension("rs"), summaries) {
         return Some(file);
     }
-    canonical_existing(stem.join("mod.rs"), parsed)
+    canonical_existing(stem.join("mod.rs"), summaries)
 }
 
-fn canonical_existing(path: PathBuf, parsed: &BTreeMap<PathBuf, &syn::File>) -> Option<PathBuf> {
+fn canonical_existing(
+    path: PathBuf,
+    summaries: &BTreeMap<PathBuf, &FileVisibility>,
+) -> Option<PathBuf> {
     let canonical = fs::canonicalize(path).ok()?;
-    parsed.contains_key(&canonical).then_some(canonical)
+    summaries.contains_key(&canonical).then_some(canonical)
 }
 
 fn path_attr(attrs: &[Attribute]) -> Option<String> {

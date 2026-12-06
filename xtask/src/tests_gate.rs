@@ -811,17 +811,29 @@ fn check_crate_doctests_and_entrypoints(
 }
 
 pub fn check_tests(workspace: &Path) -> Result<(), String> {
+    let summary = check_tests_summary(workspace)?;
+    println!("{summary}");
+    Ok(())
+}
+
+pub(crate) fn check_tests_summary(workspace: &Path) -> Result<String, String> {
     let mut files = collect_rust_files(workspace)?;
     files.sort();
     files.dedup();
+    let crate_files: Vec<(std::path::PathBuf, String)> = files
+        .into_iter()
+        .filter_map(|file| {
+            let rel = normalize_rel(workspace, &file);
+            rel.starts_with("crates/").then_some((file, rel))
+        })
+        .collect();
+    let scanned_files = crate::gate_common::parallel_try_map(&crate_files, |(file, rel)| {
+        let source = fs::read_to_string(file).map_err(|err| format!("{rel}: {err}"))?;
+        let scan = scan_source(rel, &source)?;
+        Ok((rel.clone(), scan))
+    })?;
     let mut report = ScanReport::default();
-    for file in files {
-        let rel = normalize_rel(workspace, &file);
-        if !rel.starts_with("crates/") {
-            continue;
-        }
-        let source = fs::read_to_string(&file).map_err(|err| format!("{rel}: {err}"))?;
-        let scan = scan_source(&rel, &source)?;
+    for (rel, scan) in scanned_files {
         report.scanned += 1;
         merge_count(&mut report.is_err, &rel, scan.is_err);
         merge_count(&mut report.sleep, &rel, scan.sleep);
@@ -855,14 +867,13 @@ pub fn check_tests(workspace: &Path) -> Result<(), String> {
         &report.exemptions,
     ));
     if report.failures.is_empty() {
-        println!(
+        return Ok(format!(
             "[tests_gate] ok: scanned {} files, is_err={}, sleep={}, cond_assert={}",
             report.scanned,
             report.is_err.values().sum::<usize>(),
             report.sleep.values().sum::<usize>(),
             report.cond.values().sum::<usize>(),
-        );
-        return Ok(());
+        ));
     }
     Err(format!(
         "{} tests gate violation(s):\n  {}",

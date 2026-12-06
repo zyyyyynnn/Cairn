@@ -41,14 +41,14 @@ semver = "1.0"
 postcard = { version = "1.1", default-features = false, features = ["alloc"] }
 serde_json = "1.0"
 sha2 = "0.11"
-reqwest = { version = "0.13", default-features = false, features = ["rustls", "system-proxy"] }
+reqwest = { version = "0.13", default-features = false, features = ["native-tls", "system-proxy"] }
 toml = "1.2"
 
 # Concurrency & Performance
 rayon = "1.12"
 memchr = "2.8"
 regex = "1.13"
-tokio = { version = "1.54", features = ["rt-multi-thread", "macros", "sync", "time", "io-util", "net", "fs", "signal"] }
+tokio = { version = "1.54", features = ["rt-multi-thread", "sync", "time", "io-util", "net", "fs", "signal"] }
 
 # Windows OS APIs
 windows = { version = "0.101.0" }

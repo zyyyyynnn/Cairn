@@ -9,8 +9,9 @@
 //! `pub(super)`, private fields, private items, bin-only crates, and `cfg(test)` items are not
 //! public contracts.
 
-use crate::hygiene_check::{collect_rust_files, scan_rust_source};
-use crate::visibility::{VisibilityIndex, has_cfg_test};
+use crate::gate_common::parallel_try_map;
+use crate::hygiene_check::{ScannedSource, collect_rust_files, scan_rust_source};
+use crate::visibility::{FileVisibility, VisibilityIndex, has_cfg_test};
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
 use std::path::{Component, Path, PathBuf};
@@ -18,53 +19,97 @@ use syn::spanned::Spanned;
 use syn::visit::{self, Visit};
 use syn::{Fields, ForeignItem, ImplItem, Item, TraitItem, Visibility};
 
-pub(crate) fn check_comments(workspace: &Path) -> Result<(), String> {
-    let files = collect_rust_files(workspace)?;
-    let mut violations = Vec::new();
-    let mut sources = Vec::with_capacity(files.len());
+struct PreScannedCommentFile {
+    canonical: PathBuf,
+    rel: String,
+    text: String,
+    visibility: FileVisibility,
+    scanned: ScannedSource,
+    license_lines: BTreeSet<usize>,
+    has_license: bool,
+    needs_doc_check: bool,
+}
 
-    for file in &files {
+pub(crate) fn check_comments(workspace: &Path) -> Result<(), String> {
+    let summary = check_comments_summary(workspace)?;
+    println!("{summary}");
+    Ok(())
+}
+
+pub(crate) fn check_comments_summary(workspace: &Path) -> Result<String, String> {
+    let files = collect_rust_files(workspace)?;
+    let prescanned = parallel_try_map(&files, |file| {
         let text = fs::read_to_string(file).map_err(|err| format!("{}: {err}", file.display()))?;
+        let canonical =
+            fs::canonicalize(file).map_err(|err| format!("{}: {err}", file.display()))?;
         let rel = rel_display(workspace, file);
         let parsed =
             syn::parse_file(&text).map_err(|err| format!("{rel}: unable to parse Rust: {err}"))?;
-        sources.push((file.clone(), rel, text, parsed));
-    }
+        let visibility = FileVisibility::extract(&parsed);
+        let license_lines = license_header_lines(&text);
+        let has_license = has_license_header(&text);
+        let scanned = scan_rust_source(&text);
+        let needs_doc_check = scanned.comments.iter().any(|(line, comment)| {
+            let trimmed = comment.trim_start();
+            !license_lines.contains(line)
+                && !comment.starts_with('!')
+                && !trimmed.starts_with("SAFETY:")
+                && !trimmed.starts_with("See ")
+        });
+        Ok(PreScannedCommentFile {
+            canonical,
+            rel,
+            text,
+            visibility,
+            scanned,
+            license_lines,
+            has_license,
+            needs_doc_check,
+        })
+    })?;
 
-    let parsed_by_path: BTreeMap<PathBuf, &syn::File> = sources
+    let summaries_by_path: BTreeMap<PathBuf, &FileVisibility> = prescanned
         .iter()
-        .map(|(file, _, _, parsed)| (file.clone(), parsed))
+        .map(|entry| (entry.canonical.clone(), &entry.visibility))
         .collect();
-    let visibility = VisibilityIndex::build(workspace, &parsed_by_path)?;
+    let visibility = VisibilityIndex::build_from_summaries(workspace, &summaries_by_path)?;
     let empty = BTreeSet::new();
 
-    for (file, rel, text, parsed) in &sources {
-        let public_file = visibility.is_public_file(file);
-        let reexported = visibility.reexported_names(file).unwrap_or(&empty);
-        let allowed_docs =
-            allowed_doc_lines(parsed, public_file, reexported, visibility.public_types());
-        let license_lines = license_header_lines(text);
-        if !has_license_header(text) {
-            violations.push(format!("{rel}:1: missing license header"));
+    let per_file_violations = parallel_try_map(&prescanned, |entry| {
+        let mut violations = Vec::new();
+        let allowed_docs = if entry.needs_doc_check {
+            let parsed = syn::parse_file(&entry.text)
+                .map_err(|err| format!("{}: unable to parse Rust: {err}", entry.rel))?;
+            let public_file = visibility.is_public_canonical(&entry.canonical);
+            let reexported = visibility
+                .reexported_names_canonical(&entry.canonical)
+                .unwrap_or(&empty);
+            allowed_doc_lines(&parsed, public_file, reexported, visibility.public_types())
+        } else {
+            BTreeSet::new()
+        };
+        if !entry.has_license {
+            violations.push(format!("{}:1: missing license header", entry.rel));
         }
-        let scanned = scan_rust_source(text);
         let mut safety_line = None;
 
-        for (line, comment) in &scanned.comments {
+        for (line, comment) in &entry.scanned.comments {
             let line = *line;
             let trimmed = comment.trim_start();
             if let Some(marker) = banned_marker(comment) {
                 violations.push(format!(
-                    "{rel}:{line}: forbidden marker `{marker}` in comment"
+                    "{}:{line}: forbidden marker `{marker}` in comment",
+                    entry.rel
                 ));
                 continue;
             }
             if trimmed.starts_with("SAFETY:") {
-                if safety_guards_unsafe(&scanned.code_lines, line) {
+                if safety_guards_unsafe(&entry.scanned.code_lines, line) {
                     safety_line = Some(line);
                 } else {
                     violations.push(format!(
-                        "{rel}:{line}: SAFETY comment has no following unsafe operation"
+                        "{}:{line}: SAFETY comment has no following unsafe operation",
+                        entry.rel
                     ));
                     safety_line = None;
                 }
@@ -75,7 +120,7 @@ pub(crate) fn check_comments(workspace: &Path) -> Result<(), String> {
                 continue;
             }
             safety_line = None;
-            if license_lines.contains(&line) || allowed_docs.contains(&line) {
+            if entry.license_lines.contains(&line) || allowed_docs.contains(&line) {
                 continue;
             }
             if comment.starts_with('!') {
@@ -85,13 +130,15 @@ pub(crate) fn check_comments(workspace: &Path) -> Result<(), String> {
                 let mut parts = target.split_whitespace();
                 let Some(target) = parts.next() else {
                     violations.push(format!(
-                        "{rel}:{line}: unvalidated decision link `{comment}`"
+                        "{}:{line}: unvalidated decision link `{comment}`",
+                        entry.rel
                     ));
                     continue;
                 };
                 if parts.next().is_some() {
                     violations.push(format!(
-                        "{rel}:{line}: unvalidated decision link `{comment}`"
+                        "{}:{line}: unvalidated decision link `{comment}`",
+                        entry.rel
                     ));
                     continue;
                 }
@@ -100,17 +147,25 @@ pub(crate) fn check_comments(workspace: &Path) -> Result<(), String> {
                     continue;
                 }
                 violations.push(format!(
-                    "{rel}:{line}: unvalidated decision link `{comment}`"
+                    "{}:{line}: unvalidated decision link `{comment}`",
+                    entry.rel
                 ));
                 continue;
             }
-            violations.push(format!("{rel}:{line}: non-exempt comment `{comment}`"));
+            violations.push(format!(
+                "{}:{line}: non-exempt comment `{comment}`",
+                entry.rel
+            ));
         }
-    }
+        Ok(violations)
+    })?;
 
+    let violations: Vec<String> = per_file_violations.into_iter().flatten().collect();
     if violations.is_empty() {
-        println!("comment check passed: {} Rust files clean", files.len());
-        return Ok(());
+        return Ok(format!(
+            "comment check passed: {} Rust files clean",
+            files.len()
+        ));
     }
     Err(format!(
         "{} comment violation(s):\n  {}",

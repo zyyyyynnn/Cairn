@@ -90,6 +90,16 @@ const EXTERNAL_CONTEXT: &[&str] = &[
 ];
 
 pub(crate) fn check_versions(workspace: &Path) -> Result<usize, String> {
+    let (scanned, summary) = check_versions_inner(workspace)?;
+    println!("{summary}");
+    Ok(scanned)
+}
+
+pub(crate) fn check_versions_summary(workspace: &Path) -> Result<String, String> {
+    check_versions_inner(workspace).map(|(_, summary)| summary)
+}
+
+fn check_versions_inner(workspace: &Path) -> Result<(usize, String), String> {
     let root = read_toml(&workspace.join("Cargo.toml"))?;
     let version = workspace_version(&root)?;
     msi_version(&version)?;
@@ -105,10 +115,12 @@ pub(crate) fn check_versions(workspace: &Path) -> Result<usize, String> {
             violations.join("\n  ")
         ));
     }
-    println!(
-        "version check passed: product `{version}`, {members} member manifest(s), {scanned} file(s) scanned"
-    );
-    Ok(scanned)
+    Ok((
+        scanned,
+        format!(
+            "version check passed: product `{version}`, {members} member manifest(s), {scanned} file(s) scanned"
+        ),
+    ))
 }
 
 fn workspace_version(root: &Table) -> Result<String, String> {

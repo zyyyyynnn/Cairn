@@ -31,32 +31,51 @@ const PROD_BASELINE: &[(&str, usize)] = &[
 ];
 
 pub fn check_size(workspace: &Path) -> Result<(), String> {
-    check_with_baseline(workspace, PROD_BASELINE)
+    let summary = check_size_summary(workspace)?;
+    println!("{summary}");
+    Ok(())
 }
 
+pub(crate) fn check_size_summary(workspace: &Path) -> Result<String, String> {
+    check_with_baseline_summary(workspace, PROD_BASELINE)
+}
+
+#[cfg(test)]
 fn check_with_baseline(workspace: &Path, baseline: &[(&str, usize)]) -> Result<(), String> {
+    check_with_baseline_summary(workspace, baseline).map(|_| ())
+}
+
+fn check_with_baseline_summary(
+    workspace: &Path,
+    baseline: &[(&str, usize)],
+) -> Result<String, String> {
     let mut files = collect_rust_files(workspace)?;
     files.sort();
     files.dedup();
 
-    let mut errors = Vec::new();
-    let mut largest: (usize, String) = (0, String::new());
-    let mut production: BTreeMap<String, usize> = BTreeMap::new();
-    for file in &files {
+    let stats = crate::gate_common::parallel_try_map(&files, |file| {
         let text =
             fs::read_to_string(file).map_err(|error| format!("{}: {error}", file.display()))?;
         let count = text.lines().count();
         let parsed = syn::parse_file(&text)
             .map_err(|error| format!("{}: unable to parse Rust: {error}", file.display()))?;
         let rel = normalize_rel(workspace, file);
+        let prod = (!is_standalone_test_file(&rel)).then(|| production_lines(&parsed, count));
+        Ok((rel, count, prod))
+    })?;
+
+    let mut errors = Vec::new();
+    let mut largest: (usize, String) = (0, String::new());
+    let mut production: BTreeMap<String, usize> = BTreeMap::new();
+    for (rel, count, prod) in stats {
         if count > MAX_LINES {
             errors.push(format!("{rel}: {count} lines (max {MAX_LINES})"));
         }
         if count > largest.0 {
             largest = (count, rel.clone());
         }
-        if !is_standalone_test_file(&rel) {
-            production.insert(rel, production_lines(&parsed, count));
+        if let Some(prod_lines) = prod {
+            production.insert(rel, prod_lines);
         }
     }
     errors.extend(capped_ratchet(
@@ -74,13 +93,12 @@ fn check_with_baseline(workspace: &Path, baseline: &[(&str, usize)]) -> Result<(
             errors.join("\n  ")
         ));
     }
-    println!(
+    Ok(format!(
         "size check passed: {} source files, max {} lines ({})",
         files.len(),
         largest.0,
         largest.1
-    );
-    Ok(())
+    ))
 }
 
 fn production_lines(parsed: &syn::File, total: usize) -> usize {

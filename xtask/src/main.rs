@@ -174,7 +174,7 @@ enum Commands {
 struct Gate {
     name: &'static str,
     docs_only: bool,
-    run: fn(&Path) -> Result<(), String>,
+    run: fn(&Path) -> Result<String, String>,
 }
 
 fn gates() -> [Gate; 8] {
@@ -182,48 +182,76 @@ fn gates() -> [Gate; 8] {
         Gate {
             name: "i18n",
             docs_only: false,
-            run: i18n_check::check_i18n,
+            run: i18n_check::check_i18n_summary,
         },
         Gate {
             name: "size",
             docs_only: false,
-            run: size_check::check_size,
+            run: size_check::check_size_summary,
         },
         Gate {
             name: "tests",
             docs_only: false,
-            run: tests_gate::check_tests,
+            run: tests_gate::check_tests_summary,
         },
         Gate {
             name: "comments",
             docs_only: false,
-            run: comment_check::check_comments,
+            run: comment_check::check_comments_summary,
         },
         Gate {
             name: "docs",
             docs_only: true,
-            run: docs_check::check_docs,
+            run: docs_check::check_docs_summary,
         },
         Gate {
             name: "hygiene",
             docs_only: true,
-            run: hygiene_check::check_hygiene,
+            run: hygiene_check::check_hygiene_summary,
         },
         Gate {
             name: "version",
             docs_only: true,
-            run: version_gate,
+            run: version_check::check_versions_summary,
         },
         Gate {
             name: "changelog",
             docs_only: true,
-            run: changelog_check::check_changelog,
+            run: changelog_check::check_changelog_summary,
         },
     ]
 }
 
-fn version_gate(workspace: &Path) -> Result<(), String> {
-    version_check::check_versions(workspace).map(|_| ())
+fn run_gates_parallel(
+    workspace: &Path,
+    selected: &[Gate],
+) -> Vec<(&'static str, std::time::Duration, Result<String, String>)> {
+    std::thread::scope(|scope| {
+        let handles: Vec<_> = selected
+            .iter()
+            .map(|gate| {
+                let name = gate.name;
+                let run = gate.run;
+                scope.spawn(move || {
+                    let started = std::time::Instant::now();
+                    let outcome = run(workspace);
+                    (name, started.elapsed(), outcome)
+                })
+            })
+            .collect();
+        handles
+            .into_iter()
+            .zip(selected)
+            .map(|(handle, gate)| match handle.join() {
+                Ok(result) => result,
+                Err(_) => (
+                    gate.name,
+                    std::time::Duration::ZERO,
+                    Err(format!("gate `{}` panicked", gate.name)),
+                ),
+            })
+            .collect()
+    })
 }
 
 fn run_check(workspace: &Path, docs_only: bool, fail_fast: bool) -> Result<(), String> {
@@ -232,20 +260,32 @@ fn run_check(workspace: &Path, docs_only: bool, fail_fast: bool) -> Result<(), S
         .filter(|gate| !docs_only || gate.docs_only)
         .collect();
     let mut runner = StepRunner::new(OutputMode::from_env(), selected.len());
-    for gate in selected {
-        let result = runner.run_step(gate.name, || (gate.run)(workspace));
-        if result.is_err() && fail_fast {
-            break;
+    if fail_fast {
+        for gate in selected {
+            let result = runner.run_step(gate.name, || {
+                let summary = (gate.run)(workspace)?;
+                println!("{summary}");
+                Ok(())
+            });
+            if result.is_err() {
+                break;
+            }
+        }
+    } else {
+        for (name, elapsed, outcome) in run_gates_parallel(workspace, &selected) {
+            runner.record_completed_step(name, elapsed, &outcome);
         }
     }
     runner.finish()
 }
 
 fn collect_gate_failures(workspace: &Path) -> Result<(), String> {
+    let all = gates();
     let mut failures = Vec::new();
-    for gate in gates() {
-        if let Err(error) = (gate.run)(workspace) {
-            failures.push(format!("{}:\n{}", gate.name, error));
+    for (name, _, outcome) in run_gates_parallel(workspace, &all) {
+        match outcome {
+            Ok(summary) => println!("{summary}"),
+            Err(error) => failures.push(format!("{name}:\n{error}")),
         }
     }
     if failures.is_empty() {
