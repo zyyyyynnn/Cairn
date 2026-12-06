@@ -59,7 +59,7 @@ cargo run -p xtask -- package
 
 ### 5.2 发布协调状态机与令牌
 
-`release-coordinator.yml` 先使用只读权限（`contents: read`）按单一状态机评估发布动作；仅在需要写操作（维护发版 PR 或推送 Tag）时 fail-closed 校验仓库 Secret `RELEASE_APP_CLIENT_ID` 与 `RELEASE_APP_PRIVATE_KEY` 非空（不回退 `GITHUB_TOKEN`），并通过 `actions/create-github-app-token` 签发作业结束后自动撤销的短效安装令牌：
+`release-coordinator.yml` 先使用只读权限（`contents: read`）按单一状态机评估发布动作；仅在需要写操作（维护发版 PR 或推送 Tag）时 fail-closed 校验仓库 Secret `RELEASE_APP_CLIENT_ID` 与 `RELEASE_APP_PRIVATE_KEY` 非空（不回退 `GITHUB_TOKEN`），并通过 `actions/create-github-app-token` 签发作业结束后自动撤销的短效安装令牌（仅用于推送与提 PR 认证，发版提交与注解 Tag 的 Git 署名固定为仓库所有者）：
 
 | 条件 | 执行动作 |
 | --- | --- |
