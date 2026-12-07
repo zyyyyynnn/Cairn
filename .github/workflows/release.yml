@@ -316,17 +316,55 @@ jobs:
         run: |
           Join-Path $env:USERPROFILE '.dotnet\tools' | Out-File -FilePath $env:GITHUB_PATH -Encoding utf8 -Append
 
+      - name: Normalize signing mode
+        id: signing-mode
+        shell: pwsh
+        env:
+          CAIRN_SIGNING_RAW: ${{ vars.CAIRN_SIGNING }}
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $mode = $env:CAIRN_SIGNING_RAW.Trim().ToLowerInvariant()
+          "mode=$mode" | Out-File -FilePath $env:GITHUB_OUTPUT -Encoding utf8 -Append
+
       - name: Package Windows installer
         shell: pwsh
         env:
           CAIRN_BIN_DIR: ${{ github.workspace }}\release-bin
           GITHUB_REF_TYPE: tag
           GITHUB_REF_NAME: ${{ needs.tag.outputs.tag }}
+          CAIRN_SIGNING: ${{ steps.signing-mode.outputs.mode }}
+          CAIRN_SIGNTOOL: ${{ vars.CAIRN_SIGNTOOL }}
+          CAIRN_SIGN_TIMESTAMP_URL: ${{ vars.CAIRN_SIGN_TIMESTAMP_URL }}
+          CAIRN_SIGN_THUMBPRINT: ${{ secrets.CAIRN_SIGN_THUMBPRINT }}
         run: |
           $ErrorActionPreference = 'Stop'
           & "$env:GITHUB_WORKSPACE\packager-bin\CairnXtask.exe" package
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
+      - name: Verify Authenticode signatures
+        if: steps.signing-mode.outputs.mode == 'required'
+        shell: pwsh
+        env:
+          CAIRN_SIGN_SUBJECT_CONTAINS: ${{ vars.CAIRN_SIGN_SUBJECT_CONTAINS }}
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $signtool = (Get-Command signtool.exe -ErrorAction SilentlyContinue).Source
+          if (-not $signtool) {
+            $kits = Join-Path ${env:ProgramFiles(x86)} 'Windows Kits\10\bin'
+            $signtool = Get-ChildItem -LiteralPath $kits -Directory |
+              Sort-Object Name -Descending |
+              ForEach-Object { Join-Path $_.FullName 'x64\signtool.exe' } |
+              Where-Object { Test-Path -LiteralPath $_ } |
+              Select-Object -First 1
+          }
+          if (-not $signtool) { throw 'signtool.exe not found for signature verification.' }
+          foreach ($file in @('dist\cairn.msi', 'dist\CairnSetup.exe')) {
+            & $signtool verify /pa /v $file
+            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+            $sig = Get-AuthenticodeSignature -LiteralPath $file
+            if ($sig.Status -ne 'Valid') { throw "Signature status for $file is $($sig.Status)." }
+            if ($env:CAIRN_SIGN_SUBJECT_CONTAINS -and $sig.SignerCertificate.Subject -notlike "*$env:CAIRN_SIGN_SUBJECT_CONTAINS*") { throw "Signer for $file does not match CAIRN_SIGN_SUBJECT_CONTAINS." }
+          }
       - name: Extract release notes
         shell: pwsh
         env:

@@ -21,6 +21,9 @@ use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
+#[path = "signing.rs"]
+pub(crate) mod signing;
+
 pub const CAIRN_VERSION: &str = env!("CARGO_PKG_VERSION");
 
 fn validate_package_version() -> Result<(), Box<dyn Error>> {
@@ -58,6 +61,12 @@ fn package_binaries() -> impl Iterator<Item = &'static str> {
         .chain(std::iter::once(GUARD_NAME))
 }
 
+fn inner_sign_files() -> Vec<&'static str> {
+    package_binaries()
+        .filter(|name| *name != SETUP_EXE_NAME)
+        .collect()
+}
+
 const OBSOLETE_ARTIFACTS: [&str; 4] = ["bundle.wxs", "theme.xml", "zh-CN.wxl", "cairn.yaml"];
 
 const ICON_NAME: &str = "cairn.ico";
@@ -70,6 +79,7 @@ pub const LOGO_NAME: &str = "cairn-64.png";
 pub fn run_package<P: AsRef<Path>>(out_dir: P) -> Result<(), Box<dyn Error>> {
     validate_package_version()?;
     let compression = msi_compression_from_env()?;
+    let signing_config = signing::config_from_env()?;
     let workspace_root = workspace_root();
     let bin_dir = std::env::var_os("CAIRN_BIN_DIR").map_or_else(
         || workspace_root.join("target").join("release"),
@@ -82,6 +92,7 @@ pub fn run_package<P: AsRef<Path>>(out_dir: P) -> Result<(), Box<dyn Error>> {
         &wix_executable(),
         &mt_executable(),
         compression,
+        &signing_config,
     )
 }
 
@@ -164,7 +175,10 @@ fn run_package_with(
     wix: &Path,
     mt: &Path,
     msi_compression: Option<&str>,
+    signing_config: &signing::SigningConfig,
 ) -> Result<(), Box<dyn Error>> {
+    let mut signer = signing::Signer::new(signing_config.clone());
+    signer.validate()?;
     let mode = OutputMode::from_env();
     let started = Instant::now();
     fs::create_dir_all(out_dir)?;
@@ -183,13 +197,17 @@ fn run_package_with(
             msi_compression.unwrap_or("default")
         ),
     );
+    for (key, value) in signer.summary() {
+        cfg.push(key, value);
+    }
     print!("{}", cfg.render(mode, 2));
 
     check_binaries(&bin_dir)?;
     check_wix(wix)?;
+    signer.prepare()?;
 
     let staging_dir = create_staging_dir(&out_dir)?;
-    let outcome = build_package(&staging_dir, &bin_dir, wix, mt, msi_compression)
+    let outcome = build_package(&staging_dir, &bin_dir, wix, mt, msi_compression, &signer)
         .and_then(|metrics| publish_package(&staging_dir, &out_dir).map(|()| metrics));
     let succeeded = outcome.is_ok();
     let backup_remaining = staging_dir
@@ -257,6 +275,7 @@ fn build_package(
     wix: &Path,
     mt: &Path,
     msi_compression: Option<&str>,
+    signer: &signing::Signer,
 ) -> Result<BuildMetrics, Box<dyn Error>> {
     let wxs_path = staging_dir.join(WIX_TEMPLATE_NAME);
     generate_wix_template(&wxs_path)?;
@@ -279,7 +298,7 @@ fn build_package(
     }
     fs::copy(&logo_source, staging_dir.join(LOGO_NAME))?;
 
-    copy_binaries(bin_dir, staging_dir)?;
+    copy_binaries(bin_dir, staging_dir, signer)?;
 
     let manifest_source = workspace_root()
         .join("crates")
@@ -298,6 +317,10 @@ fn build_package(
     let manifest_started = Instant::now();
     inject_manifests_parallel(staging_dir, mt, &manifest_path)?;
     let manifest_elapsed = manifest_started.elapsed();
+
+    for name in inner_sign_files() {
+        signer.sign(&staging_dir.join(name))?;
+    }
 
     let msi_started = Instant::now();
     let msi_path = staging_dir.join(MSI_NAME);
@@ -324,12 +347,14 @@ fn build_package(
         .arg(&wxs_path);
     run_command(&mut msi_cmd, "WiX MSI build")?;
     require_artifact(&msi_path, "WiX MSI build")?;
+    signer.sign(&msi_path)?;
     let msi_elapsed = msi_started.elapsed();
 
     let setup_started = Instant::now();
     let setup_path = staging_dir.join(SETUP_EXE_NAME);
     cairn_setup::payload::append_payload(&setup_path, &msi_path)
         .map_err(|error| format!("embed the MSI into {}: {error}", setup_path.display()))?;
+    signer.sign(&setup_path)?;
     let setup_elapsed = setup_started.elapsed();
 
     let sums_started = Instant::now();
@@ -364,7 +389,11 @@ fn stage_binary(source: &Path, dest: &Path, mutable: bool) -> Result<(), String>
         .map_err(|err| format!("failed to copy {}: {err}", source.display()))
 }
 
-fn copy_binaries(bin_dir: &Path, staging_dir: &Path) -> Result<(), Box<dyn Error>> {
+fn copy_binaries(
+    bin_dir: &Path,
+    staging_dir: &Path,
+    signer: &signing::Signer,
+) -> Result<(), Box<dyn Error>> {
     let names: Vec<&'static str> = package_binaries().collect();
     std::thread::scope(|scope| {
         let handles: Vec<_> = names
@@ -372,7 +401,7 @@ fn copy_binaries(bin_dir: &Path, staging_dir: &Path) -> Result<(), Box<dyn Error
             .map(|name| {
                 let source = bin_dir.join(name);
                 let dest = staging_dir.join(name);
-                let mutable = matches!(name, SETUP_EXE_NAME | UNINSTALLER_NAME);
+                let mutable = matches!(name, SETUP_EXE_NAME | UNINSTALLER_NAME) || signer.enabled();
                 scope.spawn(move || stage_binary(&source, &dest, mutable))
             })
             .collect();
@@ -947,549 +976,4 @@ pub fn sha256_digest(data: &[u8]) -> String {
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn the_install_guard_command_keeps_quoted_paths_parseable() {
-        let dir = tempfile::tempdir().expect("temp dir");
-        let path = dir.path().join("cairn.wxs");
-        generate_wix_template(&path).expect("generate WXS");
-        let wxs = fs::read_to_string(&path).expect("read WXS");
-        assert!(wxs.contains(r#"--install-dir &quot;[INSTALLFOLDER]/&quot;"#));
-        assert!(wxs.contains(r#"--program-files &quot;[ProgramFiles64Folder]/&quot;"#));
-    }
-
-    #[test]
-    fn the_msi_replaces_an_equal_version() {
-        let dir = tempfile::tempdir().expect("temp dir");
-        let path = dir.path().join("cairn.wxs");
-        generate_wix_template(&path).expect("generate WXS");
-        let wxs = fs::read_to_string(&path).expect("read WXS");
-        assert!(wxs.contains(r#"AllowSameVersionUpgrades="yes""#));
-    }
-
-    fn generated_wxs() -> String {
-        let dir = tempfile::tempdir().expect("temp dir");
-        let path = dir.path().join("cairn.wxs");
-        generate_wix_template(&path).expect("generate WXS");
-        fs::read_to_string(&path).expect("read WXS")
-    }
-
-    fn attribute_values<'a>(wxs: &'a str, element: &str, attribute: &str) -> Vec<&'a str> {
-        let prefix = format!("<{element} ");
-        let marker = format!("{attribute}=\"");
-        wxs.lines()
-            .filter_map(|line| {
-                let line = line.trim();
-                if !line.starts_with(&prefix) {
-                    return None;
-                }
-                let start = line.find(&marker)? + marker.len();
-                let rest = &line[start..];
-                let end = rest.find('"')?;
-                Some(&rest[..end])
-            })
-            .collect()
-    }
-
-    #[test]
-    fn the_msi_file_set_is_the_product_manifest_without_the_setup_bootstrap() {
-        let wxs = generated_wxs();
-        let mut sources = attribute_values(&wxs, "File", "Source");
-        sources.sort_unstable();
-
-        let mut expected: Vec<&str> = cairn_setup::PRODUCT_FILES.to_vec();
-        expected.retain(|name| *name != SETUP_EXE_NAME);
-        expected.sort_unstable();
-
-        assert_eq!(
-            sources, expected,
-            "a product binary must not be packaged without its MSI file entry"
-        );
-    }
-
-    #[test]
-    fn every_generated_component_is_referenced_by_the_feature() {
-        let wxs = generated_wxs();
-        let components = attribute_values(&wxs, "Component", "Id");
-        let refs = attribute_values(&wxs, "ComponentRef", "Id");
-        for component in &components {
-            assert!(
-                refs.contains(component),
-                "component {component} is not referenced by the feature"
-            );
-        }
-        assert!(
-            components.contains(&"CairnUninstallerComponent"),
-            "the Apps & features component must be generated from the manifest"
-        );
-    }
-
-    #[test]
-    fn the_msi_writes_the_registration_keys_the_setup_reads() {
-        let wxs = generated_wxs();
-        for key in [
-            cairn_setup::ARP_REGISTRY_KEY,
-            cairn_setup::PRODUCT_REGISTRY_KEY,
-        ] {
-            assert!(
-                wxs.contains(&format!("Key=\"{key}\"")),
-                "the MSI must register `{key}`"
-            );
-        }
-    }
-
-    #[test]
-    fn a_product_file_without_a_component_cannot_be_packaged() {
-        for name in cairn_setup::PRODUCT_FILES {
-            let placement = msi_placement(name, "CairnService");
-            assert!(
-                placement.is_ok(),
-                "every manifest entry must have an MSI placement: {name}"
-            );
-        }
-        match msi_placement("CairnSidecar.exe", "CairnService") {
-            Err(error) => assert!(
-                error.contains("CairnSidecar.exe"),
-                "the refusal must name the file: {error}"
-            ),
-            Ok(_) => panic!("an unknown product file must not be packaged"),
-        }
-    }
-
-    fn write_fake_binaries(bin_dir: &Path) {
-        fs::create_dir_all(bin_dir).expect("create bin dir");
-        for name in package_binaries() {
-            fs::write(bin_dir.join(name), b"MZ fake binary").expect("write fake binary");
-        }
-    }
-
-    fn fake_mt(dir: &Path) -> PathBuf {
-        let path = dir.join("fake-mt.cmd");
-        let script = ["@echo off", "exit /b 0", ""].join("\r\n");
-        fs::write(&path, script).expect("write fake mt");
-        path
-    }
-
-    fn staging_entries(dir: &Path) -> Vec<String> {
-        fs::read_dir(dir)
-            .expect("read output directory")
-            .filter_map(Result::ok)
-            .filter_map(|entry| entry.file_name().into_string().ok())
-            .filter(|name| name.starts_with(".cairn-package-"))
-            .collect()
-    }
-
-    fn write_old_release(dist: &Path) -> (Vec<u8>, Vec<u8>) {
-        fs::create_dir_all(dist).expect("create dist");
-        let old_msi = b"previous MSI".to_vec();
-        let old_setup = b"previous CairnSetup.exe".to_vec();
-        fs::write(dist.join(MSI_NAME), &old_msi).expect("write old MSI");
-        fs::write(dist.join(SETUP_EXE_NAME), &old_setup).expect("write old setup");
-        (old_msi, old_setup)
-    }
-
-    fn assert_old_release(dist: &Path, old_msi: &[u8], old_setup: &[u8]) {
-        assert_eq!(
-            fs::read(dist.join(MSI_NAME)).expect("old MSI must still exist"),
-            old_msi,
-            "a failed package run must not delete or replace the previous MSI"
-        );
-        assert_eq!(
-            fs::read(dist.join(SETUP_EXE_NAME)).expect("old setup must still exist"),
-            old_setup,
-            "a failed package run must not delete or replace the previous setup"
-        );
-        assert!(
-            staging_entries(dist).is_empty(),
-            "staging directories must be removed after a failure: {:?}",
-            staging_entries(dist)
-        );
-    }
-
-    #[test]
-    fn missing_wix_returns_error_and_preserves_the_previous_release() {
-        let temp_dir = tempfile::tempdir().expect("tempdir");
-        let bin_dir = temp_dir.path().join("bin");
-        write_fake_binaries(&bin_dir);
-
-        let dist = temp_dir.path().join("dist");
-        let (old_msi, old_setup) = write_old_release(&dist);
-
-        let err = run_package_with(
-            &dist,
-            &bin_dir,
-            Path::new("cairn-wix-does-not-exist.exe"),
-            Path::new("mt.exe"),
-            None,
-        )
-        .expect_err("packaging must fail when WiX is unavailable");
-
-        assert!(err.to_string().contains("WiX"), "unexpected error: {err}");
-        assert_old_release(&dist, &old_msi, &old_setup);
-    }
-
-    #[test]
-    fn failed_builds_preserve_the_previous_release() {
-        let temp_dir = tempfile::tempdir().expect("tempdir");
-        let bin_dir = temp_dir.path().join("bin");
-        write_fake_binaries(&bin_dir);
-
-        let args_log = temp_dir.path().join("wix-args.txt");
-        let fake_wix = temp_dir.path().join("fake-wix.cmd");
-        fs::write(
-            &fake_wix,
-            format!(
-                "@echo off\r\n\
-                 if \"%~1\"==\"--version\" (\r\n\
-                   echo 5.0.2\r\n\
-                   exit /b 0\r\n\
-                 )\r\n\
-                 echo %* > \"{}\"\r\n\
-                 echo simulated WiX build failure 1>&2\r\n\
-                 exit /b 1\r\n",
-                args_log.display()
-            ),
-        )
-        .expect("write fake WiX");
-
-        let dist = temp_dir.path().join("dist");
-        let (old_msi, old_setup) = write_old_release(&dist);
-
-        let err = run_package_with(
-            &dist,
-            &bin_dir,
-            &fake_wix,
-            &fake_mt(temp_dir.path()),
-            Some("none"),
-        )
-        .expect_err("a failing WiX build must fail packaging");
-
-        assert!(
-            err.to_string().contains("WiX MSI build"),
-            "unexpected error: {err}"
-        );
-        let recorded_args = fs::read_to_string(&args_log).expect("read recorded wix args");
-        assert!(
-            recorded_args.contains("-dcl none"),
-            "expected `-dcl none` in WiX args, got: {recorded_args}"
-        );
-        assert_old_release(&dist, &old_msi, &old_setup);
-    }
-
-    #[test]
-    fn msi_compression_level_accepts_known_levels_and_rejects_unknown() {
-        assert_eq!(msi_compression_level(None).expect("unset"), None);
-        assert_eq!(msi_compression_level(Some("   ")).expect("blank"), None);
-        assert_eq!(
-            msi_compression_level(Some("NONE")).expect("case-insensitive"),
-            Some("none")
-        );
-        assert_eq!(
-            msi_compression_level(Some("mszip")).expect("mszip"),
-            Some("mszip")
-        );
-        let err = msi_compression_level(Some("ultra")).expect_err("reject invalid level");
-        assert!(
-            err.to_string().contains("CAIRN_MSI_COMPRESSION"),
-            "unexpected error: {err}"
-        );
-    }
-
-    #[test]
-    fn failing_wix_version_check_returns_error() {
-        let system_root = std::env::var_os("SystemRoot").unwrap_or_else(|| "C:\\Windows".into());
-        let failing_exe = PathBuf::from(system_root)
-            .join("System32")
-            .join("where.exe");
-        if !failing_exe.is_file() {
-            return;
-        }
-
-        let temp_dir = tempfile::tempdir().expect("tempdir");
-        let bin_dir = temp_dir.path().join("bin");
-        write_fake_binaries(&bin_dir);
-
-        let err = run_package_with(
-            &temp_dir.path().join("dist"),
-            &bin_dir,
-            &failing_exe,
-            Path::new("mt.exe"),
-            None,
-        )
-        .expect_err("a failing WiX process must fail packaging");
-
-        assert!(err.to_string().contains("WiX"), "unexpected error: {err}");
-    }
-
-    #[test]
-    fn missing_binaries_return_error() {
-        let temp_dir = tempfile::tempdir().expect("tempdir");
-        let err = run_package_with(
-            &temp_dir.path().join("dist"),
-            &temp_dir.path().join("empty-bin"),
-            Path::new("wix"),
-            Path::new("mt.exe"),
-            None,
-        )
-        .expect_err("packaging must fail when release binaries are missing");
-
-        assert!(
-            err.to_string().contains("release binary directory"),
-            "unexpected error: {err}"
-        );
-    }
-
-    #[test]
-    fn checksums_cover_exactly_the_release_artifacts_by_final_name() {
-        let temp_dir = tempfile::tempdir().expect("tempdir");
-        let staging = temp_dir.path().join("staging");
-        fs::create_dir_all(&staging).expect("create staging");
-
-        for name in RELEASE_ARTIFACTS {
-            if name != SHA256SUMS_NAME {
-                fs::write(staging.join(name), format!("content of {name}"))
-                    .expect("write artifact");
-            }
-        }
-        fs::write(staging.join("unrelated.txt"), b"not part of the release").expect("write stray");
-
-        let sums_path = staging.join(SHA256SUMS_NAME);
-        generate_sha256sums(&staging, &sums_path).expect("generate checksums");
-        let sums = fs::read_to_string(&sums_path).expect("read checksums");
-
-        let lines: Vec<&str> = sums.lines().collect();
-        assert_eq!(lines.len(), RELEASE_ARTIFACTS.len() - 1);
-        for name in RELEASE_ARTIFACTS {
-            if name == SHA256SUMS_NAME {
-                continue;
-            }
-            let digest = sha256_digest(format!("content of {name}").as_bytes());
-            assert!(
-                lines.contains(&format!("{digest}  {name}").as_str()),
-                "missing checksum for final file name {name}: {sums}"
-            );
-        }
-        assert!(!sums.contains("unrelated.txt"));
-    }
-
-    #[test]
-    fn publishing_replaces_old_artifacts_with_the_complete_new_set() {
-        let temp_dir = tempfile::tempdir().expect("tempdir");
-        let staging = temp_dir.path().join("staging");
-        let dist = temp_dir.path().join("dist");
-        fs::create_dir_all(&staging).expect("create staging");
-        fs::create_dir_all(&dist).expect("create dist");
-
-        let (old_msi, old_setup) = write_old_release(&dist);
-        for name in RELEASE_ARTIFACTS {
-            fs::write(staging.join(name), format!("new {name}")).expect("write new artifact");
-        }
-
-        publish_package(&staging, &dist).expect("publish");
-
-        assert_eq!(
-            fs::read(dist.join(MSI_NAME)).expect("new MSI"),
-            b"new cairn.msi".to_vec()
-        );
-        assert_eq!(
-            fs::read(dist.join(SETUP_EXE_NAME)).expect("new setup"),
-            b"new CairnSetup.exe".to_vec()
-        );
-        assert_ne!(
-            fs::read(dist.join(MSI_NAME)).expect("new MSI"),
-            old_msi,
-            "the previous MSI must be replaced"
-        );
-        assert_ne!(
-            fs::read(dist.join(SETUP_EXE_NAME)).expect("new setup"),
-            old_setup,
-            "the previous setup must be replaced"
-        );
-        for name in RELEASE_ARTIFACTS {
-            assert!(
-                dist.join(name).is_file(),
-                "published artifact {name} is missing"
-            );
-        }
-    }
-
-    fn msi_summary_template(msi: &Path) -> String {
-        const SCRIPT: &str = "$installer = New-Object -ComObject WindowsInstaller.Installer; \
-            $si = $installer.GetType().InvokeMember('SummaryInformation','GetProperty',$null,$installer,@($env:CAIRN_MSI,0)); \
-            $si.GetType().InvokeMember('Property','GetProperty',$null,$si,@(7))";
-        let output = Command::new("powershell.exe")
-            .args(["-NoProfile", "-NonInteractive", "-Command", SCRIPT])
-            .env("CAIRN_MSI", msi)
-            .output()
-            .expect("start PowerShell to read the MSI summary");
-        assert!(
-            output.status.success(),
-            "reading the MSI summary failed:\n{}",
-            String::from_utf8_lossy(&output.stderr).trim()
-        );
-        String::from_utf8_lossy(&output.stdout).trim().to_string()
-    }
-
-    #[test]
-    #[ignore = "requires WiX 5, mt.exe, and release binaries in target/release"]
-    fn real_package_builds_msi_and_setup() {
-        let temp_dir = tempfile::tempdir().expect("tempdir");
-        let dist = temp_dir.path().join("dist");
-        fs::create_dir_all(&dist).expect("create dist");
-        for obsolete in OBSOLETE_ARTIFACTS {
-            fs::write(dist.join(obsolete), b"retired artifact").expect("seed a retired artifact");
-        }
-
-        run_package(&dist).expect("real packaging");
-
-        for name in RELEASE_ARTIFACTS {
-            assert!(
-                dist.join(name).is_file(),
-                "packaging did not produce {name}"
-            );
-        }
-        assert!(
-            staging_entries(&dist).is_empty(),
-            "staging directories were left behind: {:?}",
-            staging_entries(&dist)
-        );
-        for obsolete in OBSOLETE_ARTIFACTS {
-            assert!(
-                !dist.join(obsolete).exists(),
-                "the retired artifact {obsolete} must not remain in dist/"
-            );
-        }
-
-        let msi_path = dist.join(MSI_NAME);
-        let setup_path = dist.join(SETUP_EXE_NAME);
-        let sums = fs::read_to_string(dist.join(SHA256SUMS_NAME)).expect("read checksums");
-        assert_eq!(sums.lines().count(), RELEASE_ARTIFACTS.len() - 1);
-        for name in RELEASE_ARTIFACTS {
-            if name != SHA256SUMS_NAME {
-                assert!(
-                    sums.lines()
-                        .any(|line| line.ends_with(&format!("  {name}"))),
-                    "checksum manifest is missing {name}"
-                );
-            }
-        }
-
-        let wix = wix_executable();
-
-        let mut validate = Command::new(&wix);
-        validate.args(["msi", "validate"]).arg(&msi_path);
-        run_command(&mut validate, "WiX MSI validation").expect("MSI must pass `wix msi validate`");
-
-        let extracted_msi = temp_dir.path().join("payload.msi");
-        cairn_setup::payload::extract_payload(&setup_path, &extracted_msi)
-            .expect("extract setup payload");
-        assert_eq!(
-            sha256_digest(&fs::read(&extracted_msi).expect("read extracted MSI")),
-            sha256_digest(&fs::read(&msi_path).expect("read built MSI")),
-            "the MSI inside CairnSetup.exe differs from cairn.msi"
-        );
-
-        let bin_dir = std::env::var_os("CAIRN_BIN_DIR").map_or_else(
-            || workspace_root().join("target").join("release"),
-            PathBuf::from,
-        );
-        let guard = bin_dir.join(GUARD_NAME);
-        let bad = Command::new(&guard)
-            .args([
-                "--install-dir",
-                r"C:\Users\Public\Cairn",
-                "--program-files",
-                r"C:\Program Files",
-            ])
-            .output()
-            .expect("run install guard");
-        assert!(
-            !bad.status.success(),
-            "the guard accepted a user-writable folder"
-        );
-        let bad_stderr = String::from_utf8_lossy(&bad.stderr);
-        assert!(
-            bad_stderr.contains("path_outside_program_files"),
-            "unexpected guard stderr for rejected path: {bad_stderr}"
-        );
-        let program_files =
-            std::env::var_os("ProgramFiles").unwrap_or_else(|| r"C:\Program Files".into());
-        let good = Command::new(&guard)
-            .arg("--install-dir")
-            .arg(Path::new(&program_files).join("Cairn"))
-            .arg("--program-files")
-            .arg(&program_files)
-            .output()
-            .expect("run install guard");
-        assert!(
-            good.status.success(),
-            "the guard rejected Program Files: {}",
-            String::from_utf8_lossy(&good.stderr)
-        );
-
-        let setup_bytes = fs::read(&setup_path).expect("read setup executable");
-        let setup_text = String::from_utf8_lossy(&setup_bytes);
-        assert!(
-            setup_text.contains("requireAdministrator"),
-            "CairnSetup.exe does not request elevation"
-        );
-        assert!(
-            setup_text.contains("PerMonitorV2"),
-            "CairnSetup.exe does not declare per-monitor DPI awareness"
-        );
-        let guard_bytes = fs::read(&guard).expect("read install guard executable");
-        assert!(
-            !String::from_utf8_lossy(&guard_bytes).contains("requireAdministrator"),
-            "CairnInstallGuard.exe must not embed requireAdministrator"
-        );
-
-        let decompiled_path = temp_dir.path().join("decompiled.wxs");
-        let mut decompile = Command::new(&wix);
-        decompile
-            .args(["msi", "decompile"])
-            .arg(&msi_path)
-            .arg("-o")
-            .arg(&decompiled_path);
-        run_command(&mut decompile, "WiX MSI decompilation")
-            .expect("MSI must be decompilable with `wix msi decompile`");
-        let decompiled = fs::read_to_string(&decompiled_path).expect("read decompiled MSI");
-
-        assert!(decompiled.contains("<ServiceInstall"));
-        assert!(decompiled.contains("<ServiceControl"));
-        assert!(decompiled.contains("Start=\"auto\""));
-        assert!(
-            decompiled.contains("Start=\"install\"")
-                && decompiled.contains("Account=\"LocalSystem\"")
-        );
-        assert!(decompiled.contains("GrantInteractiveServiceStart"));
-        assert!(decompiled.contains("ValidateInstallFolder"));
-        assert!(decompiled.contains("CairnInstallGuard"));
-        assert!(decompiled.contains("Wix4ServiceConfig"));
-        assert!(decompiled.contains("Directory=\"DesktopFolder\""));
-        assert!(decompiled.contains("Directory=\"ApplicationProgramsFolder\""));
-        assert!(decompiled.contains("ARPSYSTEMCOMPONENT"));
-        assert!(decompiled.contains("CairnUninstall.exe"));
-        assert!(decompiled.contains("UninstallString"));
-        assert!(decompiled.contains("QuietUninstallString"));
-        assert!(decompiled.contains("<Environment"));
-        assert!(
-            decompiled.contains("ForceDeleteOnUninstall")
-                || decompiled.contains("RemoveRegistryKey")
-        );
-        assert!(decompiled.contains("Root=\"HKLM\""));
-        assert!(!decompiled.contains("Root=\"HKCU\""));
-        let x64_components = decompiled.matches("Bitness=\"always64\"").count();
-        assert!(
-            x64_components >= 7,
-            "expected every component to be x64, found {x64_components} always64 components"
-        );
-
-        let summary = msi_summary_template(&msi_path);
-        assert!(
-            summary.starts_with("x64"),
-            "MSI summary template must target x64, got {summary:?}"
-        );
-    }
-}
+mod tests;

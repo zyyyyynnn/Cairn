@@ -26,6 +26,25 @@ cargo run -p xtask -- package
 - 真实 WiX 构建测试需要 WiX 5、`mt.exe` 与 release 二进制，默认标记为 ignored；其余打包测试覆盖旧产物保留、校验和与失败路径。
 - 安装包必须封装 `Cairn.exe`、`CairnService.exe`、`CairnCli.exe`、`CairnWorker.exe`、`CairnSetup.exe`、`CairnUninstall.exe`、`CairnInstallGuard.exe` 与 `cairn.ico`。
 
+### 2.1 代码签名模式与环境变量
+
+`xtask package` 的签名模式由 `CAIRN_SIGNING` 控制，未设置或为空时为 `off`，与签名接缝引入前的未签名发布行为一致；Tag 发布不因本节改变默认模式。签名只作用于 staging 副本：`mt.exe` 清单注入后先签入 MSI 的六个 PE 文件（`Cairn.exe`、`CairnService.exe`、`CairnCli.exe`、`CairnWorker.exe`、`CairnUninstall.exe`、`CairnInstallGuard.exe`），再构建并签 MSI、把已签 MSI 追加进 `CairnSetup.exe`、签外壳，最后写 `SHA256SUMS.txt`。签名启用时签名单内文件从 `bin_dir` 真实拷贝而非硬链接；任一签名或自检失败在发布前终止并保留上一次成功产物。`CairnSetup.exe` 的载荷读取以 PE 证书表为界并回扫签名前插入的对齐填充定位页脚，未签名文件的逻辑 EOF 仍为文件长度，页脚格式不变。
+
+| 模式 | 行为 |
+| --- | --- |
+| `off`（默认） | 不签名；`signtool.exe` 定位失败不阻断（不校验其存在性），发布现行未签名产物。 |
+| `test` | 仅本机或 CI 临时环境：用 PowerShell 7 的 `New-SelfSignedCertificate` 在当前用户存储创建一次性代码签名测试证书，签名完成后删除该证书。Tag 语境（`GITHUB_REF_TYPE=tag`）下显式 `test` 会在打包前被拒绝。测试证书无公共信任，Windows 默认不信任，SmartScreen 可能拦截，不代表正式分发信任。 |
+| `required` | 使用机器存储中已存在的证书直签：按 `CAIRN_SIGN_THUMBPRINT` 以 thumbprint 选择证书，证书须在此前经独立步骤导入本机存储（口令不得经本工具，签名口令不走命令行）。凭据缺失或工具缺失时在 WiX 构建前失败。持续集成通过仓库变量与机密以同名环境变量透传；PR 预检作业不注入签名机密且保持关闭。 |
+
+| 环境变量 | 说明 |
+| --- | --- |
+| `CAIRN_SIGNING` | `off`、`test` 或 `required`；未设置或为空按 `off`。 |
+| `CAIRN_SIGNTOOL` | `signtool.exe` 路径；未设置时依次查询 PATH 与 Windows Kits 10 中最新版本的 `x64\signtool.exe`，启用签名模式时找不到即失败。 |
+| `CAIRN_SIGN_TIMESTAMP_URL` | RFC3161 时间戳服务 URL，签名时以 `/tr <url> /td SHA256` 使用；默认 http://timestamp.digicert.com（Microsoft signtool 文档示例使用的 RFC3161 时间戳服务）。 |
+| `CAIRN_SIGN_THUMBPRINT` | 已安装证书的 thumbprint（可含空格或连字符，内部规范化为 40 位十六进制）；`test` 模式不得设置该变量，该模式只使用本次运行创建的一次性证书。 |
+| `CAIRN_SIGN_SUBJECT_CONTAINS` | 发布工作流在 `required` 模式打包后复核签名者 Subject 须包含的值，由仓库变量注入；未设置时不做该项复核，`xtask` 本身不读取该变量。 |
+
+每个文件签名后立即自检：`/fd SHA256` 仅用于 `signtool sign` 一步。`required` 模式以 `signtool verify /pa /v` 校验信任链（不带 `/fd`）；`test` 模式的自签链不被公共信任，改以 `Get-AuthenticodeSignature` 自检，状态须在白名单 `Valid` / `UnknownError` 内且签名者 thumbprint 与本次测试证书一致（不区分大小写）。打包配置输出只显示模式、工具路径、时间戳 URL 与凭据种类，不显示 thumbprint 值。正式公共信任的后续路径仅包括免费开源签名通道（资格待核实）与本地测试证书（零成本、无公共信任）；本仓库不采购付费签名服务或证书。
 ## 3. 安装模式与服务
 
 - 采用每机器（Per-Machine）安装模式；`CairnSetup.exe` 声明 `requireAdministrator`。
@@ -42,7 +61,7 @@ cargo run -p xtask -- package
 
 ## 5. 发布状态
 
-- 代码签名（REL-02）尚未完成；当前 `xtask package` 仅生成未签名 MSI、`CairnSetup.exe` 与 `SHA256SUMS.txt`。
+- 代码签名接缝已接入 `xtask package`（模式与环境变量见 §2.1）；默认 `off` 仍生成未签名 MSI、`CairnSetup.exe` 与 `SHA256SUMS.txt`，正式公共信任不在当前默认发布内。
 - 产品版本取自根 `Cargo.toml`；升级码由 `cairn-setup` 持有并由 `xtask` 注入打包产物。
 - 发布门禁要求全量测试、`cargo fmt --all --check`、`clippy -D warnings`、`cargo doc`、`cargo xtask check`（见 [testing.md](testing.md)）、`xtask bench-query --check` 与 `cargo deny check` 全部通过。
 
@@ -87,6 +106,7 @@ cargo run -p xtask -- package
 | `PROTOCOL_VERSION` | `crates/cairn-protocol/src/message.rs` | wire 布局或消息语义变化时递增；帧头与 `Hello` 握手校验；`codec::wire_layout` 钉住负载字节。 |
 | `INDEX_MAGIC` / `INDEX_VERSION` | `crates/cairn-core/src/index_file.rs` | 索引快照格式变化时递增；旧快照按不兼容处理。 |
 | `CONTENT_BACKFILL_SCHEMA` | `crates/cairn-service/src/sync_engine/content_pipeline/mod.rs` | 内容回填标记结构变化时递增；旧标记丢弃并重建。 |
+| 文件夹文档种子 | `crates/cairn-service/src/sync_engine/content_pipeline/mod.rs` 的 `FOLDER_DOCUMENT_SEED`、`FOLDER_DOCUMENT_SEED_SCHEMA`、`FOLDER_DOCUMENT_SEED_MAGIC` | 种子结构变化时递增 schema；按 sid 分组、组内与组间排序的源内 frn 集并附校验和；启动恢复时由 `crates/cairn-service/src/sync_engine/content_pipeline/status.rs` 的 `load_folder_document_seed` 解码并核对 sid 集，缺失、损坏或不匹配时丢弃种子并整轮重建。 |
 | installer payload | `crates/cairn-setup/src/payload.rs` 的 `MAGIC`（安装器 payload 魔数） | 无版本；xtask 与 setup 使用同一构建产物。 |
 | MSI 升级码 | `crates/cairn-setup/src/lib.rs` 的 `MSI_UPGRADE_CODE` | 固定；用于升级识别；不得随构建变化。 |
 | MSI 产品码 | WiX 每构建生成 | 不设常量；同版本不同构建靠它区分。 |
