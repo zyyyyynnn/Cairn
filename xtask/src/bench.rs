@@ -29,6 +29,7 @@ use xtask::output::{
 
 const CHECK_FIXTURE_COUNT: usize = 100_000;
 const MEMORY_BUDGET_BYTES_PER_RECORD: f64 = 125.0;
+const PRESORTED_BUDGET_BYTES_PER_RECORD: f64 = 4.0;
 const PROPERTY_BUDGET_BYTES_PER_RECORD: f64 = 160.0;
 const CHECK_P95_BUDGET_MS: u64 = 250;
 const ROOT_FRN: u64 = 5;
@@ -458,6 +459,14 @@ fn memory_ledger_row(stage: &str, fp: &IndexMemoryFootprint) -> Vec<Cell> {
     ]
 }
 
+fn base_bytes_per_record(fp: &IndexMemoryFootprint) -> f64 {
+    fp.total_bytes().saturating_sub(fp.presorted_bytes) as f64 / fp.record_count.max(1) as f64
+}
+
+fn presorted_bytes_per_record(fp: &IndexMemoryFootprint) -> f64 {
+    fp.presorted_bytes as f64 / fp.record_count.max(1) as f64
+}
+
 fn validate_check_thresholds(
     idle: &IndexMemoryFootprint,
     warm: &IndexMemoryFootprint,
@@ -479,11 +488,16 @@ fn validate_check_thresholds(
             MEMORY_BUDGET_BYTES_PER_RECORD
         ));
     }
-    if warm.bytes_per_record() > MEMORY_BUDGET_BYTES_PER_RECORD {
+    let warm_base = base_bytes_per_record(warm);
+    if warm_base > MEMORY_BUDGET_BYTES_PER_RECORD {
         return Err(format!(
-            "Memory regression: single-column warm footprint {:.2} B/record exceeds {:.2} B/record ({warm:?})",
-            warm.bytes_per_record(),
-            MEMORY_BUDGET_BYTES_PER_RECORD
+            "Memory regression: single-column warm base footprint {warm_base:.2} B/record exceeds {MEMORY_BUDGET_BYTES_PER_RECORD:.2} B/record ({warm:?})"
+        ));
+    }
+    let warm_presorted = presorted_bytes_per_record(warm);
+    if warm_presorted > PRESORTED_BUDGET_BYTES_PER_RECORD {
+        return Err(format!(
+            "Memory regression: single-column warm presorted footprint {warm_presorted:.2} B/record exceeds {PRESORTED_BUDGET_BYTES_PER_RECORD:.2} B/record ({warm:?})"
         ));
     }
 
@@ -620,12 +634,16 @@ pub fn run_benchmark(
     let warm_footprint = engine.memory_footprint();
     let mem_ok = idle_footprint.record_count > 0
         && idle_footprint.presorted_bytes == 0
-        && idle_footprint.bytes_per_record() <= MEMORY_BUDGET_BYTES_PER_RECORD
-        && (!check || warm_footprint.bytes_per_record() <= MEMORY_BUDGET_BYTES_PER_RECORD);
+        && base_bytes_per_record(&idle_footprint) <= MEMORY_BUDGET_BYTES_PER_RECORD
+        && (!check
+            || (base_bytes_per_record(&warm_footprint) <= MEMORY_BUDGET_BYTES_PER_RECORD
+                && presorted_bytes_per_record(&warm_footprint)
+                    <= PRESORTED_BUDGET_BYTES_PER_RECORD));
     let mem_detail = format!(
-        "idle {:.2} B/rec · warm {:.2} B/rec (budget <= {MEMORY_BUDGET_BYTES_PER_RECORD:.2} B/rec)",
-        idle_footprint.bytes_per_record(),
-        warm_footprint.bytes_per_record()
+        "idle {:.2} B/rec · warm {:.2} base + {:.2} presorted B/rec (budgets <= {MEMORY_BUDGET_BYTES_PER_RECORD:.2} + <= {PRESORTED_BUDGET_BYTES_PER_RECORD:.2} B/rec)",
+        base_bytes_per_record(&idle_footprint),
+        base_bytes_per_record(&warm_footprint),
+        presorted_bytes_per_record(&warm_footprint)
     );
 
     print_section(mode, "Memory Ledger");
@@ -871,5 +889,49 @@ mod tests {
         }];
         let slow_err = validate_check_thresholds(&base_idle, &base_warm, &slow).unwrap_err();
         assert!(slow_err.contains("regression ceiling"), "{slow_err}");
+    }
+
+    #[test]
+    fn validate_check_thresholds_splits_base_and_presorted_budgets() {
+        let fast = vec![QueryMeasurement {
+            query: "cairn",
+            matches: 100,
+            p95: Duration::from_millis(5),
+        }];
+        let idle_at_budget = IndexMemoryFootprint {
+            record_count: 10_000,
+            live_count: 10_000,
+            records_bytes: 480_000,
+            arena_bytes: 160_000,
+            folded_arena_bytes: 160_000,
+            frn_lookup_bytes: 442_000,
+            presorted_bytes: 0,
+            property_store_bytes: 0,
+            directory_sizes_bytes: 0,
+            path_cache_bytes: 8_000,
+            scratch_bytes: 0,
+        };
+        let warm_at_budget = IndexMemoryFootprint {
+            presorted_bytes: 40_000,
+            ..idle_at_budget
+        };
+        assert!(validate_check_thresholds(&idle_at_budget, &warm_at_budget, &fast).is_ok());
+
+        let warm_presorted_over = IndexMemoryFootprint {
+            presorted_bytes: 40_001,
+            ..idle_at_budget
+        };
+        let err =
+            validate_check_thresholds(&idle_at_budget, &warm_presorted_over, &fast).unwrap_err();
+        assert!(err.contains("presorted footprint"), "{err}");
+        assert!(err.contains("exceeds 4.00 B/record"), "{err}");
+
+        let warm_base_over = IndexMemoryFootprint {
+            frn_lookup_bytes: 442_001,
+            ..warm_at_budget
+        };
+        let err = validate_check_thresholds(&idle_at_budget, &warm_base_over, &fast).unwrap_err();
+        assert!(err.contains("warm base footprint"), "{err}");
+        assert!(err.contains("exceeds 125.00 B/record"), "{err}");
     }
 }

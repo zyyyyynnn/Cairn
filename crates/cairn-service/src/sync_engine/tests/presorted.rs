@@ -85,7 +85,7 @@ mod tests {
     }
 
     #[test]
-    fn a_created_sorted_view_keeps_the_warm_name_order() {
+    fn a_unsupported_column_query_keeps_the_warm_name_order() {
         let temp_dir = tempfile::tempdir().expect("tempdir");
         let engine = MultiVolumeEngine::with_index_dir_and_drives(temp_dir.path(), vec![]);
         let mut vol = VolumeIndex::new('C');
@@ -107,12 +107,8 @@ mod tests {
         engine.execute_search_multi("C: ", &defaults, &sort(SortColumn::Name, true), &cancel);
         let version = engine.with_volumes(|volumes| volumes[&'C'].presorted_version());
 
-        let outcome = engine.execute_search_multi(
-            "C: ",
-            &defaults,
-            &sort(SortColumn::DateCreated, true),
-            &cancel,
-        );
+        let outcome =
+            engine.execute_search_multi("C: ", &defaults, &sort(SortColumn::Length, true), &cancel);
         assert!(matches!(outcome.rows, MatchSet::Items(_)));
         assert_eq!(outcome.total, 1);
         engine.with_volumes(|volumes| {

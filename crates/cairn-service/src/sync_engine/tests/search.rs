@@ -770,12 +770,8 @@ fn an_excluded_subtree_keeps_the_all_files_space_total() {
         "the matched root's recursive space includes the excluded subtree"
     );
 
-    let materialized = engine.execute_search_multi(
-        "C: ",
-        &defaults,
-        &sort(SortColumn::DateCreated, true),
-        &cancel,
-    );
+    let materialized =
+        engine.execute_search_multi("C: ", &defaults, &sort(SortColumn::Length, true), &cancel);
     assert!(matches!(materialized.rows, MatchSet::Items(_)));
     assert_eq!(
         materialized.total_bytes, view.total_bytes,
