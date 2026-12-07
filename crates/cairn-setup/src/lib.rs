@@ -50,9 +50,8 @@ pub(crate) mod model;
 pub(crate) mod motion;
 #[cfg(feature = "gui")]
 pub(crate) mod msi;
-/// Loads Win32 setup binaries with DLL search restricted to System32.
 #[cfg(windows)]
-pub fn enable_safe_dll_search() -> std::io::Result<()> {
+pub(crate) fn enable_safe_dll_search() -> std::io::Result<()> {
     use windows_sys::Win32::System::LibraryLoader::{
         LOAD_LIBRARY_SEARCH_SYSTEM32, SetDefaultDllDirectories,
     };
@@ -65,9 +64,8 @@ pub fn enable_safe_dll_search() -> std::io::Result<()> {
     Ok(())
 }
 
-/// No-op fallback on non-Windows hosts where `SetDefaultDllDirectories` does not exist.
 #[cfg(not(windows))]
-pub fn enable_safe_dll_search() -> std::io::Result<()> {
+pub(crate) fn enable_safe_dll_search() -> std::io::Result<()> {
     Ok(())
 }
 
@@ -99,7 +97,7 @@ pub fn bootstrap_entry<T, E: std::fmt::Display>(
 pub mod payload;
 #[cfg(feature = "gui")]
 pub(crate) mod platform;
-#[cfg(feature = "gui")]
+#[cfg(all(feature = "gui", debug_assertions))]
 pub(crate) mod preview;
 #[cfg(feature = "gui")]
 pub mod quiet;

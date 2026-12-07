@@ -7,6 +7,7 @@ use std::path::PathBuf;
 use crate::installed::{self, InstalledProductState};
 use crate::model::{Launch, Screen, initial_screen};
 use crate::platform;
+#[cfg(debug_assertions)]
 use crate::preview::Preview;
 
 pub(crate) struct InstallationDiscovery {
@@ -20,19 +21,29 @@ pub(crate) fn setup_discovery() -> Result<Vec<crate::msi::LegacyUninstall>, u32>
     installed::legacy_burn_uninstallers()
 }
 
-pub(crate) fn discover(preview: Option<&Preview>, launch: Launch) -> InstallationDiscovery {
-    let mut installed = match preview {
-        Some(preview) => preview.installed_product().map_or(
-            InstalledProductState::Absent,
-            InstalledProductState::Present,
-        ),
-        None => installed::installed_product(),
-    };
+pub(crate) fn discover(launch: Launch) -> InstallationDiscovery {
+    finish_discovery(launch, installed::installed_product(), None)
+}
+
+#[cfg(debug_assertions)]
+pub(crate) fn discover_with_preview(preview: &Preview, launch: Launch) -> InstallationDiscovery {
+    let installed = preview.installed_product().map_or(
+        InstalledProductState::Absent,
+        InstalledProductState::Present,
+    );
+    finish_discovery(launch, installed, Some(preview.screen))
+}
+
+fn finish_discovery(
+    launch: Launch,
+    mut installed: InstalledProductState,
+    preview_screen: Option<Screen>,
+) -> InstallationDiscovery {
     let mut log = None;
     if let InstalledProductState::Unavailable { code } = installed {
         log = record_failure(launch, enumeration_failure_detail(code, launch));
     }
-    let legacy_burn = if preview.is_none()
+    let legacy_burn = if preview_screen.is_none()
         && launch == Launch::Setup
         && !matches!(installed, InstalledProductState::Unavailable { .. })
     {
@@ -53,10 +64,8 @@ pub(crate) fn discover(preview: Option<&Preview>, launch: Launch) -> Installatio
     let screen = if matches!(installed, InstalledProductState::Unavailable { .. }) {
         Screen::Failed
     } else {
-        preview.map_or_else(
-            || initial_screen(launch, installed.installed_product(), legacy_burn),
-            |preview| preview.screen,
-        )
+        preview_screen
+            .unwrap_or_else(|| initial_screen(launch, installed.installed_product(), legacy_burn))
     };
     InstallationDiscovery {
         installed,

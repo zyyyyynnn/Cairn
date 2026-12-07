@@ -77,7 +77,7 @@ fn quiet_setup_with_discovery(
         && legacy.is_empty()
         && (product.is_same_build(package_code.as_deref()) || product.is_newer_than_package())
     {
-        let _ = std::fs::remove_dir_all(&payload_dir);
+        let _ = crate::platform::remove_dir_tree_safe(&payload_dir, &payload_dir);
         if restart_app {
             relaunch(&product.install_dir);
         }
@@ -91,7 +91,7 @@ fn quiet_setup_with_discovery(
         .unwrap_or_else(default_install_dir);
     let app_dir = install_dir.clone();
     let Ok(log) = platform::install_log_path() else {
-        let _ = std::fs::remove_dir_all(&payload_dir);
+        let _ = crate::platform::remove_dir_tree_safe(&payload_dir, &payload_dir);
         return EXIT_ERROR;
     };
 
@@ -101,8 +101,8 @@ fn quiet_setup_with_discovery(
         log: log.clone(),
         legacy,
     };
-    let result = msi::install_blocking(&request);
-    let _ = std::fs::remove_dir_all(&payload_dir);
+    let result = msi::run_install(&request, None);
+    let _ = crate::platform::remove_dir_tree_safe(&payload_dir, &payload_dir);
     let code = exit_code(result.as_ref().err(), result.as_ref().ok(), false);
     if restart_app {
         relaunch(&app_dir);
@@ -111,7 +111,7 @@ fn quiet_setup_with_discovery(
 }
 
 fn relaunch(app_dir: &std::path::Path) {
-    let exe = app_dir.join("Cairn.exe");
+    let exe = app_dir.join(crate::PRODUCT_APP);
     if exe.is_file() {
         let _ = platform::launch_installed_app(&exe);
     }
@@ -153,7 +153,7 @@ fn quiet_uninstall_with_discovery(
         return finish_with_cleanup(&product.install_dir, &[], &log);
     }
 
-    let result = msi::uninstall_blocking(&product_codes, &log);
+    let result = msi::run_uninstall_all(&product_codes, &log, None);
     if let Err(failure) = &result
         && failure.kind == msi::FailureKind::NotInstalled
     {

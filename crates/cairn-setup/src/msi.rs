@@ -14,6 +14,7 @@
 //! - `start_uninstall_with` removes every product under the upgrade code and runs `after_success` before the final `Done`, so data cleanup is part of the same visible operation instead of a detached task the window can interrupt.
 //! - `start_cleanup`: warnings still reach the normal success page with the cleanup alert, but a failure to remove the visible ARP key is an uninstall failure so the entry is never silently left behind.
 //! - `package_product_code` names the build, not the version: the `ProductCode` is generated per build, so two packages of one version carry different codes.
+//! - `MsiExternalUiGuard` owns the callback context and unregisters the external UI handler in `Drop`, before the context field drops.
 
 use crate::registry::wide;
 use std::ffi::c_void;
@@ -43,7 +44,7 @@ const ERROR_INSTALL_ALREADY_RUNNING: u32 = 1618;
 const ERROR_INSTALL_PACKAGE_OPEN_FAILED: u32 = 1619;
 const ERROR_INSTALL_PACKAGE_INVALID: u32 = 1620;
 const ERROR_INSTALL_PLATFORM_UNSUPPORTED: u32 = 1633;
-const ERROR_PRODUCT_VERSION: u32 = 1638;
+const ERROR_MORE_DATA: u32 = 234;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum MsiEvent {
@@ -81,7 +82,6 @@ impl FailureKind {
             ERROR_INSTALL_PLATFORM_UNSUPPORTED => Self::Platform,
             ERROR_UNKNOWN_PRODUCT => Self::NotInstalled,
             ERROR_INSTALL_FAILURE => Self::Fatal,
-            ERROR_PRODUCT_VERSION => Self::Other(ERROR_PRODUCT_VERSION),
             other => Self::Other(other),
         }
     }
@@ -239,15 +239,7 @@ pub fn start_cleanup(
     MsiSession { events }
 }
 
-pub fn install_blocking(request: &InstallRequest) -> Result<MsiSuccess, MsiFailure> {
-    run_install(request, None)
-}
-
-pub fn uninstall_blocking(product_codes: &[String], log: &Path) -> Result<MsiSuccess, MsiFailure> {
-    run_uninstall_all(product_codes, log, None)
-}
-
-fn run_install(
+pub(crate) fn run_install(
     request: &InstallRequest,
     sender: Option<&Sender<MsiEvent>>,
 ) -> Result<MsiSuccess, MsiFailure> {
@@ -261,7 +253,7 @@ fn run_install(
         #[cfg(windows)]
         {
             use std::os::windows::process::CommandExt;
-            command.creation_flags(0x08000000);
+            command.creation_flags(crate::platform::CREATE_NO_WINDOW);
         }
         command.args(&legacy.args);
         command.args(["/quiet", "/norestart"]);
@@ -294,7 +286,7 @@ fn run_install(
     })
 }
 
-fn run_uninstall_all(
+pub(crate) fn run_uninstall_all(
     product_codes: &[String],
     log: &Path,
     sender: Option<&Sender<MsiEvent>>,
@@ -312,35 +304,61 @@ fn run_uninstall_all(
     Ok(MsiSuccess { restart_required })
 }
 
+struct MsiExternalUiGuard {
+    context: Option<Box<CallbackContext>>,
+}
+
+impl MsiExternalUiGuard {
+    fn install(sender: Option<&Sender<MsiEvent>>) -> Self {
+        let context = sender.map(|sender| {
+            Box::new(CallbackContext {
+                sender: sender.clone(),
+                progress: Mutex::new(ProgressState::default()),
+            })
+        });
+        let context_ptr = context.as_deref().map_or(std::ptr::null(), |context| {
+            context as *const CallbackContext as *const c_void
+        });
+        // SAFETY: `context` lives in the returned guard until the callback is unregistered in
+        // `Drop`, which runs before the guard's fields are dropped.
+        unsafe {
+            let _ = MsiSetInternalUI(INSTALLUILEVEL_NONE, std::ptr::null_mut());
+            let _ =
+                MsiSetExternalUIRecord(Some(external_ui_handler), MSI_FILTER, context_ptr, None);
+        }
+        Self { context }
+    }
+}
+
+impl Drop for MsiExternalUiGuard {
+    fn drop(&mut self) {
+        // SAFETY: unregisters the external UI handler installed by `install` before the
+        // callback context stored in this guard is dropped.
+        unsafe {
+            let _ = MsiSetExternalUIRecord(None, 0, std::ptr::null(), None);
+        }
+        self.context.take();
+    }
+}
+
 fn run_uninstall(
     product_code: &str,
     log: &Path,
     sender: Option<&Sender<MsiEvent>>,
 ) -> Result<MsiSuccess, MsiFailure> {
     let product_wide = wide(std::ffi::OsStr::new(product_code));
-    let callback_context = sender.map(|sender| CallbackContext {
-        sender: sender.clone(),
-        progress: Mutex::new(ProgressState::default()),
-    });
-    let context_ptr = callback_context
-        .as_ref()
-        .map_or(std::ptr::null(), |context| {
-            context as *const CallbackContext as *const c_void
-        });
+    let _guard = MsiExternalUiGuard::install(sender);
 
-    // SAFETY: `product_wide` is null-terminated, `callback_context` outlives `MsiConfigureProductW`,
-    // and the external UI handler is cleared before `callback_context` drops.
-    unsafe {
-        let _ = MsiSetInternalUI(INSTALLUILEVEL_NONE, std::ptr::null_mut());
-        let _ = MsiSetExternalUIRecord(Some(external_ui_handler), MSI_FILTER, context_ptr, None);
-        let code = MsiConfigureProductW(
+    // SAFETY: `product_wide` is null-terminated and the guard unregisters the callback before
+    // its context drops.
+    let code = unsafe {
+        MsiConfigureProductW(
             product_wide.as_ptr(),
             INSTALLLEVEL_DEFAULT,
             INSTALLSTATE_ABSENT,
-        );
-        let _ = MsiSetExternalUIRecord(None, 0, std::ptr::null(), None);
-        finish(code, log)
-    }
+        )
+    };
+    finish(code, log)
 }
 
 fn run_msi(
@@ -352,26 +370,15 @@ fn run_msi(
     let package_wide = wide(msi.as_os_str());
     let command_wide = wide(std::ffi::OsStr::new(command_line));
     let log_wide = wide(log.as_os_str());
-    let callback_context = sender.map(|sender| CallbackContext {
-        sender: sender.clone(),
-        progress: Mutex::new(ProgressState::default()),
-    });
-    let context_ptr = callback_context
-        .as_ref()
-        .map_or(std::ptr::null(), |context| {
-            context as *const CallbackContext as *const c_void
-        });
+    let _guard = MsiExternalUiGuard::install(sender);
 
-    // SAFETY: all wide strings are null-terminated and `callback_context` outlives `MsiInstallProductW`;
-    // `MsiSetExternalUIRecord(None, ...)` unregisters the callback before `callback_context` drops.
-    unsafe {
-        let _ = MsiSetInternalUI(INSTALLUILEVEL_NONE, std::ptr::null_mut());
+    // SAFETY: all wide strings are null-terminated, the guard unregisters the callback before
+    // its context drops, and the log is enabled before the synchronous install call.
+    let code = unsafe {
         let _ = MsiEnableLogW(log_filter(), log_wide.as_ptr(), 0);
-        let _ = MsiSetExternalUIRecord(Some(external_ui_handler), MSI_FILTER, context_ptr, None);
-        let code = MsiInstallProductW(package_wide.as_ptr(), command_wide.as_ptr());
-        let _ = MsiSetExternalUIRecord(None, 0, std::ptr::null(), None);
-        finish(code, log)
-    }
+        MsiInstallProductW(package_wide.as_ptr(), command_wide.as_ptr())
+    };
+    finish(code, log)
 }
 
 fn finish(code: u32, log: &Path) -> Result<MsiSuccess, MsiFailure> {
@@ -521,17 +528,22 @@ pub fn package_product_code(package: &Path) -> Option<String> {
 /// `record` must be a valid open Windows Installer `MSIHANDLE` readable by `MsiRecordGetStringW`.
 unsafe fn record_string(record: MSIHANDLE, field: u32) -> Option<String> {
     let mut buffer = vec![0u16; 512];
-    let mut length = buffer.len() as u32;
-    // SAFETY: caller guarantees `record` is a live `MSIHANDLE`; `buffer` holds `length` writable UTF-16 code units.
-    let result =
-        unsafe { MsiRecordGetStringW(record, field, buffer.as_mut_ptr(), &raw mut length) };
-    if result != ERROR_SUCCESS {
-        return None;
+    loop {
+        let mut length = buffer.len() as u32;
+        // SAFETY: caller guarantees `record` is a live `MSIHANDLE`; `buffer` holds `length` writable UTF-16 code units.
+        let result =
+            unsafe { MsiRecordGetStringW(record, field, buffer.as_mut_ptr(), &raw mut length) };
+        if result == ERROR_SUCCESS {
+            let length = (length as usize).min(buffer.len());
+            return Some(String::from_utf16_lossy(&buffer[..length]));
+        }
+        if result != ERROR_MORE_DATA {
+            return None;
+        }
+        let required = (length as usize).max(buffer.len() + 1);
+        buffer.resize(required, 0);
     }
-    let length = (length as usize).min(buffer.len());
-    Some(String::from_utf16_lossy(&buffer[..length]))
 }
-
 #[cfg(test)]
 mod tests {
     use super::{FailureKind, MsiFailure, ProgressState, finish};

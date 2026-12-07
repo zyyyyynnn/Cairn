@@ -10,7 +10,7 @@
 //! - `Stage::from_action` keeps the current stage for actions it does not recognise, so installer internals are never shown.
 //! - `InstalledProduct::is_same_build` requires both version and `ProductCode`: a package built from another commit keeps the version but carries a new product code, so it is not "already installed".
 //! - `uninstall_error_key` maps install-side failure keys to uninstall wording; a person removing Cairn must not read installer wording or a claim that an installation was attempted.
-//! - `program_files_root` and `default_install_dir` come from the OS-known Program Files folder, never from a user environment variable, and the default agrees with the MSI's `ProgramFiles64Folder`.
+//! - `default_install_dir` comes from the OS-known Program Files folder, never from a user environment variable, and the default agrees with the MSI's `ProgramFiles64Folder`.
 
 use std::cmp::Ordering;
 use std::path::PathBuf;
@@ -157,41 +157,23 @@ pub fn uninstall_error_key(install_key: &str) -> &'static str {
 }
 
 pub fn validate_install_path(raw: &str) -> Result<PathBuf, PathProblem> {
-    validate_install_path_under(raw, &program_files_root())
+    validate_install_path_under(raw, &known_program_files())
 }
 
-pub fn program_files_root() -> PathBuf {
+fn known_program_files() -> PathBuf {
     #[cfg(windows)]
     {
-        use windows_sys::Win32::UI::Shell::{CSIDL_PROGRAM_FILES, SHGetFolderPathW};
+        use windows_sys::Win32::UI::Shell::FOLDERID_ProgramFiles;
 
-        let mut buffer = [0u16; 260];
-        // SAFETY: `buffer` is a writable stack buffer of MAX_PATH (260) UTF-16 code units as
-        // required by `SHGetFolderPathW`; null window and token select the current user.
-        if unsafe {
-            SHGetFolderPathW(
-                std::ptr::null_mut(),
-                CSIDL_PROGRAM_FILES as i32,
-                std::ptr::null_mut(),
-                0,
-                buffer.as_mut_ptr(),
-            )
-        } >= 0
-        {
-            let length = buffer
-                .iter()
-                .position(|&unit| unit == 0)
-                .unwrap_or(buffer.len());
-            if length > 0 {
-                return PathBuf::from(String::from_utf16_lossy(&buffer[..length]));
-            }
+        if let Ok(path) = crate::platform::known_folder(&FOLDERID_ProgramFiles) {
+            return path;
         }
     }
     PathBuf::from(r"C:\Program Files")
 }
 
 pub fn default_install_dir() -> PathBuf {
-    program_files_root().join("Cairn")
+    known_program_files().join("Cairn")
 }
 
 fn compare_versions(left: &str, right: &str) -> Ordering {

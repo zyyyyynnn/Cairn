@@ -54,14 +54,6 @@ pub(crate) fn visible_progress(progress: Option<f32>) -> f32 {
     progress.unwrap_or(0.0).min(99.0)
 }
 
-pub(crate) fn fade_enter(duration: Duration) -> Transition {
-    cairn_ui::motion::flow_enter(duration)
-}
-
-pub(crate) fn fade_exit(duration: Duration) -> Transition {
-    cairn_ui::motion::flow_exit(duration)
-}
-
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct CaptionSwap {
     current: SharedString,
@@ -528,7 +520,13 @@ pub(crate) fn sample_fade(
     window: &mut Window,
     cx: &mut App,
 ) -> f32 {
-    sample_progress(prefix, epoch, fade_enter(duration), window, cx)
+    sample_progress(
+        prefix,
+        epoch,
+        cairn_ui::motion::flow_enter(duration),
+        window,
+        cx,
+    )
 }
 
 fn crossfade_stack<E>(
@@ -580,7 +578,7 @@ pub(crate) fn render_stage_caption(
     let exit_p = sample_progress(
         "setup-stage-out",
         swap.epoch,
-        fade_exit(STAGE_EXIT),
+        cairn_ui::motion::flow_exit(STAGE_EXIT),
         window,
         cx,
     );
@@ -588,7 +586,7 @@ pub(crate) fn render_stage_caption(
     let enter_p = sample_progress(
         "setup-stage-in",
         swap.epoch,
-        fade_enter(STAGE_ENTER).delay(STAGE_ENTER_DELAY),
+        cairn_ui::motion::flow_enter(STAGE_ENTER).delay(STAGE_ENTER_DELAY),
         window,
         cx,
     );
@@ -676,14 +674,14 @@ pub(crate) fn render_path_notice(
     let exit_p = sample_progress(
         "setup-path-out",
         motion.path_notice_epoch,
-        fade_exit(STAGE_EXIT),
+        cairn_ui::motion::flow_exit(STAGE_EXIT),
         window,
         cx,
     );
     let enter_p = sample_progress(
         "setup-path-in",
         motion.path_notice_epoch,
-        fade_enter(NOTICE_ENTER),
+        cairn_ui::motion::flow_enter(NOTICE_ENTER),
         window,
         cx,
     );

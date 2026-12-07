@@ -263,7 +263,7 @@ pub fn legacy_burn_uninstallers() -> Result<Vec<LegacyUninstall>, u32> {
             let is_legacy_setup = program
                 .file_name()
                 .and_then(|name| name.to_str())
-                .is_some_and(|name| name.eq_ignore_ascii_case("CairnSetup.exe"));
+                .is_some_and(|name| name.eq_ignore_ascii_case(crate::PRODUCT_SETUP));
             if !is_legacy_setup {
                 continue;
             }

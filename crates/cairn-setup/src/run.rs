@@ -10,6 +10,7 @@ use crate::app::SetupApp;
 use crate::i18n::I18n;
 use crate::model::Launch;
 use crate::platform;
+#[cfg(debug_assertions)]
 use crate::preview::Preview;
 
 gpui_kit::assets::icon_assets!(
@@ -53,11 +54,15 @@ pub fn run_uninstall() {
 }
 
 fn run(launch: Launch) {
+    #[cfg(debug_assertions)]
     let preview = Preview::from_env();
+    #[cfg(debug_assertions)]
     let language = preview
         .as_ref()
         .and_then(|preview| preview.language.clone())
         .unwrap_or_else(|| cairn_ui::locale::system_language().to_string());
+    #[cfg(not(debug_assertions))]
+    let language = cairn_ui::locale::system_language().to_string();
     let i18n = I18n::new(&language);
     let setup_title = window_title(&i18n, Launch::Setup);
     let uninstall_title = window_title(&i18n, Launch::Uninstall);
@@ -80,10 +85,13 @@ fn run(launch: Launch) {
             cairn_ui::locale::init_layout_direction(cx);
             cairn_ui::brand::init_fonts(cx);
             cairn_ui::brand::init_text_rendering(cx);
+            #[cfg(debug_assertions)]
             let dark = preview
                 .as_ref()
                 .and_then(|preview| preview.dark)
                 .unwrap_or_else(cairn_ui::locale::system_prefers_dark);
+            #[cfg(not(debug_assertions))]
+            let dark = cairn_ui::locale::system_prefers_dark();
             cairn_ui::theme::apply_appearance(dark, 1.0, cx);
 
             let base = component::TitleBar::window_options();
@@ -111,7 +119,13 @@ fn run(launch: Launch) {
 
             open_window(window_options, cx, move |window, cx| {
                 window.activate_window();
-                cx.new(|cx| SetupApp::new(window, cx, launch, i18n, preview, dark))
+                cx.new(|cx| {
+                    #[cfg(debug_assertions)]
+                    if let Some(preview) = preview {
+                        return SetupApp::new_with_preview(window, cx, launch, i18n, preview, dark);
+                    }
+                    SetupApp::new(window, cx, launch, i18n, dark)
+                })
             })
             .expect("failed to open the Cairn setup window");
         });
