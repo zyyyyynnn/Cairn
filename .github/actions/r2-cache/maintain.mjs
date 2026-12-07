@@ -28,7 +28,7 @@ const KEEP_ALIVE_PR_SLOTS = new Set([
   "windows-bench-query-pr",
 ]);
 
-function classifyObject(key, head, { toolchainHash, lockHash, configHash }) {
+function classifyObject(key, head, { toolchainHash, lockHash, configHash, mainHashes }) {
   if (!head.exists || head.size <= 0 || head.meta["archive-format"] !== ARCHIVE_FORMAT) {
     return { action: "delete", reason: "unverified format" };
   }
@@ -36,6 +36,9 @@ function classifyObject(key, head, { toolchainHash, lockHash, configHash }) {
   if (key.startsWith(`${R2_PREFIX}/toolchain/`)) {
     if (head.meta["toolchain-hash"] !== toolchainHash) {
       return { action: "delete", reason: "stale toolchain" };
+    }
+    if (!key.startsWith(`${R2_PREFIX}/toolchain/main/`) && mainHashes.toolchain === head.meta["toolchain-hash"]) {
+      return { action: "delete", reason: "duplicate of main toolchain" };
     }
     return key.startsWith(`${R2_PREFIX}/toolchain/main/`)
       ? { action: "refresh", reason: "active main toolchain" }
@@ -45,6 +48,9 @@ function classifyObject(key, head, { toolchainHash, lockHash, configHash }) {
   if (key.startsWith(`${R2_PREFIX}/sources/`)) {
     if (head.meta["lock-hash"] !== lockHash) {
       return { action: "delete", reason: "stale lockfile sources" };
+    }
+    if (!key.startsWith(`${R2_PREFIX}/sources/main/`) && mainHashes.sources === head.meta["lock-hash"]) {
+      return { action: "delete", reason: "duplicate of main sources" };
     }
     return key.startsWith(`${R2_PREFIX}/sources/main/`)
       ? { action: "refresh", reason: "active main sources" }
@@ -156,9 +162,16 @@ async function main() {
       deletedBytes += obj.size;
     }
 
+    const mainToolchainHead = await client.headObject(`${R2_PREFIX}/toolchain/main/windows-x64.tar.zst`);
+    const mainSourcesHead = await client.headObject(`${R2_PREFIX}/sources/main/windows-x64.tar.zst`);
+    const mainHashes = {
+      toolchain: mainToolchainHead.exists ? mainToolchainHead.meta["toolchain-hash"] || null : null,
+      sources: mainSourcesHead.exists ? mainSourcesHead.meta["lock-hash"] || null : null,
+    };
+
     await runPool(ciCacheObjects, 8, async (obj) => {
       const head = await client.headObject(obj.key);
-      const decision = classifyObject(obj.key, head, { toolchainHash, lockHash, configHash });
+      const decision = classifyObject(obj.key, head, { toolchainHash, lockHash, configHash, mainHashes });
       if (decision.action === "delete") {
         await client.deleteObject(obj.key);
         deleted++;
