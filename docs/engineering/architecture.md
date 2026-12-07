@@ -114,7 +114,7 @@ flowchart TD
 | --- | --- | --- |
 | 开发语言 | Rust nightly（锁定于 `rust-toolchain.toml`） | 内存安全、零成本抽象与高性能并发 |
 | 桌面 GUI | `gpui-kit`（基于 GPUI） | GPU 加速渲染、声明式 UI 与 AccessKit 无障碍（IME 与布局约束见 [frontend.md](frontend.md)） |
-| Windows API | `windows-rs` | 官方 Win32 / COM 强类型调用与句柄封装 |
+| Windows API | `windows-sys` / `windows` | 引擎与基础 crate 以 `windows-sys` 轻量 FFI 为主；`cairn-app` 与 `cairn-setup` 保留 `windows` 强类型 Win32 / COM 封装 |
 | 服务宿主 | `windows-service` | 官方 SCM 集成 |
 | 全文检索 | `tantivy` | Rust 原生搜索引擎，无 JVM 依赖 |
 | 并发计算 | `rayon` | 细粒度数据并行与任务窃取线程池 |
