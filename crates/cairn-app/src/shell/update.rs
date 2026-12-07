@@ -195,8 +195,6 @@ async fn download_and_verify(release: &ReleaseInfo) -> Result<(PathBuf, String),
 fn download_and_verify_blocking(release: &ReleaseInfo) -> Result<(PathBuf, String), UpdateError> {
     use std::io::Write as _;
 
-    validate_release_url(&release.sums_url).map_err(|_| UpdateError::Download)?;
-    validate_release_url(&release.setup_url).map_err(|_| UpdateError::Download)?;
     let client = winhttp::Client::open(&user_agent(), DOWNLOAD_TIMEOUT)
         .map_err(|_| UpdateError::Download)?;
 
