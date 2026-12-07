@@ -438,7 +438,10 @@ fn fake_wix_success(dir: &Path, log: &Path) -> PathBuf {
     path
 }
 
-fn fake_mt_logging(dir: &Path, log: &Path) -> PathBuf {
+fn fake_mt_logging(dir: &Path, mt_log_dir: &Path, signing_log: &Path) -> PathBuf {
+    assert!(!signing_log.to_string_lossy().contains('%'));
+    assert!(!mt_log_dir.to_string_lossy().contains('%'));
+    fs::create_dir_all(mt_log_dir).expect("create mt log dir");
     let path = dir.join("fake-mt-logging.cmd");
     let lines = [
         "@echo off".to_string(),
@@ -451,8 +454,16 @@ fn fake_mt_logging(dir: &Path, log: &Path) -> PathBuf {
         ":done".to_string(),
         "set \"target=%last:-outputresource:=%\"".to_string(),
         "set \"target=%target:;#1=%\"".to_string(),
+        format!(
+            "if exist \"{}\" (findstr /B /C:\"SIGN \" \"{}\" >nul 2>&1 && exit /b 1)",
+            signing_log.display(),
+            signing_log.display()
+        ),
+        format!(
+            "for %%f in (\"%target%\") do >\"{}\\%%~nxf.log\" echo MT \"%target%\"",
+            mt_log_dir.display()
+        ),
         ">> \"%target%\" echo MTINJECTED".to_string(),
-        format!("echo MT \"%target%\" >> \"{}\"", log.display()),
         "exit /b 0".to_string(),
     ];
     fs::write(&path, lines.join("\r\n")).expect("write fake mt");
@@ -566,7 +577,8 @@ fn signing_signs_inner_files_before_wix_and_each_outer_file_at_its_stage() {
     let log = temp_dir.path().join("signing.log");
     let fake_signtool = fake_signer(temp_dir.path(), &log, false);
     let fake_wix = fake_wix_success(temp_dir.path(), &log);
-    let fake_mt = fake_mt_logging(temp_dir.path(), &log);
+    let mt_log_dir = temp_dir.path().join("mt-logs");
+    let fake_mt = fake_mt_logging(temp_dir.path(), &mt_log_dir, &log);
     let config = required_signing_config(fake_signtool);
 
     let dist = temp_dir.path().join("dist");
@@ -617,10 +629,20 @@ fn signing_signs_inner_files_before_wix_and_each_outer_file_at_its_stage() {
         first_sign_position < wix_position,
         "inner signing must run before the WiX build:\n{recorded}"
     );
-    let mut mt_targets: Vec<String> = lines
-        .iter()
-        .filter(|line| line.starts_with("MT "))
-        .filter_map(|line| target_name(line))
+    let mut mt_targets: Vec<String> = fs::read_dir(&mt_log_dir)
+        .expect("read mt log dir")
+        .map(|entry| entry.expect("read mt log dir entry"))
+        .map(|entry| {
+            let file_name = entry.file_name().to_string_lossy().into_owned();
+            assert!(
+                file_name.ends_with(".log"),
+                "unexpected mt log entry {file_name}"
+            );
+            file_name
+                .strip_suffix(".log")
+                .expect("log suffix")
+                .to_string()
+        })
         .collect();
     mt_targets.sort();
     assert_eq!(
@@ -628,19 +650,21 @@ fn signing_signs_inner_files_before_wix_and_each_outer_file_at_its_stage() {
         ["CairnSetup.exe", "CairnUninstall.exe"],
         "manifest injection targets must be the setup and uninstaller:\n{recorded}"
     );
-    let marker_position = |prefix: &str, name: &str| {
-        lines
-            .iter()
-            .position(|line| line.starts_with(prefix) && target_name(line).as_deref() == Some(name))
-    };
     for name in ["CairnUninstall.exe", "CairnSetup.exe"] {
-        let mt_position = marker_position("MT ", name)
-            .unwrap_or_else(|| panic!("log is missing the MT marker for {name}:\n{recorded}"));
-        let sign_position = marker_position("SIGN sign ", name)
-            .unwrap_or_else(|| panic!("log is missing the SIGN marker for {name}:\n{recorded}"));
+        let mt_record = fs::read_to_string(mt_log_dir.join(format!("{name}.log")))
+            .unwrap_or_else(|err| panic!("log is missing the MT marker for {name}: {err}"));
         assert!(
-            mt_position < sign_position,
-            "manifest injection must precede signing for {name}:\n{recorded}"
+            mt_record
+                .lines()
+                .next()
+                .is_some_and(|first| first.starts_with("MT ") && first.contains(name)),
+            "mt log for {name} must name its target:\n{mt_record}"
+        );
+        assert!(
+            lines.iter().any(|line| {
+                line.starts_with("SIGN sign ") && target_name(line).as_deref() == Some(name)
+            }),
+            "log is missing the SIGN marker for {name}:\n{recorded}"
         );
     }
     assert!(
@@ -726,7 +750,8 @@ fn signing_failure_before_wix_preserves_the_previous_release() {
     let log = temp_dir.path().join("signing-failure.log");
     let fake_signtool = fake_signer(temp_dir.path(), &log, true);
     let fake_wix = fake_wix_success(temp_dir.path(), &log);
-    let fake_mt = fake_mt_logging(temp_dir.path(), &log);
+    let mt_log_dir = temp_dir.path().join("mt-logs");
+    let fake_mt = fake_mt_logging(temp_dir.path(), &mt_log_dir, &log);
     let config = required_signing_config(fake_signtool);
 
     let dist = temp_dir.path().join("dist");
@@ -739,6 +764,12 @@ fn signing_failure_before_wix_preserves_the_previous_release() {
         !recorded.contains("WIX build"),
         "WiX must not run after inner signing fails:\n{recorded}"
     );
+    for name in ["CairnSetup.exe", "CairnUninstall.exe"] {
+        assert!(
+            mt_log_dir.join(format!("{name}.log")).is_file(),
+            "manifest injection for {name} must precede the failing signer"
+        );
+    }
     assert_old_release(&dist, &old_msi, &old_setup);
 }
 
