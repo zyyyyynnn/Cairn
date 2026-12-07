@@ -21,18 +21,17 @@ use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::sync::Mutex;
 use std::sync::mpsc::{self, Receiver, Sender};
-use windows::Win32::System::ApplicationInstallationAndServicing::{
+use windows_sys::Win32::System::ApplicationInstallationAndServicing::{
     INSTALLLEVEL_DEFAULT, INSTALLLOGMODE_ACTIONSTART, INSTALLLOGMODE_ERROR,
     INSTALLLOGMODE_PROGRESS, INSTALLLOGMODE_VERBOSE, INSTALLMESSAGE_ACTIONSTART,
     INSTALLMESSAGE_ERROR, INSTALLMESSAGE_PROGRESS, INSTALLSTATE_ABSENT, INSTALLUILEVEL_NONE,
     MSIHANDLE, MsiConfigureProductW, MsiEnableLogW, MsiInstallProductW, MsiRecordGetInteger,
     MsiRecordGetStringW, MsiSetExternalUIRecord, MsiSetInternalUI,
 };
-use windows::core::{PCWSTR, PWSTR};
 
-const MSI_FILTER: u32 = INSTALLMESSAGE_PROGRESS.0 as u32
-    | INSTALLMESSAGE_ACTIONSTART.0 as u32
-    | INSTALLMESSAGE_ERROR.0 as u32;
+const MSI_FILTER: u32 = INSTALLMESSAGE_PROGRESS as u32
+    | INSTALLMESSAGE_ACTIONSTART as u32
+    | INSTALLMESSAGE_ERROR as u32;
 
 const ERROR_SUCCESS: u32 = 0;
 const ERROR_SUCCESS_REBOOT_REQUIRED: u32 = 3010;
@@ -303,7 +302,7 @@ fn run_uninstall_all(
     let log_wide = wide(log.as_os_str());
     // SAFETY: `log_wide` is null-terminated and stays valid for the synchronous MsiEnableLogW call.
     unsafe {
-        let _ = MsiEnableLogW(log_filter(), PCWSTR(log_wide.as_ptr()), 0);
+        let _ = MsiEnableLogW(log_filter(), log_wide.as_ptr(), 0);
     }
     let mut restart_required = false;
     for product_code in product_codes {
@@ -325,19 +324,21 @@ fn run_uninstall(
     });
     let context_ptr = callback_context
         .as_ref()
-        .map(|context| context as *const CallbackContext as *const c_void);
+        .map_or(std::ptr::null(), |context| {
+            context as *const CallbackContext as *const c_void
+        });
 
     // SAFETY: `product_wide` is null-terminated, `callback_context` outlives `MsiConfigureProductW`,
     // and the external UI handler is cleared before `callback_context` drops.
     unsafe {
-        let _ = MsiSetInternalUI(INSTALLUILEVEL_NONE, None);
+        let _ = MsiSetInternalUI(INSTALLUILEVEL_NONE, std::ptr::null_mut());
         let _ = MsiSetExternalUIRecord(Some(external_ui_handler), MSI_FILTER, context_ptr, None);
         let code = MsiConfigureProductW(
-            PCWSTR(product_wide.as_ptr()),
+            product_wide.as_ptr(),
             INSTALLLEVEL_DEFAULT,
             INSTALLSTATE_ABSENT,
         );
-        let _ = MsiSetExternalUIRecord(None, 0, None, None);
+        let _ = MsiSetExternalUIRecord(None, 0, std::ptr::null(), None);
         finish(code, log)
     }
 }
@@ -357,16 +358,18 @@ fn run_msi(
     });
     let context_ptr = callback_context
         .as_ref()
-        .map(|context| context as *const CallbackContext as *const c_void);
+        .map_or(std::ptr::null(), |context| {
+            context as *const CallbackContext as *const c_void
+        });
 
     // SAFETY: all wide strings are null-terminated and `callback_context` outlives `MsiInstallProductW`;
     // `MsiSetExternalUIRecord(None, ...)` unregisters the callback before `callback_context` drops.
     unsafe {
-        let _ = MsiSetInternalUI(INSTALLUILEVEL_NONE, None);
-        let _ = MsiEnableLogW(log_filter(), PCWSTR(log_wide.as_ptr()), 0);
+        let _ = MsiSetInternalUI(INSTALLUILEVEL_NONE, std::ptr::null_mut());
+        let _ = MsiEnableLogW(log_filter(), log_wide.as_ptr(), 0);
         let _ = MsiSetExternalUIRecord(Some(external_ui_handler), MSI_FILTER, context_ptr, None);
-        let code = MsiInstallProductW(PCWSTR(package_wide.as_ptr()), PCWSTR(command_wide.as_ptr()));
-        let _ = MsiSetExternalUIRecord(None, 0, None, None);
+        let code = MsiInstallProductW(package_wide.as_ptr(), command_wide.as_ptr());
+        let _ = MsiSetExternalUIRecord(None, 0, std::ptr::null(), None);
         finish(code, log)
     }
 }
@@ -383,13 +386,11 @@ fn finish(code: u32, log: &Path) -> Result<MsiSuccess, MsiFailure> {
     }
 }
 
-fn log_filter() -> windows::Win32::System::ApplicationInstallationAndServicing::INSTALLLOGMODE {
-    windows::Win32::System::ApplicationInstallationAndServicing::INSTALLLOGMODE(
-        INSTALLLOGMODE_VERBOSE.0
-            | INSTALLLOGMODE_ACTIONSTART.0
-            | INSTALLLOGMODE_PROGRESS.0
-            | INSTALLLOGMODE_ERROR.0,
-    )
+fn log_filter() -> u32 {
+    (INSTALLLOGMODE_VERBOSE
+        | INSTALLLOGMODE_ACTIONSTART
+        | INSTALLLOGMODE_PROGRESS
+        | INSTALLLOGMODE_ERROR) as u32
 }
 
 fn emit(sender: Option<&Sender<MsiEvent>>, event: MsiEvent) {
@@ -450,7 +451,7 @@ unsafe extern "system" fn external_ui_handler(
         return 0;
     };
 
-    if message == INSTALLMESSAGE_PROGRESS.0 as u32 {
+    if message == INSTALLMESSAGE_PROGRESS as u32 {
         // SAFETY: `record` is a valid progress MSIHANDLE provided by Windows Installer for this callback.
         let kind = unsafe { MsiRecordGetInteger(record, 1) };
         // SAFETY: `record` is a valid progress MSIHANDLE provided by Windows Installer for this callback.
@@ -463,12 +464,12 @@ unsafe extern "system" fn external_ui_handler(
         if let Some((current, total)) = event {
             let _ = context.sender.send(MsiEvent::Progress { current, total });
         }
-    } else if message == INSTALLMESSAGE_ACTIONSTART.0 as u32 {
+    } else if message == INSTALLMESSAGE_ACTIONSTART as u32 {
         // SAFETY: `record` is a valid action-start MSIHANDLE provided by Windows Installer.
         if let Some(action) = unsafe { record_string(record, 1) } {
             let _ = context.sender.send(MsiEvent::Action(action));
         }
-    } else if message == INSTALLMESSAGE_ERROR.0 as u32 {
+    } else if message == INSTALLMESSAGE_ERROR as u32 {
         // SAFETY: `record` is a valid error MSIHANDLE provided by Windows Installer.
         if let Some(action) = unsafe { record_string(record, 2) } {
             let _ = context.sender.send(MsiEvent::Action(action));
@@ -478,7 +479,7 @@ unsafe extern "system" fn external_ui_handler(
 }
 
 pub fn package_product_code(package: &Path) -> Option<String> {
-    use windows::Win32::System::ApplicationInstallationAndServicing::{
+    use windows_sys::Win32::System::ApplicationInstallationAndServicing::{
         MSIDBOPEN_READONLY, MsiCloseHandle, MsiDatabaseOpenViewW, MsiOpenDatabaseW, MsiViewExecute,
         MsiViewFetch,
     };
@@ -490,19 +491,16 @@ pub fn package_product_code(package: &Path) -> Option<String> {
     // SAFETY: every handle opened here is closed before returning, and both wide strings stay
     // alive for the calls that read them.
     unsafe {
-        let mut database = MSIHANDLE(0);
-        if MsiOpenDatabaseW(PCWSTR(path.as_ptr()), MSIDBOPEN_READONLY, &mut database)
-            != ERROR_SUCCESS
-        {
+        let mut database: MSIHANDLE = 0;
+        if MsiOpenDatabaseW(path.as_ptr(), MSIDBOPEN_READONLY, &raw mut database) != ERROR_SUCCESS {
             return None;
         }
-        let mut view = MSIHANDLE(0);
-        let code = if MsiDatabaseOpenViewW(database, PCWSTR(query.as_ptr()), &mut view)
-            == ERROR_SUCCESS
-            && MsiViewExecute(view, MSIHANDLE(0)) == ERROR_SUCCESS
+        let mut view: MSIHANDLE = 0;
+        let code = if MsiDatabaseOpenViewW(database, query.as_ptr(), &raw mut view) == ERROR_SUCCESS
+            && MsiViewExecute(view, 0) == ERROR_SUCCESS
         {
-            let mut record = MSIHANDLE(0);
-            let code = if MsiViewFetch(view, &mut record) == ERROR_SUCCESS {
+            let mut record: MSIHANDLE = 0;
+            let code = if MsiViewFetch(view, &raw mut record) == ERROR_SUCCESS {
                 record_string(record, 1)
             } else {
                 None
@@ -525,14 +523,8 @@ unsafe fn record_string(record: MSIHANDLE, field: u32) -> Option<String> {
     let mut buffer = vec![0u16; 512];
     let mut length = buffer.len() as u32;
     // SAFETY: caller guarantees `record` is a live `MSIHANDLE`; `buffer` holds `length` writable UTF-16 code units.
-    let result = unsafe {
-        MsiRecordGetStringW(
-            record,
-            field,
-            Some(PWSTR(buffer.as_mut_ptr())),
-            Some(&mut length),
-        )
-    };
+    let result =
+        unsafe { MsiRecordGetStringW(record, field, buffer.as_mut_ptr(), &raw mut length) };
     if result != ERROR_SUCCESS {
         return None;
     }

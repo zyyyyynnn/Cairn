@@ -6,38 +6,50 @@
 
 use std::path::{Path, PathBuf};
 
-use windows::Win32::Foundation::{
-    ERROR_FILE_NOT_FOUND, ERROR_NO_MORE_ITEMS, ERROR_PATH_NOT_FOUND, ERROR_SUCCESS,
+use windows_sys::Win32::Foundation::{
+    ERROR_FILE_NOT_FOUND, ERROR_MORE_DATA, ERROR_NO_MORE_ITEMS, ERROR_PATH_NOT_FOUND, ERROR_SUCCESS,
 };
-use windows::Win32::System::Registry::{
+use windows_sys::Win32::System::Registry::{
     HKEY, HKEY_LOCAL_MACHINE, KEY_READ, KEY_WOW64_64KEY, REG_ROUTINE_FLAGS, REG_SAM_FLAGS,
     RRF_RT_REG_EXPAND_SZ, RRF_RT_REG_SZ, RegCloseKey, RegEnumKeyExW, RegGetValueW, RegOpenKeyExW,
 };
-use windows::core::PCWSTR;
 
 pub(crate) fn wide(value: &std::ffi::OsStr) -> Vec<u16> {
     use std::os::windows::ffi::OsStrExt;
     value.encode_wide().chain(std::iter::once(0)).collect()
 }
 
+/// # Safety
+///
+/// `ptr` must point to a null-terminated UTF-16 string that stays valid for the call.
+pub(crate) unsafe fn pwstr_to_string(ptr: *const u16) -> String {
+    let mut length = 0usize;
+    // SAFETY: caller guarantees `ptr` is null-terminated; the scan stops at the terminator.
+    while unsafe { *ptr.add(length) } != 0 {
+        length += 1;
+    }
+    // SAFETY: the `length` code units before the terminator are initialized caller memory.
+    String::from_utf16_lossy(unsafe { std::slice::from_raw_parts(ptr, length) })
+}
+
 pub(crate) fn subkeys(base: &str, view: REG_SAM_FLAGS) -> Result<Vec<String>, u32> {
     let base_wide = wide(std::ffi::OsStr::new(base));
-    let mut key = HKEY::default();
+    let mut key: HKEY = std::ptr::null_mut();
     // SAFETY: `base_wide` is null-terminated and lives for the call; `key` is a stack out-parameter.
     let status = unsafe {
         RegOpenKeyExW(
             HKEY_LOCAL_MACHINE,
-            PCWSTR(base_wide.as_ptr()),
-            None,
+            base_wide.as_ptr(),
+            0,
             KEY_READ | view,
-            &mut key,
+            &raw mut key,
         )
     };
     if status == ERROR_FILE_NOT_FOUND || status == ERROR_PATH_NOT_FOUND {
         return Ok(Vec::new());
     }
     if status != ERROR_SUCCESS {
-        return Err(status.0);
+        return Err(status);
     }
 
     let mut names = Vec::new();
@@ -51,12 +63,12 @@ pub(crate) fn subkeys(base: &str, view: REG_SAM_FLAGS) -> Result<Vec<String>, u3
             RegEnumKeyExW(
                 key,
                 index,
-                Some(windows::core::PWSTR(name.as_mut_ptr())),
-                &mut length,
-                None,
-                None,
-                None,
-                None,
+                name.as_mut_ptr(),
+                &raw mut length,
+                std::ptr::null(),
+                std::ptr::null_mut(),
+                std::ptr::null_mut(),
+                std::ptr::null_mut(),
             )
         };
         if status == ERROR_NO_MORE_ITEMS {
@@ -67,7 +79,7 @@ pub(crate) fn subkeys(base: &str, view: REG_SAM_FLAGS) -> Result<Vec<String>, u3
             unsafe {
                 let _ = RegCloseKey(key);
             }
-            return Err(status.0);
+            return Err(status);
         }
         names.push(String::from_utf16_lossy(&name[..length as usize]));
         index += 1;
@@ -92,19 +104,19 @@ pub(crate) fn read_hklm_string(
     let status = unsafe {
         RegGetValueW(
             HKEY_LOCAL_MACHINE,
-            PCWSTR(subkey_wide.as_ptr()),
-            PCWSTR(value_wide.as_ptr()),
+            subkey_wide.as_ptr(),
+            value_wide.as_ptr(),
             flags,
-            None,
-            None,
-            Some(&mut size),
+            std::ptr::null_mut(),
+            std::ptr::null_mut(),
+            &raw mut size,
         )
     };
     if status == ERROR_FILE_NOT_FOUND || status == ERROR_PATH_NOT_FOUND {
         return Ok(None);
     }
-    if status != ERROR_SUCCESS && status != windows::Win32::Foundation::ERROR_MORE_DATA {
-        return Err(status.0);
+    if status != ERROR_SUCCESS && status != ERROR_MORE_DATA {
+        return Err(status);
     }
     if size == 0 {
         return Ok(Some(String::new()));
@@ -116,19 +128,19 @@ pub(crate) fn read_hklm_string(
     let status = unsafe {
         RegGetValueW(
             HKEY_LOCAL_MACHINE,
-            PCWSTR(subkey_wide.as_ptr()),
-            PCWSTR(value_wide.as_ptr()),
+            subkey_wide.as_ptr(),
+            value_wide.as_ptr(),
             flags,
-            None,
-            Some(buffer.as_mut_ptr() as *mut core::ffi::c_void),
-            Some(&mut written),
+            std::ptr::null_mut(),
+            buffer.as_mut_ptr().cast(),
+            &raw mut written,
         )
     };
     if status == ERROR_FILE_NOT_FOUND || status == ERROR_PATH_NOT_FOUND {
         return Ok(None);
     }
     if status != ERROR_SUCCESS {
-        return Err(status.0);
+        return Err(status);
     }
     let length = (written as usize / 2).saturating_sub(1).min(buffer.len());
     Ok(Some(String::from_utf16_lossy(&buffer[..length])))

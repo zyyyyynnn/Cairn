@@ -20,7 +20,7 @@ use std::path::PathBuf;
 #[cfg(all(windows, feature = "gui"))]
 use sha2::{Digest, Sha256};
 #[cfg(all(windows, feature = "gui"))]
-use windows::Win32::Storage::FileSystem::FILE_SHARE_READ;
+use windows_sys::Win32::Storage::FileSystem::FILE_SHARE_READ;
 
 const MAGIC: &[u8; 8] = b"CAIRNMSI";
 const FOOTER_LEN: u64 = 24;
@@ -113,7 +113,7 @@ pub fn extract_payload_locked(
     let current = std::env::current_exe()?;
     let mut file = OpenOptions::new()
         .read(true)
-        .share_mode(FILE_SHARE_READ.0)
+        .share_mode(FILE_SHARE_READ)
         .open(current)?;
     if let Some(expected) = expected_sha256 {
         let actual = sha256_file(&mut file)?;
