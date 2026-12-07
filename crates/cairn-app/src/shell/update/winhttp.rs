@@ -13,11 +13,9 @@ use std::time::Duration;
 #[cfg(windows)]
 use std::ffi::c_void;
 #[cfg(windows)]
-use windows_sys::Win32::Foundation::{
-    ERROR_INSUFFICIENT_BUFFER, ERROR_INVALID_PARAMETER, GetLastError,
-};
+use windows::Win32::Foundation::{ERROR_INSUFFICIENT_BUFFER, ERROR_INVALID_PARAMETER};
 #[cfg(windows)]
-use windows_sys::Win32::Networking::WinHttp::{
+use windows::Win32::Networking::WinHttp::{
     ERROR_WINHTTP_HEADER_NOT_FOUND, INTERNET_DEFAULT_HTTPS_PORT,
     WINHTTP_ACCESS_TYPE_AUTOMATIC_PROXY, WINHTTP_DISABLE_REDIRECTS, WINHTTP_FLAG_SECURE,
     WINHTTP_FLAG_SECURE_PROTOCOL_TLS1_2, WINHTTP_FLAG_SECURE_PROTOCOL_TLS1_3,
@@ -96,10 +94,10 @@ impl Client {
             // proxy and bypass-list pointers select the configured system proxy.
             let session = unsafe {
                 WinHttpOpen(
-                    agent.as_ptr(),
+                    windows::core::PCWSTR(agent.as_ptr()),
                     WINHTTP_ACCESS_TYPE_AUTOMATIC_PROXY,
-                    std::ptr::null(),
-                    std::ptr::null(),
+                    windows::core::PCWSTR::null(),
+                    windows::core::PCWSTR::null(),
                     0,
                 )
             };
@@ -110,47 +108,37 @@ impl Client {
 
             let mut protocols: u32 =
                 WINHTTP_FLAG_SECURE_PROTOCOL_TLS1_2 | WINHTTP_FLAG_SECURE_PROTOCOL_TLS1_3;
-            // SAFETY: `client.session` is a live session handle and `protocols` is a single u32
-            // matching the declared length.
-            if unsafe {
-                WinHttpSetOption(
-                    client.session,
-                    WINHTTP_OPTION_SECURE_PROTOCOLS,
-                    (&raw const protocols).cast(),
-                    size_of::<u32>() as u32,
-                )
-            } == 0
-            {
-                // SAFETY: reads the error left by the failed `WinHttpSetOption`.
-                let code = unsafe { GetLastError() };
-                if code != ERROR_INVALID_PARAMETER {
-                    return Err(io::Error::from_raw_os_error(code as i32));
+            let set_protocols = |protocols: &u32| {
+                let bytes: &[u8] =
+                    // SAFETY: `protocols` points to a live u32 for the call duration.
+                    unsafe {
+                    std::slice::from_raw_parts(
+                        (&raw const *protocols).cast::<u8>(),
+                        size_of::<u32>(),
+                    )
+                };
+                // SAFETY: live session handle; one u32 matching the declared length.
+                unsafe {
+                    WinHttpSetOption(
+                        Some(client.session.cast_const()),
+                        WINHTTP_OPTION_SECURE_PROTOCOLS,
+                        Some(bytes),
+                    )
+                }
+            };
+            if let Err(error) = set_protocols(&protocols) {
+                if error.code() != ERROR_INVALID_PARAMETER.into() {
+                    return Err(io_error(error));
                 }
                 protocols = WINHTTP_FLAG_SECURE_PROTOCOL_TLS1_2;
-                // SAFETY: `client.session` is a live session handle and `protocols` is a single u32
-                // matching the declared length; older Windows builds reject the TLS 1.3 flag with
-                // `ERROR_INVALID_PARAMETER`, so the retry pins the TLS 1.2 floor.
-                if unsafe {
-                    WinHttpSetOption(
-                        client.session,
-                        WINHTTP_OPTION_SECURE_PROTOCOLS,
-                        (&raw const protocols).cast(),
-                        size_of::<u32>() as u32,
-                    )
-                } == 0
-                {
-                    return Err(io::Error::last_os_error());
-                }
+                set_protocols(&protocols).map_err(io_error)?;
             }
 
             let timeout = i32::try_from(timeout.as_millis()).unwrap_or(i32::MAX);
             // SAFETY: `client.session` is a live session handle and every timeout is a plain
             // millisecond value.
-            if unsafe { WinHttpSetTimeouts(client.session, timeout, timeout, timeout, timeout) }
-                == 0
-            {
-                return Err(io::Error::last_os_error());
-            }
+            unsafe { WinHttpSetTimeouts(client.session, timeout, timeout, timeout, timeout) }
+                .map_err(io_error)?;
             Ok(client)
         }
         #[cfg(not(windows))]
@@ -198,8 +186,14 @@ impl Client {
         let verb = wide("GET");
         // SAFETY: `self.session` is a live session handle and `host` is a null-terminated server
         // name kept alive across the call.
-        let connect =
-            unsafe { WinHttpConnect(self.session, host.as_ptr(), INTERNET_DEFAULT_HTTPS_PORT, 0) };
+        let connect = unsafe {
+            WinHttpConnect(
+                self.session,
+                windows::core::PCWSTR(host.as_ptr()),
+                INTERNET_DEFAULT_HTTPS_PORT,
+                0,
+            )
+        };
         if connect.is_null() {
             return Err(io::Error::last_os_error());
         }
@@ -210,10 +204,10 @@ impl Client {
         let request = unsafe {
             WinHttpOpenRequest(
                 connect.0,
-                verb.as_ptr(),
-                target.as_ptr(),
-                std::ptr::null(),
-                std::ptr::null(),
+                windows::core::PCWSTR(verb.as_ptr()),
+                windows::core::PCWSTR(target.as_ptr()),
+                windows::core::PCWSTR::null(),
+                windows::core::PCWSTR::null(),
                 std::ptr::null(),
                 WINHTTP_FLAG_SECURE,
             )
@@ -225,35 +219,25 @@ impl Client {
 
         let disabled: u32 = WINHTTP_DISABLE_REDIRECTS;
         // SAFETY: `request` is live and `disabled` is a single u32 matching the declared length.
-        if unsafe {
+        unsafe {
             WinHttpSetOption(
-                request.0,
+                Some(request.0.cast_const()),
                 WINHTTP_OPTION_DISABLE_FEATURE,
-                (&raw const disabled).cast(),
-                size_of::<u32>() as u32,
+                Some(std::slice::from_raw_parts(
+                    (&raw const disabled).cast::<u8>(),
+                    size_of::<u32>(),
+                )),
             )
-        } == 0
-        {
-            return Err(io::Error::last_os_error());
         }
+        .map_err(io_error)?;
 
-        let (header_ptr, header_len) = if headers.is_empty() {
-            (std::ptr::null(), 0)
-        } else {
-            (headers.as_ptr(), u32::MAX)
-        };
-        // SAFETY: `request` is live; `header_ptr` is either null with length 0 or a
-        // null-terminated header block that `u32::MAX` lets WinHTTP measure; no body is sent.
-        if unsafe {
-            WinHttpSendRequest(request.0, header_ptr, header_len, std::ptr::null(), 0, 0, 0)
-        } == 0
-        {
-            return Err(io::Error::last_os_error());
-        }
+        let header_slice =
+            (!headers.is_empty()).then_some(headers.strip_suffix(&[0]).unwrap_or(headers));
+        // SAFETY: `request` is live; `header_slice` is the header block without its null
+        // terminator, measured by WinHTTP from the slice length; no body is sent.
+        unsafe { WinHttpSendRequest(request.0, header_slice, None, 0, 0, 0) }.map_err(io_error)?;
         // SAFETY: the request was sent and `request` stays live across the call.
-        if unsafe { WinHttpReceiveResponse(request.0, std::ptr::null_mut()) } == 0 {
-            return Err(io::Error::last_os_error());
-        }
+        unsafe { WinHttpReceiveResponse(request.0, std::ptr::null_mut()) }.map_err(io_error)?;
 
         let status = query_status(request.0)?;
         if (300..400).contains(&status) {
@@ -282,9 +266,7 @@ impl Drop for Client {
         #[cfg(windows)]
         if !self.session.is_null() {
             // SAFETY: the session handle was returned by `WinHttpOpen` and is closed exactly once.
-            unsafe {
-                WinHttpCloseHandle(self.session);
-            }
+            let _ = unsafe { WinHttpCloseHandle(self.session) };
         }
     }
 }
@@ -297,11 +279,24 @@ impl Drop for Handle {
     fn drop(&mut self) {
         if !self.0.is_null() {
             // SAFETY: the handle was returned by WinHTTP and is closed exactly once here.
-            unsafe {
-                WinHttpCloseHandle(self.0);
-            }
+            let _ = unsafe { WinHttpCloseHandle(self.0) };
         }
     }
+}
+
+#[cfg(windows)]
+fn win32_code(error: &windows::core::Error) -> u32 {
+    let raw = error.code().0 as u32;
+    if raw >> 16 == 0x8007 {
+        raw & 0x0000_FFFF
+    } else {
+        raw
+    }
+}
+
+#[cfg(windows)]
+fn io_error(error: windows::core::Error) -> io::Error {
+    io::Error::from_raw_os_error(win32_code(&error) as i32)
 }
 
 #[cfg(windows)]
@@ -309,19 +304,17 @@ fn query_status(request: *mut c_void) -> io::Result<u16> {
     let mut status = 0u32;
     let mut length = size_of::<u32>() as u32;
     // SAFETY: `request` is live, `status` is a writable u32 and `length` its byte size.
-    if unsafe {
+    unsafe {
         WinHttpQueryHeaders(
             request,
             WINHTTP_QUERY_STATUS_CODE | WINHTTP_QUERY_FLAG_NUMBER,
-            std::ptr::null(),
-            (&raw mut status).cast(),
+            windows::core::PCWSTR::null(),
+            Some((&raw mut status).cast()),
             &raw mut length,
             std::ptr::null_mut(),
         )
-    } == 0
-    {
-        return Err(io::Error::last_os_error());
     }
+    .map_err(io_error)?;
     u16::try_from(status).map_err(|_| invalid("HTTP status code is out of range"))
 }
 
@@ -335,20 +328,19 @@ fn query_location(request: *mut c_void) -> io::Result<Option<String>> {
         WinHttpQueryHeaders(
             request,
             WINHTTP_QUERY_CUSTOM,
-            name.as_ptr(),
-            std::ptr::null_mut(),
+            windows::core::PCWSTR(name.as_ptr()),
+            None,
             &raw mut length,
             std::ptr::null_mut(),
         )
     };
-    if found == 0 {
-        // SAFETY: the failed query set the thread-local last-error value.
-        let code = unsafe { GetLastError() };
+    if let Err(error) = found {
+        let code = win32_code(&error);
         if code == ERROR_WINHTTP_HEADER_NOT_FOUND {
             return Ok(None);
         }
-        if code != ERROR_INSUFFICIENT_BUFFER {
-            return Err(io::Error::from_raw_os_error(code as i32));
+        if code != ERROR_INSUFFICIENT_BUFFER.0 {
+            return Err(io_error(error));
         }
     }
     if length == 0 {
@@ -356,19 +348,17 @@ fn query_location(request: *mut c_void) -> io::Result<Option<String>> {
     }
     let mut buffer = vec![0u16; (length as usize).div_ceil(2)];
     // SAFETY: `buffer` is writable for `length` bytes and `request` is live.
-    if unsafe {
+    unsafe {
         WinHttpQueryHeaders(
             request,
             WINHTTP_QUERY_CUSTOM,
-            name.as_ptr(),
-            buffer.as_mut_ptr().cast(),
+            windows::core::PCWSTR(name.as_ptr()),
+            Some(buffer.as_mut_ptr().cast()),
             &raw mut length,
             std::ptr::null_mut(),
         )
-    } == 0
-    {
-        return Err(io::Error::last_os_error());
     }
+    .map_err(io_error)?;
     let units = (length as usize / 2).min(buffer.len());
     let text = String::from_utf16_lossy(&buffer[..units]);
     let text = text.trim_end_matches('\0').trim();
@@ -386,20 +376,15 @@ fn read_body(
     loop {
         let mut available = 0u32;
         // SAFETY: `request` is live and `available` is a writable u32.
-        if unsafe { WinHttpQueryDataAvailable(request, &raw mut available) } == 0 {
-            return Err(io::Error::last_os_error());
-        }
+        unsafe { WinHttpQueryDataAvailable(request, &raw mut available) }.map_err(io_error)?;
         if available == 0 {
             return Ok(());
         }
         let to_read = available.min(READ_CHUNK_BYTES as u32);
         let mut read = 0u32;
         // SAFETY: `request` is live and `buffer` is writable for `to_read` bytes.
-        if unsafe { WinHttpReadData(request, buffer.as_mut_ptr().cast(), to_read, &raw mut read) }
-            == 0
-        {
-            return Err(io::Error::last_os_error());
-        }
+        unsafe { WinHttpReadData(request, buffer.as_mut_ptr().cast(), to_read, &raw mut read) }
+            .map_err(io_error)?;
         if read == 0 {
             return Ok(());
         }

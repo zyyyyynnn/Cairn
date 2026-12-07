@@ -22,7 +22,6 @@ cairn-content.workspace = true
 cairn-protocol.workspace = true
 chardetng.workspace = true
 clap.workspace = true
-encoding_rs.workspace = true
 lopdf.workspace = true
 quick-xml.workspace = true
 serde_json.workspace = true
@@ -32,12 +31,13 @@ tracing-subscriber.workspace = true
 zip.workspace = true
 
 [target.'cfg(windows)'.dependencies]
-windows-sys = { workspace = true, features = ["Win32_Foundation", "Win32_Storage_FileSystem", "Win32_System_Threading"] }
+windows-sys = { workspace = true, features = ["Win32_Storage_FileSystem", "Win32_System_Threading"] }
 
 [target.'cfg(windows)'.build-dependencies]
 winresource.workspace = true
 
 [dev-dependencies]
+encoding_rs.workspace = true
 tempfile.workspace = true
 
 [lints]

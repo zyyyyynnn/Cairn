@@ -532,3 +532,20 @@ pub(super) fn workflow_sparse_violations(
     }
     Ok(violations)
 }
+
+pub(super) fn publish_guard_violations(workspace: &std::path::Path) -> Result<Vec<String>, String> {
+    if !workspace.join("crates/shared").is_dir() {
+        return Ok(Vec::new());
+    }
+    let root_manifest = workspace.join("Cargo.toml");
+    let root_text = std::fs::read_to_string(&root_manifest)
+        .map_err(|err| format!("{}: {err}", root_manifest.display()))?;
+    if root_text.contains("publish = false") {
+        Ok(Vec::new())
+    } else {
+        Ok(vec![
+            "workspace publish must stay false while crates/shared sources are included textually"
+                .to_string(),
+        ])
+    }
+}

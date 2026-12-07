@@ -12,19 +12,16 @@ path = "src/lib.rs"
 doctest = false
 
 [features]
-default = ["gui"]
+default = []
 gui = [
-    "dep:cairn-protocol",
     "dep:cairn-ui",
     "dep:gpui-kit",
     "dep:fluent-bundle",
     "dep:tracing",
     "dep:sha2",
-    "dep:windows",
 ]
 
 [dependencies]
-cairn-protocol = { workspace = true, optional = true }
 cairn-ui = { workspace = true, optional = true }
 gpui-kit = { workspace = true, optional = true }
 fluent-bundle = { workspace = true, optional = true }
@@ -50,16 +47,6 @@ windows-sys = { workspace = true, features = [
     "Win32_UI_WindowsAndMessaging",
 ] }
 
-[dependencies.windows]
-workspace = true
-optional = true
-features = [
-    "Win32_Foundation",
-    "Win32_System_Com",
-    "Win32_UI_Shell",
-    "Win32_UI_Shell_Common",
-    "Win32_UI_WindowsAndMessaging",
-]
 
 [dev-dependencies]
 tempfile.workspace = true

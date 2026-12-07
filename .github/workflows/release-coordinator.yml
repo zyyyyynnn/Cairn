@@ -287,7 +287,7 @@ jobs:
               if pkg.get("source") is None and pkg["name"] in metadata_members and pkg["version"] != next_version:
                   sys.exit(f"Workspace crate `{pkg['name']}` version `{pkg['version']}` != `{next_version}` in Cargo.lock.")
           PY
-          cargo run -p xtask --no-default-features -- check --docs-only
+          cargo run -p xtask -- check --docs-only
 
       - name: Create or update release pull request
         if: steps.plan.outputs.mode == 'prepare_pr'

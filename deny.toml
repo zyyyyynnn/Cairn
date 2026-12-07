@@ -10,8 +10,8 @@ targets = ["x86_64-pc-windows-msvc"]
 [advisories]
 ignore = [
     { id = "RUSTSEC-2024-0384", reason = "instant is pulled by gpui-kit/gpui-base; no safe upgrade, no direct use" },
-    { id = "RUSTSEC-2024-0436", reason = "paste is pulled by gpui-component/gpui-pre; no safe upgrade, no direct use" },
-    { id = "RUSTSEC-2026-0192", reason = "ttf-parser is pulled by the locked gpui/usvg stack; no safe upstream upgrade, no direct use (https://rustsec.org/advisories/RUSTSEC-2026-0192)" },
+    { id = "RUSTSEC-2024-0436", reason = "paste is pulled by gpui-component; no safe upgrade, no direct use" },
+    { id = "RUSTSEC-2026-0192", reason = "ttf-parser is pulled by gpui-pre; no safe upstream upgrade, no direct use (https://rustsec.org/advisories/RUSTSEC-2026-0192)" },
     { id = "RUSTSEC-2026-0543", reason = "chrono is pulled by the locked gpui stack; no safe upstream upgrade, no direct use (https://rustsec.org/advisories/RUSTSEC-2026-0543)" },
 ]
 
@@ -40,10 +40,11 @@ ignore = false
 
 [bans]
 multiple-versions = "warn"
-wildcards = "allow"
+wildcards = "deny"
+allow-wildcard-paths = true
 
 [sources]
 unknown-registry = "warn"
 unknown-git = "warn"
 allow-registry = ["https://github.com/rust-lang/crates.io-index"]
-allow-git = []
+allow-git = ["git+https://github.com/zyyyyynnn/Cairn.git?rev=69730ac43b555b517f8a216556baaf4da3fcaf5b"]

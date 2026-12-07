@@ -1,5 +1,5 @@
 [alias]
-xtask = "run --package xtask --no-default-features --"
+xtask = "run --package xtask --"
 
 [target.x86_64-pc-windows-msvc]
 linker = "rust-lld"
