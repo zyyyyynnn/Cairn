@@ -19,7 +19,7 @@ Optionally, enable [sccache](https://github.com/mozilla/sccache) to share compil
 1. **High cohesion, low coupling**: Keep responsibilities inside their owning crates and collaborate through typed interfaces or IPC contracts.
 2. **Root-cause fixes**: Converge directly to the active implementation without compatibility shims, and remove obsolete code and tests together.
 3. **Boundary validation**: Validate inputs and errors at Win32 API, MFT parsing, named pipe IPC, and user-input boundaries instead of silently degrading.
-4. **Commits and PR titles**: Use [Conventional Commits](https://www.conventionalcommits.org/) (`<type>[optional scope]: <description>`), enforced on PRs by [.github/workflows/pr-title.yml](.github/workflows/pr-title.yml).
+4. **Commits and PR titles**: Use [Conventional Commits](https://www.conventionalcommits.org/) (`<type>[optional scope]: <description>`) for commits and PR titles.
 
 ## Pull Requests and Changelog
 

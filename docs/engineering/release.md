@@ -70,7 +70,6 @@ cargo run -p xtask -- package
 | 工作流 | 触发事件 | 职责 |
 | --- | --- | --- |
 | [ci.yml](../../.github/workflows/ci.yml) | `pull_request`、`merge_group`、`workflow_dispatch` | 仓库门禁、静态检查、全套测试、回归基准与安装包预检。 |
-| [pr-title.yml](../../.github/workflows/pr-title.yml) | `pull_request`（含标题编辑） | 校验 Conventional Commits 标题格式。 |
 | [release-coordinator.yml](../../.github/workflows/release-coordinator.yml) | `push`（`main` 触及 `CHANGELOG.md` 或 `Cargo.toml`）、`workflow_dispatch` | 基于私有 GitHub App 短效令牌协调发版 PR 维护与版本 Tag 推送。 |
 | [release.yml](../../.github/workflows/release.yml) | `push`（`v*.*.*` Tag）、`workflow_dispatch`（指定已有 Tag） | 校验 Tag 一致性、构建发布二进制并上传 GitHub Release 产物。 |
 | [cache-gc.yml](../../.github/workflows/cache-gc.yml) | 每周定时 `schedule`、`workflow_dispatch` | 清理已关闭/合并 PR 的 Actions 缓存，保留开放 PR 缓存。 |
