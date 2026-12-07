@@ -27,12 +27,12 @@ env:
   NEXTEST_PROFILE: ci
 
 # Rust caches exclude root Cargo.toml from shared-key so version bumps keep external dependency caches hot.
-# Windows jobs layer three caches via cargo-cache: the GitHub Actions cache holds the Rust toolchain
-# and Cargo sources (prefix restore-keys; offline mode only on an exact Cargo.lock hit), Cloudflare R2
-# holds fixed-slot target/ caches (isolated main/pr tiers, SHA-256 workspace mtime restoration) plus a
-# sources fallback archive, and sccache over R2 shares crate-level compilation results across jobs and
-# lockfiles. Without R2 secrets the jobs fall back to Swatinem/rust-cache and build without sccache.
-# setup-windows-rust provides Defender exclusions and nextest.
+# Windows jobs use streaming Cloudflare R2 fixed-slot caches via cargo-cache (isolated main/pr tiers
+# covering toolchain, pre-unpacked Cargo sources, and target/ with SHA-256 workspace mtime restoration,
+# restored in parallel; the sources archive falls back to the newest verified snapshot when the lockfile
+# moved), and sccache over R2 shares crate-level compilation results across jobs and lockfiles. Without
+# R2 secrets the jobs fall back to Swatinem/rust-cache and build without sccache. setup-windows-rust
+# provides Defender exclusions and nextest.
 # PR release_* jobs use lto=off and opt-level=1; Benchmark / Query keeps opt-level=3 with lto=off on PRs;
 # merge_group and workflow_dispatch keep ThinLTO and opt-level=3.
 

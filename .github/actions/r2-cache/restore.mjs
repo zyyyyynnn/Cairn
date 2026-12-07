@@ -29,12 +29,9 @@ function isVerified(head) {
   return head.exists && head.size > 0 && head.meta["archive-format"] === ARCHIVE_FORMAT;
 }
 
-async function restoreToolchain(client, { keys, isPr, toolchainHash, rustupHome, toolchainDirName, skip }) {
+async function restoreToolchain(client, { keys, isPr, toolchainHash, rustupHome, toolchainDirName }) {
   if (process.platform !== "win32") {
     return { hit: false, status: "skip (non-windows)", bytes: 0, ms: 0 };
-  }
-  if (skip) {
-    return { hit: true, tier: "github-cache", status: "hit (github-cache)", bytes: 0, ms: 0 };
   }
   const start = Date.now();
   const candidates = isPr
@@ -66,18 +63,8 @@ async function restoreToolchain(client, { keys, isPr, toolchainHash, rustupHome,
   return { hit: false, status: "miss", bytes: 0, ms: Date.now() - start };
 }
 
-async function restoreSources(client, { keys, isPr, lockHash, cargoHome, skip, exactFromGithubCache }) {
+async function restoreSources(client, { keys, isPr, lockHash, cargoHome }) {
   const start = Date.now();
-  if (skip) {
-    return {
-      hit: true,
-      exact: exactFromGithubCache,
-      tier: "github-cache",
-      status: exactFromGithubCache ? "hit (github-cache, exact)" : "hit (github-cache, prefix)",
-      bytes: 0,
-      ms: 0,
-    };
-  }
   const candidates = isPr
     ? [
         { tier: "main", key: keys.sourcesMain },
@@ -266,9 +253,6 @@ async function main() {
   const workspace = process.env.GITHUB_WORKSPACE || process.cwd();
   const sharedKey = getInput("shared-key");
   const fallbackKeysRaw = getInput("fallback-keys");
-  const skipToolchainRestore = getInput("skip-toolchain-restore", "false") === "true";
-  const skipSourcesRestore = getInput("skip-sources-restore", "false") === "true";
-  const sourcesExactFromGithubCache = getInput("sources-exact", "false") === "true";
   const bucket = getInput("r2-bucket");
   const endpoint = getInput("r2-endpoint");
   const accessKeyId = getInput("r2-access-key-id");
@@ -304,8 +288,8 @@ async function main() {
 
   try {
     [tcRes, srcRes, tgtRes] = await Promise.all([
-      restoreToolchain(client, { keys, isPr, toolchainHash, rustupHome, toolchainDirName, skip: skipToolchainRestore }),
-      restoreSources(client, { keys, isPr, lockHash, cargoHome, skip: skipSourcesRestore, exactFromGithubCache: sourcesExactFromGithubCache }),
+      restoreToolchain(client, { keys, isPr, toolchainHash, rustupHome, toolchainDirName }),
+      restoreSources(client, { keys, isPr, lockHash, cargoHome }),
       restoreTarget(client, { slot, fallbackSlots, isPr, configHash, lockHash, workspace }),
     ]);
   } catch (err) {

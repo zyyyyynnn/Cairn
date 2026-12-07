@@ -28,13 +28,18 @@ const KEEP_ALIVE_PR_SLOTS = new Set([
   "windows-bench-query-pr",
 ]);
 
-function classifyObject(key, head, { lockHash, configHash }) {
+function classifyObject(key, head, { toolchainHash, lockHash, configHash }) {
   if (!head.exists || head.size <= 0 || head.meta["archive-format"] !== ARCHIVE_FORMAT) {
     return { action: "delete", reason: "unverified format" };
   }
 
   if (key.startsWith(`${R2_PREFIX}/toolchain/`)) {
-    return { action: "delete", reason: "toolchain migrated to GitHub Actions cache" };
+    if (head.meta["toolchain-hash"] !== toolchainHash) {
+      return { action: "delete", reason: "stale toolchain" };
+    }
+    return key.startsWith(`${R2_PREFIX}/toolchain/main/`)
+      ? { action: "refresh", reason: "active main toolchain" }
+      : { action: "keep", reason: "active pr toolchain" };
   }
 
   if (key.startsWith(`${R2_PREFIX}/sources/`)) {
@@ -127,7 +132,7 @@ async function main() {
   }
 
   const workspace = process.env.GITHUB_WORKSPACE || process.cwd();
-  const { lockHash, configHash } = computeWorkspaceHashes(workspace);
+  const { toolchainHash, lockHash, configHash } = computeWorkspaceHashes(workspace);
 
   const client = new R2Client({ endpoint, bucket, accessKeyId, secretAccessKey });
   try {
@@ -153,7 +158,7 @@ async function main() {
 
     await runPool(ciCacheObjects, 8, async (obj) => {
       const head = await client.headObject(obj.key);
-      const decision = classifyObject(obj.key, head, { lockHash, configHash });
+      const decision = classifyObject(obj.key, head, { toolchainHash, lockHash, configHash });
       if (decision.action === "delete") {
         await client.deleteObject(obj.key);
         deleted++;

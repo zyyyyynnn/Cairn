@@ -1,6 +1,6 @@
 name: Cloudflare R2 Cargo Cache
 
-description: Stream Cargo target caches over Cloudflare R2 with main/pr isolation; the toolchain and Cargo sources normally come from the GitHub Actions cache, with R2 retained as fallback.
+description: Stream Rust toolchain, Cargo sources, and Cargo target caches over Cloudflare R2 with main/pr isolation.
 
 inputs:
   shared-key:
@@ -14,18 +14,6 @@ inputs:
     description: Whether to upload updated caches in the post step
     required: false
     default: "true"
-  skip-toolchain-restore:
-    description: Whether the toolchain was already restored from the GitHub Actions cache
-    required: false
-    default: "false"
-  skip-sources-restore:
-    description: Whether Cargo sources were already restored from the GitHub Actions cache
-    required: false
-    default: "false"
-  sources-exact:
-    description: Whether the GitHub Actions sources cache hit the exact Cargo.lock key
-    required: false
-    default: "false"
   r2-bucket:
     description: Cloudflare R2 bucket name
     required: true
