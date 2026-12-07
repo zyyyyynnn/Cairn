@@ -497,6 +497,7 @@ mod tests {
             ClientRequest::Rescan { volume_id: None },
             ClientRequest::SetConfig {
                 config_toml: String::new(),
+                expected_revision: 0,
             },
             ClientRequest::ReloadConfig,
             ClientRequest::CancelContentIndex,
@@ -536,6 +537,7 @@ mod tests {
             ClientRequest::SetIndexJournalEnabled { enabled: true },
             ClientRequest::SetConfig {
                 config_toml: "content_index_enabled = true".to_string(),
+                expected_revision: 0,
             },
         ] {
             assert!(
@@ -555,6 +557,7 @@ mod tests {
     fn an_unauthenticated_caller_cannot_change_configuration() {
         let req = ClientRequest::SetConfig {
             config_toml: "content_index_enabled = true".to_string(),
+            expected_revision: 0,
         };
         let denied = authorize(&req, CallerAuthorization::Unauthenticated, false)
             .expect_err("an unattributed pipe client must not change configuration");
@@ -572,6 +575,7 @@ mod tests {
             ClientRequest::Rescan { volume_id: None },
             ClientRequest::SetConfig {
                 config_toml: "content_index_enabled = true".to_string(),
+                expected_revision: 0,
             },
         ] {
             let denied = authorize(&req, CallerAuthorization::StandardUser, true)

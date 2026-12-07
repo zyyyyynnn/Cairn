@@ -9,7 +9,7 @@
 | `Cairn.exe` | 标准用户 | GPUI 界面、结果渲染与 Win32 Shell 文件操作（`IFileOperation` / 回收站）；不直接读取 `$MFT`。 |
 | `CairnCli.exe` | 标准用户 | 命令行检索、JSON / CSV 导出与索引管理；通过同一命名管道与服务交互。 |
 | `CairnService.exe` | LocalSystem | 后台索引、NTFS `$MFT` / USN 读取、文件夹源监控、只读索引日志与服务数据目录维护。 |
-| `CairnWorker.exe` | 低优先级隔离子进程 | Job Object（`JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE`）、`BELOW_NORMAL_PRIORITY_CLASS` 与后台 I/O 隔离的纯 Rust 文档文本及扩展属性解析；拒绝沿路径遍历重解析点；无命名管道暴露。 |
+| `CairnWorker.exe` | 低优先级隔离子进程 | Job Object（`JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE`）、`BELOW_NORMAL_PRIORITY_CLASS` 与后台 I/O 隔离的纯 Rust 文档文本及扩展属性解析；拒绝沿路径遍历重解析点；无命名管道暴露。其令牌由服务令牌派生并删除除文件遍历通知特权外的全部特权，但保留服务账户的 SID 与完整性级别：隔离边界是特权剥离与进程 containment，不是文件系统沙箱，Worker 按设计可写服务数据目录。 |
 
 - `CairnService --console` 仅用于开发与测试；生产必须由 Windows 服务承载。
 - 服务名：`CairnService`。
@@ -32,6 +32,7 @@
 - **DACL 生效**：管道拒绝远程客户端；DACL 由当前配置生成，变更对之后创建的实例生效。`admin_only_query` 在配置写锁内提交，下一次请求即生效；既有连接的每个请求都会再次授权。
 - **并发限额**：连接数与重请求并发分别由信号量限制，避免连接洪泛与 O(records) 请求同时占用内存和卷读锁。
 - **协议版本**：帧头与 `Hello` 携带显式 `PROTOCOL_VERSION`，与产品版本解耦，只在 wire 布局或消息语义变化时递增。连接必须先完成 `Hello`；版本不一致、未握手与未授权分别返回专用错误码。帧头版本在任何反序列化之前校验，不一致时按对端版本回帧。
+- **配置乐观并发**：`GetConfig` 返回当前 revision；revision 是进程内单调递增的值，不写入 `service.toml`，服务重启归零，客户端须重读后才能提交。`SetConfig` 须回送 `expected_revision`；在 `config_apply_lock` 内顺序固定为先授权（`admin_only_query` 切换检查）、再比对 revision、再判断内容有无变更：revision 不符一律以 412 拒绝且配置不变（内容未变亦然）；revision 相符且内容无变更的提交（含重载相同文件）为成功空操作，不校验、不落盘、不推进 revision，但应用后钩子照常执行，错误态管线可借此重试；实际变更才推进 revision，校验后在临时文件上加固再原子落盘。
 - **分页与摘要**：查询结果采用会话游标分页，不在一次响应中反序列化完整结果集；查询应答的卷摘要必须在释放卷读锁后读取。
 - **客户端重试**：客户端连接使用退避重试；服务端每个连接独立处理，支持并发客户端。
 
@@ -46,6 +47,7 @@
 | 403 | `ERROR_CODE_UNAUTHORIZED` | 无法从访问令牌推导身份，或策略拒绝请求（含未认证调用方、非管理员修改 `admin_only_query`）。 |
 | 409 | `ERROR_CODE_PROTOCOL_VERSION_MISMATCH` | 协议版本不一致，需同时更新应用与服务。 |
 | 410 | `ERROR_CODE_SESSION_EXPIRED` | 查询会话不存在或已过期（失效、重载或压缩后）。 |
+| 412 | `ERROR_CODE_CONFIG_REVISION_CONFLICT` | `SetConfig` 的 `expected_revision` 已不是服务当前配置 revision（另一写入方已改过配置），提交未应用；客户端须重读配置后重试。`409` 已表示协议版本不一致，故不复用。 |
 | 416 | `ERROR_CODE_QUERY_TOO_COMPLEX` | 内容检索项超过 `MAX_CONTENT_TERMS`（16），或不同 `child:` 模式超过 `MAX_CHILD_FILTERS`（8），求值前整体拒绝。 |
 | 417 | `ERROR_CODE_INVALID_REQUEST` | 请求参数无效或引用了未知来源。 |
 
@@ -55,6 +57,7 @@
 - **特权恢复**：仅本次启用的场景在修复完成后恢复原状态；账户原本持有的启用状态不被改变，长期索引进程不会新增保留该特权。
 - **`AdjustTokenPrivileges`**：可能在未分配全部权限时仍返回成功；必须以 `ERROR_NOT_ALL_ASSIGNED` 判定失败，不能只检查返回值。
 - **服务数据 ACL**：只允许 SYSTEM 与内置 Administrators；桌面客户端不写入服务数据目录。
+- **配置写入顺序**：新配置先写同目录临时文件，在其上施加并校验受限描述符与所有者（`enforce_restricted_acl`）后再原子替换；临时文件加固失败时不执行替换，目标文件保持原内容。
 - **根目录保护**：服务数据根整体受保护，配置与日志随根目录覆盖，不逐个子目录枚举；启动时未被认证的 `service.toml` 不会因后续 reload 重新读取而变为可信。
 - **存在性判断**：`Path::exists()` 不能用于创建决策，它把“不存在”与“存在但无权查询”都报为 `false`。只有 `NotFound` 是缺失；`PermissionDenied` 表示目录存在但不可列出，应进入 ACL 检查而不是 `create_dir_all`。
 - **创建与修复分离**：先创建证明缺失的目录，再对每个位置独立执行 DACL / owner 修复；单点失败不阻止其余位置，首个失败最后返回。目录存在性由读取安全描述符本身证明，`READ_CONTROL` 是 owner 的隐式权限。

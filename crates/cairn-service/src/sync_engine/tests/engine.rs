@@ -720,15 +720,23 @@ fn changing_admin_only_query_requires_privilege_inside_the_configuration_write()
     let engine = engine_with_config_file(temp.path());
 
     let err = engine
-        .apply_config_toml("admin_only_query = true\n", false)
+        .apply_config_toml(
+            "admin_only_query = true\n",
+            engine.get_config().revision,
+            false,
+        )
         .expect_err("a standard user must not switch administrators-only mode on");
-    assert!(err.contains("administrator"), "{err}");
+    assert!(err.to_string().contains("administrator"), "{err}");
     assert!(!engine.get_config().admin_only_query);
 
-    match engine.apply_config_toml("admin_only_query = false\n", false) {
+    match engine.apply_config_toml(
+        "admin_only_query = false\n",
+        engine.get_config().revision,
+        false,
+    ) {
         Ok(()) => assert!(!engine.get_config().admin_only_query),
         Err(err) => assert!(
-            err.contains("could not persist"),
+            err.to_string().contains("could not persist"),
             "keeping the switch must only be refused by the protected write: {err}"
         ),
     }
@@ -741,9 +749,13 @@ fn changing_admin_only_query_requires_privilege_inside_the_configuration_write()
         ..engine.get_config()
     });
     let err = engine
-        .apply_config_toml("admin_only_query = false\n", false)
+        .apply_config_toml(
+            "admin_only_query = false\n",
+            engine.get_config().revision,
+            false,
+        )
         .expect_err("a standard user must not defeat an enabled administrators-only mode");
-    assert!(err.contains("administrator"), "{err}");
+    assert!(err.to_string().contains("administrator"), "{err}");
     assert!(engine.get_config().admin_only_query);
 }
 
@@ -752,10 +764,14 @@ fn an_administrator_may_change_admin_only_query_inside_the_configuration_write()
     let temp = tempfile::tempdir().expect("tempdir");
     let engine = engine_with_config_file(temp.path());
 
-    match engine.apply_config_toml("admin_only_query = true\n", true) {
+    match engine.apply_config_toml(
+        "admin_only_query = true\n",
+        engine.get_config().revision,
+        true,
+    ) {
         Ok(()) => assert!(engine.get_config().admin_only_query),
         Err(err) => assert!(
-            err.contains("could not persist"),
+            err.to_string().contains("could not persist"),
             "a privileged change must only be refused by the protected write: {err}"
         ),
     }

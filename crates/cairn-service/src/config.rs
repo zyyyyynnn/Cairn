@@ -64,7 +64,7 @@ fn default_folder_rescan_interval_secs() -> u64 {
     86_400
 }
 
-#[derive(Clone, Debug, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct ServiceConfig {
     #[serde(default)]
     pub excluded_drives: Vec<char>,
@@ -92,6 +92,12 @@ pub struct ServiceConfig {
     /// `;`-separated list instead of its built-in one; the map stays empty by default.
     #[serde(default)]
     pub quick_filter_extensions: BTreeMap<String, String>,
+    /// Process-local optimistic-concurrency revision of the in-memory configuration. It lives
+    /// beside the document it versions (the engine holds both behind one lock), starts at 0, and
+    /// advances by one on every applied change. It is never serialized into service.toml: after a
+    /// service restart the revision starts again at 0 and clients re-read it before submitting.
+    #[serde(skip)]
+    pub revision: u64,
 }
 
 const MAX_QUICK_FILTER_EXTENSIONS: usize = 64;
@@ -112,6 +118,7 @@ impl Default for ServiceConfig {
             index_journal_enabled: true,
             folder_rescan_interval_secs: default_folder_rescan_interval_secs(),
             quick_filter_extensions: BTreeMap::new(),
+            revision: 0,
         }
     }
 }
@@ -172,15 +179,22 @@ impl ServiceConfig {
         crate::persistence::atomic_write_bytes(path, serialized.as_bytes())
     }
 
-    /// Writes the privileged service configuration (SPEC SET-02): the file is replaced
-    /// atomically and its descriptor is then restricted to SYSTEM and Administrators, so
-    /// `service.toml` never exists with an inherited, user-writable ACL that a standard account
-    /// could edit before the service reads it.
+    /// Writes the privileged service configuration (SPEC SET-02): the bytes land in a temporary
+    /// file in the same directory, the temporary's descriptor is restricted to SYSTEM and
+    /// Administrators while it is still temporary, and only then does it atomically replace the
+    /// target, so `service.toml` never exists with new contents under an inherited,
+    /// user-writable ACL that a standard account could edit before the service reads it.
+    /// Enforcement covers the descriptor and owner of the temporary itself, so the replacement
+    /// carries both and needs no post-replacement step that could fail after the new contents
+    /// have landed. If the temporary enforcement is refused, the target is left untouched.
     pub fn save_atomic_secure<P: AsRef<Path>>(&self, path: P) -> Result<(), std::io::Error> {
         let path = path.as_ref();
-        self.save_atomic(path)?;
-        crate::security::enforce_restricted_acl(path)
-            .map_err(|err| std::io::Error::other(err.to_string()))
+        let serialized = toml::to_string_pretty(self).map_err(std::io::Error::other)?;
+        crate::persistence::atomic_write_bytes_prepared(path, serialized.as_bytes(), |tmp| {
+            crate::security::enforce_restricted_acl(tmp)
+                .map_err(|err| std::io::Error::other(err.to_string()))
+        })?;
+        Ok(())
     }
 }
 
@@ -284,5 +298,78 @@ mod tests {
             .filter(|entry| entry.file_name().to_string_lossy().ends_with(".tmp"))
             .collect();
         assert!(leftover_temps.is_empty());
+    }
+
+    #[test]
+    fn the_revision_is_process_local_and_never_enters_the_toml_document() {
+        let temp = tempfile::tempdir().unwrap();
+        let path = temp.path().join("service.toml");
+        let cfg = ServiceConfig {
+            revision: 41,
+            ..Default::default()
+        };
+        let serialized = toml::to_string_pretty(&cfg).unwrap();
+        assert!(
+            !serialized.contains("revision"),
+            "the revision must not be persisted: {serialized}"
+        );
+
+        cfg.save_atomic(&path).unwrap();
+        let loaded = ServiceConfig::load(&path).unwrap();
+        assert_eq!(loaded.revision, 0, "a loaded document starts at revision 0");
+
+        fs::write(&path, "revision = 9\nadmin_only_query = true\n").unwrap();
+        let tampered = ServiceConfig::load(&path).unwrap();
+        assert_eq!(
+            tampered.revision, 0,
+            "a revision key in the document is not read back"
+        );
+        assert!(tampered.admin_only_query);
+    }
+
+    #[test]
+    fn a_secure_write_replaces_only_restricted_contents_and_leaves_no_temporary() {
+        let temp = tempfile::tempdir().unwrap();
+        let path = temp.path().join("service.toml");
+        fs::write(&path, "original = true\n").unwrap();
+
+        let next = ServiceConfig {
+            admin_only_query: true,
+            ..Default::default()
+        };
+        match next.save_atomic_secure(&path) {
+            Ok(()) => {
+                #[cfg(windows)]
+                {
+                    let trust = crate::security::inspect_path_trust(&path)
+                        .expect("inspect replaced config")
+                        .expect("config exists");
+                    assert!(
+                        trust.acl_compliant && trust.owner_trusted,
+                        "a replaced config must be restricted: {}",
+                        trust.summary()
+                    );
+                }
+                let loaded = ServiceConfig::load(&path).unwrap();
+                assert!(loaded.admin_only_query);
+            }
+            Err(_) => {
+                assert_eq!(
+                    fs::read_to_string(&path).unwrap(),
+                    "original = true\n",
+                    "a refused secured write must not replace the existing file"
+                );
+            }
+        }
+
+        let leftover_temps: Vec<_> = fs::read_dir(temp.path())
+            .unwrap()
+            .filter_map(Result::ok)
+            .filter(|entry| entry.file_name().to_string_lossy().ends_with(".tmp"))
+            .collect();
+        assert!(
+            leftover_temps.is_empty(),
+            "temporaries left: {leftover_temps:?}"
+        );
     }
 }

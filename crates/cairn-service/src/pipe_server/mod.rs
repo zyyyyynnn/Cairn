@@ -12,7 +12,7 @@
 use crate::caller_auth::{CallerAuthorization, authenticate_pipe_client, authorize};
 use crate::security::SafeSecurityDescriptor;
 use crate::session::{QueryOwner, RowsError, SessionManager};
-use crate::sync_engine::MultiVolumeEngine;
+use crate::sync_engine::{ConfigApplyError, MultiVolumeEngine};
 use cairn_core::property_store::SourceId;
 use cairn_core::query::QueryDegradedReason;
 use cairn_core::sort::SortSpec;
@@ -21,9 +21,10 @@ use cairn_protocol::codec::{
     encode_frame_into, encode_frame_with_version, peek_frame_header, try_decode_frame,
 };
 use cairn_protocol::message::{
-    ClientRequest, ERROR_CODE_HANDSHAKE_REQUIRED, ERROR_CODE_INVALID_REQUEST,
-    ERROR_CODE_PROTOCOL_VERSION_MISMATCH, ERROR_CODE_QUERY_TOO_COMPLEX, ERROR_CODE_SESSION_EXPIRED,
-    Envelope, FileRowData, MAX_SORT_KEYS, PIPE_NAME, PROTOCOL_VERSION, ResponsePayload,
+    ClientRequest, ERROR_CODE_CONFIG_REVISION_CONFLICT, ERROR_CODE_HANDSHAKE_REQUIRED,
+    ERROR_CODE_INVALID_REQUEST, ERROR_CODE_PROTOCOL_VERSION_MISMATCH, ERROR_CODE_QUERY_TOO_COMPLEX,
+    ERROR_CODE_SESSION_EXPIRED, Envelope, FileRowData, MAX_SORT_KEYS, PIPE_NAME, PROTOCOL_VERSION,
+    ResponsePayload,
 };
 use std::sync::Arc;
 use std::time::Instant;
@@ -744,15 +745,26 @@ fn process_request(
         ClientRequest::GetConfig => {
             let cfg = engine.get_config();
             let config_toml = toml::to_string_pretty(&cfg).unwrap_or_default();
-            ResponsePayload::ConfigResult { config_toml }
+            ResponsePayload::ConfigResult {
+                config_toml,
+                revision: cfg.revision,
+            }
         }
-        ClientRequest::SetConfig { config_toml } => {
-            match engine.apply_config_toml(&config_toml, caller.is_privileged()) {
+        ClientRequest::SetConfig {
+            config_toml,
+            expected_revision,
+        } => {
+            match engine.apply_config_toml(&config_toml, expected_revision, caller.is_privileged())
+            {
                 Ok(()) => ResponsePayload::SetConfigAck {
                     success: true,
-                    message: "Service configuration persisted and applied".to_string(),
+                    message: "Service configuration applied".to_string(),
                 },
-                Err(reason) => ResponsePayload::SetConfigAck {
+                Err(error @ ConfigApplyError::RevisionConflict { .. }) => ResponsePayload::Error {
+                    code: ERROR_CODE_CONFIG_REVISION_CONFLICT,
+                    message: error.to_string(),
+                },
+                Err(ConfigApplyError::Rejected(reason)) => ResponsePayload::SetConfigAck {
                     success: false,
                     message: reason,
                 },

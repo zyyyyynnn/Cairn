@@ -735,8 +735,12 @@ async fn oversized_frames_roundtrip_and_the_connection_remains_usable_body() {
                 },
                 ClientRequest::GetConfig => ResponsePayload::ConfigResult {
                     config_toml: huge_text.clone(),
+                    revision: 41,
                 },
-                ClientRequest::SetConfig { config_toml } => ResponsePayload::SetConfigAck {
+                ClientRequest::SetConfig {
+                    config_toml,
+                    expected_revision: _,
+                } => ResponsePayload::SetConfigAck {
                     success: !config_toml.is_empty(),
                     message: String::new(),
                 },
@@ -751,11 +755,14 @@ async fn oversized_frames_roundtrip_and_the_connection_remains_usable_body() {
     let config_env = client.get_config().await.expect("huge config frame");
     assert!(matches!(
         config_env.payload,
-        ResponsePayload::ConfigResult { ref config_toml } if config_toml.len() == 2 * 1024 * 1024
+        ResponsePayload::ConfigResult {
+            ref config_toml,
+            revision: 41,
+        } if config_toml.len() == 2 * 1024 * 1024
     ));
 
     let (ok, _) = client
-        .submit_service_config(&"y".repeat(256 * 1024))
+        .submit_service_config(&"y".repeat(256 * 1024), 41)
         .await
         .expect("large set_config");
     assert!(ok);

@@ -17,11 +17,12 @@ pub use codec::{
     encode_frame_with_version, encode_lower_hex, peek_frame_header, try_decode_frame,
 };
 pub use message::{
-    ClientRequest, ERROR_CODE_ADMIN_ONLY_QUERY, ERROR_CODE_HANDSHAKE_REQUIRED,
-    ERROR_CODE_INVALID_REQUEST, ERROR_CODE_PROTOCOL_VERSION_MISMATCH, ERROR_CODE_SESSION_EXPIRED,
-    ERROR_CODE_UNAUTHORIZED, Envelope, FileRowData, PIPE_NAME, PROTOCOL_VERSION, PropertyKind,
-    QueryDefaults, QueryDegradedReason, RecordPropertyData, ResponsePayload, SortColumn,
-    SortDirection, SortKey, SortSpec, SourceId,
+    ClientRequest, ERROR_CODE_ADMIN_ONLY_QUERY, ERROR_CODE_CONFIG_REVISION_CONFLICT,
+    ERROR_CODE_HANDSHAKE_REQUIRED, ERROR_CODE_INVALID_REQUEST,
+    ERROR_CODE_PROTOCOL_VERSION_MISMATCH, ERROR_CODE_SESSION_EXPIRED, ERROR_CODE_UNAUTHORIZED,
+    Envelope, FileRowData, PIPE_NAME, PROTOCOL_VERSION, PropertyKind, QueryDefaults,
+    QueryDegradedReason, RecordPropertyData, ResponsePayload, SortColumn, SortDirection, SortKey,
+    SortSpec, SourceId,
 };
 pub use status::{
     ContentIndexState, ContentIndexStatus, ContentIndexTask, IndexJournalEntry, IndexJournalStatus,

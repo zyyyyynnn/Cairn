@@ -21,6 +21,7 @@ pub enum ServiceIssue {
     ProtocolIncompatible,
     Unauthorized,
     Timeout,
+    ConfigConflict,
 }
 
 impl ServiceIssue {
@@ -31,6 +32,7 @@ impl ServiceIssue {
         ServiceIssue::ProtocolIncompatible,
         ServiceIssue::Unauthorized,
         ServiceIssue::Timeout,
+        ServiceIssue::ConfigConflict,
     ];
 
     pub fn from_client_error(error: &cairn_client::client::ClientError) -> Self {
@@ -38,6 +40,8 @@ impl ServiceIssue {
             ServiceIssue::ProtocolIncompatible
         } else if error.is_unauthorized() {
             ServiceIssue::Unauthorized
+        } else if error.is_config_revision_conflict() {
+            ServiceIssue::ConfigConflict
         } else if matches!(error, cairn_client::client::ClientError::Timeout) {
             ServiceIssue::Timeout
         } else {
@@ -52,6 +56,7 @@ impl ServiceIssue {
             ServiceIssue::ProtocolIncompatible => "service-issue-incompatible",
             ServiceIssue::Unauthorized => "service-issue-unauthorized",
             ServiceIssue::Timeout => "service-issue-timeout",
+            ServiceIssue::ConfigConflict => "service-issue-config-conflict",
         }
     }
 
@@ -62,6 +67,7 @@ impl ServiceIssue {
             ServiceIssue::ProtocolIncompatible => "service_incompatible_title",
             ServiceIssue::Unauthorized => "service_unauthorized_title",
             ServiceIssue::Timeout => "service_timeout_title",
+            ServiceIssue::ConfigConflict => "service_config_conflict_title",
         }
     }
 }
@@ -83,7 +89,8 @@ pub const fn band_action(issue: ServiceIssue, service_installed: bool) -> Servic
         ServiceIssue::NotRunning | ServiceIssue::Timeout => ServiceBandAction::Retry,
         ServiceIssue::NotInstalled
         | ServiceIssue::ProtocolIncompatible
-        | ServiceIssue::Unauthorized => ServiceBandAction::None,
+        | ServiceIssue::Unauthorized
+        | ServiceIssue::ConfigConflict => ServiceBandAction::None,
     }
 }
 

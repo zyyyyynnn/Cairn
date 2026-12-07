@@ -230,11 +230,16 @@ impl ServiceSession {
     pub async fn submit_service_config(
         &self,
         config_toml: &str,
+        expected_revision: u64,
     ) -> Result<(bool, String), ClientError> {
         let config_toml = config_toml.to_string();
         self.call_control(false, |client| {
             let config_toml = config_toml.clone();
-            Box::pin(async move { client.submit_service_config(&config_toml).await })
+            Box::pin(async move {
+                client
+                    .submit_service_config(&config_toml, expected_revision)
+                    .await
+            })
         })
         .await
     }
