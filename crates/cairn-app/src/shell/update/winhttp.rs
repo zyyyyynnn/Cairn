@@ -29,7 +29,6 @@ use windows_sys::Win32::Networking::WinHttp::{
 const MAX_REDIRECTS: usize = 8;
 const READ_CHUNK_BYTES: usize = 64 * 1024;
 
-/// A validated absolute HTTPS URL on an allowlisted host.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(super) struct HttpsUrl {
     host: String,
@@ -81,7 +80,6 @@ impl HttpsUrl {
     }
 }
 
-/// A synchronous WinHTTP session pinned to the caller's user agent and timeout.
 pub(super) struct Client {
     #[cfg(windows)]
     session: *mut c_void,
@@ -141,8 +139,6 @@ impl Client {
         }
     }
 
-    /// Issues a GET request, follows at most `MAX_REDIRECTS` allowlisted HTTPS redirects and
-    /// streams the final body through `on_chunk`. Returns the final status code.
     pub(super) fn get(
         &self,
         url: &str,
@@ -434,6 +430,7 @@ fn unsupported() -> io::Error {
 #[cfg(test)]
 mod tests {
     use super::{HttpsUrl, MAX_REDIRECTS, header_block, next_total};
+    use std::io::ErrorKind;
 
     const HOSTS: &[&str] = &["github.com", "objects.githubusercontent.com"];
 
@@ -461,10 +458,9 @@ mod tests {
             "CairnSetup.exe",
             "https://github.com/ Cai rnSetup.exe",
         ] {
-            assert!(
-                HttpsUrl::parse(rejected, HOSTS).is_err(),
-                "{rejected} must be rejected"
-            );
+            let err =
+                HttpsUrl::parse(rejected, HOSTS).expect_err("redirect target must be rejected");
+            assert!(matches!(err.kind(), ErrorKind::InvalidData), "{rejected}");
         }
         assert_eq!(MAX_REDIRECTS, 8);
     }
@@ -477,9 +473,15 @@ mod tests {
             String::from_utf16_lossy(&block[..block.len() - 1]),
             "Accept: application/vnd.github+json\r\n"
         );
-        assert!(header_block(&[("Accept", "a\r\nHost: evil")]).is_err());
-        assert!(header_block(&[("Bad Name", "value")]).is_err());
-        assert!(header_block(&[("Accept", "value\0tail")]).is_err());
+        let err = header_block(&[("Accept", "a\r\nHost: evil")])
+            .expect_err("header injection must be rejected");
+        assert!(matches!(err.kind(), ErrorKind::InvalidData));
+        let err =
+            header_block(&[("Bad Name", "value")]).expect_err("bad header name must be rejected");
+        assert!(matches!(err.kind(), ErrorKind::InvalidData));
+        let err = header_block(&[("Accept", "value\0tail")])
+            .expect_err("NUL in a header value must be rejected");
+        assert!(matches!(err.kind(), ErrorKind::InvalidData));
     }
 
     #[test]
