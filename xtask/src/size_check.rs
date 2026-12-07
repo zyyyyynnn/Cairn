@@ -22,16 +22,10 @@ const MAX_PROD_LINES: usize = 1000;
 
 const PROD_BASELINE: &[(&str, usize)] = &[
     ("crates/cairn-app/src/service/ipc_tasks.rs", 1251),
-    ("crates/cairn-app/src/shell/os.rs", 1208),
+    ("crates/cairn-app/src/shell/os.rs", 1117),
     ("crates/cairn-core/src/syntax.rs", 1101),
     ("crates/cairn-setup/src/view.rs", 1129),
 ];
-
-pub fn check_size(workspace: &Path) -> Result<(), String> {
-    let summary = check_size_summary(workspace)?;
-    xtask::output::print_gate_pass(xtask::output::OutputMode::from_env(), "size", &summary);
-    Ok(())
-}
 
 pub(crate) fn check_size_summary(workspace: &Path) -> Result<String, String> {
     check_with_baseline_summary(workspace, PROD_BASELINE)

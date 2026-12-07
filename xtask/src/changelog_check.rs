@@ -69,12 +69,6 @@ impl SectionState {
     }
 }
 
-pub(crate) fn check_changelog(workspace: &Path) -> Result<(), String> {
-    let summary = check_changelog_summary(workspace)?;
-    xtask::output::print_gate_pass(xtask::output::OutputMode::from_env(), "changelog", &summary);
-    Ok(())
-}
-
 pub(crate) fn check_changelog_summary(workspace: &Path) -> Result<String, String> {
     let path = workspace.join(CHANGELOG_FILE);
     if !path.is_file() {
@@ -441,7 +435,7 @@ All notable user-facing changes to Cairn are documented in this file.
     #[test]
     fn missing_changelog_or_unreleased_fails() {
         let temp = tempfile::tempdir().expect("tempdir");
-        let missing = check_changelog(temp.path()).expect_err("missing file fails");
+        let missing = check_changelog_summary(temp.path()).expect_err("missing file fails");
         assert!(missing.contains("missing required"), "{missing}");
 
         let v = ver(1, 2, 3);

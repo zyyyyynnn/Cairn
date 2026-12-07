@@ -66,13 +66,11 @@ impl OutputMode {
         }
     }
 
-    /// Returns whether ANSI semantic colors should be emitted.
-    pub fn color_enabled(self) -> bool {
+    pub(crate) fn color_enabled(self) -> bool {
         matches!(self, Self::GitHubActions | Self::Terminal)
     }
 
-    /// Returns whether Unicode horizontal rule characters should be emitted.
-    pub fn unicode_rules(self) -> bool {
+    pub(crate) fn unicode_rules(self) -> bool {
         matches!(self, Self::GitHubActions | Self::Terminal)
     }
 
@@ -85,8 +83,7 @@ impl OutputMode {
         }
     }
 
-    /// Renders a horizontal divider line of `width` terminal cells.
-    pub fn rule(self, width: usize) -> String {
+    pub(crate) fn rule(self, width: usize) -> String {
         let ch = if self.unicode_rules() { '─' } else { '-' };
         let line: String = std::iter::repeat_n(ch, width).collect();
         paint(self, Tone::Dim, &line)
@@ -98,27 +95,18 @@ impl OutputMode {
     }
 }
 
-/// Semantic text styling applied when ANSI color is enabled.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub enum Tone {
-    /// Default terminal foreground.
+pub(crate) enum Tone {
     Normal,
-    /// Emphasized title or header text.
     Bold,
-    /// Secondary labels, dividers, and muted hints.
     Dim,
-    /// Success status (`PASS`).
     Pass,
-    /// Failure status (`FAIL`).
     Fail,
-    /// Warning or degraded status (`WARN`).
     Warn,
-    /// Section heading accent.
     Accent,
 }
 
-/// Applies a semantic ANSI tone when `mode.color_enabled()` is true.
-pub fn paint(mode: OutputMode, tone: Tone, text: &str) -> String {
+pub(crate) fn paint(mode: OutputMode, tone: Tone, text: &str) -> String {
     if !mode.color_enabled() || text.is_empty() {
         return text.to_string();
     }
@@ -134,8 +122,7 @@ pub fn paint(mode: OutputMode, tone: Tone, text: &str) -> String {
     format!("{code}{text}{RESET}")
 }
 
-/// Computes terminal display cell width, ignoring ANSI CSI escapes and counting wide CJK glyphs as 2.
-pub fn display_width(text: &str) -> usize {
+pub(crate) fn display_width(text: &str) -> usize {
     let mut width = 0usize;
     let mut chars = text.chars();
     while let Some(ch) = chars.next() {
@@ -183,8 +170,7 @@ pub(crate) fn char_display_width(ch: char) -> usize {
     1
 }
 
-/// Pads `text` on the right to `target_width` display cells so text stays strictly left-aligned.
-pub fn pad_left(text: &str, target_width: usize) -> String {
+pub(crate) fn pad_left(text: &str, target_width: usize) -> String {
     let width = display_width(text);
     if width >= target_width {
         return text.to_string();
@@ -276,8 +262,7 @@ impl Cell {
         }
     }
 
-    /// Creates a cell with an explicit semantic [`Tone`].
-    pub fn toned(text: impl Into<String>, tone: Tone) -> Self {
+    pub(crate) fn toned(text: impl Into<String>, tone: Tone) -> Self {
         Self {
             text: text.into(),
             tone,

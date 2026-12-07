@@ -12,7 +12,8 @@ use std::path::{Component, Path};
 
 use toml::{Table, Value};
 
-use xtask::versioning::msi_version;
+use crate::gate_common::normalize_rel;
+use xtask::versioning::{msi_version, read_toml};
 
 const PRODUCT_VERSION_ALLOWED_PATHS: &[&str] = &["Cargo.toml", "Cargo.lock", "CHANGELOG.md"];
 const SKIPPED_DIRS: &[&str] = &[
@@ -88,12 +89,6 @@ const EXTERNAL_CONTEXT: &[&str] = &[
     "dependabot",
 ];
 
-pub(crate) fn check_versions(workspace: &Path) -> Result<usize, String> {
-    let (scanned, summary) = check_versions_inner(workspace)?;
-    xtask::output::print_gate_pass(xtask::output::OutputMode::from_env(), "version", &summary);
-    Ok(scanned)
-}
-
 pub(crate) fn check_versions_summary(workspace: &Path) -> Result<String, String> {
     check_versions_inner(workspace).map(|(_, summary)| summary)
 }
@@ -136,7 +131,7 @@ fn workspace_version(root: &Table) -> Result<String, String> {
 fn check_member_manifests(workspace: &Path, violations: &mut Vec<String>) -> Result<usize, String> {
     let manifests = xtask::versioning::workspace_members(workspace)?;
     for manifest in &manifests {
-        let rel = relative(workspace, manifest);
+        let rel = normalize_rel(workspace, manifest);
         if !manifest.is_file() {
             violations.push(format!("{rel}: workspace member manifest is missing"));
             continue;
@@ -172,7 +167,7 @@ fn scan_path(
     version: &str,
     violations: &mut Vec<String>,
 ) -> Result<usize, String> {
-    let rel = relative(workspace, path);
+    let rel = normalize_rel(workspace, path);
     let metadata =
         fs::symlink_metadata(path).map_err(|err| format!("{}: {err}", path.display()))?;
     if metadata.file_type().is_symlink() {
@@ -380,19 +375,6 @@ fn contains_version_literal(text: &str, version: &str) -> bool {
     false
 }
 
-fn read_toml(path: &Path) -> Result<Table, String> {
-    let text = fs::read_to_string(path).map_err(|err| format!("{}: {err}", path.display()))?;
-    text.parse::<Table>()
-        .map_err(|err| format!("{}: invalid TOML: {err}", path.display()))
-}
-
-fn relative(workspace: &Path, path: &Path) -> String {
-    path.strip_prefix(workspace)
-        .unwrap_or(path)
-        .to_string_lossy()
-        .replace('\\', "/")
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -427,14 +409,14 @@ mod tests {
     fn inherited_versions_and_allowed_literals_pass() {
         let temp = workspace("1.2.3");
         fs::write(temp.path().join("CHANGELOG.md"), "1.2.3\n").expect("changelog");
-        check_versions(temp.path()).expect("passes");
+        check_versions_summary(temp.path()).expect("passes");
     }
 
     #[test]
     fn product_literal_outside_allowed_files_fails() {
         let temp = workspace("1.2.3");
         fs::write(temp.path().join("README.md"), format!("Cairn v{}\n", v())).expect("readme");
-        let err = check_versions(temp.path()).expect_err("literal fails");
+        let err = check_versions_summary(temp.path()).expect_err("literal fails");
         assert!(err.contains("README.md"), "{err}");
         assert!(err.contains("product version"), "{err}");
     }
@@ -447,19 +429,19 @@ mod tests {
             "gpui-kit 1.2.3\n10.2.3 and 1.2.30\n",
         )
         .expect("readme");
-        check_versions(temp.path()).expect("external versions pass");
+        check_versions_summary(temp.path()).expect("external versions pass");
     }
 
     #[test]
     fn sentence_period_and_longer_versions_are_handled() {
         let temp = workspace("1.2.3");
         fs::write(temp.path().join("README.md"), format!("Cairn v{}.\n", v())).expect("readme");
-        let err = check_versions(temp.path()).expect_err("sentence period fails");
+        let err = check_versions_summary(temp.path()).expect_err("sentence period fails");
         assert!(err.contains("README.md"), "{err}");
 
         let temp = workspace("1.2.3");
         fs::write(temp.path().join("README.md"), format!("Cairn v{}0\n", v())).expect("readme");
-        check_versions(temp.path()).expect("longer version passes");
+        check_versions_summary(temp.path()).expect("longer version passes");
     }
 
     #[test]
@@ -471,7 +453,7 @@ mod tests {
             format!("placeholder: Cairn v{}\n", v()),
         )
         .expect("template");
-        let err = check_versions(temp.path()).expect_err("template fails");
+        let err = check_versions_summary(temp.path()).expect_err("template fails");
         assert!(err.contains("bug_report.yml"), "{err}");
 
         let temp = workspace("1.2.3");
@@ -480,7 +462,7 @@ mod tests {
             format!("Current version: {}\n", v()),
         )
         .expect("contributing");
-        let err = check_versions(temp.path()).expect_err("root doc fails");
+        let err = check_versions_summary(temp.path()).expect_err("root doc fails");
         assert!(err.contains("CONTRIBUTING.md"), "{err}");
     }
 
@@ -499,7 +481,7 @@ mod tests {
             format!("Cairn v{}\n", v()),
         )
         .expect("scratch");
-        check_versions(temp.path()).expect("research and scratch excluded");
+        check_versions_summary(temp.path()).expect("research and scratch excluded");
     }
 
     #[test]
@@ -511,7 +493,7 @@ mod tests {
             bytes.extend_from_slice(&unit.to_le_bytes());
         }
         fs::write(temp.path().join("NOTES.md"), bytes).expect("utf16");
-        let err = check_versions(temp.path()).expect_err("utf16 scanned");
+        let err = check_versions_summary(temp.path()).expect_err("utf16 scanned");
         assert!(err.contains("NOTES.md"), "{err}");
     }
 
@@ -523,7 +505,7 @@ mod tests {
             "[package]\nname = \"demo\"\nversion = \"1.2.3\"\n",
         )
         .expect("member manifest");
-        let err = check_versions(temp.path()).expect_err("inheritance fails");
+        let err = check_versions_summary(temp.path()).expect_err("inheritance fails");
         assert!(err.contains("version.workspace = true"), "{err}");
     }
 
@@ -541,7 +523,7 @@ mod tests {
             "[package]\nname = \"tool\"\nversion = \"1.2.3\"\n",
         )
         .expect("member");
-        let err = check_versions(temp.path()).expect_err("outside member fails");
+        let err = check_versions_summary(temp.path()).expect_err("outside member fails");
         assert!(err.contains("tools/tool/Cargo.toml"), "{err}");
     }
 
@@ -566,7 +548,7 @@ mod tests {
         for (name, content) in cases {
             let temp = workspace(&version);
             fs::write(temp.path().join(name), content).expect("case file");
-            let err = check_versions(temp.path()).expect_err(name);
+            let err = check_versions_summary(temp.path()).expect_err(name);
             assert!(err.contains(name), "{name}: {err}");
         }
     }
@@ -580,7 +562,7 @@ mod tests {
             format!("Cairn uses gpui-kit {version}\n"),
         )
         .expect("readme");
-        check_versions(temp.path()).expect("external dependency");
+        check_versions_summary(temp.path()).expect("external dependency");
     }
 
     #[test]
@@ -592,7 +574,7 @@ mod tests {
             format!("Cairn {version} uses gpui-kit\n"),
         )
         .expect("readme");
-        let err = check_versions(temp.path()).expect_err("product copy still fails");
+        let err = check_versions_summary(temp.path()).expect_err("product copy still fails");
         assert!(err.contains("README.md"), "{err}");
     }
 
@@ -605,7 +587,8 @@ mod tests {
             format!("gpui is the UI framework used by Cairn {version}\n"),
         )
         .expect("readme");
-        let err = check_versions(temp.path()).expect_err("distant external term does not exempt");
+        let err =
+            check_versions_summary(temp.path()).expect_err("distant external term does not exempt");
         assert!(err.contains("README.md"), "{err}");
 
         fs::write(
@@ -613,7 +596,7 @@ mod tests {
             format!("Cairn uses gpui-kit version {version}\n"),
         )
         .expect("readme");
-        check_versions(temp.path()).expect("adjacent external dependency");
+        check_versions_summary(temp.path()).expect("adjacent external dependency");
     }
 
     #[test]
@@ -625,7 +608,7 @@ mod tests {
             format!("Windows 11 23H2 (x64) / Cairn v{version}\n"),
         )
         .expect("readme");
-        let err = check_versions(temp.path()).expect_err("product copy fails");
+        let err = check_versions_summary(temp.path()).expect_err("product copy fails");
         assert!(err.contains("README.md"), "{err}");
     }
 
@@ -639,14 +622,14 @@ mod tests {
             "| 标识 | 来源 |\n| --- | --- |\n| demo | `crates/demo/src/lib.rs` |\n",
         )
         .expect("registry");
-        check_versions(temp.path()).expect("registry passes");
+        check_versions_summary(temp.path()).expect("registry passes");
 
         fs::write(
             temp.path().join("docs/engineering/release.md"),
             "| 标识 | 来源 |\n| --- | --- |\n| demo | `crates/demo/src/missing.rs` |\n",
         )
         .expect("registry");
-        let err = check_versions(temp.path()).expect_err("missing registry path fails");
+        let err = check_versions_summary(temp.path()).expect_err("missing registry path fails");
         assert!(err.contains("crates/demo/src/missing.rs"), "{err}");
 
         fs::write(
@@ -654,7 +637,7 @@ mod tests {
             "| 标识 | 来源 |\n| --- | --- |\n| demo | `../outside.rs` |\n",
         )
         .expect("registry");
-        let err = check_versions(temp.path()).expect_err("escaping registry path fails");
+        let err = check_versions_summary(temp.path()).expect_err("escaping registry path fails");
         assert!(err.contains("must stay inside the workspace"), "{err}");
     }
 }

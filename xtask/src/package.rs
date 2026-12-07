@@ -67,8 +67,6 @@ fn inner_sign_files() -> Vec<&'static str> {
         .collect()
 }
 
-const OBSOLETE_ARTIFACTS: [&str; 4] = ["bundle.wxs", "theme.xml", "zh-CN.wxl", "cairn.yaml"];
-
 const ICON_NAME: &str = "cairn.ico";
 pub const LOGO_NAME: &str = "cairn-64.png";
 
@@ -508,13 +506,6 @@ fn publish_package(staging_dir: &Path, out_dir: &Path) -> Result<(), Box<dyn Err
             .into());
         }
         published.push(name);
-    }
-
-    for name in OBSOLETE_ARTIFACTS {
-        let path = out_dir.join(name);
-        if path.exists() {
-            let _ = fs::remove_file(path);
-        }
     }
 
     Ok(())
@@ -966,12 +957,6 @@ fn generate_sha256sums(staging_dir: &Path, sums_path: &Path) -> Result<(), Box<d
     let sums_content = entries.join("\n") + "\n";
     fs::write(sums_path, sums_content)?;
     Ok(())
-}
-
-/// Computes the SHA-256 digest of `data` as lowercase hex.
-pub fn sha256_digest(data: &[u8]) -> String {
-    use sha2::{Digest, Sha256};
-    cairn_setup::encode_lower_hex(&Sha256::digest(data))
 }
 
 #[cfg(test)]
