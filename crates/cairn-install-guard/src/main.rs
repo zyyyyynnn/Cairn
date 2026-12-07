@@ -15,19 +15,11 @@ use cairn_setup::args::parse_guard_arguments;
 use cairn_setup::install_path::validate_install_path_under;
 
 fn main() {
-    if let Err(error) = cairn_setup::enable_safe_dll_search() {
-        eprintln!("failed to restrict DLL search: {error}");
-        std::process::exit(1);
-    }
-    let args: Vec<String> = std::env::args().skip(1).collect();
-    let arguments = match parse_guard_arguments(&args) {
-        Ok(arguments) => arguments,
-        Err(error) => {
-            eprintln!("CairnInstallGuard: {error}");
-            eprintln!("usage: CairnInstallGuard --install-dir <path> --program-files <path>");
-            std::process::exit(2);
-        }
-    };
+    let arguments = cairn_setup::bootstrap_entry(
+        "CairnInstallGuard",
+        "CairnInstallGuard --install-dir <path> --program-files <path>",
+        parse_guard_arguments,
+    );
 
     let program_files = PathBuf::from(arguments.program_files);
     if let Err(problem) = validate_install_path_under(&arguments.install_dir, &program_files) {

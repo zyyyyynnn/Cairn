@@ -23,9 +23,7 @@ pub const PROTOCOL_VERSION: u16 = 2;
 
 pub const PIPE_NAME: &str = r"\\.\pipe\Cairn.Service";
 
-/// The installed service's SCM name. The installer registers it, the service hosts it, and the
-/// app starts it by this name.
-pub const SERVICE_NAME: &str = "CairnService";
+pub use crate::identity::SERVICE_NAME;
 
 /// Machine-readable `ResponsePayload::Error` codes. Text stays in English and technical:
 /// localizing it is the presentation layer's responsibility (SPEC UI-07).

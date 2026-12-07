@@ -183,7 +183,7 @@ fn sha256_file(file: &mut File) -> Result<String, PayloadError> {
         }
         hasher.update(&buffer[..read]);
     }
-    Ok(cairn_protocol::encode_lower_hex(&hasher.finalize()))
+    Ok(crate::identity::encode_lower_hex(&hasher.finalize()))
 }
 
 struct LogicalEnd {

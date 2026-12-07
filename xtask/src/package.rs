@@ -803,9 +803,8 @@ fn product_components(service_name: &str) -> Result<(String, String), String> {
 fn generate_wix_template(wxs_path: &Path) -> Result<(), Box<dyn Error>> {
     let product_version = crate::versioning::msi_version(CAIRN_VERSION)
         .map_err(|err| -> Box<dyn Error> { err.into() })?;
-    let (product_components, component_refs) =
-        product_components(cairn_protocol::message::SERVICE_NAME)
-            .map_err(|err| -> Box<dyn Error> { err.into() })?;
+    let (product_components, component_refs) = product_components(cairn_setup::SERVICE_NAME)
+        .map_err(|err| -> Box<dyn Error> { err.into() })?;
     let wxs_content = format!(
         r#"<?xml version="1.0" encoding="utf-8"?>
 <Wix xmlns="http://wixtoolset.org/schemas/v4/wxs"
@@ -902,7 +901,7 @@ fn generate_wix_template(wxs_path: &Path) -> Result<(), Box<dyn Error>> {
 "#,
         version = product_version,
         upgrade_code = cairn_setup::MSI_UPGRADE_CODE,
-        service_name = cairn_protocol::message::SERVICE_NAME,
+        service_name = cairn_setup::SERVICE_NAME,
         icon = ICON_NAME,
         guard = GUARD_NAME,
         product_key = cairn_setup::PRODUCT_REGISTRY_KEY,
@@ -931,7 +930,7 @@ fn sha256_file_digest(path: &Path) -> Result<String, String> {
         }
         hasher.update(&buf[..read]);
     }
-    Ok(cairn_protocol::encode_lower_hex(&hasher.finalize()))
+    Ok(cairn_setup::encode_lower_hex(&hasher.finalize()))
 }
 
 fn generate_sha256sums(staging_dir: &Path, sums_path: &Path) -> Result<(), Box<dyn Error>> {
@@ -972,7 +971,7 @@ fn generate_sha256sums(staging_dir: &Path, sums_path: &Path) -> Result<(), Box<d
 /// Computes the SHA-256 digest of `data` as lowercase hex.
 pub fn sha256_digest(data: &[u8]) -> String {
     use sha2::{Digest, Sha256};
-    cairn_protocol::encode_lower_hex(&Sha256::digest(data))
+    cairn_setup::encode_lower_hex(&Sha256::digest(data))
 }
 
 #[cfg(test)]
