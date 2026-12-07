@@ -4,7 +4,7 @@
 
 //! The product palette, shared by the search window and the installer.
 //!
-//! One neutral primitive ramp feeds a semantic [`ModePalette`] per appearance; the palette is
+//! One neutral primitive ramp feeds a semantic `ModePalette` per appearance; the palette is
 //! written into the component theme together with the mode and zoom, the roles this product renders
 //! are held at their contrast floor, and every neutral role a used component reads is repointed at
 //! the ramp, because an unassigned role keeps the component theme file's own Tailwind gray. The
