@@ -8,7 +8,7 @@ use std::time::Duration;
 
 use gpui_kit::base::motion::{Easing, Transition};
 use gpui_kit::component::ActiveTheme as _;
-use gpui_kit::gpui::{App, Pixels, px};
+use gpui_kit::gpui::{Animation, App, Pixels, px};
 
 /// A pane moving to a new width while its content stays in place.
 pub const SIDEBAR: Duration = Duration::from_millis(200);
@@ -34,10 +34,19 @@ pub fn enter(duration: Duration, cx: &App) -> Transition {
     Transition::new(duration).easing(cx.theme().motion.easing_enter.clone())
 }
 
+fn flow_exit_easing() -> Easing {
+    Easing::cubic_bezier(0.4, 0.0, 1.0, 1.0).expect("static flow-exit curve is valid")
+}
+
 /// Directional curve for content leaving a flow.
 pub fn flow_exit(duration: Duration) -> Transition {
-    Transition::new(duration)
-        .easing(Easing::cubic_bezier(0.4, 0.0, 1.0, 1.0).expect("static flow-exit curve is valid"))
+    Transition::new(duration).easing(flow_exit_easing())
+}
+
+/// Animation for a mask dissolving into the content it covered.
+pub fn mask_dissolve_animation() -> Animation {
+    let easing = flow_exit_easing();
+    Animation::new(MASK_DISSOLVE).with_easing(move |progress| easing.sample(progress))
 }
 
 /// Directional curve for content settling into a flow.

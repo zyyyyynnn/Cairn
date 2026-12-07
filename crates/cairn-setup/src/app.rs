@@ -29,6 +29,7 @@ use crate::motion::{
 use crate::msi::{self, MsiEvent};
 use crate::payload;
 use crate::platform;
+#[cfg(debug_assertions)]
 use crate::preview::Preview;
 
 pub const WINDOW_CONTEXT: &str = "CairnSetup";
@@ -127,26 +128,90 @@ pub struct SetupApp {
     _keyboard_modality: Subscription,
 }
 
+#[derive(Default)]
+struct InitialPresentation {
+    launch: Option<Launch>,
+    theme: Option<bool>,
+    busy: bool,
+    error: Option<&'static str>,
+    progress: Option<f32>,
+    stage: Option<Stage>,
+    log: Option<PathBuf>,
+    record_remaining: bool,
+    uninstall_attempted: bool,
+}
+
+#[cfg(debug_assertions)]
+impl InitialPresentation {
+    fn from_preview(preview: &Preview) -> Self {
+        Self {
+            launch: Some(preview.launch),
+            theme: preview.dark,
+            busy: preview.is_busy(),
+            error: preview.error,
+            progress: preview.progress,
+            stage: Some(preview.stage),
+            log: preview.log.clone(),
+            record_remaining: preview.record_remaining,
+            uninstall_attempted: preview.uninstall_attempted,
+        }
+    }
+}
+
 impl SetupApp {
     pub(crate) fn new(
         window: &mut Window,
         cx: &mut Context<'_, Self>,
         launch: Launch,
         i18n: I18n,
-        preview: Option<Preview>,
         dark: bool,
+    ) -> Self {
+        let discovery = crate::installation::discover(launch);
+        Self::construct(
+            window,
+            cx,
+            launch,
+            i18n,
+            dark,
+            discovery,
+            InitialPresentation::default(),
+        )
+    }
+
+    #[cfg(debug_assertions)]
+    pub(crate) fn new_with_preview(
+        window: &mut Window,
+        cx: &mut Context<'_, Self>,
+        launch: Launch,
+        i18n: I18n,
+        preview: Preview,
+        dark: bool,
+    ) -> Self {
+        let presentation = InitialPresentation::from_preview(&preview);
+        let discovery = crate::installation::discover_with_preview(&preview, launch);
+        Self::construct(window, cx, launch, i18n, dark, discovery, presentation)
+    }
+
+    fn construct(
+        window: &mut Window,
+        cx: &mut Context<'_, Self>,
+        launch: Launch,
+        i18n: I18n,
+        dark: bool,
+        discovery: crate::installation::InstallationDiscovery,
+        presentation: InitialPresentation,
     ) -> Self {
         let crate::installation::InstallationDiscovery {
             installed: installed_state,
             log: enumeration_log,
             screen,
-        } = crate::installation::discover(preview.as_ref(), launch);
+        } = discovery;
         let (installed, enumeration_failed) = match installed_state {
             installed::InstalledProductState::Present(product) => (Some(product), false),
             installed::InstalledProductState::Absent => (None, false),
             installed::InstalledProductState::Unavailable { .. } => (None, true),
         };
-        let launch = preview.as_ref().map_or(launch, |preview| preview.launch);
+        let launch = presentation.launch.unwrap_or(launch);
 
         let (path_input, path_change) = if launch == Launch::Setup {
             let initial_dir = installed
@@ -177,8 +242,8 @@ impl SetupApp {
             (None, None)
         };
 
-        let preview_theme = preview.as_ref().and_then(|preview| preview.dark);
-        let installing = Rc::new(Cell::new(preview.as_ref().is_some_and(Preview::is_busy)));
+        let theme_override = presentation.theme;
+        let installing = Rc::new(Cell::new(presentation.busy));
         let close_flag = installing.clone();
         window.on_window_should_close(cx, move |_, _| !close_flag.get());
 
@@ -196,7 +261,7 @@ impl SetupApp {
         window.focus(&root_focus, cx);
 
         let activation = cx.observe_window_activation(window, move |this, _window, cx| {
-            if preview_theme.is_some() {
+            if theme_override.is_some() {
                 return;
             }
             let dark = cairn_ui::locale::system_prefers_dark();
@@ -207,9 +272,8 @@ impl SetupApp {
             }
         });
 
-        let error = preview
-            .as_ref()
-            .and_then(|preview| preview.error)
+        let error = presentation
+            .error
             .or_else(|| enumeration_failed.then_some("error_msi_unknown"))
             .or_else(|| {
                 (launch == Launch::Uninstall && installed.is_none())
@@ -218,10 +282,8 @@ impl SetupApp {
         let install_dir = installed
             .as_ref()
             .map(|product| product.install_dir.clone());
-        let progress = preview.as_ref().and_then(|preview| preview.progress);
-        let stage = preview
-            .as_ref()
-            .map_or(Stage::Preparing, |preview| preview.stage);
+        let progress = presentation.progress;
+        let stage = presentation.stage.unwrap_or(Stage::Preparing);
         let initial_caption = progress_caption_for(&i18n, screen, stage);
         let motion = SetupMotion::new(
             initial_caption,
@@ -241,22 +303,15 @@ impl SetupApp {
             completion_counter: 0,
             screen_transition: None,
             transition_counter: 0,
-            log: preview
-                .as_ref()
-                .and_then(|preview| preview.log.clone())
-                .or(enumeration_log),
+            log: presentation.log.or(enumeration_log),
             error,
             notice: None,
             cleanup_incomplete: false,
             restart_required: false,
-            record_remaining: preview
-                .as_ref()
-                .is_some_and(|preview| preview.record_remaining),
+            record_remaining: presentation.record_remaining,
             installed,
             install_dir,
-            uninstall_attempted: preview
-                .as_ref()
-                .is_some_and(|preview| preview.uninstall_attempted),
+            uninstall_attempted: presentation.uninstall_attempted,
             discovery_failed: enumeration_failed,
             active_product_codes: Vec::new(),
             forced_cleanup: false,
@@ -569,7 +624,7 @@ impl SetupApp {
         let log = match platform::install_log_path() {
             Ok(log) => log,
             Err(error) => {
-                let _ = std::fs::remove_dir_all(&payload_dir);
+                let _ = crate::fs_cleanup::remove_dir_tree_safe(&payload_dir, &payload_dir);
                 self.fail_staging(error, cx);
                 return;
             }
@@ -775,7 +830,7 @@ impl SetupApp {
             return;
         }
         if let Some(dir) = self.payload_dir.take() {
-            let _ = std::fs::remove_dir_all(dir);
+            let _ = crate::fs_cleanup::remove_dir_tree_safe(&dir, &dir);
         }
         self.error = Some("error_msi_unknown");
         self.request_screen(Screen::Failed, cx);
@@ -809,7 +864,7 @@ impl SetupApp {
             MsiEvent::Done(result) => {
                 let was_uninstalling = self.is_uninstall();
                 if let Some(dir) = self.payload_dir.take() {
-                    let _ = std::fs::remove_dir_all(dir);
+                    let _ = crate::fs_cleanup::remove_dir_tree_safe(&dir, &dir);
                 }
                 match result {
                     Ok(success) => {
@@ -852,7 +907,7 @@ impl SetupApp {
             cx.notify();
             return;
         };
-        let exe = dir.join("Cairn.exe");
+        let exe = dir.join(crate::PRODUCT_APP);
         if !exe.is_file() {
             self.notice = Some("error_launch");
             cx.notify();
@@ -898,7 +953,7 @@ impl SetupApp {
     }
 
     fn rediscover(&mut self, window: &mut Window, cx: &mut Context<'_, Self>) {
-        let discovery = crate::installation::discover(None, self.launch);
+        let discovery = crate::installation::discover(self.launch);
         let product = discovery.installed.installed_product().cloned();
         self.discovery_failed = discovery.installed.is_unavailable();
         self.error = if self.discovery_failed {
@@ -938,6 +993,7 @@ mod tests {
     use crate::log_dialog::{log_scroll_offset, show_log_dialog};
     use crate::model::{Launch, Screen, Stage};
     use crate::msi::FailureKind;
+    #[cfg(debug_assertions)]
     use crate::preview::Preview;
 
     #[test]
@@ -1042,6 +1098,7 @@ mod tests {
         assert_eq!(log_scroll_offset(offset, max, "other", line, page), offset);
     }
 
+    #[cfg(debug_assertions)]
     #[test]
     fn log_dialog_scrolls_by_keyboard_and_closes_on_escape() {
         use gpui_kit::component::WindowExt as _;
@@ -1101,12 +1158,12 @@ mod tests {
                         record_remaining: false,
                     };
                     cx.new(|cx| {
-                        SetupApp::new(
+                        SetupApp::new_with_preview(
                             window,
                             cx,
                             Launch::Setup,
                             I18n::new("zh-CN"),
-                            Some(preview),
+                            preview,
                             false,
                         )
                     })
@@ -1188,6 +1245,7 @@ mod tests {
         });
     }
 
+    #[cfg(debug_assertions)]
     #[test]
     fn motion_tracks_screen_stage_and_percent_transitions_and_honors_reduce_motion() {
         use crate::msi::{MsiEvent, MsiSuccess};
@@ -1229,12 +1287,12 @@ mod tests {
                         record_remaining: false,
                     };
                     cx.new(|cx| {
-                        SetupApp::new(
+                        SetupApp::new_with_preview(
                             window,
                             cx,
                             Launch::Setup,
                             I18n::new("en-US"),
-                            Some(preview),
+                            preview,
                             false,
                         )
                     })
@@ -1390,6 +1448,7 @@ mod tests {
         });
     }
 
+    #[cfg(debug_assertions)]
     #[test]
     fn completion_waits_for_the_progress_page_transition() {
         use crate::msi::{MsiEvent, MsiSuccess};
@@ -1431,12 +1490,12 @@ mod tests {
                         record_remaining: false,
                     };
                     cx.new(|cx| {
-                        SetupApp::new(
+                        SetupApp::new_with_preview(
                             window,
                             cx,
                             Launch::Setup,
                             I18n::new("en-US"),
-                            Some(preview),
+                            preview,
                             false,
                         )
                     })

@@ -5,7 +5,8 @@
 //! Debug-only screen preview for the visual review matrix.
 //!
 //! It drives the production views with representative state so every page can be captured without
-//! running an MSI transaction. Release builds return `None` and ignore the environment entirely.
+//! running an MSI transaction. The module is compiled only with debug assertions, so release
+//! production signatures never see this type.
 
 use std::path::PathBuf;
 
@@ -29,23 +30,14 @@ pub struct Preview {
 
 impl Preview {
     pub fn from_env() -> Option<Self> {
-        #[cfg(not(debug_assertions))]
-        {
-            return None;
-        }
-
-        #[cfg(debug_assertions)]
-        {
-            let key = std::env::var("CAIRN_SETUP_PREVIEW").ok()?;
-            Self::from_key(
-                &key,
-                std::env::var("CAIRN_SETUP_PREVIEW_LANG").ok(),
-                std::env::var("CAIRN_SETUP_PREVIEW_THEME").ok(),
-            )
-        }
+        let key = std::env::var("CAIRN_SETUP_PREVIEW").ok()?;
+        Self::from_key(
+            &key,
+            std::env::var("CAIRN_SETUP_PREVIEW_LANG").ok(),
+            std::env::var("CAIRN_SETUP_PREVIEW_THEME").ok(),
+        )
     }
 
-    #[cfg(debug_assertions)]
     fn from_key(key: &str, language: Option<String>, theme: Option<String>) -> Option<Self> {
         let screen = screen_from_key(key)?;
         let indeterminate = matches!(
@@ -141,12 +133,10 @@ impl Preview {
     }
 }
 
-#[cfg(debug_assertions)]
 fn non_empty(value: Option<String>) -> Option<String> {
     value.filter(|value| !value.trim().is_empty())
 }
 
-#[cfg(debug_assertions)]
 fn screen_from_key(key: &str) -> Option<Screen> {
     match key {
         "location" => Some(Screen::Location),
@@ -164,7 +154,7 @@ fn screen_from_key(key: &str) -> Option<Screen> {
     }
 }
 
-#[cfg(all(test, debug_assertions))]
+#[cfg(test)]
 mod tests {
     use super::Preview;
     use crate::model::{Launch, Screen, Stage};

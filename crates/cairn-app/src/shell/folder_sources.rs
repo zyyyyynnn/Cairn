@@ -29,18 +29,12 @@ pub(crate) fn folder_source_summaries(
         .filter(|source| source.kind == SourceKind::Folder)
 }
 
-pub(crate) fn source_state_key(state: VolumeState) -> &'static str {
-    match state {
-        VolumeState::Synced => "source_state_synced",
-        VolumeState::CatchingUp(_) => "source_state_catching_up",
-        VolumeState::Rebuilding => "source_state_rebuilding",
-        VolumeState::Offline => "source_state_offline",
-        VolumeState::SnapshotMode => "source_state_snapshot",
-    }
+pub(crate) fn source_state_key(state: VolumeState) -> String {
+    format!("source_state_{}", state.state_key())
 }
 
 pub(crate) fn source_state_label(i18n: &I18nManager, state: VolumeState) -> String {
-    i18n.get_text(source_state_key(state))
+    i18n.get_text(&source_state_key(state))
 }
 
 pub(crate) struct FolderSourcesDialogView {
@@ -488,7 +482,7 @@ mod tests {
                 VolumeState::SnapshotMode,
             ] {
                 let key = source_state_key(state);
-                assert!(i18n.has_key(key), "{locale} is missing {key}");
+                assert!(i18n.has_key(&key), "{locale} is missing {key}");
             }
             assert!(i18n.has_key("folder_sources_title"));
             assert!(i18n.has_key("folder_sources_path_placeholder"));

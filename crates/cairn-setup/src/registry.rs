@@ -4,14 +4,21 @@
 
 //! One adapter for the HKLM reads shared by setup start-up and the uninstaller.
 
+use std::ffi::OsStr;
 use std::path::{Path, PathBuf};
 
+use crate::platform::handles::OwnedHkey;
 use windows_sys::Win32::Foundation::{
     ERROR_FILE_NOT_FOUND, ERROR_MORE_DATA, ERROR_NO_MORE_ITEMS, ERROR_PATH_NOT_FOUND, ERROR_SUCCESS,
 };
 use windows_sys::Win32::System::Registry::{
-    HKEY, HKEY_LOCAL_MACHINE, KEY_READ, KEY_WOW64_64KEY, REG_ROUTINE_FLAGS, REG_SAM_FLAGS,
-    RRF_RT_REG_EXPAND_SZ, RRF_RT_REG_SZ, RegCloseKey, RegEnumKeyExW, RegGetValueW, RegOpenKeyExW,
+    HKEY, HKEY_CURRENT_USER, HKEY_LOCAL_MACHINE, HKEY_USERS, KEY_READ, KEY_SET_VALUE,
+    KEY_WOW64_64KEY, REG_EXPAND_SZ, REG_ROUTINE_FLAGS, REG_SAM_FLAGS, REG_SZ, RRF_RT_REG_EXPAND_SZ,
+    RRF_RT_REG_SZ, RegDeleteTreeW, RegDeleteValueW, RegEnumKeyExW, RegGetValueW, RegQueryValueExW,
+    RegSetValueExW,
+};
+use windows_sys::Win32::UI::WindowsAndMessaging::{
+    HWND_BROADCAST, SMTO_ABORTIFHUNG, SendMessageTimeoutW, WM_SETTINGCHANGE,
 };
 
 pub(crate) fn wide(value: &std::ffi::OsStr) -> Vec<u16> {
@@ -33,24 +40,11 @@ pub(crate) unsafe fn pwstr_to_string(ptr: *const u16) -> String {
 }
 
 pub(crate) fn subkeys(base: &str, view: REG_SAM_FLAGS) -> Result<Vec<String>, u32> {
-    let base_wide = wide(std::ffi::OsStr::new(base));
-    let mut key: HKEY = std::ptr::null_mut();
-    // SAFETY: `base_wide` is null-terminated and lives for the call; `key` is a stack out-parameter.
-    let status = unsafe {
-        RegOpenKeyExW(
-            HKEY_LOCAL_MACHINE,
-            base_wide.as_ptr(),
-            0,
-            KEY_READ | view,
-            &raw mut key,
-        )
+    let key = match OwnedHkey::open(HKEY_LOCAL_MACHINE, base, KEY_READ | view) {
+        Ok(key) => key,
+        Err(ERROR_FILE_NOT_FOUND | ERROR_PATH_NOT_FOUND) => return Ok(Vec::new()),
+        Err(code) => return Err(code),
     };
-    if status == ERROR_FILE_NOT_FOUND || status == ERROR_PATH_NOT_FOUND {
-        return Ok(Vec::new());
-    }
-    if status != ERROR_SUCCESS {
-        return Err(status);
-    }
 
     let mut names = Vec::new();
     let mut index = 0;
@@ -61,7 +55,7 @@ pub(crate) fn subkeys(base: &str, view: REG_SAM_FLAGS) -> Result<Vec<String>, u3
         // reports the written length back through `length`.
         let status = unsafe {
             RegEnumKeyExW(
-                key,
+                key.raw(),
                 index,
                 name.as_mut_ptr(),
                 &raw mut length,
@@ -75,18 +69,10 @@ pub(crate) fn subkeys(base: &str, view: REG_SAM_FLAGS) -> Result<Vec<String>, u3
             break;
         }
         if status != ERROR_SUCCESS {
-            // SAFETY: `key` was opened by this function and is closed exactly once here.
-            unsafe {
-                let _ = RegCloseKey(key);
-            }
             return Err(status);
         }
         names.push(String::from_utf16_lossy(&name[..length as usize]));
         index += 1;
-    }
-    // SAFETY: `key` was opened by this function and is closed exactly once here.
-    unsafe {
-        let _ = RegCloseKey(key);
     }
     Ok(names)
 }
@@ -200,9 +186,177 @@ fn is_local_profile(path: &Path) -> bool {
     )
 }
 
+const ENVIRONMENT_KEY: &str = r"SYSTEM\CurrentControlSet\Control\Session Manager\Environment";
+
+pub(crate) fn remove_hklm_key_tree(subkey: &str) -> Result<(), String> {
+    let subkey = wide(OsStr::new(subkey));
+    // SAFETY: `subkey` is a null-terminated registry path under `HKEY_LOCAL_MACHINE`.
+    let status = unsafe { RegDeleteTreeW(HKEY_LOCAL_MACHINE, subkey.as_ptr()) };
+    if status == ERROR_SUCCESS || status == ERROR_FILE_NOT_FOUND {
+        return Ok(());
+    }
+    Err(format!("RegDeleteTreeW failed: {status:?}"))
+}
+
+pub(crate) fn remove_machine_path_entry(install_dir: &Path) -> Result<(), String> {
+    let opened = match OwnedHkey::open(
+        HKEY_LOCAL_MACHINE,
+        ENVIRONMENT_KEY,
+        KEY_READ | KEY_SET_VALUE | KEY_WOW64_64KEY,
+    ) {
+        Ok(key) => key,
+        Err(ERROR_FILE_NOT_FOUND) => return Ok(()),
+        Err(code) => return Err(format!("RegOpenKeyExW failed: {code:?}")),
+    };
+    (|| -> Result<(), String> {
+        let mut value_type = REG_SZ;
+        let mut size = 0u32;
+        // SAFETY: querying value length with `None` buffer on the open `key`.
+        let status = unsafe {
+            RegQueryValueExW(
+                opened.raw(),
+                windows_sys::core::w!("Path"),
+                std::ptr::null(),
+                &raw mut value_type,
+                std::ptr::null_mut(),
+                &raw mut size,
+            )
+        };
+        if status == ERROR_FILE_NOT_FOUND {
+            return Ok(());
+        }
+        if status != ERROR_SUCCESS {
+            return Err(format!("RegQueryValueExW failed: {status:?}"));
+        }
+        let mut buffer = vec![0u16; (size as usize / 2).max(1)];
+        let mut read = size;
+        // SAFETY: `buffer` has at least `read` bytes of writable allocation matching `&mut read`.
+        let status = unsafe {
+            RegQueryValueExW(
+                opened.raw(),
+                windows_sys::core::w!("Path"),
+                std::ptr::null(),
+                &raw mut value_type,
+                buffer.as_mut_ptr().cast(),
+                &raw mut read,
+            )
+        };
+        if status != ERROR_SUCCESS {
+            return Err(format!("RegQueryValueExW failed: {status:?}"));
+        }
+        let length = (read as usize / 2).min(buffer.len());
+        let current = String::from_utf16_lossy(&buffer[..length]);
+        let current = current.trim_end_matches('\0');
+
+        let Some(replacement) = path_without_entry(current, install_dir) else {
+            return Ok(());
+        };
+        let write_type = if value_type == REG_EXPAND_SZ {
+            REG_EXPAND_SZ
+        } else {
+            REG_SZ
+        };
+        let replacement = wide(OsStr::new(&replacement));
+        // SAFETY: `replacement` is a contiguous initialized `[u16]` slice, valid to view as `len * 2` bytes.
+        let bytes = unsafe {
+            std::slice::from_raw_parts(
+                replacement.as_ptr() as *const u8,
+                replacement.len() * size_of::<u16>(),
+            )
+        };
+        // SAFETY: `key` is open with `KEY_SET_VALUE` and `bytes` is a NUL-terminated UTF-16 buffer.
+        let status = unsafe {
+            RegSetValueExW(
+                opened.raw(),
+                windows_sys::core::w!("Path"),
+                0,
+                write_type,
+                bytes.as_ptr(),
+                bytes.len() as u32,
+            )
+        };
+        if status != ERROR_SUCCESS {
+            return Err(format!("RegSetValueExW failed: {status:?}"));
+        }
+        broadcast_environment_change();
+        Ok(())
+    })()
+}
+
+fn path_without_entry(current: &str, install_dir: &Path) -> Option<String> {
+    let install = install_dir
+        .to_string_lossy()
+        .trim_end_matches(['\\', '/'])
+        .to_ascii_lowercase();
+    if install.is_empty() {
+        return None;
+    }
+    let mut kept = Vec::new();
+    let mut changed = false;
+    for part in current.split(';') {
+        let entry = part
+            .trim()
+            .trim_matches('"')
+            .trim_end_matches(['\\', '/'])
+            .to_ascii_lowercase();
+        if entry == install {
+            changed = true;
+        } else {
+            kept.push(part.to_string());
+        }
+    }
+    changed.then(|| kept.join(";"))
+}
+
+fn broadcast_environment_change() {
+    let environment = wide(std::ffi::OsStr::new("Environment"));
+    // SAFETY: `environment` is null-terminated and outlives the synchronous `SendMessageTimeoutW` broadcast.
+    unsafe {
+        let _ = SendMessageTimeoutW(
+            HWND_BROADCAST,
+            WM_SETTINGCHANGE,
+            0,
+            environment.as_ptr() as isize,
+            SMTO_ABORTIFHUNG,
+            5000,
+            std::ptr::null_mut(),
+        );
+    }
+}
+
+const RUN_KEY: &str = r"Software\Microsoft\Windows\CurrentVersion\Run";
+
+pub(crate) fn remove_autostart_values_for(profiles: &[(String, PathBuf)]) -> Vec<String> {
+    let mut failures = Vec::new();
+    for (sid, _) in profiles {
+        let subkey = format!(r"{sid}\{RUN_KEY}");
+        if let Err(error) = remove_run_value(HKEY_USERS, &subkey) {
+            failures.push(format!("autostart value for {sid}: {error}"));
+        }
+    }
+    if let Err(error) = remove_run_value(HKEY_CURRENT_USER, RUN_KEY) {
+        failures.push(format!("autostart value: {error}"));
+    }
+    failures
+}
+
+fn remove_run_value(root: HKEY, subkey: &str) -> Result<(), String> {
+    let key = match OwnedHkey::open(root, subkey, KEY_SET_VALUE) {
+        Ok(key) => key,
+        Err(ERROR_FILE_NOT_FOUND) => return Ok(()),
+        Err(code) => return Err(format!("RegOpenKeyExW failed: {code:?}")),
+    };
+    // SAFETY: `key` is an open registry key with `KEY_SET_VALUE` permission and static wide literal "Cairn".
+    let deleted = unsafe { RegDeleteValueW(key.raw(), windows_sys::core::w!("Cairn")) };
+    if deleted != ERROR_SUCCESS && deleted != ERROR_FILE_NOT_FOUND {
+        return Err(format!("RegDeleteValueW failed: {deleted:?}"));
+    }
+    Ok(())
+}
+
 #[cfg(test)]
 mod tests {
-    use super::{is_local_profile, optional_subkey_value};
+    use super::{is_local_profile, optional_subkey_value, path_without_entry};
     use std::path::Path;
 
     #[test]
@@ -217,6 +371,28 @@ mod tests {
             optional_subkey_value("unrelated", "DisplayName", Ok(Some("Cairn".to_string()))),
             Some("Cairn".to_string())
         );
+    }
+
+    #[test]
+    fn the_machine_path_loses_only_the_install_entry() {
+        let install = Path::new(r"C:\Program Files\Cairn");
+        assert_eq!(
+            path_without_entry(r"C:\Tools;C:\Program Files\Cairn;C:\More", install),
+            Some(r"C:\Tools;C:\More".to_string())
+        );
+        assert_eq!(
+            path_without_entry(r#""C:\Program Files\Cairn\";C:\Tools"#, install),
+            Some(r"C:\Tools".to_string())
+        );
+        assert_eq!(
+            path_without_entry(r"%SystemRoot%;C:\Program Files\CAIRN", install),
+            Some(r"%SystemRoot%".to_string())
+        );
+        assert_eq!(
+            path_without_entry(r"C:\Tools;C:\Program Files\Cairn64", install),
+            None
+        );
+        assert_eq!(path_without_entry(";C:\\Tools", Path::new("")), None);
     }
 
     #[test]

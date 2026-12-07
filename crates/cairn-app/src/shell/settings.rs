@@ -16,8 +16,7 @@ use std::fs;
 use std::path::{Path, PathBuf};
 
 pub const LANGUAGE_SYSTEM: &str = "system";
-pub const LANGUAGE_ZH_CN: &str = "zh-CN";
-pub const LANGUAGE_EN_US: &str = "en-US";
+pub use cairn_ui::locale::{LANGUAGE_EN_US, LANGUAGE_ZH_CN};
 
 pub const THEME_SYSTEM: &str = "system";
 pub const THEME_LIGHT: &str = "light";
@@ -325,7 +324,7 @@ pub fn set_autostart_registry(enable: bool) -> Result<(), Box<dyn std::error::Er
 
         if let Some(current_exe) = current_exe {
             let exe_str = autostart_command(&current_exe);
-            let wide: Vec<u16> = exe_str.encode_utf16().chain(std::iter::once(0)).collect();
+            let wide: Vec<u16> = crate::win32::to_wide_literal(&exe_str);
 
             let res = RegSetValueExW(
                 hkey,
@@ -389,11 +388,6 @@ impl AppSettings {
         let content = fs::read_to_string(path)?;
         let settings = toml::from_str(&content)?;
         Ok(settings)
-    }
-
-    pub fn save(&self) -> std::io::Result<()> {
-        let path = default_settings_path();
-        self.save_to_path(&path)
     }
 
     pub fn save_to_path(&self, path: &Path) -> std::io::Result<()> {

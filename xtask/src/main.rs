@@ -10,7 +10,6 @@
 mod bench;
 mod changelog_check;
 mod comment_check;
-mod corpus;
 mod docs_check;
 mod gate_common;
 mod hygiene_check;
@@ -28,9 +27,9 @@ use std::path::{Path, PathBuf};
 use std::process::{Command, ExitCode, Stdio};
 use std::time::Instant;
 use xtask::output::{
-    Cell, KeyValues, OutputMode, StepRecord, StepRunner, StepStatus, Table, TableFooter,
-    clean_path, finish_check_report, format_count, format_duration, plural, print_command_failure,
-    print_title, print_verdict, strip_workspace_prefix, summarize_error_for_table,
+    Cell, OutputMode, StepRecord, StepRunner, StepStatus, Table, TableFooter, finish_check_report,
+    format_duration, plural, print_command_failure, print_gate_pass, print_title,
+    strip_workspace_prefix, summarize_error_for_table,
 };
 #[cfg(feature = "package")]
 use xtask::package;
@@ -134,13 +133,6 @@ enum Commands {
         #[arg(short, long, default_value = "dist")]
         out_dir: PathBuf,
     },
-    /// Generate synthetic file corpus for stress testing
-    GenCorpus {
-        #[arg(short, long, default_value = "corpus.tsv")]
-        output: PathBuf,
-        #[arg(short, long, default_value_t = 1_000_000)]
-        count: usize,
-    },
     /// Run the cost-model benchmark against a synthetic corpus
     #[cfg(feature = "bench")]
     BenchQuery {
@@ -184,57 +176,68 @@ struct Gate {
     run: fn(&Path) -> Result<String, String>,
 }
 
-fn gates() -> [Gate; 8] {
-    [
-        Gate {
-            name: "i18n",
-            docs_only: false,
-            repro: "cargo xtask check-i18n",
-            run: i18n_check::check_i18n_summary,
-        },
-        Gate {
-            name: "size",
-            docs_only: false,
-            repro: "cargo xtask check-size",
-            run: size_check::check_size_summary,
-        },
-        Gate {
-            name: "tests",
-            docs_only: false,
-            repro: "cargo xtask check-tests",
-            run: tests_gate::check_tests_summary,
-        },
-        Gate {
-            name: "comments",
-            docs_only: false,
-            repro: "cargo xtask check-comments",
-            run: comment_check::check_comments_summary,
-        },
-        Gate {
-            name: "docs",
-            docs_only: true,
-            repro: "cargo xtask check-docs",
-            run: docs_check::check_docs_summary,
-        },
-        Gate {
-            name: "hygiene",
-            docs_only: true,
-            repro: "cargo xtask check-hygiene",
-            run: hygiene_check::check_hygiene_summary,
-        },
-        Gate {
-            name: "version",
-            docs_only: true,
-            repro: "cargo xtask check-hygiene",
-            run: version_check::check_versions_summary,
-        },
-        Gate {
-            name: "changelog",
-            docs_only: true,
-            repro: "cargo xtask check-changelog",
-            run: changelog_check::check_changelog_summary,
-        },
-    ]
+const GATE_I18N: Gate = Gate {
+    name: "i18n",
+    docs_only: false,
+    repro: "cargo xtask check-i18n",
+    run: i18n_check::check_i18n_summary,
+};
+const GATE_SIZE: Gate = Gate {
+    name: "size",
+    docs_only: false,
+    repro: "cargo xtask check-size",
+    run: size_check::check_size_summary,
+};
+const GATE_TESTS: Gate = Gate {
+    name: "tests",
+    docs_only: false,
+    repro: "cargo xtask check-tests",
+    run: tests_gate::check_tests_summary,
+};
+const GATE_COMMENTS: Gate = Gate {
+    name: "comments",
+    docs_only: false,
+    repro: "cargo xtask check-comments",
+    run: comment_check::check_comments_summary,
+};
+const GATE_DOCS: Gate = Gate {
+    name: "docs",
+    docs_only: true,
+    repro: "cargo xtask check-docs",
+    run: docs_check::check_docs_summary,
+};
+const GATE_HYGIENE: Gate = Gate {
+    name: "hygiene",
+    docs_only: true,
+    repro: "cargo xtask check-hygiene",
+    run: hygiene_check::check_hygiene_summary,
+};
+const GATE_VERSION: Gate = Gate {
+    name: "version",
+    docs_only: true,
+    repro: "cargo xtask check-hygiene",
+    run: version_check::check_versions_summary,
+};
+const GATE_CHANGELOG: Gate = Gate {
+    name: "changelog",
+    docs_only: true,
+    repro: "cargo xtask check-changelog",
+    run: changelog_check::check_changelog_summary,
+};
+
+const GATES: &[Gate] = &[
+    GATE_I18N,
+    GATE_SIZE,
+    GATE_TESTS,
+    GATE_COMMENTS,
+    GATE_DOCS,
+    GATE_HYGIENE,
+    GATE_VERSION,
+    GATE_CHANGELOG,
+];
+
+fn gates() -> Vec<Gate> {
+    GATES.to_vec()
 }
 
 fn run_gates_parallel(
@@ -329,42 +332,48 @@ fn run_check(workspace: &Path, docs_only: bool, fail_fast: bool) -> bool {
     finish_check_report(mode, &records, started.elapsed(), !fail_fast)
 }
 
-fn collect_gate_summary(workspace: &Path, mode: OutputMode) -> Result<String, String> {
+fn gates_table(workspace: &Path, mode: OutputMode) -> Result<String, String> {
     let all = gates();
     let started = Instant::now();
+    let records: Vec<StepRecord> = run_gates_parallel(workspace, &all)
+        .into_iter()
+        .map(|(gate, elapsed, outcome)| gate_record(workspace, gate, elapsed, outcome))
+        .collect();
+    let failures: Vec<String> = records
+        .iter()
+        .filter(|record| record.status == StepStatus::Fail)
+        .map(|record| {
+            format!(
+                "{}:\n{}",
+                record.name,
+                record.error.as_deref().unwrap_or_default()
+            )
+        })
+        .collect();
+    if !failures.is_empty() {
+        return Err(failures.join("\n\n"));
+    }
     let mut table = Table::new(&["STATUS", "GATE", "ELAPSED", "DETAIL"]);
-    let mut failures = Vec::new();
-    for (gate, elapsed, outcome) in run_gates_parallel(workspace, &all) {
-        match outcome {
-            Ok(summary) => table.push_row(vec![
-                Cell::pass(),
-                Cell::plain(gate.name),
-                Cell::plain(format_duration(elapsed)),
-                Cell::plain(summary),
-            ]),
-            Err(raw_error) => {
-                let error = strip_workspace_prefix(&raw_error, workspace);
-                failures.push(format!("{}:\n{error}", gate.name));
-            }
-        }
+    for record in &records {
+        table.push_row(vec![
+            Cell::pass(),
+            Cell::plain(record.name.clone()),
+            Cell::plain(format_duration(record.elapsed)),
+            Cell::plain(record.summary.clone()),
+        ]);
     }
-    if failures.is_empty() {
-        let footer = TableFooter::pass(format!(
-            "{}/{} {} passed ({} wall)",
-            all.len(),
-            all.len(),
-            plural(all.len(), "gate", "gates"),
-            format_duration(started.elapsed())
-        ));
-        Ok(table
-            .render_with_footer(mode, 4, &footer)
-            .trim_end_matches('\n')
-            .to_string())
-    } else {
-        Err(failures.join("\n\n"))
-    }
+    let footer = TableFooter::pass(format!(
+        "{}/{} {} passed ({} wall)",
+        records.len(),
+        records.len(),
+        plural(records.len(), "gate", "gates"),
+        format_duration(started.elapsed())
+    ));
+    Ok(table
+        .render_with_footer(mode, 4, &footer)
+        .trim_end_matches('\n')
+        .to_string())
 }
-
 fn run_cargo_captured(
     workspace: &Path,
     mode: OutputMode,
@@ -497,7 +506,7 @@ fn run_verify(
             });
             let gates_handle = scope.spawn(|| {
                 let started = Instant::now();
-                let res = collect_gate_summary(&workspace, mode);
+                let res = gates_table(&workspace, mode);
                 (started.elapsed(), res)
             });
             let nextest_handle = scope.spawn(|| !skip_tests && has_cargo_nextest(&workspace));
@@ -528,10 +537,14 @@ fn run_verify(
         return runner.finish();
     }
 
+    let gate_count = gates().len();
     runner.record_completed_step(
         "repository-gates",
         gates_elapsed,
-        "8/8 gates passed",
+        &format!(
+            "{gate_count}/{gate_count} {} passed",
+            plural(gate_count, "gate", "gates")
+        ),
         Some("cargo xtask check".to_string()),
         &gates_result,
     );
@@ -573,6 +586,23 @@ fn run_verify(
     }
 
     runner.finish()
+}
+
+fn run_gate_command(
+    workspace: &Path,
+    mode: OutputMode,
+    command: &str,
+    selected: &[&Gate],
+) -> ExitCode {
+    for gate in selected {
+        match (gate.run)(workspace) {
+            Ok(summary) => print_gate_pass(mode, gate.name, &summary),
+            Err(error) => {
+                return finish_standalone(mode, command, Some(workspace), Err(error));
+            }
+        }
+    }
+    ExitCode::SUCCESS
 }
 
 fn finish_standalone(
@@ -620,49 +650,30 @@ fn main() -> ExitCode {
                 ExitCode::FAILURE
             }
         }
-        Commands::CheckI18n { workspace } => finish_standalone(
-            mode,
-            "check-i18n",
-            Some(&workspace),
-            i18n_check::check_i18n(&workspace),
-        ),
-        Commands::CheckDocs { workspace } => finish_standalone(
-            mode,
-            "check-docs",
-            Some(&workspace),
-            docs_check::check_docs(&workspace),
-        ),
-        Commands::CheckSize { workspace } => finish_standalone(
-            mode,
-            "check-size",
-            Some(&workspace),
-            size_check::check_size(&workspace),
-        ),
-        Commands::CheckTests { workspace } => finish_standalone(
-            mode,
-            "check-tests",
-            Some(&workspace),
-            tests_gate::check_tests(&workspace),
-        ),
-        Commands::CheckHygiene { workspace } => finish_standalone(
+        Commands::CheckI18n { workspace } => {
+            run_gate_command(&workspace, mode, "check-i18n", &[&GATE_I18N])
+        }
+        Commands::CheckDocs { workspace } => {
+            run_gate_command(&workspace, mode, "check-docs", &[&GATE_DOCS])
+        }
+        Commands::CheckSize { workspace } => {
+            run_gate_command(&workspace, mode, "check-size", &[&GATE_SIZE])
+        }
+        Commands::CheckTests { workspace } => {
+            run_gate_command(&workspace, mode, "check-tests", &[&GATE_TESTS])
+        }
+        Commands::CheckHygiene { workspace } => run_gate_command(
+            &workspace,
             mode,
             "check-hygiene",
-            Some(&workspace),
-            hygiene_check::check_hygiene(&workspace)
-                .and_then(|()| version_check::check_versions(&workspace).map(|_| ())),
+            &[&GATE_HYGIENE, &GATE_VERSION],
         ),
-        Commands::CheckChangelog { workspace } => finish_standalone(
-            mode,
-            "check-changelog",
-            Some(&workspace),
-            changelog_check::check_changelog(&workspace),
-        ),
-        Commands::CheckComments { workspace } => finish_standalone(
-            mode,
-            "check-comments",
-            Some(&workspace),
-            comment_check::check_comments(&workspace),
-        ),
+        Commands::CheckChangelog { workspace } => {
+            run_gate_command(&workspace, mode, "check-changelog", &[&GATE_CHANGELOG])
+        }
+        Commands::CheckComments { workspace } => {
+            run_gate_command(&workspace, mode, "check-comments", &[&GATE_COMMENTS])
+        }
         #[cfg(feature = "package")]
         Commands::Package { out_dir } => finish_standalone(
             mode,
@@ -670,28 +681,6 @@ fn main() -> ExitCode {
             None,
             package::run_package(out_dir).map_err(|err| err.to_string()),
         ),
-        Commands::GenCorpus { output, count } => {
-            let started = Instant::now();
-            print_title(mode, "Cairn GenCorpus", None);
-            let mut kv = KeyValues::new();
-            kv.push("Output", clean_path(&output));
-            kv.push("Records", format_count(count));
-            print!("{}", kv.render(mode, 2));
-            let result = corpus::generate_synthetic_corpus(&output, count)
-                .map(|()| {
-                    print_verdict(
-                        mode,
-                        true,
-                        &format!(
-                            "Generated {} records ({})",
-                            format_count(count),
-                            format_duration(started.elapsed())
-                        ),
-                    );
-                })
-                .map_err(|err| err.to_string());
-            finish_standalone(mode, "gen-corpus", None, result)
-        }
         #[cfg(feature = "bench")]
         Commands::BenchQuery {
             corpus,

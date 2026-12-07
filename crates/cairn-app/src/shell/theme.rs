@@ -8,43 +8,22 @@
 //! [`ShellTokens`], the semantic role snapshot a shell view reads once per frame.
 //!
 //! ## Design notes
-//! - `apply_resolved` installs the appearance once during bootstrap, before the window opens; later preference changes go through `set_dark_mode` or `set_zoom`.
+//! - Appearance changes go through `cairn_ui::theme` (`apply_appearance`, `set_dark_mode`, `set_zoom`); this module only caches the derived contrast roles those changes invalidate.
 //! - `set_zoom` rescales the shell by moving the theme's base font, so type, spacing, control frames and icons keep the relationships they had at 1.0.
 //! - `rem` is the pixel length every helper in `crate::app::layout` is a multiple of.
 //! - `ShellTokens.control_stroke` is held at 3:1 against the page and muted surfaces.
 //! - `row_background`: the selected row keeps the same `row_hover` fill and relies on its foreground and `aria-selected`, not colour alone, to announce selection.
-//! - `refresh_shell_tokens` refreshes the cached frame tokens after any appearance change so `render` never runs `contrast_ratio` searches per frame.
+//! - only the contrast-derived roles (`control_stroke`, `warning_ink`) are cached (filled on first use per theme key); every other role is read from the theme per snapshot.
 
 use gpui_kit::component::{ActiveTheme, Theme};
-use gpui_kit::gpui::{App, Global, Hsla, Pixels, Window};
+use gpui_kit::gpui::{App, Hsla, Pixels};
 
 pub use cairn_ui::brand::{
     BASE_FONT_PX, BRAND_TITLE_SIZE, HAIRLINE, RADIUS, SERIF_LINE_HEIGHT, SMALL_TEXT_SIZE,
     UI_ICON_SIZE, serif_font, tabular_figures,
 };
 pub use cairn_ui::locale::system_prefers_dark;
-pub use cairn_ui::theme::{clamp_zoom, control_stroke, overlay_scrollbar, warning_ink};
-
-pub fn apply_resolved(is_dark: bool, zoom_level: f32, cx: &mut App) {
-    cairn_ui::theme::apply_appearance(is_dark, clamp_zoom(zoom_level), cx);
-    refresh_shell_tokens(cx);
-}
-
-pub fn set_dark_mode(dark: bool, cx: &mut App) -> bool {
-    let resolved = cairn_ui::theme::set_dark_mode(dark, cx);
-    refresh_shell_tokens(cx);
-    resolved
-}
-
-pub fn set_zoom(zoom: f32, cx: &mut App) -> f32 {
-    let resolved = cairn_ui::theme::set_zoom(zoom, cx);
-    refresh_shell_tokens(cx);
-    resolved
-}
-
-pub fn rem(window: &Window) -> Pixels {
-    cairn_ui::theme::rem(window)
-}
+pub use cairn_ui::theme::{control_stroke, overlay_scrollbar, warning_ink};
 
 #[derive(Clone, Copy, Debug)]
 pub struct ShellTokens {
@@ -68,8 +47,6 @@ pub struct ShellTokens {
     pub warning_ink: Hsla,
     pub badge: Hsla,
     pub badge_foreground: Hsla,
-    pub badge_muted: Hsla,
-    pub badge_muted_foreground: Hsla,
     pub danger: Hsla,
     pub danger_foreground: Hsla,
     pub radius: Pixels,
@@ -77,17 +54,8 @@ pub struct ShellTokens {
 
 impl ShellTokens {
     pub fn current(cx: &App) -> Self {
-        let key = ThemeKey::from_theme(cx.theme());
-        if let Some(cached) = cx.try_global::<CachedShellTokens>()
-            && cached.key == key
-        {
-            return cached.tokens;
-        }
-        Self::compute(cx)
-    }
-
-    fn compute(cx: &App) -> Self {
         let theme = cx.theme();
+        let (stroke, warning) = derived_tokens(theme);
         Self {
             background: theme.background,
             muted: theme.muted,
@@ -98,8 +66,7 @@ impl ShellTokens {
             status_bar: theme.status_bar,
             table_head: theme.table_head,
             table_head_foreground: theme.table_head_foreground,
-            control_stroke: control_stroke(theme),
-
+            control_stroke: stroke,
             foreground: theme.foreground,
             muted_foreground: theme.muted_foreground,
             border: theme.border,
@@ -107,11 +74,9 @@ impl ShellTokens {
             caret: theme.caret,
             selection: theme.selection,
             row_hover: theme.list_hover,
-            warning_ink: warning_ink(theme),
+            warning_ink: warning,
             badge: theme.secondary,
             badge_foreground: theme.secondary_foreground,
-            badge_muted: theme.muted,
-            badge_muted_foreground: theme.muted_foreground,
             danger: theme.danger,
             danger_foreground: theme.danger_foreground,
             radius: RADIUS,
@@ -129,100 +94,51 @@ impl ShellTokens {
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 struct ThemeKey {
-    is_dark: bool,
+    border: Hsla,
     background: Hsla,
     muted: Hsla,
-    muted_foreground: Hsla,
-    secondary: Hsla,
-    secondary_foreground: Hsla,
+    title_bar: Hsla,
     warning: Hsla,
-    border: Hsla,
 }
 
 impl ThemeKey {
     fn from_theme(theme: &Theme) -> Self {
         Self {
-            is_dark: theme.mode.is_dark(),
+            border: theme.border,
             background: theme.background,
             muted: theme.muted,
-            muted_foreground: theme.muted_foreground,
-            secondary: theme.secondary,
-            secondary_foreground: theme.secondary_foreground,
+            title_bar: theme.title_bar,
             warning: theme.warning,
-            border: theme.border,
         }
     }
 }
 
 #[derive(Clone, Copy)]
-struct CachedShellTokens {
+struct CachedDerivedTokens {
     key: ThemeKey,
-    tokens: ShellTokens,
+    control_stroke: Hsla,
+    warning_ink: Hsla,
 }
 
-impl Global for CachedShellTokens {}
-
-fn resolve_cached_tokens<K: PartialEq + Copy, V: Copy>(
-    cached: &mut Option<(K, V)>,
-    key: K,
-    compute: impl FnOnce() -> V,
-) -> V {
-    if let Some((cached_key, cached_value)) = *cached
-        && cached_key == key
-    {
-        return cached_value;
-    }
-    let value = compute();
-    *cached = Some((key, value));
-    value
+thread_local! {
+    static DERIVED_TOKENS: std::cell::RefCell<Option<CachedDerivedTokens>> =
+        const { std::cell::RefCell::new(None) };
 }
 
-pub fn refresh_shell_tokens(cx: &mut App) {
-    let key = ThemeKey::from_theme(cx.theme());
-    let mut slot = cx
-        .try_global::<CachedShellTokens>()
-        .map(|cached| (cached.key, cached.tokens));
-    let tokens = resolve_cached_tokens(&mut slot, key, || ShellTokens::compute(cx));
-    cx.set_global(CachedShellTokens { key, tokens });
-}
-
-pub fn ensure_shell_tokens(cx: &mut App) {
-    let key = ThemeKey::from_theme(cx.theme());
-    let already_valid = cx
-        .try_global::<CachedShellTokens>()
-        .is_some_and(|cached| cached.key == key);
-    if !already_valid {
-        let tokens = ShellTokens::compute(cx);
-        cx.set_global(CachedShellTokens { key, tokens });
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn cached_tokens_recompute_only_when_theme_key_changes() {
-        let mut slot: Option<(u8, u32)> = None;
-        let mut computes = 0usize;
-
-        let first = resolve_cached_tokens(&mut slot, 1, || {
-            computes += 1;
-            100
+fn derived_tokens(theme: &Theme) -> (Hsla, Hsla) {
+    let key = ThemeKey::from_theme(theme);
+    DERIVED_TOKENS.with(|cache| {
+        if let Some(cached) = &*cache.borrow()
+            && cached.key == key
+        {
+            return (cached.control_stroke, cached.warning_ink);
+        }
+        let pair = (control_stroke(theme), warning_ink(theme));
+        *cache.borrow_mut() = Some(CachedDerivedTokens {
+            key,
+            control_stroke: pair.0,
+            warning_ink: pair.1,
         });
-        let second = resolve_cached_tokens(&mut slot, 1, || {
-            computes += 1;
-            200
-        });
-        assert_eq!(first, 100);
-        assert_eq!(second, 100);
-        assert_eq!(computes, 1);
-
-        let third = resolve_cached_tokens(&mut slot, 2, || {
-            computes += 1;
-            300
-        });
-        assert_eq!(third, 300);
-        assert_eq!(computes, 2);
-    }
+        pair
+    })
 }

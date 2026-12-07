@@ -141,8 +141,9 @@ mod confirmation_tests {
 
 #[cfg(test)]
 mod visibility_tests {
-    use super::{CairnApp, ContentIndexState, EscapeQuery, GroupCommand, SelectNextRow};
+    use super::{CairnApp, ContentIndexState, GroupCommand};
     use crate::search::ResultSetChange;
+    use crate::shell::commands::{EscapeQuery, SelectNextRow};
     use crate::shell::menu_popup::menu_entries;
     use gpui_kit::gpui::{AnyWindowHandle, AppContext as _, Entity, WindowOptions};
 

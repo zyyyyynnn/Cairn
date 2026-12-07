@@ -810,12 +810,6 @@ fn check_crate_doctests_and_entrypoints(
     Ok(())
 }
 
-pub fn check_tests(workspace: &Path) -> Result<(), String> {
-    let summary = check_tests_summary(workspace)?;
-    xtask::output::print_gate_pass(xtask::output::OutputMode::from_env(), "tests", &summary);
-    Ok(())
-}
-
 pub(crate) fn check_tests_summary(workspace: &Path) -> Result<String, String> {
     let mut files = collect_rust_files(workspace)?;
     files.sort();

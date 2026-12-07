@@ -879,10 +879,6 @@ fn real_package_builds_msi_and_setup() {
     let temp_dir = tempfile::tempdir().expect("tempdir");
     let dist = temp_dir.path().join("dist");
     fs::create_dir_all(&dist).expect("create dist");
-    for obsolete in OBSOLETE_ARTIFACTS {
-        fs::write(dist.join(obsolete), b"retired artifact").expect("seed a retired artifact");
-    }
-
     run_package(&dist).expect("real packaging");
 
     for name in RELEASE_ARTIFACTS {
@@ -896,13 +892,6 @@ fn real_package_builds_msi_and_setup() {
         "staging directories were left behind: {:?}",
         staging_entries(&dist)
     );
-    for obsolete in OBSOLETE_ARTIFACTS {
-        assert!(
-            !dist.join(obsolete).exists(),
-            "the retired artifact {obsolete} must not remain in dist/"
-        );
-    }
-
     let msi_path = dist.join(MSI_NAME);
     let setup_path = dist.join(SETUP_EXE_NAME);
     let sums = fs::read_to_string(dist.join(SHA256SUMS_NAME)).expect("read checksums");
@@ -1030,4 +1019,9 @@ fn real_package_builds_msi_and_setup() {
         summary.starts_with("x64"),
         "MSI summary template must target x64, got {summary:?}"
     );
+}
+
+fn sha256_digest(data: &[u8]) -> String {
+    use sha2::{Digest, Sha256};
+    cairn_setup::encode_lower_hex(&Sha256::digest(data))
 }

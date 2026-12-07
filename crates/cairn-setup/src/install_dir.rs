@@ -15,10 +15,9 @@
 
 use std::path::{Path, PathBuf};
 use std::process::Command;
-use std::time::{SystemTime, UNIX_EPOCH};
 
 use crate::PRODUCT_FILES;
-use crate::platform::{log_directory, open_cleanup_handle};
+use crate::platform::open_cleanup_handle;
 use windows_sys::Win32::Storage::FileSystem::FILE_ATTRIBUTE_DIRECTORY;
 
 #[derive(Debug, Default, PartialEq, Eq)]
@@ -107,32 +106,6 @@ if ($remaining.Count -gt 0) { \
 }; \
 [System.IO.File]::WriteAllText($result, $outcome)";
 
-fn system32(program: &str) -> PathBuf {
-    use windows_sys::Win32::System::SystemInformation::GetSystemDirectoryW;
-    let mut buffer = [0u16; 260];
-    // SAFETY: `buffer` is a writable stack array of MAX_PATH UTF-16 code units and its length is
-    // passed as the capacity.
-    let length = unsafe { GetSystemDirectoryW(buffer.as_mut_ptr(), buffer.len() as u32) } as usize;
-    let directory = if length > 0 && length < buffer.len() {
-        PathBuf::from(String::from_utf16_lossy(&buffer[..length]))
-    } else {
-        PathBuf::from(r"C:\Windows\System32")
-    };
-    directory.join(program)
-}
-
-fn cleanup_result_path() -> std::io::Result<PathBuf> {
-    let dir = log_directory()?;
-    let stamp = SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .map(|duration| duration.as_secs())
-        .unwrap_or_default();
-    Ok(dir.join(format!(
-        "CairnSetup-{stamp}-{}.cleanup.log",
-        std::process::id()
-    )))
-}
-
 fn remove_verified_file(path: &Path) -> std::io::Result<()> {
     let handle = open_cleanup_handle(path)?;
     let attributes = handle.verify(path)?;
@@ -190,9 +163,9 @@ fn cleanup_command(
 ) -> Command {
     use std::os::windows::process::CommandExt;
     use std::process::Stdio;
-    const CREATE_NO_WINDOW: u32 = 0x0800_0000;
-
-    let mut command = Command::new(system32(r"WindowsPowerShell\v1.0\powershell.exe"));
+    let mut command = Command::new(
+        crate::platform::system_directory().join(r"WindowsPowerShell\v1.0\powershell.exe"),
+    );
     command
         .args([
             "-NoLogo",
@@ -214,7 +187,7 @@ fn cleanup_command(
         .stdin(Stdio::null())
         .stdout(Stdio::null())
         .stderr(Stdio::null())
-        .creation_flags(CREATE_NO_WINDOW);
+        .creation_flags(crate::platform::CREATE_NO_WINDOW);
     command
 }
 
@@ -232,7 +205,8 @@ pub fn spawn_install_dir_cleanup(install_dir: &Path) -> Result<DeferredCleanup, 
         return Ok(DeferredCleanup::default());
     }
 
-    let result_path = cleanup_result_path().map_err(|error| error.to_string())?;
+    let result_path =
+        crate::platform::log_path("cleanup.log").map_err(|error| error.to_string())?;
     let manifest = format!("pending={}\n", removal.files.join(";"));
     if let Err(error) = std::fs::write(&result_path, manifest) {
         return Err(format!(

@@ -41,17 +41,8 @@ pub(crate) fn scan_rust_source(source: &str) -> ScannedSource {
             continue;
         }
 
-        if ch == '"'
-            || (ch == 'b'
-                && i + 1 < chars.len()
-                && chars[i + 1] == '"'
-                && prev_is_boundary(&chars, i))
-        {
-            if ch == 'b' {
-                i += 2;
-            } else {
-                i += 1;
-            }
+        if let Some(after_prefix) = match_quoted_string_prefix(&chars, i) {
+            i = after_prefix;
             while i < chars.len() {
                 if chars[i] == '\n' {
                     code_lines.push((line, std::mem::take(&mut cur_code)));
@@ -75,8 +66,8 @@ pub(crate) fn scan_rust_source(source: &str) -> ScannedSource {
             continue;
         }
 
-        if ch == '\'' && is_char_literal(&chars, i) {
-            i = skip_char_literal(&chars, i);
+        if let Some(next) = try_skip_char_literal(&chars, i) {
+            i = next;
             continue;
         }
 
@@ -142,20 +133,20 @@ fn push_comment(comments: &mut Vec<(usize, String)>, line: usize, mut text: Stri
     comments.push((line, text));
 }
 
-fn prev_is_boundary(chars: &[char], idx: usize) -> bool {
+pub(crate) fn prev_is_boundary(chars: &[char], idx: usize) -> bool {
     idx == 0 || !is_ident_char(chars[idx - 1])
 }
 
-fn is_ident_char(ch: char) -> bool {
+pub(crate) fn is_ident_char(ch: char) -> bool {
     ch.is_ascii_alphanumeric() || ch == '_'
 }
 
-fn match_raw_string_start(chars: &[char], idx: usize) -> Option<(usize, usize)> {
+pub(crate) fn match_raw_string_start(chars: &[char], idx: usize) -> Option<(usize, usize)> {
     if !prev_is_boundary(chars, idx) {
         return None;
     }
     let mut pos = idx;
-    if chars[pos] == 'b' {
+    if matches!(chars[pos], 'b' | 'c') {
         pos += 1;
     }
     if pos >= chars.len() || chars[pos] != 'r' {
@@ -167,7 +158,116 @@ fn match_raw_string_start(chars: &[char], idx: usize) -> Option<(usize, usize)> 
         hashes += 1;
         pos += 1;
     }
-    (pos < chars.len() && chars[pos] == '"').then(|| (pos + 1, hashes))
+    (pos < chars.len() && chars[pos] == '"').then_some((pos + 1, hashes))
+}
+
+pub(crate) fn scan_raw_string(chars: &[char], mut i: usize, hashes: usize) -> (String, usize) {
+    let mut literal = String::new();
+    while i < chars.len() {
+        if chars[i] == '"' {
+            let mut matched = 0usize;
+            while matched < hashes && i + 1 + matched < chars.len() && chars[i + 1 + matched] == '#'
+            {
+                matched += 1;
+            }
+            if matched == hashes {
+                return (literal, i + 1 + hashes);
+            }
+        }
+        literal.push(chars[i]);
+        i += 1;
+    }
+    (literal, i)
+}
+
+pub(crate) fn match_quoted_string_prefix(chars: &[char], idx: usize) -> Option<usize> {
+    if chars[idx] == '"' {
+        return Some(idx + 1);
+    }
+    if matches!(chars[idx], 'b' | 'c')
+        && chars.get(idx + 1) == Some(&'"')
+        && prev_is_boundary(chars, idx)
+    {
+        return Some(idx + 2);
+    }
+    None
+}
+
+pub(crate) fn scan_quoted_string(chars: &[char], mut i: usize) -> (String, usize) {
+    let mut literal = String::new();
+    while i < chars.len() && chars[i] != '"' {
+        if chars[i] == '\\' && i + 1 < chars.len() {
+            literal.push(chars[i + 1]);
+            i += 2;
+            continue;
+        }
+        literal.push(chars[i]);
+        i += 1;
+    }
+    if i < chars.len() && chars[i] == '"' {
+        i += 1;
+    }
+    (literal, i)
+}
+
+pub(crate) fn try_skip_char_literal(chars: &[char], idx: usize) -> Option<usize> {
+    let apos = if chars[idx] == '\'' {
+        idx
+    } else if chars[idx] == 'b' && chars.get(idx + 1) == Some(&'\'') && prev_is_boundary(chars, idx)
+    {
+        idx + 1
+    } else {
+        return None;
+    };
+
+    let &next = chars.get(apos + 1)?;
+    if next == '\\' {
+        let mut i = apos + 2;
+        if i < chars.len() && chars[i] != '\n' {
+            i += 1;
+        }
+        while i < chars.len() && chars[i] != '\'' && chars[i] != '\n' {
+            i += 1;
+        }
+        if i < chars.len() && chars[i] == '\'' {
+            return Some(i + 1);
+        }
+        return Some(i);
+    }
+    if next != '\'' && next != '\n' && chars.get(apos + 2) == Some(&'\'') {
+        return Some(apos + 3);
+    }
+    None
+}
+
+pub(crate) fn try_skip_comment(chars: &[char], idx: usize) -> Option<usize> {
+    if chars[idx] != '/' {
+        return None;
+    }
+    if chars.get(idx + 1) == Some(&'/') {
+        let mut i = idx + 2;
+        while i < chars.len() && chars[i] != '\n' {
+            i += 1;
+        }
+        return Some(i);
+    }
+    if chars.get(idx + 1) == Some(&'*') {
+        let mut i = idx + 2;
+        let mut depth = 1usize;
+        while i < chars.len() && depth > 0 {
+            if chars[i] == '/' && chars.get(i + 1) == Some(&'*') {
+                depth += 1;
+                i += 2;
+            } else if chars[i] == '*' && chars.get(i + 1) == Some(&'/') {
+                depth -= 1;
+                i += 2;
+            } else {
+                i += 1;
+            }
+        }
+        return Some(i);
+    }
+    None
 }
 
 fn skip_raw_string(
@@ -201,38 +301,6 @@ fn skip_raw_string(
     }
     i
 }
-
-fn is_char_literal(chars: &[char], idx: usize) -> bool {
-    let Some(&next) = chars.get(idx + 1) else {
-        return false;
-    };
-    if next == '\\' {
-        return true;
-    }
-    next != '\n' && chars.get(idx + 2) == Some(&'\'')
-}
-
-fn skip_char_literal(chars: &[char], idx: usize) -> usize {
-    let mut i = idx + 1;
-    if i < chars.len() && chars[i] == '\\' {
-        i += 1;
-        if i < chars.len() && chars[i] != '\n' {
-            i += 1;
-        }
-        while i < chars.len() && chars[i] != '\'' && chars[i] != '\n' {
-            i += 1;
-        }
-        if i < chars.len() && chars[i] == '\'' {
-            return i + 1;
-        }
-        return i;
-    }
-    if i + 1 < chars.len() && chars[i + 1] == '\'' {
-        return i + 2;
-    }
-    idx + 1
-}
-
 pub(crate) fn collect_rust_files(workspace: &Path) -> Result<Vec<PathBuf>, String> {
     for manifest in xtask::versioning::workspace_members(workspace)? {
         let Some(member) = manifest.parent() else {
@@ -270,4 +338,47 @@ fn collect_rs_recursive(dir: &Path, files: &mut Vec<PathBuf>) -> Result<(), Stri
         }
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::scan_rust_source;
+
+    #[test]
+    fn byte_char_literals_are_skipped_as_literals() {
+        let scanned = scan_rust_source("let x = b'a'; // marker\nlet y = 1;\n");
+        assert_eq!(scanned.comments, vec![(1, " marker".to_string())]);
+        assert_eq!(
+            scanned.code_lines,
+            vec![(1, "let x = ; ".to_string()), (2, "let y = 1;".to_string())]
+        );
+    }
+
+    #[test]
+    fn c_prefixed_strings_hide_comment_markers() {
+        let scanned = scan_rust_source("let s = c\"hi // not a comment\";\nlet y = 1; // real\n");
+        assert_eq!(scanned.comments, vec![(2, " real".to_string())]);
+        assert_eq!(scanned.code_lines[0], (1, "let s = \"\";".to_string()));
+    }
+
+    #[test]
+    fn raw_strings_and_adjacent_quotes_hide_comment_markers() {
+        let scanned = scan_rust_source(
+            "let r = br#\"raw \" // x\"#; // tail\nlet s = \"a \"\" b\"; // after\n",
+        );
+        assert_eq!(
+            scanned.comments,
+            vec![(1, " tail".to_string()), (2, " after".to_string())]
+        );
+    }
+    #[test]
+    fn c_prefixed_raw_strings_hide_comment_markers() {
+        let scanned = scan_rust_source("let r = cr#\"raw // x\"#; // tail\n");
+        assert_eq!(scanned.comments, vec![(1, " tail".to_string())]);
+        assert!(
+            scanned.code_lines[0].1.contains("let r ="),
+            "code before the raw string stays: {:?}",
+            scanned.code_lines[0].1
+        );
+    }
 }

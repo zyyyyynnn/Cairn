@@ -2,30 +2,21 @@
 // Copyright (c) 2026 Cairn Contributors
 // SPDX-License-Identifier: Apache-2.0
 
-use crate::motion::{RESIZE_MAX_WAIT, RESIZE_POLL, RESIZE_QUIET};
+use crate::motion::{DissolveMask, RESIZE_MAX_WAIT, RESIZE_QUIET};
 use std::time::{Duration, Instant};
 
-pub(crate) const SETTLE_POLL: Duration = RESIZE_POLL;
-
-const MAX_POLLS: usize = (RESIZE_MAX_WAIT.as_millis() / RESIZE_POLL.as_millis()) as usize;
-
-#[derive(Debug)]
+#[derive(Debug, Default)]
 pub(crate) struct WindowResizeTracker {
     observed: Option<(f32, f32)>,
-    phase: WindowResizePhase,
+    active: Option<Active>,
+    mask: DissolveMask,
     epoch: u64,
-}
-
-#[derive(Debug)]
-enum WindowResizePhase {
-    Uncovered,
-    Covered(Active),
-    Dissolving(u64),
 }
 
 #[derive(Debug)]
 struct Active {
     epoch: u64,
+    started: Instant,
     last_change: Instant,
 }
 
@@ -34,16 +25,6 @@ pub(crate) enum Observed {
     Unchanged,
     Started(u64),
     Continued,
-}
-
-impl Default for WindowResizeTracker {
-    fn default() -> Self {
-        Self {
-            observed: None,
-            phase: WindowResizePhase::Uncovered,
-            epoch: 0,
-        }
-    }
 }
 
 impl WindowResizeTracker {
@@ -59,78 +40,77 @@ impl WindowResizeTracker {
         if !changed {
             return Observed::Unchanged;
         }
-        match &mut self.phase {
-            WindowResizePhase::Covered(active) => {
+        match &mut self.active {
+            Some(active) => {
                 active.last_change = now;
                 Observed::Continued
             }
-            WindowResizePhase::Uncovered | WindowResizePhase::Dissolving(_) => {
+            None => {
                 self.epoch += 1;
-                self.phase = WindowResizePhase::Covered(Active {
+                self.active = Some(Active {
                     epoch: self.epoch,
+                    started: now,
                     last_change: now,
                 });
+                self.mask.cancel();
                 Observed::Started(self.epoch)
             }
         }
     }
 
     pub(crate) fn is_covered(&self) -> bool {
-        matches!(self.phase, WindowResizePhase::Covered(_))
+        self.active.is_some()
+    }
+
+    pub(crate) fn past_max_wait(&self, now: Instant) -> bool {
+        self.active
+            .as_ref()
+            .is_some_and(|active| now.saturating_duration_since(active.started) >= RESIZE_MAX_WAIT)
+    }
+
+    pub(crate) fn settle_remaining(&self, now: Instant) -> Option<Duration> {
+        let active = self.active.as_ref()?;
+        let quiet_left =
+            RESIZE_QUIET.saturating_sub(now.saturating_duration_since(active.last_change));
+        let max_left =
+            RESIZE_MAX_WAIT.saturating_sub(now.saturating_duration_since(active.started));
+        Some(quiet_left.min(max_left))
     }
 
     pub(crate) fn is_quiet(&self, now: Instant) -> bool {
-        match &self.phase {
-            WindowResizePhase::Covered(active) => {
-                now.saturating_duration_since(active.last_change) >= RESIZE_QUIET
-            }
-            WindowResizePhase::Uncovered | WindowResizePhase::Dissolving(_) => false,
-        }
+        self.active
+            .as_ref()
+            .is_some_and(|active| now.saturating_duration_since(active.last_change) >= RESIZE_QUIET)
     }
 
     pub(crate) fn active_epoch(&self) -> Option<u64> {
-        match &self.phase {
-            WindowResizePhase::Covered(active) => Some(active.epoch),
-            WindowResizePhase::Uncovered | WindowResizePhase::Dissolving(_) => None,
-        }
+        self.active.as_ref().map(|active| active.epoch)
     }
 
     pub(crate) fn settle(&mut self, epoch: u64, reduce_motion: bool) -> bool {
         if self.active_epoch() != Some(epoch) {
             return false;
         }
-        self.phase = if reduce_motion {
-            WindowResizePhase::Uncovered
-        } else {
-            WindowResizePhase::Dissolving(epoch)
-        };
+        self.active = None;
+        if !reduce_motion {
+            self.mask.begin(epoch);
+        }
         true
     }
 
     pub(crate) fn fading_epoch(&self) -> Option<u64> {
-        match &self.phase {
-            WindowResizePhase::Dissolving(epoch) => Some(*epoch),
-            WindowResizePhase::Uncovered | WindowResizePhase::Covered(_) => None,
-        }
+        self.mask.epoch()
     }
 
     pub(crate) fn clear_fade(&mut self, epoch: u64) -> bool {
-        if self.fading_epoch() == Some(epoch) {
-            self.phase = WindowResizePhase::Uncovered;
-            true
-        } else {
-            false
-        }
-    }
-
-    pub(crate) fn max_polls() -> usize {
-        MAX_POLLS
+        self.mask.clear(epoch)
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::time::Duration;
 
     #[test]
     fn the_first_size_the_window_reports_is_its_starting_geometry() {
@@ -246,5 +226,22 @@ mod tests {
         assert!(tracker.settle(epoch, true));
         assert!(!tracker.is_covered());
         assert_eq!(tracker.fading_epoch(), None);
+    }
+    #[test]
+    fn a_continuous_drag_is_capped_by_max_wait() {
+        let start = Instant::now();
+        let mut tracker = WindowResizeTracker::default();
+        tracker.observe((1280.0, 800.0), start);
+        tracker.observe((1200.0, 800.0), start);
+        let before_cap = start + Duration::from_secs(59);
+        tracker.observe((1150.0, 800.0), before_cap);
+        assert!(
+            !tracker.past_max_wait(before_cap),
+            "cap must not trigger early"
+        );
+        let at_cap = start + RESIZE_MAX_WAIT;
+        tracker.observe((1100.0, 800.0), at_cap);
+        assert!(!tracker.is_quiet(at_cap), "still changing at the cap");
+        assert!(tracker.past_max_wait(at_cap), "the cap forces a settle");
     }
 }

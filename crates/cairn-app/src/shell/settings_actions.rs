@@ -9,10 +9,9 @@
 use crate::app::{CairnApp, layout};
 use crate::search::filters::FilterCategory;
 use crate::search::{QueryToggle, ResultSetChange};
-use crate::shell::command_groups::ZoomPreset;
+use crate::shell::command_groups::{SortByAction, ZoomPreset};
 use crate::shell::commands::{
-    CycleFilterCategory, ResetZoom, SortByDateCreated, SortByDateModified, SortByExtension,
-    SortByLocation, SortByName, SortBySize, ToggleCaseSensitive, ToggleMatchPath, ToggleRegex,
+    CycleFilterCategory, ResetZoom, ToggleCaseSensitive, ToggleMatchPath, ToggleRegex,
     ToggleSidebar, ToggleWholeWord, ZoomIn, ZoomOut,
 };
 use crate::shell::location::ActiveLocation;
@@ -41,7 +40,7 @@ impl CairnApp {
     }
 
     pub fn save_settings(&mut self) {
-        if let Err(e) = self.runtime_ports.save_settings(&self.settings) {
+        if let Err(e) = crate::startup::save_app_settings(&self.settings) {
             tracing::warn!("Failed to save settings: {}", e);
         }
     }
@@ -56,58 +55,13 @@ impl CairnApp {
         cx.notify();
     }
 
-    pub(crate) fn sort_by_name_action(
+    pub(crate) fn sort_by_action<A: SortByAction>(
         &mut self,
-        _: &SortByName,
+        _: &A,
         _window: &mut Window,
         cx: &mut Context<'_, Self>,
     ) {
-        self.toggle_table_sort(SortColumn::Name, cx);
-    }
-
-    pub(crate) fn sort_by_location_action(
-        &mut self,
-        _: &SortByLocation,
-        _window: &mut Window,
-        cx: &mut Context<'_, Self>,
-    ) {
-        self.toggle_table_sort(SortColumn::Path, cx);
-    }
-
-    pub(crate) fn sort_by_size_action(
-        &mut self,
-        _: &SortBySize,
-        _window: &mut Window,
-        cx: &mut Context<'_, Self>,
-    ) {
-        self.toggle_table_sort(SortColumn::Size, cx);
-    }
-
-    pub(crate) fn sort_by_date_modified_action(
-        &mut self,
-        _: &SortByDateModified,
-        _window: &mut Window,
-        cx: &mut Context<'_, Self>,
-    ) {
-        self.toggle_table_sort(SortColumn::DateModified, cx);
-    }
-
-    pub(crate) fn sort_by_date_created_action(
-        &mut self,
-        _: &SortByDateCreated,
-        _window: &mut Window,
-        cx: &mut Context<'_, Self>,
-    ) {
-        self.toggle_table_sort(SortColumn::DateCreated, cx);
-    }
-
-    pub(crate) fn sort_by_extension_action(
-        &mut self,
-        _: &SortByExtension,
-        _window: &mut Window,
-        cx: &mut Context<'_, Self>,
-    ) {
-        self.toggle_table_sort(SortColumn::Extension, cx);
+        self.toggle_table_sort(A::COLUMN, cx);
     }
 
     pub(crate) fn local_listing_is_busy(&self) -> bool {
@@ -290,7 +244,7 @@ impl CairnApp {
             self.system_dark = theme::system_prefers_dark();
         }
         self.save_settings();
-        theme::set_dark_mode(self.settings.is_dark(self.system_dark), cx);
+        cairn_ui::theme::set_dark_mode(self.settings.is_dark(self.system_dark), cx);
         cx.notify();
     }
 
@@ -336,7 +290,7 @@ impl CairnApp {
     }
 
     pub(super) fn set_zoom(&mut self, zoom: f32, cx: &mut Context<'_, Self>) {
-        let zoom = theme::set_zoom(zoom, cx);
+        let zoom = cairn_ui::theme::set_zoom(zoom, cx);
         if zoom == self.zoom_level {
             return;
         }

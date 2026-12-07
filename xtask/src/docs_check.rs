@@ -29,12 +29,6 @@ const REQUIRED: &[&str] = &[
     "docs/engineering/third-party-patches.md",
 ];
 
-pub fn check_docs(workspace: &Path) -> Result<(), String> {
-    let summary = check_docs_summary(workspace)?;
-    xtask::output::print_gate_pass(xtask::output::OutputMode::from_env(), "docs", &summary);
-    Ok(())
-}
-
 pub(crate) fn check_docs_summary(workspace: &Path) -> Result<String, String> {
     let mut files = Vec::new();
     collect_markdown(workspace, &mut files);
@@ -177,7 +171,7 @@ fn resolve_link(workspace: &Path, source: &Path, target: &str) -> Option<PathBuf
 
 #[cfg(test)]
 mod tests {
-    use super::{REQUIRED, check_docs, links_in};
+    use super::{REQUIRED, check_docs_summary, links_in};
 
     #[test]
     fn fenced_code_and_external_links_are_not_targets() {
@@ -208,10 +202,10 @@ mod tests {
             "[root-spec](/docs/SPEC.md)\n",
         )
         .expect("root-relative link");
-        check_docs(temp.path()).expect("valid relative and root-relative links");
+        check_docs_summary(temp.path()).expect("valid relative and root-relative links");
 
         std::fs::write(temp.path().join("README.md"), "[gone](docs/missing.md)\n").expect("readme");
-        let error = check_docs(temp.path()).expect_err("the missing link must fail");
+        let error = check_docs_summary(temp.path()).expect_err("the missing link must fail");
         assert!(error.contains("docs/missing.md"), "{error}");
     }
 
@@ -230,7 +224,8 @@ mod tests {
             "[broken-root](/docs/engineering/not-there.md)\n",
         )
         .expect("broken root-relative link");
-        let error = check_docs(temp.path()).expect_err("broken root-relative link must fail");
+        let error =
+            check_docs_summary(temp.path()).expect_err("broken root-relative link must fail");
         assert!(error.contains("/docs/engineering/not-there.md"), "{error}");
     }
 
@@ -238,7 +233,7 @@ mod tests {
     fn a_missing_required_page_fails() {
         let temp = tempfile::tempdir().expect("temp dir");
         std::fs::write(temp.path().join("README.md"), "# readme\n").expect("readme");
-        let error = check_docs(temp.path()).expect_err("required pages must exist");
+        let error = check_docs_summary(temp.path()).expect_err("required pages must exist");
         assert!(error.contains("docs/SPEC.md"), "{error}");
     }
 }

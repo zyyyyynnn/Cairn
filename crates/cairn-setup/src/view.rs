@@ -374,7 +374,7 @@ impl SetupApp {
                 1.0 - crate::motion::sample_progress(
                     "setup-page-exit",
                     self.motion.transition_epoch(),
-                    crate::motion::fade_exit(crate::motion::PAGE_EXIT),
+                    cairn_ui::motion::flow_exit(crate::motion::PAGE_EXIT),
                     window,
                     cx,
                 )
@@ -382,7 +382,7 @@ impl SetupApp {
             PagePhase::Entering => crate::motion::sample_progress(
                 "setup-page-enter",
                 self.motion.transition_epoch(),
-                crate::motion::fade_enter(crate::motion::PAGE_ENTER),
+                cairn_ui::motion::flow_enter(crate::motion::PAGE_ENTER),
                 window,
                 cx,
             ),
@@ -884,7 +884,7 @@ impl SetupApp {
                 1.0 - crate::motion::sample_progress(
                     "setup-footer-exit",
                     self.motion.transition_epoch(),
-                    crate::motion::fade_exit(crate::motion::FOOTER_EXIT),
+                    cairn_ui::motion::flow_exit(crate::motion::FOOTER_EXIT),
                     window,
                     cx,
                 )
@@ -892,7 +892,7 @@ impl SetupApp {
             PagePhase::Entering => crate::motion::sample_progress(
                 "setup-footer-enter",
                 self.motion.transition_epoch(),
-                crate::motion::fade_enter(crate::motion::FOOTER_ENTER)
+                cairn_ui::motion::flow_enter(crate::motion::FOOTER_ENTER)
                     .delay(crate::motion::FOOTER_ENTER_DELAY),
                 window,
                 cx,

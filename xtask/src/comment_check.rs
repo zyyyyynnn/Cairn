@@ -9,8 +9,8 @@
 //! `pub(super)`, private fields, private items, bin-only crates, and `cfg(test)` items are not
 //! public contracts.
 
-use crate::gate_common::parallel_try_map;
-use crate::hygiene_check::{ScannedSource, collect_rust_files, scan_rust_source};
+use crate::gate_common::{normalize_rel, parallel_try_map};
+use crate::hygiene_check::{ScannedSource, collect_rust_files, is_ident_char, scan_rust_source};
 use crate::visibility::{FileVisibility, VisibilityIndex, has_cfg_test};
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
@@ -30,19 +30,13 @@ struct PreScannedCommentFile {
     needs_doc_check: bool,
 }
 
-pub(crate) fn check_comments(workspace: &Path) -> Result<(), String> {
-    let summary = check_comments_summary(workspace)?;
-    xtask::output::print_gate_pass(xtask::output::OutputMode::from_env(), "comments", &summary);
-    Ok(())
-}
-
 pub(crate) fn check_comments_summary(workspace: &Path) -> Result<String, String> {
     let files = collect_rust_files(workspace)?;
     let prescanned = parallel_try_map(&files, |file| {
         let text = fs::read_to_string(file).map_err(|err| format!("{}: {err}", file.display()))?;
         let canonical =
             fs::canonicalize(file).map_err(|err| format!("{}: {err}", file.display()))?;
-        let rel = rel_display(workspace, file);
+        let rel = normalize_rel(workspace, file);
         let parsed =
             syn::parse_file(&text).map_err(|err| format!("{rel}: unable to parse Rust: {err}"))?;
         let visibility = FileVisibility::extract(&parsed);
@@ -172,13 +166,6 @@ pub(crate) fn check_comments_summary(workspace: &Path) -> Result<String, String>
         violations.len(),
         violations.join("\n  ")
     ))
-}
-
-fn rel_display(workspace: &Path, file: &Path) -> String {
-    file.strip_prefix(workspace)
-        .unwrap_or(file)
-        .to_string_lossy()
-        .replace('\\', "/")
 }
 
 fn license_header_lines(text: &str) -> BTreeSet<usize> {
@@ -356,10 +343,6 @@ fn contains_tag_number(haystack: &str, tag: &str, stage: bool) -> bool {
         start = abs + step;
     }
     false
-}
-
-fn is_ident_char(ch: char) -> bool {
-    ch.is_ascii_alphanumeric() || ch == '_'
 }
 
 fn decision_link_is_valid(workspace: &Path, target: &str) -> bool {
@@ -797,7 +780,7 @@ fn is_public(vis: &Visibility) -> bool {
 
 #[cfg(test)]
 mod tests {
-    use super::{allowed_doc_lines, check_comments, markdown_anchors};
+    use super::{allowed_doc_lines, check_comments_summary, markdown_anchors};
     use std::collections::BTreeSet;
     use std::fs;
     use tempfile::{TempDir, tempdir};
@@ -852,54 +835,55 @@ mod tests {
     #[test]
     fn effective_visibility_limits_item_docs() {
         let dir = source_workspace("pub mod api {\n    /// Public API.\n    pub fn run() {}\n}\n");
-        check_comments(dir.path()).expect("public module docs pass");
+        check_comments_summary(dir.path()).expect("public module docs pass");
 
         let dir =
             source_workspace("mod internal {\n    /// Internal prose.\n    pub fn run() {}\n}\n");
-        let report = check_comments(dir.path()).expect_err("private module docs fail");
+        let report = check_comments_summary(dir.path()).expect_err("private module docs fail");
         assert!(report.contains("Internal prose"), "{report}");
 
         let dir = source_workspace(
             "#[cfg(test)]\nmod tests {\n    /// Test helper.\n    pub fn helper() {}\n}\n",
         );
-        let report = check_comments(dir.path()).expect_err("test-only docs fail");
+        let report = check_comments_summary(dir.path()).expect_err("test-only docs fail");
         assert!(report.contains("Test helper"), "{report}");
 
         let dir = source_workspace(
             "#[cfg(not(test))]\npub mod always {\n    /// Present in non-test builds.\n    pub fn run() {}\n}\n",
         );
-        check_comments(dir.path()).expect("not(test) docs pass");
+        check_comments_summary(dir.path()).expect("not(test) docs pass");
 
         let dir = source_workspace(
             "#[cfg(feature = \"testing\")]\npub mod feature {\n    /// Feature docs.\n    pub fn run() {}\n}\n",
         );
-        check_comments(dir.path()).expect("feature docs pass");
+        check_comments_summary(dir.path()).expect("feature docs pass");
 
         let dir = source_workspace(
             "#[cfg(any(test, feature = \"x\"))]\npub mod either {\n    /// Production or test builds.\n    pub fn run() {}\n}\n",
         );
-        check_comments(dir.path()).expect("any(test, feature) docs pass");
+        check_comments_summary(dir.path()).expect("any(test, feature) docs pass");
 
         let dir = source_workspace(
             "#[cfg(all(test, feature = \"x\"))]\npub mod test_only {\n    /// Test-only combination.\n    pub fn run() {}\n}\n",
         );
-        let report = check_comments(dir.path()).expect_err("all(test, feature) docs fail");
+        let report = check_comments_summary(dir.path()).expect_err("all(test, feature) docs fail");
         assert!(report.contains("Test-only combination"), "{report}");
 
         let dir = source_workspace(
             "mod internal {\n    /// Re-exported API.\n    pub struct Thing;\n}\npub use internal::Thing;\n",
         );
-        check_comments(dir.path()).expect("public re-export docs pass");
+        check_comments_summary(dir.path()).expect("public re-export docs pass");
 
         let dir = bin_workspace("/// Bin-only API.\npub fn run() {}\n");
-        let report = check_comments(dir.path()).expect_err("bin-only docs fail");
+        let report = check_comments_summary(dir.path()).expect_err("bin-only docs fail");
         assert!(report.contains("Bin-only API"), "{report}");
     }
 
     #[test]
     fn rust_sources_require_a_license_header() {
         let dir = source_workspace_with_header("fn item() {}\n", false);
-        let report = check_comments(dir.path()).expect_err("missing header must be rejected");
+        let report =
+            check_comments_summary(dir.path()).expect_err("missing header must be rejected");
         assert!(report.contains("missing license header"), "{report}");
     }
 
@@ -917,7 +901,7 @@ mod tests {
             "// fixme lowercase marker\nfn item() {}\n",
         ] {
             let dir = source_workspace(source);
-            let report = check_comments(dir.path()).expect_err("marker must be rejected");
+            let report = check_comments_summary(dir.path()).expect_err("marker must be rejected");
             assert!(report.contains("forbidden marker"), "{source}: {report}");
         }
     }
@@ -925,7 +909,7 @@ mod tests {
     #[test]
     fn rustfmt_comment_is_not_a_directive() {
         let dir = source_workspace("// rustfmt::skip\nfn item() {}\n");
-        let report = check_comments(dir.path()).expect_err("comment form must be rejected");
+        let report = check_comments_summary(dir.path()).expect_err("comment form must be rejected");
         assert!(report.contains("non-exempt comment"), "{report}");
         assert!(report.contains("rustfmt::skip"), "{report}");
     }
@@ -933,14 +917,16 @@ mod tests {
     #[test]
     fn decision_links_cannot_escape_the_docs_tree() {
         let dir = source_workspace("// See docs/../Cargo.toml\nfn item() {}\n");
-        let report = check_comments(dir.path()).expect_err("path traversal must be rejected");
+        let report =
+            check_comments_summary(dir.path()).expect_err("path traversal must be rejected");
         assert!(report.contains("unvalidated decision link"), "{report}");
     }
 
     #[test]
     fn safety_comments_require_a_following_unsafe_operation() {
         let dir = source_workspace("// SAFETY: no unsafe operation follows.\nfn item() {}\n");
-        let report = check_comments(dir.path()).expect_err("inactive SAFETY must be rejected");
+        let report =
+            check_comments_summary(dir.path()).expect_err("inactive SAFETY must be rejected");
         assert!(
             report.contains("SAFETY comment has no following unsafe operation"),
             "{report}"
@@ -949,10 +935,11 @@ mod tests {
         let dir = source_workspace(
             "fn item() {\n    // SAFETY: the block is valid.\n    unsafe { 0 };\n}\n",
         );
-        check_comments(dir.path()).expect("active SAFETY block must be accepted");
+        check_comments_summary(dir.path()).expect("active SAFETY block must be accepted");
 
         let dir = source_workspace("// SAFETY: declarations use docs.\nunsafe fn item() {}\n");
-        let report = check_comments(dir.path()).expect_err("unsafe fn is not an unsafe block");
+        let report =
+            check_comments_summary(dir.path()).expect_err("unsafe fn is not an unsafe block");
         assert!(
             report.contains("SAFETY comment has no following unsafe operation"),
             "{report}"
@@ -961,13 +948,13 @@ mod tests {
         let dir = source_workspace(
             "fn outer() {\n    // SAFETY: the initializer is valid.\n    let _ =\n        unsafe { 0 };\n}\n",
         );
-        check_comments(dir.path()).expect("let initializer SAFETY must be accepted");
+        check_comments_summary(dir.path()).expect("let initializer SAFETY must be accepted");
 
         let dir = source_workspace(
             "fn outer() {\n    // SAFETY: this is not the unsafe block.\n    let x = 1;\n    unsafe { let _ = x; }\n}\n",
         );
-        let report =
-            check_comments(dir.path()).expect_err("SAFETY must be adjacent to its unsafe block");
+        let report = check_comments_summary(dir.path())
+            .expect_err("SAFETY must be adjacent to its unsafe block");
         assert!(
             report.contains("SAFETY comment has no following unsafe operation"),
             "{report}"
@@ -1124,7 +1111,7 @@ mod tests {
 }
 "#,
         );
-        let report = check_comments(dir.path()).expect_err("test-only docs must fail");
+        let report = check_comments_summary(dir.path()).expect_err("test-only docs must fail");
         for prose in [
             "test function contract",
             "test foreign contract",
@@ -1160,7 +1147,7 @@ mod tests {
         )
         .expect("source");
 
-        let report = check_comments(dir.path()).expect_err("prose must be rejected");
+        let report = check_comments_summary(dir.path()).expect_err("prose must be rejected");
         assert!(report.contains("Private prose"), "{report}");
         assert!(report.contains("Redundant prose"), "{report}");
         assert!(report.contains("forbidden marker"), "{report}");

@@ -73,7 +73,7 @@ fn main() {
         shell::single_instance::install_wake_window();
     }
 
-    let startup = startup::StartupCoordinator::prepare(&raw_args, &startup::SystemBootstrapPorts);
+    let startup = startup::prepare_startup(&raw_args);
     let start_hidden = startup.plan.start_hidden;
     #[cfg(windows)]
     if startup.settings.autostart {
@@ -105,7 +105,7 @@ fn main() {
             shell::commands::init_keymap(cx);
             shell::perf::mark("keymap ready");
 
-            shell::theme::apply_resolved(initial_dark, initial_zoom, cx);
+            cairn_ui::theme::apply_appearance(initial_dark, initial_zoom, cx);
             shell::perf::mark("theme ready");
 
             let base = component::TitleBar::window_options();

@@ -17,7 +17,13 @@ use ci_scan::{
     ci_substring_filters, keep_alive_slot_violations, strip_ci_comment, workflow_sparse_violations,
 };
 
-pub(crate) use source_scan::{ScannedSource, collect_rust_files, scan_rust_source};
+pub(crate) use source_scan::{
+    ScannedSource, collect_rust_files, is_ident_char, match_quoted_string_prefix,
+    match_raw_string_start, scan_quoted_string, scan_raw_string, scan_rust_source,
+    try_skip_char_literal, try_skip_comment,
+};
+
+use crate::gate_common::normalize_rel;
 
 const TESTING_DOC: &str = "docs/engineering/testing.md";
 const CI_WORKFLOW_DOC: &str = ".github/workflows/ci.yml";
@@ -44,12 +50,6 @@ const FORBID_UNSAFE_ENTRYPOINTS: &[&str] = &[
     "xtask/src/lib.rs",
     "xtask/src/main.rs",
 ];
-
-pub fn check_hygiene(workspace: &Path) -> Result<(), String> {
-    let summary = check_hygiene_summary(workspace)?;
-    xtask::output::print_gate_pass(xtask::output::OutputMode::from_env(), "hygiene", &summary);
-    Ok(())
-}
 
 pub(crate) fn check_hygiene_summary(workspace: &Path) -> Result<String, String> {
     let mut violations = Vec::new();
@@ -244,7 +244,7 @@ fn check_workspace_lints(workspace: &Path, violations: &mut Vec<String>) -> Resu
     for manifest in &manifests {
         let content =
             fs::read_to_string(manifest).map_err(|err| format!("{}: {err}", manifest.display()))?;
-        let rel = rel_display(workspace, manifest);
+        let rel = normalize_rel(workspace, manifest);
         let parsed = match content.parse::<toml::Table>() {
             Ok(table) => table,
             Err(err) => {
@@ -476,7 +476,7 @@ fn check_sources(
 ) -> Result<usize, String> {
     let per_file = crate::gate_common::parallel_try_map(rust_files, |file| {
         let text = fs::read_to_string(file).map_err(|err| format!("{}: {err}", file.display()))?;
-        let rel = rel_display(workspace, file);
+        let rel = normalize_rel(workspace, file);
         let crate_name = crate_name_for(&rel);
         let scanned = scan_rust_source(&text);
         let mut file_violations = Vec::new();
@@ -860,7 +860,7 @@ fn check_copy_symbols(workspace: &Path, violations: &mut Vec<String>) -> Result<
 
     for file in &files {
         let text = fs::read_to_string(file).map_err(|err| format!("{}: {err}", file.display()))?;
-        let rel = rel_display(workspace, file);
+        let rel = normalize_rel(workspace, file);
         for (line_idx, line) in text.lines().enumerate() {
             if let Some(ch) = line.chars().find(|&c| is_forbidden_copy_char(c)) {
                 violations.push(format!(
@@ -874,7 +874,7 @@ fn check_copy_symbols(workspace: &Path, violations: &mut Vec<String>) -> Result<
 
     for (file, check_stage_words) in &doc_files {
         let text = fs::read_to_string(file).map_err(|err| format!("{}: {err}", file.display()))?;
-        let rel = rel_display(workspace, file);
+        let rel = normalize_rel(workspace, file);
         let check_stage_words = *check_stage_words || rel == "README.md";
         for (line_idx, line) in text.lines().enumerate() {
             if let Some(ch) = line.chars().find(|&c| is_forbidden_copy_char(c)) {
@@ -990,13 +990,6 @@ fn read_rel(workspace: &Path, rel: &Path) -> Result<String, String> {
     fs::read_to_string(&full).map_err(|err| format!("{}: {err}", full.display()))
 }
 
-fn rel_display(workspace: &Path, path: &Path) -> String {
-    path.strip_prefix(workspace)
-        .unwrap_or(path)
-        .to_string_lossy()
-        .replace('\\', "/")
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1075,7 +1068,7 @@ mod tests {
         )
         .expect("strings");
 
-        check_hygiene(temp.path()).expect("valid workspace passes");
+        check_hygiene_summary(temp.path()).expect("valid workspace passes");
     }
 
     #[test]
@@ -1088,7 +1081,7 @@ mod tests {
         )
         .expect("demo lib");
 
-        let err = check_hygiene(temp.path()).expect_err("empty reason must fail");
+        let err = check_hygiene_summary(temp.path()).expect_err("empty reason must fail");
         assert!(err.contains("non-empty reason"), "{err}");
     }
 
@@ -1102,7 +1095,7 @@ mod tests {
         )
         .expect("demo lib");
 
-        let err = check_hygiene(temp.path()).expect_err("unattributed ignore must fail");
+        let err = check_hygiene_summary(temp.path()).expect_err("unattributed ignore must fail");
         assert!(err.contains("non-empty reason"), "{err}");
     }
 
@@ -1115,7 +1108,7 @@ mod tests {
             let temp = tempfile::tempdir().expect("tempdir");
             seed_valid_workspace(temp.path());
             fs::write(temp.path().join("crates/demo/src/lib.rs"), source).expect("demo lib");
-            let err = check_hygiene(temp.path()).expect_err("suppression must fail");
+            let err = check_hygiene_summary(temp.path()).expect_err("suppression must fail");
             assert!(err.contains("forbidden clippy suppression"), "{err}");
         }
     }
@@ -1130,7 +1123,7 @@ mod tests {
         )
         .expect("overwrite cargo");
 
-        let err = check_hygiene(temp.path()).expect_err("missing [lints] must fail");
+        let err = check_hygiene_summary(temp.path()).expect_err("missing [lints] must fail");
         assert!(err.contains("crates/demo/Cargo.toml"), "{err}");
     }
 
@@ -1145,7 +1138,7 @@ mod tests {
         )
         .expect("overwrite lib");
 
-        let err = check_hygiene(temp.path()).expect_err("ignore drift must fail");
+        let err = check_hygiene_summary(temp.path()).expect_err("ignore drift must fail");
         assert!(err.contains("must include a non-empty reason"), "{err}");
         assert!(err.contains("unregistered #[ignore] test"), "{err}");
         assert!(err.contains("stale ignored-test entry"), "{err}");
@@ -1162,7 +1155,7 @@ mod tests {
         )
         .expect("bad ftl");
 
-        let err = check_hygiene(temp.path()).expect_err("symbols must fail");
+        let err = check_hygiene_summary(temp.path()).expect_err("symbols must fail");
         assert!(err.contains("bad_label") || err.contains("U+00B7"), "{err}");
     }
 
@@ -1183,7 +1176,8 @@ mod tests {
         )
         .expect("eng doc");
 
-        let err = check_hygiene(temp.path()).expect_err("extended hygiene violations must fail");
+        let err =
+            check_hygiene_summary(temp.path()).expect_err("extended hygiene violations must fail");
         assert!(err.contains("forbid(unsafe_code)"), "{err}");
         assert!(err.contains("forbidden clippy suppression"), "{err}");
         assert!(err.contains("首期"), "{err}");
@@ -1200,8 +1194,8 @@ mod tests {
         )
         .expect("root cargo");
 
-        let err =
-            check_hygiene(temp.path()).expect_err("missing elided_lifetimes_in_paths must fail");
+        let err = check_hygiene_summary(temp.path())
+            .expect_err("missing elided_lifetimes_in_paths must fail");
         assert!(err.contains("elided_lifetimes_in_paths"), "{err}");
         assert!(err.contains("manual_let_else"), "{err}");
     }
@@ -1216,7 +1210,8 @@ mod tests {
             seed_valid_workspace(temp.path());
             fs::write(temp.path().join("crates/demo/src/prelude_leak.rs"), import)
                 .expect("write prelude leak");
-            let err = check_hygiene(temp.path()).expect_err("edition prelude import must fail");
+            let err =
+                check_hygiene_summary(temp.path()).expect_err("edition prelude import must fail");
             assert!(
                 err.contains("forbidden edition-tied prelude import"),
                 "{err}"
@@ -1229,7 +1224,7 @@ mod tests {
             .expect("read root cargo")
             .replace("resolver = \"3\"", "resolver = \"2\"");
         fs::write(temp_drift.path().join("Cargo.toml"), drifted).expect("write drifted cargo");
-        let err = check_hygiene(temp_drift.path()).expect_err("resolver drift must fail");
+        let err = check_hygiene_summary(temp_drift.path()).expect_err("resolver drift must fail");
         assert!(err.contains("[workspace].resolver"), "{err}");
 
         let temp_missing = tempfile::tempdir().expect("tempdir");
@@ -1238,7 +1233,8 @@ mod tests {
             .expect("read root cargo")
             .replace("resolver = \"3\"\n", "");
         fs::write(temp_missing.path().join("Cargo.toml"), &missing).expect("write missing cargo");
-        let err = check_hygiene(temp_missing.path()).expect_err("missing resolver must fail");
+        let err =
+            check_hygiene_summary(temp_missing.path()).expect_err("missing resolver must fail");
         assert!(
             err.contains("missing string `[workspace].resolver`"),
             "{err}"
@@ -1253,7 +1249,7 @@ mod tests {
                 "elided_lifetimes_in_paths = { level = \"warn\", priority = -1 }",
             );
         fs::write(temp_inline.path().join("Cargo.toml"), inline_lint).expect("write inline lint");
-        check_hygiene(temp_inline.path()).expect("inline lint table with level must pass");
+        check_hygiene_summary(temp_inline.path()).expect("inline lint table with level must pass");
     }
 
     #[test]
@@ -1262,7 +1258,7 @@ mod tests {
         seed_valid_workspace(temp.path());
         fs::write(temp.path().join("rustfmt.toml"), "edition = \"2021\"\n").expect("rustfmt");
 
-        let err = check_hygiene(temp.path()).expect_err("rustfmt edition drift must fail");
+        let err = check_hygiene_summary(temp.path()).expect_err("rustfmt edition drift must fail");
         assert!(err.contains("rustfmt.toml"), "{err}");
 
         let temp_root = tempfile::tempdir().expect("tempdir");
@@ -1272,7 +1268,8 @@ mod tests {
             .replace("edition = \"2024\"", "edition = \"2021\"");
         fs::write(temp_root.path().join("Cargo.toml"), root_cargo).expect("write root cargo");
 
-        let err = check_hygiene(temp_root.path()).expect_err("root edition drift must fail");
+        let err =
+            check_hygiene_summary(temp_root.path()).expect_err("root edition drift must fail");
         assert!(err.contains("[workspace.package].edition"), "{err}");
     }
 
@@ -1286,7 +1283,8 @@ mod tests {
         )
         .expect("overwrite demo cargo");
 
-        let err = check_hygiene(temp.path()).expect_err("non-inherited member edition must fail");
+        let err =
+            check_hygiene_summary(temp.path()).expect_err("non-inherited member edition must fail");
         assert!(err.contains("crates/demo/Cargo.toml"), "{err}");
         assert!(err.contains("edition.workspace = true"), "{err}");
     }
@@ -1331,7 +1329,7 @@ mod tests {
             )
             .expect("write isolated manifest");
 
-            let err = check_hygiene(temp.path())
+            let err = check_hygiene_summary(temp.path())
                 .expect_err("parser or worker dependency in isolated crate must fail");
             assert!(err.contains("forbidden isolated dependency"), "{err}");
         }
@@ -1344,7 +1342,7 @@ mod tests {
             "[package]\nname = \"cairn-service\"\nedition.workspace = true\n[lints]\nworkspace = true\n[dependencies]\nzip = { package = \"benign-crate\", version = \"1.0\" }\n",
         )
         .expect("write benign alias");
-        check_hygiene(temp_alias.path()).expect("benign crate aliased as zip must pass");
+        check_hygiene_summary(temp_alias.path()).expect("benign crate aliased as zip must pass");
     }
 
     #[test]
@@ -1353,7 +1351,7 @@ mod tests {
         seed_valid_workspace(missing.path());
         fs::remove_file(missing.path().join("crates/cairn-core/src/lib.rs"))
             .expect("remove entrypoint");
-        let err = check_hygiene(missing.path()).expect_err("missing entrypoint must fail");
+        let err = check_hygiene_summary(missing.path()).expect_err("missing entrypoint must fail");
         assert!(
             err.contains(
                 "crates/cairn-core/src/lib.rs: required safe-by-contract entrypoint is missing"
@@ -1368,7 +1366,7 @@ mod tests {
             "// #![forbid(unsafe_code)]\npub fn f() {}\n",
         )
         .expect("commented forbid");
-        let err = check_hygiene(commented.path()).expect_err("commented forbid must fail");
+        let err = check_hygiene_summary(commented.path()).expect_err("commented forbid must fail");
         assert!(
             err.contains("crates/cairn-core/src/lib.rs: safe-by-contract entrypoint must declare"),
             "{err}"
@@ -1388,7 +1386,8 @@ mod tests {
             "[package]\nname = \"cairn-service\"\nedition.workspace = true\n[lints]\nworkspace = true\n[dependencies]\npdf_alias.workspace = true\n",
         )
         .expect("write cairn-service");
-        let err = check_hygiene(renamed.path()).expect_err("workspace alias to lopdf must fail");
+        let err =
+            check_hygiene_summary(renamed.path()).expect_err("workspace alias to lopdf must fail");
         assert!(err.contains("forbidden isolated dependency"), "{err}");
 
         let lock = tempfile::tempdir().expect("tempdir");
@@ -1398,7 +1397,8 @@ mod tests {
             "version = 4\n\n[[package]]\nname = \"cairn-content\"\nversion = \"0.0.0\"\ndependencies = [\"helper\"]\n\n[[package]]\nname = \"helper\"\nversion = \"0.0.0\"\ndependencies = [\"quick_xml 9.9.9\"]\n\n[[package]]\nname = \"quick_xml\"\nversion = \"9.9.9\"\n",
         )
         .expect("write lockfile");
-        let err = check_hygiene(lock.path()).expect_err("transitive lockfile dep must fail");
+        let err =
+            check_hygiene_summary(lock.path()).expect_err("transitive lockfile dep must fail");
         assert!(
             err.contains("Cargo.lock: forbidden isolated dependency"),
             "{err}"
@@ -1425,7 +1425,7 @@ mod tests {
         )
         .expect("testing doc");
 
-        let err = check_hygiene(temp.path()).expect_err("beta test must not be hidden");
+        let err = check_hygiene_summary(temp.path()).expect_err("beta test must not be hidden");
         assert!(err.contains("beta::same_name"), "{err}");
     }
 
@@ -1436,7 +1436,8 @@ mod tests {
             seed_valid_workspace(temp.path());
             let source = format!("#[allow(clippy::{lint})]\nfn helper() {{}}\n");
             fs::write(temp.path().join("crates/demo/src/lib.rs"), source).expect("write lint");
-            let err = check_hygiene(temp.path()).expect_err("deny clippy suppression must fail");
+            let err =
+                check_hygiene_summary(temp.path()).expect_err("deny clippy suppression must fail");
             assert!(err.contains("forbidden clippy suppression"), "{err}");
         }
 
@@ -1451,7 +1452,8 @@ mod tests {
             source,
         )
         .expect("write suppressible lint");
-        check_hygiene(suppressible.path()).expect("allow_attributes suppression is permitted");
+        check_hygiene_summary(suppressible.path())
+            .expect("allow_attributes suppression is permitted");
 
         let distinct = tempfile::tempdir().expect("tempdir");
         seed_valid_workspace(distinct.path());
@@ -1477,14 +1479,14 @@ mod tests {
             "# Testing\n\n## 被忽略的测试\n\n| 测试 | 忽略理由 | 运行方式与前条件 |\n| --- | --- | --- |\n| `demo` `alpha::same_name` | Alpha | Local |\n| `demo` `beta::same_name` | Beta | Local |\n",
         )
         .expect("testing doc");
-        check_hygiene(distinct.path()).expect("distinct module paths must pass");
+        check_hygiene_summary(distinct.path()).expect("distinct module paths must pass");
 
         fs::write(
             distinct.path().join("docs/engineering/testing.md"),
             "# Testing\n\n## 被忽略的测试\n\n| 测试 | 忽略理由 | 运行方式与前条件 |\n| --- | --- | --- |\n| `demo` `alpha::same_name` | Alpha | Local |\n| `demo` `alpha::same_name` | Dup | Local |\n| `demo` `beta::same_name` | Beta | Local |\n",
         )
         .expect("dup testing doc");
-        let err = check_hygiene(distinct.path()).expect_err("duplicate doc row must fail");
+        let err = check_hygiene_summary(distinct.path()).expect_err("duplicate doc row must fail");
         assert!(err.contains("duplicate ignored-test entry"), "{err}");
     }
 
@@ -1527,12 +1529,12 @@ $output = & package-test.exe sub::hardware_round_trip --ignored --nocapture --ex
 if ($tests -match 'hardware_round_trip') { Write-Host $tests }
 ";
         fs::write(temp.path().join(".github/workflows/ci.yml"), valid_ci).expect("valid ci");
-        check_hygiene(temp.path()).expect("matching CI ignored-test filters pass");
+        check_hygiene_summary(temp.path()).expect("matching CI ignored-test filters pass");
 
         let stale_ci =
             valid_ci.replace("'sub::hardware_round_trip'", "'stale::hardware_round_trip'");
         fs::write(temp.path().join(".github/workflows/ci.yml"), stale_ci).expect("stale ci");
-        let err = check_hygiene(temp.path()).expect_err("stale CI filter must fail");
+        let err = check_hygiene_summary(temp.path()).expect_err("stale CI filter must fail");
         assert!(err.contains("stale CI ignored-test filter"), "{err}");
         assert!(err.contains("stale::hardware_round_trip"), "{err}");
 
@@ -1545,7 +1547,8 @@ if ($tests -match 'hardware_round_trip') { Write-Host $tests }
             stale_substring_ci,
         )
         .expect("stale substring ci");
-        let err = check_hygiene(temp.path()).expect_err("stale CI substring filter must fail");
+        let err =
+            check_hygiene_summary(temp.path()).expect_err("stale CI substring filter must fail");
         assert!(err.contains("stale CI substring test filter"), "{err}");
         assert!(err.contains("stale_round_trip"), "{err}");
     }
@@ -1774,7 +1777,7 @@ if ($tests -match 'hardware_round_trip') { Write-Host $tests }
         seed_valid_workspace(temp.path());
         std::fs::remove_file(temp.path().join(CI_WORKFLOW_DOC)).expect("remove ci");
         std::fs::remove_file(temp.path().join(MAINTAIN_SCRIPT_DOC)).expect("remove maintain");
-        let err = check_hygiene(temp.path()).expect_err("missing gate inputs must fail");
+        let err = check_hygiene_summary(temp.path()).expect_err("missing gate inputs must fail");
         assert!(
             err.contains(&format!("{CI_WORKFLOW_DOC} is missing")),
             "{err}"
@@ -1784,7 +1787,7 @@ if ($tests -match 'hardware_round_trip') { Write-Host $tests }
             "{err}"
         );
         std::fs::remove_file(temp.path().join(TESTING_DOC)).expect("remove testing doc");
-        let err = check_hygiene(temp.path()).expect_err("missing gate inputs must fail");
+        let err = check_hygiene_summary(temp.path()).expect_err("missing gate inputs must fail");
         assert!(err.contains(&format!("{TESTING_DOC} is missing")), "{err}");
         assert!(
             err.contains(&format!("{CI_WORKFLOW_DOC} is missing")),

@@ -13,7 +13,7 @@
 | `cargo run --release -p xtask --features bench -- bench-query --check` | release 编译后运行内存与查询延迟回归门禁（阈值见 [performance.md](performance.md)）。 |
 | `cargo xtask check` | 运行全部轻量仓库门禁；默认全部执行并汇总，`--fail-fast` 遇首个失败停止。 |
 | `cargo xtask check --docs-only` | 仅运行文档、卫生、版本与变更日志等仅文档门禁。 |
-| `cargo xtask verify` | 本地提交前一站式入口（依次运行 `fmt`、`repository-gates`、`clippy` 与 `test`；检测到 `cargo-nextest` 时优先使用 [.config/nextest.toml](../../.config/nextest.toml) 运行 `nextest`，未安装时回退 `cargo test`；支持 `-p <crate>`、`--skip-tests`、`--keep-going`、`--fail-fast`）。 |
+| `cargo xtask verify` | 本地提交前一站式入口（依次运行 `fmt`、`repository-gates`、`clippy` 与 `test`；检测到 `cargo-nextest` 时优先使用 [.config/nextest.toml](../../.config/nextest.toml) 运行 `nextest`，未安装时回退 `cargo test`；支持 `-p <crate>`、`--skip-tests`、`--keep-going`）。 |
 
 `cargo xtask` 是 [.cargo/config.toml](../../.cargo/config.toml) 中的轻量别名，不启用 `bench` / `package` 特性；`bench-query` 与 `package` 仍使用 `cargo run -p xtask --features bench -- bench-query ...` 与 `cargo run -p xtask --features package -- package`。`verify <path>` 会把子进程工作目录设置为给定路径。
 

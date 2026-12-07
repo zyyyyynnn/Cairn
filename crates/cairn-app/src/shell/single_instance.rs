@@ -42,10 +42,7 @@ fn wake_message() -> Option<u32> {
     if let Some(message) = WAKE_MESSAGE.get() {
         return Some(*message);
     }
-    let name: Vec<u16> = WAKE_MESSAGE_NAME
-        .encode_utf16()
-        .chain(std::iter::once(0))
-        .collect();
+    let name: Vec<u16> = crate::win32::to_wide_literal(WAKE_MESSAGE_NAME);
     // SAFETY: `name` is null-terminated for the duration of the call.
     let message = unsafe { RegisterWindowMessageW(PCWSTR(name.as_ptr())) };
     (message != 0).then(|| {
@@ -59,10 +56,7 @@ pub(crate) fn install_wake_window() -> bool {
         tracing::warn!("single-instance wake message is unavailable");
         return false;
     };
-    let class_name: Vec<u16> = WAKE_WINDOW_CLASS
-        .encode_utf16()
-        .chain(std::iter::once(0))
-        .collect();
+    let class_name: Vec<u16> = crate::win32::to_wide_literal(WAKE_WINDOW_CLASS);
     // SAFETY: the module handle is owned by this process and the class name is null-terminated.
     let Ok(module) = (unsafe { GetModuleHandleW(None) }) else {
         tracing::warn!("single-instance wake window has no module handle");
@@ -116,10 +110,7 @@ pub(crate) fn request_existing_show() -> bool {
     let Some(message) = wake_message() else {
         return false;
     };
-    let class_name: Vec<u16> = WAKE_WINDOW_CLASS
-        .encode_utf16()
-        .chain(std::iter::once(0))
-        .collect();
+    let class_name: Vec<u16> = crate::win32::to_wide_literal(WAKE_WINDOW_CLASS);
     let mut found = None;
     for attempt in 0..WAKE_FIND_ATTEMPTS {
         // SAFETY: `class_name` is null-terminated and the lookup is read-only.

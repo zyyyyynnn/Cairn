@@ -10,13 +10,15 @@ use std::path::{Component, Path, PathBuf};
 
 use toml::Value;
 
-fn normalize_path(path: &Path) -> PathBuf {
+pub fn normalize_path(path: &Path) -> PathBuf {
     let mut normalized = PathBuf::new();
     for component in path.components() {
         match component {
             Component::CurDir => {}
             Component::ParentDir => {
-                normalized.pop();
+                if !normalized.pop() {
+                    normalized.push(component.as_os_str());
+                }
             }
             component => normalized.push(component.as_os_str()),
         }
@@ -172,7 +174,7 @@ fn excluded_paths(workspace: &Path, root: &toml::Table, root_canonical: &Path) -
         .collect()
 }
 
-fn read_toml(path: &Path) -> Result<toml::Table, String> {
+pub fn read_toml(path: &Path) -> Result<toml::Table, String> {
     let text = fs::read_to_string(path).map_err(|err| format!("{}: {err}", path.display()))?;
     text.parse()
         .map_err(|err| format!("{}: invalid TOML: {err}", path.display()))
@@ -314,5 +316,21 @@ mod tests {
             !names.iter().any(|name| name.contains("excluded")),
             "{names:?}"
         );
+    }
+}
+
+#[cfg(test)]
+mod normalize_path_tests {
+    use super::normalize_path;
+    use std::path::Path;
+
+    #[test]
+    fn normalize_path_parent_overflow_behavior() {
+        assert_eq!(normalize_path(Path::new("../a")), Path::new("../a"));
+        assert_eq!(normalize_path(Path::new("../../a")), Path::new("a"));
+        assert_eq!(normalize_path(Path::new("../..")), Path::new(""));
+        assert_eq!(normalize_path(Path::new("a/../b")), Path::new("b"));
+        assert_eq!(normalize_path(Path::new("..")), Path::new(".."));
+        assert_eq!(normalize_path(Path::new("/a/../b")), Path::new("/b"));
     }
 }

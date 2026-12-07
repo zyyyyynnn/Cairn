@@ -89,7 +89,7 @@ impl Client {
     pub(super) fn open(user_agent: &str, timeout: Duration) -> io::Result<Self> {
         #[cfg(windows)]
         {
-            let agent = wide(user_agent);
+            let agent = crate::win32::to_wide_literal(user_agent);
             // SAFETY: `agent` is a null-terminated UTF-16 string kept alive for the call; null
             // proxy and bypass-list pointers select the configured system proxy.
             let session = unsafe {
@@ -181,9 +181,9 @@ impl Client {
         max_bytes: u64,
         on_chunk: &mut dyn FnMut(&[u8]) -> io::Result<()>,
     ) -> io::Result<(u16, Option<String>)> {
-        let host = wide(&url.host);
-        let target = wide(&url.target);
-        let verb = wide("GET");
+        let host = crate::win32::to_wide_literal(&url.host);
+        let target = crate::win32::to_wide_literal(&url.target);
+        let verb = crate::win32::to_wide_literal("GET");
         // SAFETY: `self.session` is a live session handle and `host` is a null-terminated server
         // name kept alive across the call.
         let connect = unsafe {
@@ -320,7 +320,7 @@ fn query_status(request: *mut c_void) -> io::Result<u16> {
 
 #[cfg(windows)]
 fn query_location(request: *mut c_void) -> io::Result<Option<String>> {
-    let name = wide("Location");
+    let name = crate::win32::to_wide_literal("Location");
     let mut length = 0u32;
     // SAFETY: `request` is live, `name` is a null-terminated header name and a null buffer asks
     // WinHTTP for the required byte count.
@@ -418,11 +418,7 @@ fn header_block(headers: &[(&str, &str)]) -> io::Result<Vec<u16>> {
         block.push_str(value);
         block.push_str("\r\n");
     }
-    Ok(wide(&block))
-}
-
-fn wide(text: &str) -> Vec<u16> {
-    text.encode_utf16().chain(std::iter::once(0)).collect()
+    Ok(crate::win32::to_wide_literal(&block))
 }
 
 fn invalid(reason: &str) -> io::Error {

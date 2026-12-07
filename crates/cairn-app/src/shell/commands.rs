@@ -172,22 +172,49 @@ pub fn init_keymap(cx: &mut App) {
 }
 
 #[cfg(test)]
-pub fn results_region_bindings() -> Vec<(&'static str, &'static str)> {
-    vec![
-        ("left", ScrollTableLeft::name_for_type()),
-        ("right", ScrollTableRight::name_for_type()),
-        ("home", ScrollTableStart::name_for_type()),
-        ("end", ScrollTableEnd::name_for_type()),
-        ("f2", RenameSelected::name_for_type()),
-        ("alt-space", PreviewSnippet::name_for_type()),
-    ]
-}
-
-#[cfg(test)]
 mod keymap_table {
     use super::{
-        KeyBindingEntry, RESULTS_CONTEXT, WINDOW_CONTEXT, key_bindings, results_region_bindings,
+        DeleteSelected, KeyBindingEntry, PreviewSnippet, RESULTS_CONTEXT, RenameSelected,
+        ScrollTableEnd, ScrollTableLeft, ScrollTableRight, ScrollTableStart, WINDOW_CONTEXT,
+        key_bindings,
     };
+    use gpui_kit::gpui::Action as _;
+
+    fn results_region_bindings() -> Vec<(&'static str, &'static str)> {
+        key_bindings()
+            .into_iter()
+            .filter(|entry| entry.context == RESULTS_CONTEXT)
+            .map(|entry| (entry.shortcut, entry.action))
+            .collect()
+    }
+
+    #[test]
+    fn results_region_includes_delete_selected() {
+        let derived = results_region_bindings();
+        let expected = vec![
+            ("left", ScrollTableLeft::name_for_type()),
+            ("right", ScrollTableRight::name_for_type()),
+            ("home", ScrollTableStart::name_for_type()),
+            ("end", ScrollTableEnd::name_for_type()),
+            ("delete", DeleteSelected::name_for_type()),
+            ("f2", RenameSelected::name_for_type()),
+            ("alt-space", PreviewSnippet::name_for_type()),
+        ];
+        assert_eq!(
+            derived, expected,
+            "the derived results bindings must keep the full baseline key set"
+        );
+        assert!(
+            derived.contains(&("delete", DeleteSelected::name_for_type())),
+            "derived results bindings must include the DeleteSelected binding: {derived:?}"
+        );
+        assert!(
+            key_bindings().iter().any(|entry| entry.shortcut == "delete"
+                && entry.action == DeleteSelected::name_for_type()
+                && entry.context == RESULTS_CONTEXT),
+            "the DeleteSelected key binding itself is missing from the results context"
+        );
+    }
 
     #[test]
     fn the_table_keys_are_bound_only_to_the_results_region() {

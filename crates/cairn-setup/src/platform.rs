@@ -7,7 +7,7 @@
 //!
 //! ## Design notes
 //! - `MsiExecutionLock` waits on Windows Installer's global `\_MSIExecute` mutex, which the setup's own mutex does not cover; registration-only cleanup rechecks the product list before deleting anything.
-//! - `InstanceLock::Unavailable` (the check itself failed) lets setup proceed and rely on the MSI's transaction mutex instead of failing closed for a user who cannot open another account's named object.
+//! - `InstanceLock::Unavailable` (the check itself failed) lets setup proceed and rely on the MSI's transaction mutex instead of failing closed for a user who cannot open another account's named object. `InstanceLock::Acquired` holds the owned mutex handle until the lock drops.
 //! - `activate_window` finds the window by title because the window class is GPUI's shared class.
 //! - `browse_for_folder` returns `None` for a cancelled picker, which is not an error the window reports.
 //! - `launch_installed_app` launches through the shell (`explorer.exe`) so the app inherits the signed-in user's token instead of the elevated installer's.
@@ -21,53 +21,43 @@ use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::time::{SystemTime, UNIX_EPOCH};
 
+use crate::fs_cleanup::{OwnedHandle, query_utf16_path};
 use crate::identity::SERVICE_NAME;
 use crate::registry::{pwstr_to_string, user_profiles, wide};
 
+pub(crate) use crate::fs_cleanup::remove_dir_tree_safe;
+
 use windows_sys::Win32::Foundation::{
-    CloseHandle, ERROR_ALREADY_EXISTS, ERROR_FILE_NOT_FOUND, ERROR_SUCCESS, GetLastError, HANDLE,
-    HWND, LPARAM, WAIT_ABANDONED, WAIT_OBJECT_0,
+    ERROR_ALREADY_EXISTS, GetLastError, HWND, LPARAM, WAIT_ABANDONED, WAIT_OBJECT_0,
 };
 use windows_sys::Win32::Storage::FileSystem::FILE_ATTRIBUTE_REPARSE_POINT;
 use windows_sys::Win32::System::Com::{
     CLSCTX_INPROC_SERVER, COINIT_APARTMENTTHREADED, CoCreateInstance, CoInitializeEx,
     CoTaskMemFree, CoUninitialize,
 };
-use windows_sys::Win32::System::Registry::{
-    HKEY, HKEY_CURRENT_USER, HKEY_LOCAL_MACHINE, HKEY_USERS, KEY_READ, KEY_SET_VALUE,
-    KEY_WOW64_64KEY, REG_EXPAND_SZ, REG_SZ, RegCloseKey, RegDeleteTreeW, RegDeleteValueW,
-    RegOpenKeyExW, RegQueryValueExW, RegSetValueExW,
-};
+use windows_sys::Win32::System::SystemInformation::{GetSystemDirectoryW, GetWindowsDirectoryW};
 use windows_sys::Win32::System::Threading::{CreateMutexW, ReleaseMutex, WaitForSingleObject};
 use windows_sys::Win32::UI::Shell::{
     FOLDERID_ProgramData, FOLDERID_PublicDesktop, FOS_FORCEFILESYSTEM, FOS_PATHMUSTEXIST,
     FOS_PICKFOLDERS, FileOpenDialog, KF_FLAG_DEFAULT, SHGetKnownFolderPath, SIGDN_FILESYSPATH,
 };
 use windows_sys::Win32::UI::WindowsAndMessaging::{
-    EnumWindows, GetForegroundWindow, GetWindowTextW, HWND_BROADCAST, SMTO_ABORTIFHUNG, SW_RESTORE,
-    SendMessageTimeoutW, SetForegroundWindow, ShowWindow, WM_SETTINGCHANGE,
+    EnumWindows, GetForegroundWindow, GetWindowTextW, SW_RESTORE, SetForegroundWindow, ShowWindow,
 };
 use windows_sys::core::GUID;
 
-impl Drop for InstanceLock {
-    fn drop(&mut self) {
-        if let InstanceLock::Acquired(handle) = self {
-            // SAFETY: `handle` is an owned mutex HANDLE from `CreateMutexW` held until `InstanceLock` drops.
-            unsafe {
-                let _ = CloseHandle(*handle);
-            }
-        }
-    }
-}
+pub(crate) mod handles;
+mod staging;
 
-pub struct MsiExecutionLock(HANDLE);
+pub(crate) const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+
+pub struct MsiExecutionLock(OwnedHandle);
 
 impl Drop for MsiExecutionLock {
     fn drop(&mut self) {
         // SAFETY: `self.0` was successfully waited on and acquired in `acquire_msi_execution`.
         unsafe {
-            let _ = ReleaseMutex(self.0);
-            let _ = CloseHandle(self.0);
+            let _ = ReleaseMutex(self.0.raw());
         }
     }
 }
@@ -79,20 +69,18 @@ pub fn acquire_msi_execution(timeout_ms: u32) -> Option<MsiExecutionLock> {
     if handle.is_null() {
         return None;
     }
+    let handle = OwnedHandle::from_raw(handle);
     // SAFETY: `handle` is an open mutex handle returned by `CreateMutexW`.
-    let wait = unsafe { WaitForSingleObject(handle, timeout_ms) };
+    let wait = unsafe { WaitForSingleObject(handle.raw(), timeout_ms) };
     if matches!(wait, WAIT_OBJECT_0 | WAIT_ABANDONED) {
         Some(MsiExecutionLock(handle))
     } else {
-        // SAFETY: Wait failed or timed out; close the owned handle before returning `None`.
-        unsafe {
-            let _ = CloseHandle(handle);
-        }
         None
     }
 }
+
 pub enum InstanceLock {
-    Acquired(HANDLE),
+    Acquired { _handle: OwnedHandle },
     Running,
     Unavailable,
 }
@@ -109,13 +97,12 @@ pub fn acquire_instance(mutex_name: &str, window_titles: &[&str]) -> InstanceLoc
         for title in window_titles {
             activate_window(title);
         }
-        // SAFETY: `handle` is a valid mutex handle from `CreateMutexW` that this instance does not own.
-        unsafe {
-            let _ = CloseHandle(handle);
-        }
+        drop(OwnedHandle::from_raw(handle));
         return InstanceLock::Running;
     }
-    InstanceLock::Acquired(handle)
+    InstanceLock::Acquired {
+        _handle: OwnedHandle::from_raw(handle),
+    }
 }
 
 pub fn activate_window(window_title: &str) -> bool {
@@ -302,20 +289,25 @@ pub fn launch_installed_app(exe: &Path) -> Result<(), String> {
 }
 
 pub fn explorer_executable() -> PathBuf {
-    let mut buffer = [0u16; 260];
-    // SAFETY: `buffer` is a writable stack array of MAX_PATH UTF-16 code units.
-    let length = unsafe {
-        windows_sys::Win32::System::SystemInformation::GetWindowsDirectoryW(
-            buffer.as_mut_ptr(),
-            buffer.len() as u32,
-        )
-    } as usize;
-    let windows = if length > 0 && length < buffer.len() {
-        PathBuf::from(String::from_utf16_lossy(&buffer[..length]))
-    } else {
-        PathBuf::from(r"C:\Windows")
-    };
-    windows.join("explorer.exe")
+    windows_directory().join("explorer.exe")
+}
+
+pub(crate) fn windows_directory() -> PathBuf {
+    query_utf16_path(|pointer, capacity| {
+        // SAFETY: `pointer` is writable for `capacity` UTF-16 code units.
+        unsafe { GetWindowsDirectoryW(pointer, capacity) }
+    })
+    .map(|buffer| PathBuf::from(String::from_utf16_lossy(&buffer)))
+    .unwrap_or_else(|_| PathBuf::from(r"C:\Windows"))
+}
+
+pub(crate) fn system_directory() -> PathBuf {
+    query_utf16_path(|pointer, capacity| {
+        // SAFETY: `pointer` is writable for `capacity` UTF-16 code units.
+        unsafe { GetSystemDirectoryW(pointer, capacity) }
+    })
+    .map(|buffer| PathBuf::from(String::from_utf16_lossy(&buffer)))
+    .unwrap_or_else(|_| PathBuf::from(r"C:\Windows\System32"))
 }
 
 pub fn install_log_path() -> std::io::Result<PathBuf> {
@@ -326,7 +318,7 @@ pub fn uninstall_log_path() -> std::io::Result<PathBuf> {
     log_path("uninstall.log")
 }
 
-fn log_path(suffix: &str) -> std::io::Result<PathBuf> {
+pub(crate) fn log_path(suffix: &str) -> std::io::Result<PathBuf> {
     let dir = log_directory()?;
     let stamp = SystemTime::now()
         .duration_since(UNIX_EPOCH)
@@ -346,25 +338,9 @@ pub(crate) fn log_directory() -> std::io::Result<PathBuf> {
 }
 
 fn sweep_old_logs(dir: &Path) {
-    let Ok(entries) = std::fs::read_dir(dir) else {
-        return;
-    };
-    let now = SystemTime::now();
-    for entry in entries.flatten() {
-        let name = entry.file_name();
-        let name = name.to_string_lossy();
-        let Ok(metadata) = entry.metadata() else {
-            continue;
-        };
-        let age = metadata
-            .modified()
-            .ok()
-            .and_then(|modified| now.duration_since(modified).ok())
-            .unwrap_or_default();
-        if is_stale_log(&name, age) {
-            let _ = std::fs::remove_file(entry.path());
-        }
-    }
+    staging::sweep_stale_entries(dir, |name, age, metadata| {
+        !metadata.is_dir() && is_stale_log(name, age)
+    });
 }
 
 fn is_stale_log(name: &str, age: std::time::Duration) -> bool {
@@ -372,7 +348,7 @@ fn is_stale_log(name: &str, age: std::time::Duration) -> bool {
     age >= A_WEEK && name.starts_with("CairnSetup-") && name.ends_with(".log")
 }
 
-fn known_folder(folder: &GUID) -> std::io::Result<PathBuf> {
+pub(crate) fn known_folder(folder: &GUID) -> std::io::Result<PathBuf> {
     let mut path: windows_sys::core::PWSTR = std::ptr::null_mut();
     // SAFETY: `folder` is a known-folder GUID; the shell returns a CoTaskMem-allocated,
     // null-terminated path that is freed below.
@@ -411,10 +387,7 @@ fn staging_root() -> std::io::Result<PathBuf> {
         Ok(base) => base.join("CairnSetup"),
         Err(error) if cfg!(debug_assertions) => {
             tracing::warn!("ProgramData is unavailable: {error}");
-            let fallback = std::env::temp_dir().join("CairnSetup");
-            std::fs::create_dir_all(&fallback)?;
-            sweep_stale_staging(&fallback);
-            return Ok(fallback);
+            return staging_fallback();
         }
         Err(error) => {
             return Err(std::io::Error::new(
@@ -426,21 +399,23 @@ fn staging_root() -> std::io::Result<PathBuf> {
     match secure_staging_root(&root) {
         Ok(()) => {
             sweep_stale_staging(&root);
-            return Ok(root);
+            Ok(root)
         }
         Err(error) if cfg!(debug_assertions) => {
             tracing::warn!("installer staging directory is not secure: {error}");
+            staging_fallback()
         }
-        Err(error) => {
-            return Err(std::io::Error::new(
-                std::io::ErrorKind::PermissionDenied,
-                format!(
-                    "could not secure the installer staging directory {}: {error}",
-                    root.display()
-                ),
-            ));
-        }
+        Err(error) => Err(std::io::Error::new(
+            std::io::ErrorKind::PermissionDenied,
+            format!(
+                "could not secure the installer staging directory {}: {error}",
+                root.display()
+            ),
+        )),
     }
+}
+
+fn staging_fallback() -> std::io::Result<PathBuf> {
     let fallback = std::env::temp_dir().join("CairnSetup");
     if is_reparse_point(&fallback).unwrap_or(false) {
         return Err(std::io::Error::new(
@@ -459,12 +434,9 @@ fn staging_root() -> std::io::Result<PathBuf> {
     Ok(fallback)
 }
 
-mod staging;
-
-pub(crate) use staging::open_cleanup_handle;
+pub(crate) use crate::fs_cleanup::open_cleanup_handle;
 use staging::{
-    check_staging_attributes, open_staging_directory, remove_opened_tree, secure_staging_root,
-    sweep_stale_staging,
+    check_staging_attributes, open_staging_directory, secure_staging_root, sweep_stale_staging,
 };
 
 pub fn create_payload_dir() -> std::io::Result<PathBuf> {
@@ -524,25 +496,6 @@ fn is_reparse_point(path: &Path) -> std::io::Result<bool> {
     }
 }
 
-fn remove_dir_tree_safe(expected_root: &Path, target: &Path) -> std::io::Result<()> {
-    target.strip_prefix(expected_root).map_err(|_| {
-        std::io::Error::new(
-            std::io::ErrorKind::InvalidInput,
-            format!(
-                "{} escapes expected root {}",
-                target.display(),
-                expected_root.display()
-            ),
-        )
-    })?;
-    let handle = match open_cleanup_handle(target) {
-        Ok(handle) => handle,
-        Err(err) if err.kind() == std::io::ErrorKind::NotFound => return Ok(()),
-        Err(err) => return Err(err),
-    };
-    remove_opened_tree(handle, target, false)
-}
-
 pub fn remove_product_data() -> Vec<String> {
     let profiles = match user_profiles() {
         Ok(profiles) => profiles,
@@ -554,7 +507,8 @@ pub fn remove_product_data() -> Vec<String> {
             continue;
         }
         let mut last_error = None;
-        for attempt in 0..6 {
+        const MAX_ATTEMPTS: u32 = 6;
+        for attempt in 0..MAX_ATTEMPTS {
             match remove_dir_tree_safe(&expected_root, &dir) {
                 Ok(()) => {
                     last_error = None;
@@ -570,7 +524,11 @@ pub fn remove_product_data() -> Vec<String> {
                     if abort_retry {
                         break;
                     }
-                    std::thread::sleep(std::time::Duration::from_millis(200 * (attempt + 1)));
+                    if attempt + 1 < MAX_ATTEMPTS {
+                        std::thread::sleep(std::time::Duration::from_millis(
+                            200 * (u64::from(attempt) + 1),
+                        ));
+                    }
                 }
             }
         }
@@ -578,61 +536,19 @@ pub fn remove_product_data() -> Vec<String> {
             failures.push(format!("{}: {error}", dir.display()));
         }
     }
-    failures.extend(remove_autostart_values_for(&profiles));
+    failures.extend(crate::registry::remove_autostart_values_for(&profiles));
     failures
 }
-
-const RUN_KEY: &str = r"Software\Microsoft\Windows\CurrentVersion\Run";
-
-fn remove_autostart_values_for(profiles: &[(String, PathBuf)]) -> Vec<String> {
-    let mut failures = Vec::new();
-    for (sid, _) in profiles {
-        let subkey = format!(r"{sid}\{RUN_KEY}");
-        if let Err(error) = remove_run_value(HKEY_USERS, &subkey) {
-            failures.push(format!("autostart value for {sid}: {error}"));
-        }
-    }
-    if let Err(error) = remove_run_value(HKEY_CURRENT_USER, RUN_KEY) {
-        failures.push(format!("autostart value: {error}"));
-    }
-    failures
-}
-
-fn remove_run_value(root: HKEY, subkey: &str) -> Result<(), String> {
-    let subkey_wide = wide(OsStr::new(subkey));
-    let mut key: HKEY = std::ptr::null_mut();
-    // SAFETY: `subkey_wide` is null-terminated and outlives `RegOpenKeyExW`; `key` is a stack out-parameter.
-    let status =
-        unsafe { RegOpenKeyExW(root, subkey_wide.as_ptr(), 0, KEY_SET_VALUE, &raw mut key) };
-    if status == ERROR_FILE_NOT_FOUND {
-        return Ok(());
-    }
-    if status != ERROR_SUCCESS {
-        return Err(format!("RegOpenKeyExW failed: {status:?}"));
-    }
-    // SAFETY: `key` is an open registry key with `KEY_SET_VALUE` permission and static wide literal `"Cairn"`.
-    let deleted = unsafe { RegDeleteValueW(key, windows_sys::core::w!("Cairn")) };
-    // SAFETY: `key` was opened above and is closed exactly once here.
-    unsafe {
-        let _ = RegCloseKey(key);
-    }
-    if deleted != ERROR_SUCCESS && deleted != ERROR_FILE_NOT_FOUND {
-        return Err(format!("RegDeleteValueW failed: {deleted:?}"));
-    }
-    Ok(())
-}
-
-const ENVIRONMENT_KEY: &str = r"SYSTEM\CurrentControlSet\Control\Session Manager\Environment";
 
 pub fn remove_orphan_registration(install_dir: &Path) -> Result<Vec<String>, String> {
-    remove_hklm_key_tree(crate::ARP_REGISTRY_KEY)
+    crate::registry::remove_hklm_key_tree(crate::ARP_REGISTRY_KEY)
         .map_err(|error| format!("Apps & features entry: {error}"))?;
 
     let mut warnings = Vec::new();
-    if let Err(error) = remove_hklm_key_tree(crate::PRODUCT_REGISTRY_KEY) {
+    if let Err(error) = crate::registry::remove_hklm_key_tree(crate::PRODUCT_REGISTRY_KEY) {
         warnings.push(format!("Cairn registry key: {error}"));
     }
-    if let Err(error) = remove_machine_path_entry(install_dir) {
+    if let Err(error) = crate::registry::remove_machine_path_entry(install_dir) {
         warnings.push(format!("machine PATH: {error}"));
     }
     if let Err(error) = crate::service::remove_service(SERVICE_NAME) {
@@ -647,158 +563,6 @@ pub fn remove_orphan_registration(install_dir: &Path) -> Result<Vec<String>, Str
     Ok(warnings)
 }
 
-fn remove_hklm_key_tree(subkey: &str) -> Result<(), String> {
-    let subkey = wide(OsStr::new(subkey));
-    // SAFETY: `subkey` is a null-terminated registry path under `HKEY_LOCAL_MACHINE`.
-    let status = unsafe { RegDeleteTreeW(HKEY_LOCAL_MACHINE, subkey.as_ptr()) };
-    if status == ERROR_SUCCESS || status == ERROR_FILE_NOT_FOUND {
-        return Ok(());
-    }
-    Err(format!("RegDeleteTreeW failed: {status:?}"))
-}
-
-fn remove_machine_path_entry(install_dir: &Path) -> Result<(), String> {
-    let key_name = wide(OsStr::new(ENVIRONMENT_KEY));
-    let mut key: HKEY = std::ptr::null_mut();
-    // SAFETY: `key_name` is null-terminated and lives for the call; `key` receives the opened handle.
-    let status = unsafe {
-        RegOpenKeyExW(
-            HKEY_LOCAL_MACHINE,
-            key_name.as_ptr(),
-            0,
-            KEY_READ | KEY_SET_VALUE | KEY_WOW64_64KEY,
-            &raw mut key,
-        )
-    };
-    if status == ERROR_FILE_NOT_FOUND {
-        return Ok(());
-    }
-    if status != ERROR_SUCCESS {
-        return Err(format!("RegOpenKeyExW failed: {status:?}"));
-    }
-
-    let result = (|| -> Result<(), String> {
-        let mut value_type = REG_SZ;
-        let mut size = 0u32;
-        // SAFETY: querying value length with `None` buffer on the open `key`.
-        let status = unsafe {
-            RegQueryValueExW(
-                key,
-                windows_sys::core::w!("Path"),
-                std::ptr::null(),
-                &raw mut value_type,
-                std::ptr::null_mut(),
-                &raw mut size,
-            )
-        };
-        if status == ERROR_FILE_NOT_FOUND {
-            return Ok(());
-        }
-        if status != ERROR_SUCCESS {
-            return Err(format!("RegQueryValueExW failed: {status:?}"));
-        }
-        let mut buffer = vec![0u16; (size as usize / 2).max(1)];
-        let mut read = size;
-        // SAFETY: `buffer` has at least `read` bytes of writable allocation matching `&mut read`.
-        let status = unsafe {
-            RegQueryValueExW(
-                key,
-                windows_sys::core::w!("Path"),
-                std::ptr::null(),
-                &raw mut value_type,
-                buffer.as_mut_ptr().cast(),
-                &raw mut read,
-            )
-        };
-        if status != ERROR_SUCCESS {
-            return Err(format!("RegQueryValueExW failed: {status:?}"));
-        }
-        let length = (read as usize / 2).min(buffer.len());
-        let current = String::from_utf16_lossy(&buffer[..length]);
-        let current = current.trim_end_matches('\0');
-
-        let Some(replacement) = path_without_entry(current, install_dir) else {
-            return Ok(());
-        };
-        let write_type = if value_type == REG_EXPAND_SZ {
-            REG_EXPAND_SZ
-        } else {
-            REG_SZ
-        };
-        let replacement = wide(OsStr::new(&replacement));
-        // SAFETY: `replacement` is a contiguous initialized `[u16]` slice, valid to view as `len * 2` bytes.
-        let bytes = unsafe {
-            std::slice::from_raw_parts(
-                replacement.as_ptr() as *const u8,
-                replacement.len() * size_of::<u16>(),
-            )
-        };
-        // SAFETY: `key` is open with `KEY_SET_VALUE` and `bytes` is a NUL-terminated UTF-16 buffer.
-        let status = unsafe {
-            RegSetValueExW(
-                key,
-                windows_sys::core::w!("Path"),
-                0,
-                write_type,
-                bytes.as_ptr(),
-                bytes.len() as u32,
-            )
-        };
-        if status != ERROR_SUCCESS {
-            return Err(format!("RegSetValueExW failed: {status:?}"));
-        }
-        broadcast_environment_change();
-        Ok(())
-    })();
-
-    // SAFETY: `key` was opened at the top of `remove_machine_path_entry` and is closed once here.
-    unsafe {
-        let _ = RegCloseKey(key);
-    }
-    result
-}
-
-fn path_without_entry(current: &str, install_dir: &Path) -> Option<String> {
-    let install = install_dir
-        .to_string_lossy()
-        .trim_end_matches(['\\', '/'])
-        .to_ascii_lowercase();
-    if install.is_empty() {
-        return None;
-    }
-    let mut kept = Vec::new();
-    let mut changed = false;
-    for part in current.split(';') {
-        let entry = part
-            .trim()
-            .trim_matches('"')
-            .trim_end_matches(['\\', '/'])
-            .to_ascii_lowercase();
-        if entry == install {
-            changed = true;
-        } else {
-            kept.push(part.to_string());
-        }
-    }
-    changed.then(|| kept.join(";"))
-}
-
-fn broadcast_environment_change() {
-    let environment = wide(OsStr::new("Environment"));
-    // SAFETY: `environment` is null-terminated and outlives the synchronous `SendMessageTimeoutW` broadcast.
-    unsafe {
-        let _ = SendMessageTimeoutW(
-            HWND_BROADCAST,
-            WM_SETTINGCHANGE,
-            0,
-            environment.as_ptr() as isize,
-            SMTO_ABORTIFHUNG,
-            5000,
-            std::ptr::null_mut(),
-        );
-    }
-}
-
 fn remove_orphan_shortcuts() -> Vec<String> {
     let mut failures = Vec::new();
     if let Ok(base) = program_data_root() {
@@ -809,7 +573,7 @@ fn remove_orphan_shortcuts() -> Vec<String> {
             .join("Programs")
             .join("Cairn");
         if dir.is_dir()
-            && let Err(error) = std::fs::remove_dir_all(&dir)
+            && let Err(error) = remove_dir_tree_safe(&base, &dir)
         {
             failures.push(format!("start menu: {error}"));
         }
@@ -817,7 +581,7 @@ fn remove_orphan_shortcuts() -> Vec<String> {
     if let Ok(desktop) = public_desktop_root() {
         let shortcut = desktop.join("Cairn.lnk");
         if shortcut.is_file()
-            && let Err(error) = std::fs::remove_file(&shortcut)
+            && let Err(error) = remove_dir_tree_safe(&desktop, &shortcut)
         {
             failures.push(format!("desktop shortcut: {error}"));
         }
@@ -828,34 +592,12 @@ fn remove_orphan_shortcuts() -> Vec<String> {
 #[cfg(test)]
 mod tests {
     use super::staging::{check_staging_attributes, is_stale_staging_entry, secure_staging_root};
-    use super::{explorer_executable, is_stale_log, path_without_entry, push_user_data_dirs};
+    use super::{explorer_executable, is_stale_log, push_user_data_dirs};
     use std::path::{Path, PathBuf};
     use std::time::Duration;
     use windows_sys::Win32::Storage::FileSystem::{
         FILE_ATTRIBUTE_DIRECTORY, FILE_ATTRIBUTE_REPARSE_POINT,
     };
-
-    #[test]
-    fn the_machine_path_loses_only_the_install_entry() {
-        let install = Path::new(r"C:\Program Files\Cairn");
-        assert_eq!(
-            path_without_entry(r"C:\Tools;C:\Program Files\Cairn;C:\More", install),
-            Some(r"C:\Tools;C:\More".to_string())
-        );
-        assert_eq!(
-            path_without_entry(r#""C:\Program Files\Cairn\";C:\Tools"#, install),
-            Some(r"C:\Tools".to_string())
-        );
-        assert_eq!(
-            path_without_entry(r"%SystemRoot%;C:\Program Files\CAIRN", install),
-            Some(r"%SystemRoot%".to_string())
-        );
-        assert_eq!(
-            path_without_entry(r"C:\Tools;C:\Program Files\Cairn64", install),
-            None
-        );
-        assert_eq!(path_without_entry(";C:\\Tools", Path::new("")), None);
-    }
 
     #[test]
     fn only_old_installer_logs_are_swept() {

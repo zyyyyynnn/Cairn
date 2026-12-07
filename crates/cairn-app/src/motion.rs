@@ -2,40 +2,117 @@
 // Copyright (c) 2026 Cairn Contributors
 // SPDX-License-Identifier: Apache-2.0
 
-//! App-owned motion timing and directional transitions.
+//! App-owned motion timing and the shared dissolving-mask state.
 
 use std::time::Duration;
 
-pub use cairn_ui::motion::{MASK_DISSOLVE, MASK_DISSOLVE_CLEANUP, SIDEBAR, TOAST};
-use cairn_ui::motion::{enter, flow_enter, flow_exit};
-use gpui_kit::base::motion::{Easing, Transition};
-use gpui_kit::gpui::{Animation, App};
+pub use cairn_ui::motion::MASK_DISSOLVE_CLEANUP;
 
 pub const TOAST_TIMEOUT: Duration = Duration::from_secs(4);
-pub const MENU_BADGE: Duration = TOAST;
 
 pub const RESIZE_QUIET: Duration = Duration::from_millis(150);
-pub const RESIZE_POLL: Duration = Duration::from_millis(16);
 pub const RESIZE_MAX_WAIT: Duration = Duration::from_secs(60);
 
-pub fn sidebar() -> Transition {
-    flow_enter(SIDEBAR)
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(crate) struct DissolveMask {
+    epoch: Option<u64>,
 }
 
-pub fn toast_enter() -> Transition {
-    flow_enter(TOAST)
+impl DissolveMask {
+    pub(crate) fn begin(&mut self, epoch: u64) {
+        self.epoch = Some(epoch);
+    }
+
+    pub(crate) fn cancel(&mut self) {
+        self.epoch = None;
+    }
+
+    pub(crate) fn epoch(&self) -> Option<u64> {
+        self.epoch
+    }
+
+    pub(crate) fn is_dissolving(&self) -> bool {
+        self.epoch.is_some()
+    }
+
+    pub(crate) fn clear(&mut self, epoch: u64) -> bool {
+        if self.epoch == Some(epoch) {
+            self.epoch = None;
+            true
+        } else {
+            false
+        }
+    }
 }
 
-pub fn toast_exit() -> Transition {
-    flow_exit(TOAST)
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum TableRevealPhase {
+    Initial,
+    Waiting,
+    Settled,
 }
 
-pub fn menu_badge_enter(cx: &App) -> Transition {
-    enter(MENU_BADGE, cx)
+pub struct TableRevealState {
+    phase: TableRevealPhase,
+    epoch: u64,
+    mask: DissolveMask,
 }
 
-pub fn mask_dissolve_animation() -> Animation {
-    let easing =
-        Easing::cubic_bezier(0.4, 0.0, 1.0, 1.0).expect("static mask-dissolve curve is valid");
-    Animation::new(MASK_DISSOLVE).with_easing(move |progress| easing.sample(progress))
+impl TableRevealState {
+    pub fn new() -> Self {
+        Self {
+            phase: TableRevealPhase::Initial,
+            epoch: 0,
+            mask: DissolveMask::default(),
+        }
+    }
+
+    pub(crate) fn begin_session(&mut self) {
+        self.phase = TableRevealPhase::Waiting;
+        self.mask.cancel();
+    }
+
+    pub(crate) fn start_reveal(&mut self, reduce_motion: bool) -> Option<u64> {
+        if self.phase != TableRevealPhase::Waiting || self.mask.is_dissolving() {
+            return None;
+        }
+        self.epoch = self.epoch.wrapping_add(1);
+        if reduce_motion {
+            self.phase = TableRevealPhase::Settled;
+            None
+        } else {
+            self.mask.begin(self.epoch);
+            Some(self.epoch)
+        }
+    }
+
+    pub(crate) fn finish_reveal(&mut self, epoch: u64) -> bool {
+        if self.mask.clear(epoch) {
+            self.phase = TableRevealPhase::Settled;
+            true
+        } else {
+            false
+        }
+    }
+
+    pub(crate) fn is_initial(&self) -> bool {
+        self.phase == TableRevealPhase::Initial
+    }
+
+    pub(crate) fn is_waiting(&self) -> bool {
+        self.phase == TableRevealPhase::Waiting && !self.mask.is_dissolving()
+    }
+
+    pub(crate) fn is_revealing(&self) -> bool {
+        self.mask.is_dissolving()
+    }
+
+    #[cfg(test)]
+    pub(crate) fn is_settled(&self) -> bool {
+        self.phase == TableRevealPhase::Settled
+    }
+
+    pub(crate) fn epoch(&self) -> u64 {
+        self.epoch
+    }
 }

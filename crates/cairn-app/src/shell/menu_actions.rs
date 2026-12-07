@@ -7,8 +7,9 @@
 //! table keyboard selection, scrolling and focus actions.
 
 use crate::app::CairnApp;
-use crate::shell::command_groups::{GroupCommand, MenuGroup, ZoomPreset, group_spec};
-use crate::shell::commands::*;
+use crate::shell::command_groups::{
+    GroupCommand, MenuGroup, MenuOpenRefresh, OpenMenuAction, ZoomPreset, group_spec,
+};
 use crate::shell::dialogs;
 use crate::shell::location::ActiveLocation;
 use crate::shell::menu_rules::{IndexMenuState, SubsystemMenuAccess};
@@ -150,21 +151,22 @@ impl CairnApp {
         window: &mut Window,
         cx: &mut Context<'_, Self>,
     ) {
-        if group == MenuGroup::Index
+        let spec = group_spec(group);
+        if spec.refresh_on_open == MenuOpenRefresh::SourcesIfEmpty
             && self.service.connection.is_connected()
             && self.service.sources.is_empty()
         {
             self.refresh_sources(cx);
         }
         let view = cx.entity();
-        let items = menu_entries_from_sections(self, &view, group_spec(group).sections, window, cx);
+        let items = menu_entries_from_sections(self, &view, spec.sections, window, cx);
         let action_context = self.root_focus.clone();
+        let min_width = spec.min_width;
         let menu = PopupMenu::build(window, cx, move |menu, window, _cx| {
             let menu = view::build_menu(menu, &items, action_context.clone(), view.clone());
-            if group == MenuGroup::Help {
-                menu.min_w(window.rem_size() * crate::app::layout::HELP_MENU_MIN_WIDTH)
-            } else {
-                menu
+            match min_width {
+                Some(width) => menu.min_w(window.rem_size() * width),
+                None => menu,
             }
         });
         let subscription = cx.subscribe_in(
@@ -183,67 +185,13 @@ impl CairnApp {
         });
     }
 
-    pub fn open_file_menu(
+    pub fn open_menu<A: OpenMenuAction>(
         &mut self,
-        _: &OpenFileMenu,
+        _: &A,
         window: &mut Window,
         cx: &mut Context<'_, Self>,
     ) {
-        self.toggle_group(MenuGroup::File, window, cx);
-    }
-
-    pub fn open_edit_menu(
-        &mut self,
-        _: &OpenEditMenu,
-        window: &mut Window,
-        cx: &mut Context<'_, Self>,
-    ) {
-        self.toggle_group(MenuGroup::Edit, window, cx);
-    }
-
-    pub fn open_view_menu(
-        &mut self,
-        _: &OpenViewMenu,
-        window: &mut Window,
-        cx: &mut Context<'_, Self>,
-    ) {
-        self.toggle_group(MenuGroup::View, window, cx);
-    }
-
-    pub fn open_search_menu(
-        &mut self,
-        _: &OpenSearchMenu,
-        window: &mut Window,
-        cx: &mut Context<'_, Self>,
-    ) {
-        self.toggle_group(MenuGroup::Search, window, cx);
-    }
-
-    pub fn open_index_menu(
-        &mut self,
-        _: &OpenIndexMenu,
-        window: &mut Window,
-        cx: &mut Context<'_, Self>,
-    ) {
-        self.toggle_group(MenuGroup::Index, window, cx);
-    }
-
-    pub fn open_settings_menu(
-        &mut self,
-        _: &OpenSettingsMenu,
-        window: &mut Window,
-        cx: &mut Context<'_, Self>,
-    ) {
-        self.toggle_group(MenuGroup::Settings, window, cx);
-    }
-
-    pub fn open_help_menu(
-        &mut self,
-        _: &OpenHelpMenu,
-        window: &mut Window,
-        cx: &mut Context<'_, Self>,
-    ) {
-        self.toggle_group(MenuGroup::Help, window, cx);
+        self.toggle_group(A::GROUP, window, cx);
     }
 
     pub(crate) fn command_label(&self, command: GroupCommand) -> String {

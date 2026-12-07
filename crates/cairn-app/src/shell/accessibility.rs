@@ -743,9 +743,10 @@ pub fn label_carries_mnemonic(text: &str) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::app::test_support::{MenuGroupTestExt, all_commands};
     use crate::search::filters::FilterCategory;
     use crate::service::service_issue::ServiceIssue;
-    use crate::shell::command_groups::{GroupCommand, all_commands, menu_groups};
+    use crate::shell::command_groups::menu_groups;
     use gpui_kit::gpui::Keystroke;
     use std::collections::HashSet;
 
@@ -1093,7 +1094,7 @@ mod tests {
             .chain(
                 all_commands()
                     .into_iter()
-                    .filter_map(GroupCommand::shortcut),
+                    .filter_map(crate::app::test_support::GroupCommandTestExt::shortcut),
             )
             .collect();
         found.sort_unstable();

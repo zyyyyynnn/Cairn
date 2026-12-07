@@ -46,12 +46,9 @@ pub const UI_ICON_SIZE: f32 = 1.0;
 /// One device pixel: an audited physical exception, not a layout distance.
 pub const HAIRLINE: gpui_kit::gpui::Pixels = gpui_kit::gpui::px(1.0);
 
-/// Designated Western serif family for brand mark and Latin headings.
-pub const SERIF_FONT_FAMILY_WESTERN: &str = "Cormorant";
-/// Embedded CJK serif for Chinese headings, a common-character subset of Noto Serif SC.
-pub const SERIF_FONT_FAMILY_CJK: &str = "Noto Serif SC";
-/// The platform system fallback covers any glyph the embedded subset does not contain.
-pub const SERIF_FONT_FALLBACK_SYSTEM: &str = ".SystemUIFont";
+const SERIF_FONT_FAMILY_WESTERN: &str = "Cormorant";
+const SERIF_FONT_FAMILY_CJK: &str = "Noto Serif SC";
+const SERIF_FONT_FALLBACK_SYSTEM: &str = ".SystemUIFont";
 
 const CORMORANT_REGULAR: &[u8] = include_bytes!("../../../assets/fonts/Cormorant-Regular.otf");
 const CORMORANT_SEMIBOLD: &[u8] = include_bytes!("../../../assets/fonts/Cormorant-SemiBold.otf");
@@ -82,10 +79,7 @@ pub fn init_text_rendering(cx: &mut App) {
     cx.set_text_rendering_mode(TextRenderingMode::Grayscale);
 }
 
-/// The 32 px mark drawn at the 20 px title-bar token in every title bar. Assets are frozen:
-/// the mark is not redrawn or expanded into a size ladder; the title bar keeps a clear mark and
-/// lets the 16 px wordmark sit beside it.
-pub const APP_ICON_PNG: &[u8] = include_bytes!("../../../assets/icons/cairn-32.png");
+const APP_ICON_PNG: &[u8] = include_bytes!("../../../assets/icons/cairn-32.png");
 
 /// The decoded app mark, built once at first paint.
 pub fn app_icon() -> Arc<Image> {

@@ -2,12 +2,11 @@
 // Copyright (c) 2026 Cairn Contributors
 // SPDX-License-Identifier: Apache-2.0
 
-//! Deduplicated startup coordinator: parses process arguments once, loads settings and OS theme
-//! preference once, builds one shared `I18nManager`, and avoids blocking SCM/disk probes before
-//! the first window paints.
+//! Startup preparation: parses process arguments once, then builds the initial
+//! bundle from the settings and operating-system theme preference the caller
+//! loaded once, avoiding blocking disk probes before the first window paints.
 
 use std::rc::Rc;
-use std::sync::Arc;
 
 use cairn_client::ServiceSession;
 
@@ -51,96 +50,12 @@ impl LaunchPlan {
     }
 }
 
-pub(crate) trait AppRuntimePorts: Send + Sync {
-    fn save_settings(&self, settings: &AppSettings) -> std::io::Result<()>;
-    #[cfg(windows)]
-    fn register_hotkey(&self) -> Result<Option<crate::shell::hotkey::GlobalHotkey>, String>;
-    fn take_pending_update_target(&self) -> Option<String>;
-}
-
-pub(crate) struct SystemRuntimePorts;
-
-impl AppRuntimePorts for SystemRuntimePorts {
-    fn save_settings(&self, settings: &AppSettings) -> std::io::Result<()> {
-        settings.save()
-    }
-
-    #[cfg(windows)]
-    fn register_hotkey(&self) -> Result<Option<crate::shell::hotkey::GlobalHotkey>, String> {
-        crate::shell::hotkey::register().map(Some)
-    }
-
-    fn take_pending_update_target(&self) -> Option<String> {
-        crate::shell::update::take_pending_update_target()
-    }
-}
-
-pub(crate) trait BootstrapPorts {
-    fn load_settings(&self) -> AppSettings;
-    fn system_prefers_dark(&self) -> bool;
-    fn runtime_ports(&self) -> Arc<dyn AppRuntimePorts>;
-}
-
-pub(crate) struct SystemBootstrapPorts;
-
-impl BootstrapPorts for SystemBootstrapPorts {
-    fn load_settings(&self) -> AppSettings {
-        AppSettings::load()
-    }
-
-    fn system_prefers_dark(&self) -> bool {
-        theme::system_prefers_dark()
-    }
-
-    fn runtime_ports(&self) -> Arc<dyn AppRuntimePorts> {
-        Arc::new(SystemRuntimePorts)
-    }
-}
-
-#[cfg(test)]
-pub(crate) struct TestRuntimePorts;
-
-#[cfg(test)]
-impl AppRuntimePorts for TestRuntimePorts {
-    fn save_settings(&self, _settings: &AppSettings) -> std::io::Result<()> {
-        Ok(())
-    }
-
-    #[cfg(windows)]
-    fn register_hotkey(&self) -> Result<Option<crate::shell::hotkey::GlobalHotkey>, String> {
-        Ok(None)
-    }
-
-    fn take_pending_update_target(&self) -> Option<String> {
-        None
-    }
-}
-
-#[cfg(test)]
-pub(crate) struct TestBootstrapPorts;
-
-#[cfg(test)]
-impl BootstrapPorts for TestBootstrapPorts {
-    fn load_settings(&self) -> AppSettings {
-        AppSettings::default()
-    }
-
-    fn system_prefers_dark(&self) -> bool {
-        false
-    }
-
-    fn runtime_ports(&self) -> Arc<dyn AppRuntimePorts> {
-        Arc::new(TestRuntimePorts)
-    }
-}
-
 pub(crate) struct StartupBundle {
     pub plan: LaunchPlan,
     pub settings: AppSettings,
     pub system_dark: bool,
     pub i18n: Rc<I18nManager>,
     pub session: ServiceSession,
-    pub runtime_ports: Arc<dyn AppRuntimePorts>,
 }
 
 impl StartupBundle {
@@ -149,70 +64,66 @@ impl StartupBundle {
     }
 }
 
-pub(crate) struct StartupCoordinator;
+pub(crate) fn startup_bundle(
+    raw_args: &[String],
+    settings: AppSettings,
+    system_dark: bool,
+) -> StartupBundle {
+    let plan = LaunchPlan::parse(raw_args);
+    let i18n = Rc::new(I18nManager::new(&settings.effective_language()));
+    let session = ServiceSession::new();
+    StartupBundle {
+        plan,
+        settings,
+        system_dark,
+        i18n,
+        session,
+    }
+}
 
-impl StartupCoordinator {
-    pub fn prepare(raw_args: &[String], ports: &dyn BootstrapPorts) -> StartupBundle {
-        let plan = LaunchPlan::parse(raw_args);
-        let settings = ports.load_settings();
-        let system_dark = ports.system_prefers_dark();
-        let i18n = Rc::new(I18nManager::new(&settings.effective_language()));
-        let session = ServiceSession::new();
-        let runtime_ports = ports.runtime_ports();
-        StartupBundle {
-            plan,
-            settings,
-            system_dark,
-            i18n,
-            session,
-            runtime_ports,
-        }
+pub(crate) fn prepare_startup(raw_args: &[String]) -> StartupBundle {
+    startup_bundle(raw_args, AppSettings::load(), theme::system_prefers_dark())
+}
+
+pub(crate) fn save_app_settings(settings: &AppSettings) -> std::io::Result<()> {
+    #[cfg(test)]
+    {
+        let _ = settings;
+        Ok(())
+    }
+    #[cfg(not(test))]
+    {
+        settings.save_to_path(&crate::shell::settings::default_settings_path())
+    }
+}
+
+#[cfg(windows)]
+pub(crate) fn register_global_hotkey() -> Result<Option<crate::shell::hotkey::GlobalHotkey>, String>
+{
+    #[cfg(test)]
+    {
+        Ok(None)
+    }
+    #[cfg(not(test))]
+    {
+        crate::shell::hotkey::register().map(Some)
+    }
+}
+
+pub(crate) fn take_pending_update_target() -> Option<String> {
+    #[cfg(test)]
+    {
+        None
+    }
+    #[cfg(not(test))]
+    {
+        crate::shell::update::take_pending_update_target()
     }
 }
 
 #[cfg(test)]
 mod tests {
-    use std::cell::Cell;
-
     use super::*;
-
-    struct FakeBootstrapPorts {
-        settings: AppSettings,
-        dark: bool,
-        load_calls: Cell<usize>,
-        dark_calls: Cell<usize>,
-    }
-
-    impl FakeBootstrapPorts {
-        fn new(language: &str, dark: bool) -> Self {
-            let settings = AppSettings {
-                language: language.to_string(),
-                ..AppSettings::default()
-            };
-            Self {
-                settings,
-                dark,
-                load_calls: Cell::new(0),
-                dark_calls: Cell::new(0),
-            }
-        }
-    }
-
-    impl BootstrapPorts for FakeBootstrapPorts {
-        fn load_settings(&self) -> AppSettings {
-            self.load_calls.set(self.load_calls.get() + 1);
-            self.settings.clone()
-        }
-
-        fn system_prefers_dark(&self) -> bool {
-            self.dark_calls.set(self.dark_calls.get() + 1);
-            self.dark
-        }
-
-        fn runtime_ports(&self) -> Arc<dyn AppRuntimePorts> {
-            Arc::new(TestRuntimePorts)
-        }
-    }
 
     #[test]
     fn launch_plan_parses_flags_and_first_positional_query_once() {
@@ -231,12 +142,13 @@ mod tests {
     }
 
     #[test]
-    fn prepare_reads_settings_and_theme_once_without_parsing_secondary_locale() {
-        let ports = FakeBootstrapPorts::new("zh-CN", true);
-        let bundle = StartupCoordinator::prepare(&["*.rs".to_string()], &ports);
+    fn startup_bundle_uses_given_settings_and_theme_without_loading_secondary_locale() {
+        let settings = AppSettings {
+            language: "zh-CN".to_string(),
+            ..AppSettings::default()
+        };
+        let bundle = startup_bundle(&["*.rs".to_string()], settings, true);
 
-        assert_eq!(ports.load_calls.get(), 1);
-        assert_eq!(ports.dark_calls.get(), 1);
         assert!(bundle.is_dark());
         assert_eq!(bundle.plan.initial_query.as_deref(), Some("*.rs"));
         assert!(!bundle.i18n.messages.is_loaded("zh-CN"));

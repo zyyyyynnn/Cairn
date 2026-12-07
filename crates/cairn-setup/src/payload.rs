@@ -6,7 +6,10 @@
 //!
 //! The file is one executable on the release page: the GPUI setup front end, followed by the
 //! MSI and a fixed footer. The footer is deliberately small and self-describing so the setup binary
-//! can find its engine without a second file or a self-extraction directory format.
+//! can find its engine without a second file or a self-extraction directory format. Locked
+//! extraction opens this executable with write and delete denied, verifies the expected hash,
+//! then extracts from that same open handle, so a same-user process cannot swap the file
+//! between verification and extraction.
 
 use std::fs::File;
 use std::fs::OpenOptions;
@@ -94,8 +97,7 @@ pub fn append_payload(exe: &Path, msi: &Path) -> Result<(), PayloadError> {
     Ok(())
 }
 
-/// Returns whether the file ends with a plausible payload footer.
-pub fn has_payload(exe: &Path) -> Result<bool, PayloadError> {
+pub(crate) fn has_payload(exe: &Path) -> Result<bool, PayloadError> {
     let logical_len = logical_end_at(exe)?;
     if logical_len < FOOTER_LEN {
         return Ok(false);
@@ -119,11 +121,8 @@ pub fn extract_payload(exe: &Path, destination: &Path) -> Result<(), PayloadErro
     extract_payload_from(&mut file, destination)
 }
 
-/// Opens this executable with write and delete denied, verifies the hash the updater already
-/// checked, then extracts the payload from that same handle. The handle stays open for the whole
-/// read, so a same-user process cannot swap the file between verification and extraction.
 #[cfg(all(windows, feature = "gui"))]
-pub fn extract_payload_locked(
+pub(crate) fn extract_payload_locked(
     expected_sha256: Option<&str>,
     destination: &Path,
 ) -> Result<(), PayloadError> {
@@ -165,7 +164,7 @@ pub(crate) fn msi_for_this_build(
     })();
 
     if let Err(error) = prepared {
-        let _ = std::fs::remove_dir_all(&payload_dir);
+        let _ = crate::fs_cleanup::remove_dir_tree_safe(&payload_dir, &payload_dir);
         return Err(error);
     }
     Ok((msi, payload_dir))
@@ -417,12 +416,13 @@ fn extract_payload_from(file: &mut File, destination: &Path) -> Result<(), Paylo
         }
         Ok(())
     })();
+    let parent = destination.parent().unwrap_or_else(|| Path::new("."));
     if outcome.is_err() {
-        let _ = std::fs::remove_file(&temporary);
+        let _ = crate::fs_cleanup::remove_dir_tree_safe(parent, &temporary);
         return outcome;
     }
     if destination.exists() {
-        std::fs::remove_file(destination)?;
+        crate::fs_cleanup::remove_dir_tree_safe(parent, destination)?;
     }
     std::fs::rename(&temporary, destination)?;
     Ok(())

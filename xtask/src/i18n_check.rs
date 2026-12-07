@@ -18,15 +18,15 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt::Write as _;
 use std::fs;
-use std::path::{Component, Path, PathBuf};
+use std::path::{Path, PathBuf};
+
+use crate::hygiene_check::{
+    is_ident_char, match_quoted_string_prefix, match_raw_string_start, scan_quoted_string,
+    scan_raw_string, try_skip_char_literal, try_skip_comment,
+};
+use xtask::versioning::normalize_path;
 
 const LOCALE_NAMES: [&str; 2] = ["zh-CN", "en-US"];
-
-pub fn check_i18n(workspace: &Path) -> Result<(), String> {
-    let summary = check_i18n_summary(workspace)?;
-    xtask::output::print_gate_pass(xtask::output::OutputMode::from_env(), "i18n", &summary);
-    Ok(())
-}
 
 pub(crate) fn check_i18n_summary(workspace: &Path) -> Result<String, String> {
     let mut report = String::new();
@@ -444,44 +444,6 @@ fn scan_source(file_path: &Path, text: &str) -> ScannedLiterals {
     }
 }
 
-fn is_ident_char(ch: char) -> bool {
-    ch.is_ascii_alphanumeric() || ch == '_'
-}
-
-fn prev_is_boundary(chars: &[char], idx: usize) -> bool {
-    idx == 0 || !is_ident_char(chars[idx - 1])
-}
-
-fn try_skip_comment(chars: &[char], idx: usize) -> Option<usize> {
-    if chars[idx] != '/' {
-        return None;
-    }
-    if chars.get(idx + 1) == Some(&'/') {
-        let mut i = idx + 2;
-        while i < chars.len() && chars[i] != '\n' {
-            i += 1;
-        }
-        return Some(i);
-    }
-    if chars.get(idx + 1) == Some(&'*') {
-        let mut i = idx + 2;
-        let mut depth = 1usize;
-        while i < chars.len() && depth > 0 {
-            if chars[i] == '/' && chars.get(i + 1) == Some(&'*') {
-                depth += 1;
-                i += 2;
-            } else if chars[i] == '*' && chars.get(i + 1) == Some(&'/') {
-                depth -= 1;
-                i += 2;
-            } else {
-                i += 1;
-            }
-        }
-        return Some(i);
-    }
-    None
-}
-
 fn skip_ws_and_comments(chars: &[char], i: &mut usize) {
     while *i < chars.len() {
         if chars[*i].is_whitespace() {
@@ -492,105 +454,6 @@ fn skip_ws_and_comments(chars: &[char], i: &mut usize) {
             break;
         }
     }
-}
-
-fn match_raw_string_start(chars: &[char], idx: usize) -> Option<(usize, usize)> {
-    if !prev_is_boundary(chars, idx) {
-        return None;
-    }
-    let mut pos = idx;
-    if matches!(chars[pos], 'b' | 'c') {
-        pos += 1;
-    }
-    if pos >= chars.len() || chars[pos] != 'r' {
-        return None;
-    }
-    pos += 1;
-    let mut hashes = 0usize;
-    while pos < chars.len() && chars[pos] == '#' {
-        hashes += 1;
-        pos += 1;
-    }
-    (pos < chars.len() && chars[pos] == '"').then_some((pos + 1, hashes))
-}
-
-fn scan_raw_string(chars: &[char], mut i: usize, hashes: usize) -> (String, usize) {
-    let mut literal = String::new();
-    while i < chars.len() {
-        if chars[i] == '"' {
-            let mut matched = 0usize;
-            while matched < hashes && i + 1 + matched < chars.len() && chars[i + 1 + matched] == '#'
-            {
-                matched += 1;
-            }
-            if matched == hashes {
-                return (literal, i + 1 + hashes);
-            }
-        }
-        literal.push(chars[i]);
-        i += 1;
-    }
-    (literal, i)
-}
-
-fn match_quoted_string_prefix(chars: &[char], idx: usize) -> Option<usize> {
-    if chars[idx] == '"' {
-        return Some(idx + 1);
-    }
-    if matches!(chars[idx], 'b' | 'c')
-        && chars.get(idx + 1) == Some(&'"')
-        && prev_is_boundary(chars, idx)
-    {
-        return Some(idx + 2);
-    }
-    None
-}
-
-fn scan_quoted_string(chars: &[char], mut i: usize) -> (String, usize) {
-    let mut literal = String::new();
-    while i < chars.len() && chars[i] != '"' {
-        if chars[i] == '\\' && i + 1 < chars.len() {
-            literal.push(chars[i + 1]);
-            i += 2;
-            continue;
-        }
-        literal.push(chars[i]);
-        i += 1;
-    }
-    if i < chars.len() && chars[i] == '"' {
-        i += 1;
-    }
-    (literal, i)
-}
-
-fn try_skip_char_literal(chars: &[char], idx: usize) -> Option<usize> {
-    let apos = if chars[idx] == '\'' {
-        idx
-    } else if chars[idx] == 'b' && chars.get(idx + 1) == Some(&'\'') && prev_is_boundary(chars, idx)
-    {
-        idx + 1
-    } else {
-        return None;
-    };
-
-    let &next = chars.get(apos + 1)?;
-    if next == '\\' {
-        let mut i = apos + 2;
-        if i < chars.len() && chars[i] != '\n' {
-            i += 1;
-        }
-        while i < chars.len() && chars[i] != '\'' && chars[i] != '\n' {
-            i += 1;
-        }
-        if i < chars.len() && chars[i] == '\'' {
-            return Some(i + 1);
-        }
-        return Some(i);
-    }
-    if next != '\'' && next != '\n' && chars.get(apos + 2) == Some(&'\'') {
-        return Some(apos + 3);
-    }
-    None
 }
 
 fn parse_attribute_body(chars: &[char], open_bracket: usize) -> Option<(String, usize)> {
@@ -810,29 +673,13 @@ fn record_excluded_module(
     excluded.push(normalize_path(&base_dir.join(mod_name)));
 }
 
-fn normalize_path(path: &Path) -> PathBuf {
-    let mut out = PathBuf::new();
-    for comp in path.components() {
-        match comp {
-            Component::CurDir => {}
-            Component::ParentDir => {
-                if !out.pop() {
-                    out.push(comp.as_os_str());
-                }
-            }
-            _ => out.push(comp.as_os_str()),
-        }
-    }
-    out
-}
-
 #[cfg(test)]
 mod tests {
     use std::fs;
 
     use tempfile::TempDir;
 
-    use super::check_i18n;
+    use super::check_i18n_summary;
 
     fn workspace(zh: &str, en: &str, source: &str) -> TempDir {
         let dir = TempDir::new().expect("a temporary workspace");
@@ -852,7 +699,7 @@ mod tests {
     #[test]
     fn a_workspace_whose_code_and_locales_agree_passes() {
         let dir = workspace(ZH, EN, ASKS_FOR_BOTH);
-        check_i18n(dir.path()).expect("the workspace is aligned");
+        check_i18n_summary(dir.path()).expect("the workspace is aligned");
     }
 
     #[test]
@@ -862,7 +709,7 @@ mod tests {
             "menu_open = Open…\nmenu_open_ascii = Open...\nprogress_open = Open…\nloading_placeholder = Search…\nstatus_copy_in_progress = Copying…\nstatus_copy_in_progress_ascii = Copying...\n",
             "fn main() { let _ = \"menu_open\"; let _ = \"menu_open_ascii\"; let _ = \"progress_open\"; let _ = \"loading_placeholder\"; let _ = \"status_copy_in_progress\"; let _ = \"status_copy_in_progress_ascii\"; }",
         );
-        let report = check_i18n(dir.path()).expect_err("command ellipsis must be reported");
+        let report = check_i18n_summary(dir.path()).expect_err("command ellipsis must be reported");
         for key in [
             "menu_open",
             "menu_open_ascii",
@@ -885,14 +732,14 @@ mod tests {
             EN,
             "fn main() { let _ = \"menu_scope\"; let _ = \"menu_scope_typo\"; }",
         );
-        let report = check_i18n(dir.path()).expect_err("the unknown id must be reported");
+        let report = check_i18n_summary(dir.path()).expect_err("the unknown id must be reported");
         assert!(report.contains("menu_scope_typo"), "{report}");
     }
 
     #[test]
     fn a_message_id_a_locale_defines_but_no_code_asks_for_is_reported() {
         let dir = workspace(ZH, EN, "fn main() { let _ = \"menu_scope\"; }");
-        let report = check_i18n(dir.path()).expect_err("the unused id must be reported");
+        let report = check_i18n_summary(dir.path()).expect_err("the unused id must be reported");
         assert!(report.contains("menu_about"), "{report}");
     }
 
@@ -903,7 +750,7 @@ mod tests {
             EN,
             "// \"menu_about\" is mentioned here but never asked for\nfn main() { let _ = \"menu_scope\"; }",
         );
-        let report = check_i18n(dir.path()).expect_err("the unused id must be reported");
+        let report = check_i18n_summary(dir.path()).expect_err("the unused id must be reported");
         assert!(report.contains("menu_about"), "{report}");
     }
 
@@ -916,13 +763,13 @@ mod tests {
             en,
             "fn main() { let key = format!(\"volume_state_{}\", \"ready\"); let _ = (key, \"menu_scope\"); }",
         );
-        check_i18n(dir.path()).expect("the composed key is used");
+        check_i18n_summary(dir.path()).expect("the composed key is used");
     }
 
     #[test]
     fn a_locale_pair_that_drifted_apart_is_reported() {
         let dir = workspace(ZH, "menu_scope = Search scope\n", ASKS_FOR_BOTH);
-        let report = check_i18n(dir.path()).expect_err("the drift must be reported");
+        let report = check_i18n_summary(dir.path()).expect_err("the drift must be reported");
         assert!(report.contains("menu_about"), "{report}");
     }
 
@@ -933,7 +780,8 @@ mod tests {
             EN,
             "fn main() { let _ = \"default_language\"; let _ = \"content_index_enabled\"; }",
         );
-        let report = check_i18n(dir.path()).expect_err("the unused ids must still be reported");
+        let report =
+            check_i18n_summary(dir.path()).expect_err("the unused ids must still be reported");
         assert!(report.contains("menu_about"), "{report}");
         assert!(!report.contains("default_language"), "{report}");
     }
@@ -947,7 +795,7 @@ mod tests {
         fs::write(crate_dir.join("locales/en-US.ftl"), EN).expect("en");
         fs::write(crate_dir.join("src/main.rs"), ASKS_FOR_BOTH).expect("src");
 
-        let report = check_i18n(dir.path()).expect_err("missing zh-CN.ftl must fail");
+        let report = check_i18n_summary(dir.path()).expect_err("missing zh-CN.ftl must fail");
         assert!(report.contains("zh-CN.ftl"), "{report}");
     }
 
@@ -964,7 +812,8 @@ mod tests {
         )
         .expect("extra_tests");
 
-        let report = check_i18n(dir.path()).expect_err("test-only usage must not keep orphan key");
+        let report =
+            check_i18n_summary(dir.path()).expect_err("test-only usage must not keep orphan key");
         assert!(report.contains("menu_about"), "{report}");
     }
 
@@ -975,7 +824,7 @@ mod tests {
             EN,
             "fn main() {\n    let _ = '\\'';\n    let _ = '\\u{27}';\n    /* outer /* inner \"menu_about\" */ */\n    let _ = r#\"\"menu_scope\"\"#;\n    let _ = r\"menu_scope\";\n    let _ = \"menu_about\";\n}\n",
         );
-        check_i18n(dir.path()).expect("raw string and nested comment lexing must succeed");
+        check_i18n_summary(dir.path()).expect("raw string and nested comment lexing must succeed");
     }
 
     #[test]
@@ -985,7 +834,7 @@ mod tests {
             "menu_scope = Scope { $count }\n",
             "fn main() { let _ = \"menu_scope\"; }\n",
         );
-        let report = check_i18n(dir.path()).expect_err("placeholder mismatch must fail");
+        let report = check_i18n_summary(dir.path()).expect_err("placeholder mismatch must fail");
         assert!(report.contains("placeholder variables differ"), "{report}");
         assert!(report.contains("menu_scope"), "{report}");
     }
