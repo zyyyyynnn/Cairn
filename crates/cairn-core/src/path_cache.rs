@@ -3,6 +3,11 @@
 // SPDX-License-Identifier: Apache-2.0
 
 //! Path reconstruction and directory path memoization cache.
+//!
+//! Paths move through the system as lossy strings: `strip_long_path_prefix` converts
+//! through `to_string_lossy`, so a segment that cannot round-trip through lossy UTF-8
+//! conversion is replaced rather than preserved. A lossless path encoding would need
+//! an end-to-end `OsStr` rewrite and is deliberately out of scope here.
 
 use crate::arena::NamePool;
 use crate::model::FileRecord;
@@ -530,6 +535,15 @@ mod tests {
             .join("leaf.txt");
         let direct = leaf_dir.join("leaf.txt");
         assert_eq!(canonical_path(&messy), canonical_path(&direct));
+        let missing_middle = leaf_dir.join("no-such-dir").join("file.txt");
+        assert_eq!(
+            canonical_path(&missing_middle),
+            strip_long_path_prefix(
+                &std::fs::canonicalize(&leaf_dir).expect("leaf dir canonicalizes")
+            )
+            .join("no-such-dir")
+            .join("file.txt")
+        );
         assert_eq!(
             canonical_path(std::path::Path::new("a/./b/../c")),
             std::path::PathBuf::from("a").join("c")
@@ -580,6 +594,75 @@ mod tests {
             canonical_path(std::path::Path::new(r"C:\..\a")),
             PathBuf::from(r"C:\a")
         );
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn lexical_normalize_keeps_the_unc_share_root() {
+        assert_eq!(
+            lexical_normalize_path(std::path::Path::new(r"\\server\share\..\a")),
+            PathBuf::from(r"\\server\share\a")
+        );
+        assert_eq!(
+            lexical_normalize_path(std::path::Path::new(r"\\server\share\a\..\..\b")),
+            PathBuf::from(r"\\server\share\b")
+        );
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn canonical_paths_pin_dangling_leaf_and_junction_parent_semantics() {
+        let base =
+            std::env::temp_dir().join(format!("cairn-canonical-junction-{}", std::process::id()));
+        let real = base.join("real");
+        let deep = base.join("other").join("deep");
+        std::fs::create_dir_all(&real).expect("create real dir");
+        std::fs::create_dir_all(&deep).expect("create deep dir");
+        let dir_link = base.join("link");
+        let real_link = base.join("real-link");
+        let dangling = real.join("dangling.txt");
+        let links_ready = std::os::windows::fs::symlink_dir(&deep, &dir_link)
+            .and_then(|()| std::os::windows::fs::symlink_dir(&real, &real_link))
+            .and_then(|()| {
+                std::os::windows::fs::symlink_file(real.join("missing-target.txt"), &dangling)
+            });
+        if let Err(error) = links_ready {
+            let ci = std::env::var("CI")
+                .map(|value| {
+                    let trimmed = value.trim();
+                    !trimmed.is_empty() && trimmed != "false" && trimmed != "0"
+                })
+                .unwrap_or(false);
+            if ci {
+                panic!("symlink creation failed in CI: {error}");
+            }
+            eprintln!("skipping dangling leaf test: {error}");
+            let _ = std::fs::remove_dir_all(&base);
+            return;
+        }
+        let real_canonical =
+            strip_long_path_prefix(&std::fs::canonicalize(&real).expect("real dir canonicalizes"));
+        let through_real_link = real_link.join("dangling.txt");
+        assert_eq!(
+            canonical_parent_path(&through_real_link),
+            real_canonical.join("dangling.txt")
+        );
+        assert_eq!(
+            canonical_path(&through_real_link),
+            real_canonical.join("dangling.txt")
+        );
+        assert_eq!(
+            canonical_path(&real_link.join("no-such-dir").join("file.txt")),
+            real_canonical.join("no-such-dir").join("file.txt")
+        );
+        let through_junction = dir_link.join("..").join("missing.txt");
+        let base_canonical =
+            strip_long_path_prefix(&std::fs::canonicalize(&base).expect("base dir canonicalizes"));
+        assert_eq!(
+            canonical_path(&through_junction),
+            base_canonical.join("missing.txt")
+        );
+        let _ = std::fs::remove_dir_all(&base);
     }
 
     #[cfg(windows)]
