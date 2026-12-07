@@ -2,10 +2,21 @@
 // Copyright (c) 2026 Cairn Contributors
 // SPDX-License-Identifier: Apache-2.0
 
+use super::super::index_source::IndexSource;
 use super::*;
 use crate::sync_engine::folder_source::FolderSource;
 use cairn_core::query::single_ascending_column;
 use cairn_core::sort::SortSpec;
+
+fn collect_order<'a>(
+    orders: &mut HashMap<SourceId, (SortColumn, &'a [u32])>,
+    source: &'a dyn IndexSource,
+    column: SortColumn,
+) {
+    if let (Some(sid), Some(order)) = (source.source_id(), source.presorted_order(column)) {
+        orders.insert(sid, (column, order));
+    }
+}
 
 pub(in crate::sync_engine) fn supports_presorted_column(col: SortColumn) -> bool {
     col.supports_presorted()
@@ -25,19 +36,30 @@ pub(in crate::sync_engine) fn orders_for<'a>(
     }
     let mut orders = HashMap::new();
     for &volume in volumes {
-        if let (Some(sid), Some(order)) = (
-            SourceId::for_drive(volume.drive_letter),
-            volume.presorted_order(column),
-        ) {
-            orders.insert(sid, (column, order));
-        }
+        collect_order(&mut orders, volume, column);
     }
     for &folder in folders {
-        if let Some(order) = folder.presorted_order(column) {
-            orders.insert(folder.source_id, (column, order));
-        }
+        collect_order(&mut orders, folder, column);
     }
     orders
+}
+
+impl super::super::index_source::IndexSource for VolumeIndex {
+    fn view(&self) -> SourceView<'_> {
+        VolumeIndex::view(self)
+    }
+
+    fn presorted_order(&self, col: SortColumn) -> Option<&[u32]> {
+        VolumeIndex::presorted_order(self, col)
+    }
+
+    fn frn_lookup(&self) -> &FrnLookup {
+        VolumeIndex::frn_lookup(self)
+    }
+
+    fn source_id(&self) -> Option<SourceId> {
+        SourceId::for_drive(self.drive_letter)
+    }
 }
 
 pub(in crate::sync_engine) struct PresortedCache {

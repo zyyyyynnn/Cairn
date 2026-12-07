@@ -3,6 +3,7 @@
 // SPDX-License-Identifier: Apache-2.0
 
 use super::folder_source::FolderSource;
+use super::index_source::IndexSource;
 use super::path_exclusions::PathExclusions;
 use super::volume_index::presort::{orders_for, supports_presorted_column};
 use super::volume_index::{BitSet, SUBTREE_EXCLUDED, calculate_matched_bytes_for_records};
@@ -597,17 +598,10 @@ struct QuerySource<'a> {
 }
 
 impl<'a> QuerySource<'a> {
-    fn from_volume(vol: &'a VolumeIndex) -> Self {
+    fn from_source<S: IndexSource + ?Sized>(source: &'a S) -> Self {
         Self {
-            view: vol.view(),
-            frn_to_idx: vol.frn_lookup(),
-        }
-    }
-
-    fn from_folder(folder: &'a FolderSource) -> Self {
-        Self {
-            view: folder.view(),
-            frn_to_idx: folder.frn_lookup(),
+            view: source.view(),
+            frn_to_idx: source.frn_lookup(),
         }
     }
 }
@@ -1061,10 +1055,10 @@ impl MultiVolumeEngine {
             let mut sources: Vec<QuerySource<'_>> =
                 Vec::with_capacity(active_vols.len() + active_folders.len());
             for vol in active_vols {
-                sources.push(QuerySource::from_volume(vol));
+                sources.push(QuerySource::from_source(vol));
             }
             for folder in active_folders {
-                sources.push(QuerySource::from_folder(folder));
+                sources.push(QuerySource::from_source(folder));
             }
             let content_only_plan = content_plan.as_ref().map(|(_, hits, _)| hits);
 

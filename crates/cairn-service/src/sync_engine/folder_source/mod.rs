@@ -613,6 +613,24 @@ impl FolderSource {
     }
 }
 
+impl super::index_source::IndexSource for FolderSource {
+    fn view(&self) -> SourceView<'_> {
+        FolderSource::view(self)
+    }
+
+    fn presorted_order(&self, col: SortColumn) -> Option<&[u32]> {
+        FolderSource::presorted_order(self, col)
+    }
+
+    fn frn_lookup(&self) -> &FrnLookup {
+        FolderSource::frn_lookup(self)
+    }
+
+    fn source_id(&self) -> Option<SourceId> {
+        Some(self.source_id)
+    }
+}
+
 struct ScanGuard {
     scanning: Arc<Mutex<HashSet<SourceId>>>,
     source_id: SourceId,
@@ -1227,8 +1245,53 @@ mod tests {
         );
         assert!(!outcome.changed_records.is_empty());
         assert!(!outcome.needs_rescan);
+        let outcome = source.apply_folder_events(
+            &[FolderWatchEvent::Removed(root.join("sub/../b.txt"))],
+            None,
+            1,
+        );
+        assert!(!outcome.changed_records.is_empty());
+        assert!(!outcome.needs_rescan);
+        assert!(
+            !source
+                .records()
+                .iter()
+                .filter(|record| !record.is_tombstone())
+                .any(
+                    |record| source.arena().get_name(record.name_offset, record.name_len)
+                        == "b.txt"
+                )
+        );
     }
 
+    #[test]
+    fn folder_renamed_events_with_dot_segments_retire_the_old_name() {
+        let dir = tempdir().unwrap();
+        let root = dir.path();
+        std::fs::create_dir_all(root.join("sub")).unwrap();
+        std::fs::write(root.join("b.txt"), "y").unwrap();
+        let mut source = FolderSource::new(SourceId(1000), root).unwrap();
+        source.rescan(&[]).unwrap();
+        std::fs::rename(root.join("b.txt"), root.join("c.txt")).unwrap();
+        let outcome = source.apply_folder_events(
+            &[FolderWatchEvent::Renamed {
+                old_path: root.join("sub/../b.txt"),
+                new_path: root.join("sub/../c.txt"),
+            }],
+            None,
+            1,
+        );
+        assert!(!outcome.changed_records.is_empty());
+        assert!(!outcome.needs_rescan);
+        let live_names: Vec<&str> = source
+            .records()
+            .iter()
+            .filter(|record| !record.is_tombstone())
+            .map(|record| source.arena().get_name(record.name_offset, record.name_len))
+            .collect();
+        assert!(live_names.contains(&"c.txt"));
+        assert!(!live_names.contains(&"b.txt"));
+    }
     #[cfg(windows)]
     #[test]
     fn folder_events_keep_leaf_symlinks_under_the_root() {

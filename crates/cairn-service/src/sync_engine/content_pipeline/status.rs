@@ -200,7 +200,6 @@ impl ContentPipeline {
     ) -> std::io::Result<()> {
         let sids: Vec<u32> = identities.iter().map(|(_, sid)| *sid).collect();
         let (groups, captured) = self.folder_document_snapshot_and_pending(&sids);
-        self.note_folder_document_seed_attempt();
         let Some(captured) = captured else {
             return Err(std::io::Error::other(
                 "folder document registry is not covered by the captured identities",

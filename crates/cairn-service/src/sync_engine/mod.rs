@@ -64,6 +64,7 @@ pub mod content_pipeline;
 mod folder_management;
 pub mod folder_source;
 pub mod index_journal;
+pub(in crate::sync_engine) mod index_source;
 pub mod journal_reconciliation;
 pub(crate) mod path_exclusions;
 pub mod post_scan;
@@ -280,7 +281,7 @@ impl MultiVolumeEngine {
         };
 
         let full_path_exclusions =
-            crate::exclusion::ExclusionRules::parse(&config.excluded_paths).uses_full_path_rules();
+            crate::exclusion::ExclusionRules::uses_full_path(&config.excluded_paths);
         for d in active_drives {
             let mut vol = VolumeIndex::new(d);
             vol.set_full_path_exclusion_rules(full_path_exclusions);

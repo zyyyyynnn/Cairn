@@ -189,6 +189,9 @@ impl ContentPipeline {
             SeedSync::Clean { .. } => 0,
             SeedSync::Dirty { changes, .. } => *changes,
         });
+        if !covered {
+            return (Vec::new(), None);
+        }
         (Self::snapshot_for_state(&state, sids), captured)
     }
 

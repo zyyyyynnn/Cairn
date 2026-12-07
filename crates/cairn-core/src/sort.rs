@@ -65,7 +65,10 @@ impl SortColumn {
         }
     }
 
-    /// Returns whether this column has a resident presorted index.
+    /// Returns whether this column has a resident presorted index. Property-backed
+    /// columns are excluded: their values arrive asynchronously from the extraction
+    /// worker and are sparse, so a resident order would need constant rebuilding;
+    /// those sorts run over the matched set at query time instead.
     pub const fn supports_presorted(self) -> bool {
         matches!(
             self,

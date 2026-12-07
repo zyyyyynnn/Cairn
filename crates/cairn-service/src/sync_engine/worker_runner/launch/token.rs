@@ -101,14 +101,14 @@ fn enable_process_privileges(names: [&str; 2]) -> Result<(), String> {
 fn privileges_to_delete(
     source: windows_sys::Win32::Foundation::HANDLE,
 ) -> Result<Vec<windows_sys::Win32::Security::LUID_AND_ATTRIBUTES>, String> {
-    use windows_sys::Win32::Foundation::{GetLastError, LUID};
+    use windows_sys::Win32::Foundation::{ERROR_INSUFFICIENT_BUFFER, GetLastError, LUID};
     use windows_sys::Win32::Security::{
         GetTokenInformation, LookupPrivilegeValueW, TOKEN_INFORMATION_CLASS, TokenPrivileges,
     };
 
     let mut needed: u32 = 0;
     // SAFETY: a null buffer with a zero length queries the required size and only writes the count.
-    let _ = unsafe {
+    let sized = unsafe {
         GetTokenInformation(
             source,
             TokenPrivileges as TOKEN_INFORMATION_CLASS,
@@ -117,6 +117,19 @@ fn privileges_to_delete(
             &raw mut needed,
         )
     };
+    if sized == 0 {
+        // SAFETY: the failed sizing query set the thread-local last-error value.
+        let code = unsafe { GetLastError() };
+        if code != ERROR_INSUFFICIENT_BUFFER {
+            return Err(format!(
+                "could not size service token privileges for CairnWorker: {}",
+                std::io::Error::from_raw_os_error(code as i32)
+            ));
+        }
+        if needed == 0 {
+            return Err("service token privilege size query reported zero".to_string());
+        }
+    }
     let capacity = needed;
     let mut buffer = vec![0u8; capacity as usize];
     let mut written: u32 = 0;
@@ -169,6 +182,15 @@ fn privileges_to_delete(
     if entries_end != written || !(written - 4).is_multiple_of(entry_size) {
         return Err("service token privilege list length does not match its count".to_string());
     }
+    let low_offset = std::mem::offset_of!(LUID, LowPart);
+    let high_offset = std::mem::offset_of!(LUID, HighPart);
+    let attributes_offset = std::mem::offset_of!(
+        windows_sys::Win32::Security::LUID_AND_ATTRIBUTES,
+        Attributes
+    );
+    let low_size = std::mem::size_of::<u32>();
+    let high_size = std::mem::size_of::<i32>();
+    let attributes_size = std::mem::size_of::<u32>();
     let mut delete = Vec::with_capacity(count);
     let mut retained_found = false;
     let mut retained_enabled = false;
@@ -176,18 +198,18 @@ fn privileges_to_delete(
         let offset = 4 + index * entry_size;
         let luid = LUID {
             LowPart: u32::from_le_bytes(
-                buffer[offset..offset + 4]
+                buffer[offset + low_offset..offset + low_offset + low_size]
                     .try_into()
                     .expect("four-byte low part"),
             ),
             HighPart: i32::from_le_bytes(
-                buffer[offset + 4..offset + 8]
+                buffer[offset + high_offset..offset + high_offset + high_size]
                     .try_into()
                     .expect("four-byte high part"),
             ),
         };
         let attributes = u32::from_le_bytes(
-            buffer[offset + 8..offset + 12]
+            buffer[offset + attributes_offset..offset + attributes_offset + attributes_size]
                 .try_into()
                 .expect("four-byte attributes"),
         );

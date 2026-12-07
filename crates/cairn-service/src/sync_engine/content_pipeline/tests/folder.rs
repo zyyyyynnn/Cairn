@@ -785,6 +785,126 @@ fn incremental_folder_batches_flush_the_document_seed_at_the_change_threshold() 
 }
 
 #[test]
+fn an_uncovered_seed_flush_leaves_the_seed_due_without_cooldown() {
+    let temp = tempfile::tempdir().expect("temp");
+    let svc = temp.path().join("svc");
+    let root = temp.path().join("workspace");
+    std::fs::create_dir_all(&root).expect("dirs");
+    std::fs::write(root.join("note.txt"), "attempt needle").expect("note");
+
+    let engine = folder_engine(&svc, content_cfg());
+    let sid = insert_folder(&engine, &root, 1000);
+    let port = RecordingWorkerPort::new(svc.join("content"));
+    backfill_with(&engine, &port);
+
+    let pending_frn = 640_000_001u64;
+    engine.run_incremental_with(
+        &[ContentIndexTask {
+            volume_id: u64::from(sid.0),
+            frn: pending_frn,
+            size: 1,
+            modified_ts: 1,
+            path: "synthetic-attempt.txt".to_string(),
+        }],
+        &[],
+        |tasks, deletions, clear| port.run_batch(tasks, deletions, clear),
+    );
+    {
+        let mut state = engine.content_pipeline.folder_documents.lock().unwrap();
+        let past = std::time::Instant::now() - std::time::Duration::from_secs(121);
+        if let crate::sync_engine::content_pipeline::SeedSync::Dirty {
+            last_attempt,
+            last_written,
+            ..
+        } = &mut state.sync
+        {
+            *last_attempt = None;
+            *last_written = Some(past);
+        }
+    }
+    assert!(engine.content_pipeline.folder_document_seed_due(false));
+    assert!(
+        !engine
+            .content_pipeline
+            .flush_folder_document_seed(true, Vec::new)
+    );
+    assert!(
+        engine.content_pipeline.folder_document_seed_due(false),
+        "a coverage failure is not a write attempt and must not start the cooldown"
+    );
+    assert!(
+        engine
+            .content_pipeline
+            .flush_folder_document_seed(true, || engine.folder_source_identities())
+    );
+    assert!(seed_contains_frn(
+        &folder_document_seed_bytes(&svc),
+        pending_frn
+    ));
+}
+#[test]
+fn a_failed_seed_write_starts_the_cooldown_from_the_failure() {
+    let temp = tempfile::tempdir().expect("temp");
+    let svc = temp.path().join("svc");
+    let root = temp.path().join("workspace");
+    std::fs::create_dir_all(&root).expect("dirs");
+    std::fs::write(root.join("note.txt"), "failure needle").expect("note");
+
+    let engine = folder_engine(&svc, content_cfg());
+    let sid = insert_folder(&engine, &root, 1000);
+    let port = RecordingWorkerPort::new(svc.join("content"));
+    backfill_with(&engine, &port);
+
+    let pending_frn = 650_000_001u64;
+    engine.run_incremental_with(
+        &[ContentIndexTask {
+            volume_id: u64::from(sid.0),
+            frn: pending_frn,
+            size: 1,
+            modified_ts: 1,
+            path: "synthetic-failure.txt".to_string(),
+        }],
+        &[],
+        |tasks, deletions, clear| port.run_batch(tasks, deletions, clear),
+    );
+    {
+        let mut state = engine.content_pipeline.folder_documents.lock().unwrap();
+        let past = std::time::Instant::now() - std::time::Duration::from_secs(121);
+        if let crate::sync_engine::content_pipeline::SeedSync::Dirty {
+            last_attempt,
+            last_written,
+            ..
+        } = &mut state.sync
+        {
+            *last_attempt = None;
+            *last_written = Some(past);
+        }
+    }
+    assert!(engine.content_pipeline.folder_document_seed_due(false));
+    let seed_path = svc.join("content").join("folder-documents.bin");
+    std::fs::remove_file(&seed_path).expect("remove seed file");
+    std::fs::create_dir(&seed_path).expect("seed path becomes a directory");
+    assert!(
+        !engine
+            .content_pipeline
+            .flush_folder_document_seed(true, || engine.folder_source_identities(),)
+    );
+    assert!(
+        !engine.content_pipeline.folder_document_seed_due(false),
+        "a failed write must start the cooldown from the failure"
+    );
+    {
+        let mut state = engine.content_pipeline.folder_documents.lock().unwrap();
+        let past = std::time::Instant::now() - std::time::Duration::from_secs(121);
+        if let crate::sync_engine::content_pipeline::SeedSync::Dirty { last_attempt, .. } =
+            &mut state.sync
+        {
+            *last_attempt = Some(past);
+        }
+    }
+    assert!(engine.content_pipeline.folder_document_seed_due(false));
+}
+#[test]
 fn stopping_the_content_worker_flushes_the_pending_folder_document_seed() {
     let temp = tempfile::tempdir().expect("temp");
     let svc = temp.path().join("svc");

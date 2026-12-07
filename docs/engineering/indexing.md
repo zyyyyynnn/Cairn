@@ -46,9 +46,9 @@ persist_lock
 
 ## 4. `IndexSource` 与文件夹索引源
 
-现状限定：本节统一接口为目标抽象；当前实现为 NTFS 卷与文件夹源两个具体类型，经 `SourceView` 投影共享查询与排序语义（见 §3），trait 化为后续项。
+现状限定：当前实现为 NTFS 卷与文件夹源两个具体类型。查询侧只读投影已由 `IndexSource` trait 收口（[`index_source.rs`](../../crates/cairn-service/src/sync_engine/index_source.rs)：`view`、`presorted_order`、`frn_lookup`、`source_id`），两类来源经该投影共享查询、预排序分发与 FRN 查找语义（见 §3）；摄入生命周期按来源具体实现、不强行统一：NTFS 卷经 USN 日志增量推进，文件夹源经目录扫描与监视事件推进，二者状态机与失败语义不同，统一上卷只会以可选分支掩盖分化。
 
-- **统一抽象**：NTFS 卷保持 `$MFT` / USN 管线，其余来源实现统一 `IndexSource` 接口（稳定身份 ID 而非易复用的盘符、可取消首次扫描、变更监控溢出降级重扫、独立五态状态机、统一排除与结果合计），且完全由 `LocalSystem` 服务独占管理（无用户态回退，仅覆盖服务身份可读路径，映射网络盘/云盘/远程索引不在范围）。
+- **统一抽象**：NTFS 卷保持 `$MFT` / USN 管线；其余来源须满足两组义务——只读投影实现 `IndexSource` trait（稳定身份 ID 而非易复用的盘符、统一预排序与 FRN 查找），生命周期义务按来源实现（可取消首次扫描、变更监控溢出降级重扫、独立五态状态机、统一排除与结果合计），且完全由 `LocalSystem` 服务独占管理（无用户态回退，仅覆盖服务身份可读路径，映射网络盘/云盘/远程索引不在范围）。
 - **文件夹源不变量**：
   - 路径 canonicalize 后大小写不敏感去重并作为身份；拒绝 UNC、设备路径、相对路径、reparse point 根、不存在目录及与未排除 NTFS 卷重叠的路径。
   - 扫描期间先挂 watcher 缓冲事件再回放，监控就绪前维持 `SnapshotMode`，就绪后切 `Synced`；watcher 失败或反复溢出保持 `SnapshotMode` 并按重试预算抑制无限重扫（默认每日重扫 `86400s`，`folder_rescan_interval_secs = 0` 关闭）；离线来源保留快照并标注 `Offline`。
