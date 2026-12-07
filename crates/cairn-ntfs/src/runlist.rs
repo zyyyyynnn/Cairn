@@ -16,17 +16,16 @@ pub enum RunlistError {
     InvalidOffset,
 }
 
-/// A contiguous chunk of clusters on the physical volume.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct DataRun {
-    /// Starting Logical Cluster Number (LCN), or None if sparse run.
-    pub lcn: Option<i64>,
-    /// Number of contiguous clusters in this run.
-    pub cluster_count: u64,
+pub(crate) struct DataRun {
+    pub(crate) lcn: Option<u64>,
+    pub(crate) cluster_count: u64,
 }
 
-/// Parses an NTFS Data Runlist from raw attribute bytes.
-pub fn parse_runlist(bytes: &[u8], mut current_lcn: i64) -> Result<Vec<DataRun>, RunlistError> {
+pub(crate) fn parse_runlist(
+    bytes: &[u8],
+    mut current_lcn: i64,
+) -> Result<Vec<DataRun>, RunlistError> {
     let mut runs = Vec::new();
     let mut cursor = 0usize;
 
@@ -89,7 +88,7 @@ pub fn parse_runlist(bytes: &[u8], mut current_lcn: i64) -> Result<Vec<DataRun>,
             if current_lcn < 0 {
                 return Err(RunlistError::InvalidOffset);
             }
-            Some(current_lcn)
+            Some(current_lcn as u64)
         };
 
         runs.push(DataRun {

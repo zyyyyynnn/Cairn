@@ -1048,6 +1048,10 @@ impl BlockReader for TornOnceReader {
     fn byte_len(&self) -> Option<u64> {
         Some(self.clean.len() as u64)
     }
+
+    fn is_live(&self) -> bool {
+        true
+    }
 }
 
 #[test]
@@ -1169,6 +1173,10 @@ impl BlockReader for CountingSingleReadReader {
 
     fn byte_len(&self) -> Option<u64> {
         Some(self.data.len() as u64)
+    }
+
+    fn is_live(&self) -> bool {
+        true
     }
 }
 

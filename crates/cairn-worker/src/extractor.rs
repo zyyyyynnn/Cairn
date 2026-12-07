@@ -2,7 +2,7 @@
 // Copyright (c) 2026 Cairn Contributors
 // SPDX-License-Identifier: Apache-2.0
 
-//! Text extraction trait and implementations for plain text, Office, and PDF documents.
+//! Text extraction for plain text, Office, and PDF documents.
 
 #![forbid(unsafe_code)]
 
@@ -12,8 +12,8 @@ use quick_xml::events::Event;
 use std::fs::File;
 use std::io::{BufReader, Read};
 use std::path::Path;
-use std::sync::Arc;
 use thiserror::Error;
+use tracing::warn;
 use zip::{ZipArchive, ZipReadOptions};
 
 const EXTRACTOR_HEADER_OVERHEAD_BYTES: usize = 4 * 1024;
@@ -56,31 +56,18 @@ pub enum ExtractError {
     ExpansionLimitExceeded,
 }
 
-/// Unified trait for extracting plain text from different document types.
-pub trait TextExtractor: Send + Sync {
-    fn supports(&self, ext: &str) -> bool;
-    fn extract(&self, path: &Path, max_bytes: usize) -> Result<String, ExtractError>;
-}
-
-/// Opens a file for reading without following a reparse point at the final path component.
-///
-/// The worker only receives paths the service believes are regular files, but that belief can be
-/// stale (a file replaced by a symlink between indexing and extraction). Opening the reparse
-/// point itself and then checking the opened handle's attributes closes that gap: the handle that
-/// is read is the one whose attributes were checked.
-pub fn open_no_follow(path: &Path) -> std::io::Result<File> {
+pub(crate) fn open_no_follow(path: &Path) -> std::io::Result<File> {
     #[cfg(windows)]
     {
         use std::os::windows::fs::{MetadataExt, OpenOptionsExt};
 
         const FILE_FLAG_OPEN_REPARSE_POINT: u32 = 0x0020_0000;
-        const FILE_ATTRIBUTE_REPARSE_POINT: u32 = 0x0000_0400;
 
         let mut ancestor = path.parent();
         while let Some(dir) = ancestor {
             if dir.file_name().is_some() {
                 let meta = std::fs::symlink_metadata(dir)?;
-                if meta.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT != 0 {
+                if meta.file_attributes() & cairn_core::WIN32_ATTR_REPARSE_POINT != 0 {
                     return Err(std::io::Error::new(
                         std::io::ErrorKind::InvalidInput,
                         format!(
@@ -97,7 +84,7 @@ pub fn open_no_follow(path: &Path) -> std::io::Result<File> {
             .read(true)
             .custom_flags(FILE_FLAG_OPEN_REPARSE_POINT)
             .open(path)?;
-        if file.metadata()?.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT != 0 {
+        if file.metadata()?.file_attributes() & cairn_core::WIN32_ATTR_REPARSE_POINT != 0 {
             return Err(std::io::Error::new(
                 std::io::ErrorKind::InvalidInput,
                 format!("refusing to read a reparse point: {}", path.display()),
@@ -112,255 +99,207 @@ pub fn open_no_follow(path: &Path) -> std::io::Result<File> {
     }
 }
 
-/// Extractor for plain text, source code, and structured text formats.
-#[derive(Default)]
-pub struct PlainTextExtractor;
-
-impl TextExtractor for PlainTextExtractor {
-    fn supports(&self, ext: &str) -> bool {
-        matches!(
-            ext.to_ascii_lowercase().as_str(),
-            "txt"
-                | "md"
-                | "markdown"
-                | "rs"
-                | "py"
-                | "js"
-                | "ts"
-                | "jsx"
-                | "tsx"
-                | "c"
-                | "cpp"
-                | "h"
-                | "hpp"
-                | "cs"
-                | "go"
-                | "java"
-                | "json"
-                | "toml"
-                | "yaml"
-                | "yml"
-                | "xml"
-                | "html"
-                | "css"
-                | "csv"
-                | "log"
-                | "ini"
-                | "conf"
-                | "bat"
-                | "cmd"
-                | "ps1"
-                | "sh"
-        )
-    }
-
-    fn extract(&self, path: &Path, max_bytes: usize) -> Result<String, ExtractError> {
-        let file = open_no_follow(path)?;
-        let max_bytes = max_bytes.min(MAX_PLAIN_TEXT_INPUT_BYTES);
-        let mut buffer = Vec::new();
-        file.take(max_bytes as u64).read_to_end(&mut buffer)?;
-        let mut text = decode_bytes_to_string(&buffer);
-        truncate_to_char_boundary(&mut text, max_bytes);
-        Ok(text)
+pub(crate) fn append_xml_text_event(out: &mut String, event: &Event<'_>) -> bool {
+    match event {
+        Event::Text(text) => {
+            out.push_str(text.as_ref());
+            true
+        }
+        Event::CData(cdata) => {
+            out.push_str(cdata.as_ref());
+            true
+        }
+        Event::GeneralRef(entity) => {
+            if let Ok(Some(ch)) = entity.resolve_char_ref() {
+                out.push(ch);
+            } else if let Some(resolved) = quick_xml::escape::resolve_xml_entity(entity.as_ref()) {
+                out.push_str(resolved);
+            }
+            true
+        }
+        _ => false,
     }
 }
 
-/// Extractor for Office Open XML files (docx, xlsx, pptx) using streaming XML parsing.
-#[derive(Default)]
-pub struct OfficeExtractor;
+fn extract_plain_text(path: &Path, max_bytes: usize) -> Result<String, ExtractError> {
+    let file = open_no_follow(path)?;
+    let max_bytes = max_bytes.min(MAX_PLAIN_TEXT_INPUT_BYTES);
+    let mut buffer = Vec::new();
+    file.take(max_bytes as u64).read_to_end(&mut buffer)?;
+    let mut text = decode_bytes_to_string(&buffer);
+    truncate_to_char_boundary(&mut text, max_bytes);
+    Ok(text)
+}
 
-impl TextExtractor for OfficeExtractor {
-    fn supports(&self, ext: &str) -> bool {
-        matches!(ext.to_ascii_lowercase().as_str(), "docx" | "xlsx" | "pptx")
+fn extract_office(path: &Path, max_bytes: usize) -> Result<String, ExtractError> {
+    let file = open_no_follow(path)?;
+    if file.metadata()?.len() > MAX_EXTRACTOR_INPUT_BYTES as u64 {
+        return Err(ExtractError::ExpansionLimitExceeded);
     }
+    let mut archive = ZipArchive::new(BufReader::new(file))?;
+    if archive.len() > MAX_ZIP_ENTRIES {
+        return Err(ExtractError::ExpansionLimitExceeded);
+    }
+    let mut extracted_text = String::new();
+    let mut total_uncompressed = 0usize;
+    let max_uncompressed_limit = extractor_input_budget(max_bytes);
+    let mut xml_bytes = Vec::new();
 
-    fn extract(&self, path: &Path, max_bytes: usize) -> Result<String, ExtractError> {
-        let file = open_no_follow(path)?;
-        if file.metadata()?.len() > MAX_EXTRACTOR_INPUT_BYTES as u64 {
-            return Err(ExtractError::ExpansionLimitExceeded);
-        }
-        let mut archive = ZipArchive::new(BufReader::new(file))?;
-        if archive.len() > MAX_ZIP_ENTRIES {
-            return Err(ExtractError::ExpansionLimitExceeded);
-        }
-        let mut extracted_text = String::new();
-        let mut total_uncompressed = 0usize;
-        let max_uncompressed_limit = extractor_input_budget(max_bytes);
-        let mut xml_bytes = Vec::new();
-
-        for i in 0..archive.len() {
-            let mut zip_file = archive
-                .by_index_with_options(i, ZipReadOptions::new().enforce_header_consistency(true))?;
-            let file_name = match zip_file.name() {
-                Ok(n) => n.to_string(),
-                Err(_) => continue,
-            };
-
-            let is_content_xml = file_name.ends_with(".xml")
-                && (file_name.starts_with("word/")
-                    || file_name.starts_with("xl/worksheets/")
-                    || file_name.starts_with("xl/sharedStrings")
-                    || file_name.starts_with("ppt/slides/"));
-
-            if !is_content_xml {
+    for i in 0..archive.len() {
+        let mut zip_file = archive
+            .by_index_with_options(i, ZipReadOptions::new().enforce_header_consistency(true))?;
+        let file_name = match zip_file.name() {
+            Ok(n) => n.to_string(),
+            Err(err) => {
+                warn!(
+                    path = %path.display(),
+                    error = %err,
+                    "office zip entry name is invalid"
+                );
                 continue;
             }
+        };
 
-            let remaining = max_uncompressed_limit.saturating_sub(total_uncompressed);
-            if zip_file.size() > remaining as u64 {
-                return Err(ExtractError::ExpansionLimitExceeded);
-            }
-            xml_bytes.clear();
-            (&mut zip_file)
-                .take(remaining as u64 + 1)
-                .read_to_end(&mut xml_bytes)?;
-            total_uncompressed += xml_bytes.len();
-            if xml_bytes.len() > remaining {
-                return Err(ExtractError::ExpansionLimitExceeded);
-            }
+        let is_content_xml = file_name.ends_with(".xml")
+            && (file_name.starts_with("word/")
+                || file_name.starts_with("xl/worksheets/")
+                || file_name.starts_with("xl/sharedStrings")
+                || file_name.starts_with("ppt/slides/"));
 
-            let mut reader = XmlReader::from_reader(xml_bytes.as_slice());
-
-            loop {
-                match reader.read_event() {
-                    Ok(Event::Text(e)) => {
-                        extracted_text.push_str(e.as_ref());
-                    }
-                    Ok(Event::CData(e)) => {
-                        extracted_text.push_str(e.as_ref());
-                    }
-                    Ok(Event::GeneralRef(e)) => {
-                        if let Ok(Some(ch)) = e.resolve_char_ref() {
-                            extracted_text.push(ch);
-                        } else if let Some(resolved) =
-                            quick_xml::escape::resolve_xml_entity(e.as_ref())
-                        {
-                            extracted_text.push_str(resolved);
-                        }
-                    }
-                    Ok(Event::End(_) | Event::Empty(_)) => {
-                        if !extracted_text.is_empty()
-                            && !extracted_text.ends_with(char::is_whitespace)
-                        {
-                            extracted_text.push(' ');
-                        }
-                    }
-                    Ok(Event::Eof) | Err(_) => break,
-                    _ => {}
-                }
-                if extracted_text.len() >= max_bytes {
-                    truncate_to_char_boundary(&mut extracted_text, max_bytes);
-                    return Ok(extracted_text);
-                }
-            }
+        if !is_content_xml {
+            continue;
         }
 
-        truncate_to_char_boundary(&mut extracted_text, max_bytes);
-        Ok(extracted_text)
+        let remaining = max_uncompressed_limit.saturating_sub(total_uncompressed);
+        if zip_file.size() > remaining as u64 {
+            return Err(ExtractError::ExpansionLimitExceeded);
+        }
+        xml_bytes.clear();
+        (&mut zip_file)
+            .take(remaining as u64 + 1)
+            .read_to_end(&mut xml_bytes)?;
+        total_uncompressed += xml_bytes.len();
+        if xml_bytes.len() > remaining {
+            return Err(ExtractError::ExpansionLimitExceeded);
+        }
+
+        let mut reader = XmlReader::from_reader(xml_bytes.as_slice());
+        loop {
+            match reader.read_event() {
+                Ok(Event::Eof) => break,
+                Ok(event) => {
+                    if append_xml_text_event(&mut extracted_text, &event) {
+                    } else if matches!(event, Event::End(_) | Event::Empty(_))
+                        && !extracted_text.is_empty()
+                        && !extracted_text.ends_with(char::is_whitespace)
+                    {
+                        extracted_text.push(' ');
+                    }
+                }
+                Err(err) => {
+                    warn!(
+                        path = %path.display(),
+                        entry = %file_name,
+                        error = %err,
+                        "office XML parse failed"
+                    );
+                    break;
+                }
+            }
+            if extracted_text.len() >= max_bytes {
+                truncate_to_char_boundary(&mut extracted_text, max_bytes);
+                return Ok(extracted_text);
+            }
+        }
     }
+
+    truncate_to_char_boundary(&mut extracted_text, max_bytes);
+    Ok(extracted_text)
 }
 
-/// Extractor for PDF files using `lopdf`.
-#[derive(Default)]
-pub struct PdfExtractor;
-
-impl TextExtractor for PdfExtractor {
-    fn supports(&self, ext: &str) -> bool {
-        ext.eq_ignore_ascii_case("pdf")
+fn extract_pdf(path: &Path, max_bytes: usize) -> Result<String, ExtractError> {
+    let file = open_no_follow(path)?;
+    let budget = extractor_input_budget(max_bytes);
+    let file_len = file.metadata().map(|m| m.len()).ok();
+    if let Some(len) = file_len
+        && len > budget as u64
+    {
+        return Err(ExtractError::Pdf(format!(
+            "PDF size {len} exceeds read budget {budget}"
+        )));
     }
 
-    fn extract(&self, path: &Path, max_bytes: usize) -> Result<String, ExtractError> {
-        let file = open_no_follow(path)?;
-        let budget = extractor_input_budget(max_bytes);
-        let file_len = file.metadata().map(|m| m.len()).ok();
-        if let Some(len) = file_len
-            && len > budget as u64
-        {
-            return Err(ExtractError::Pdf(format!(
-                "PDF size {len} exceeds read budget {budget}"
-            )));
-        }
-
-        let cap = file_len.map_or(0, |len| (len as usize).min(budget));
-        let mut buffer = Vec::with_capacity(cap);
-        file.take(budget as u64 + 1).read_to_end(&mut buffer)?;
-        if buffer.len() > budget {
-            return Err(ExtractError::Pdf(format!(
-                "PDF size {} exceeds read budget {budget}",
-                buffer.len()
-            )));
-        }
-
-        let options = lopdf::LoadOptions::with_max_decompressed_size(budget);
-        let doc = lopdf::Document::load_mem_with_options(&buffer, options).map_err(|err| {
-            if matches!(
-                err,
-                lopdf::Error::Decompress(lopdf::DecompressError::MemoryLimitExceeded { .. })
-            ) {
-                ExtractError::ExpansionLimitExceeded
-            } else {
-                ExtractError::Pdf(err.to_string())
-            }
-        })?;
-
-        let mut text = String::new();
-        let mut allocated_budget = 0usize;
-        let page_count = doc.get_pages().len();
-        for (page_index, page_num) in doc.get_pages().into_keys().enumerate() {
-            let remaining = budget.saturating_sub(allocated_budget);
-            let pages_left = page_count.saturating_sub(page_index).max(1);
-            let page_budget = remaining / pages_left;
-            if page_budget == 0 {
-                return Err(ExtractError::ExpansionLimitExceeded);
-            }
-            match doc.extract_text_with_limit(&[page_num], page_budget) {
-                Ok(content) => {
-                    text.push_str(&content);
-                    text.push('\n');
-                }
-                Err(lopdf::Error::Decompress(lopdf::DecompressError::MemoryLimitExceeded {
-                    ..
-                })) => return Err(ExtractError::ExpansionLimitExceeded),
-                Err(_) => {}
-            }
-            allocated_budget = allocated_budget.saturating_add(page_budget);
-            if text.len() >= max_bytes {
-                break;
-            }
-        }
-
-        truncate_to_char_boundary(&mut text, max_bytes);
-        Ok(text)
+    let cap = file_len.map_or(0, |len| (len as usize).min(budget));
+    let mut buffer = Vec::with_capacity(cap);
+    file.take(budget as u64 + 1).read_to_end(&mut buffer)?;
+    if buffer.len() > budget {
+        return Err(ExtractError::Pdf(format!(
+            "PDF size {} exceeds read budget {budget}",
+            buffer.len()
+        )));
     }
+
+    let options = lopdf::LoadOptions::with_max_decompressed_size(budget);
+    let doc = lopdf::Document::load_mem_with_options(&buffer, options).map_err(|err| {
+        if matches!(
+            err,
+            lopdf::Error::Decompress(lopdf::DecompressError::MemoryLimitExceeded { .. })
+        ) {
+            ExtractError::ExpansionLimitExceeded
+        } else {
+            ExtractError::Pdf(err.to_string())
+        }
+    })?;
+
+    let mut text = String::new();
+    let mut allocated_budget = 0usize;
+    let pages = doc.get_pages();
+    let page_count = pages.len();
+    for (page_index, page_num) in pages.into_keys().enumerate() {
+        let remaining = budget.saturating_sub(allocated_budget);
+        let pages_left = page_count.saturating_sub(page_index).max(1);
+        let page_budget = remaining / pages_left;
+        if page_budget == 0 {
+            return Err(ExtractError::ExpansionLimitExceeded);
+        }
+        match doc.extract_text_with_limit(&[page_num], page_budget) {
+            Ok(content) => {
+                text.push_str(&content);
+                text.push('\n');
+            }
+            Err(lopdf::Error::Decompress(lopdf::DecompressError::MemoryLimitExceeded {
+                ..
+            })) => return Err(ExtractError::ExpansionLimitExceeded),
+            Err(err) => {
+                warn!(
+                    path = %path.display(),
+                    page = page_num,
+                    error = %err,
+                    "PDF page text extraction failed"
+                );
+            }
+        }
+        allocated_budget = allocated_budget.saturating_add(page_budget);
+        if text.len() >= max_bytes {
+            break;
+        }
+    }
+
+    truncate_to_char_boundary(&mut text, max_bytes);
+    Ok(text)
 }
 
-/// Multi-format composite text extractor.
-#[derive(Default)]
-pub struct CompositeExtractor {
-    extractors: Vec<Arc<dyn TextExtractor>>,
-}
-
-impl CompositeExtractor {
-    pub fn new() -> Self {
-        Self {
-            extractors: vec![
-                Arc::new(PlainTextExtractor),
-                Arc::new(OfficeExtractor),
-                Arc::new(PdfExtractor),
-            ],
+pub(crate) fn extract_file_text(path: &Path, max_bytes: usize) -> Result<String, ExtractError> {
+    let ext = path.extension().and_then(|e| e.to_str()).unwrap_or("");
+    match ext.to_ascii_lowercase().as_str() {
+        "docx" | "xlsx" | "pptx" => extract_office(path, max_bytes),
+        "pdf" => extract_pdf(path, max_bytes),
+        "txt" | "md" | "markdown" | "rs" | "py" | "js" | "ts" | "jsx" | "tsx" | "c" | "cpp"
+        | "h" | "hpp" | "cs" | "go" | "java" | "json" | "toml" | "yaml" | "yml" | "xml"
+        | "html" | "css" | "csv" | "log" | "ini" | "conf" | "bat" | "cmd" | "ps1" | "sh" => {
+            extract_plain_text(path, max_bytes)
         }
-    }
-
-    pub fn extract_file(&self, path: &Path, max_bytes: usize) -> Result<String, ExtractError> {
-        let ext = path.extension().and_then(|e| e.to_str()).unwrap_or("");
-
-        for extractor in &self.extractors {
-            if extractor.supports(ext) {
-                return extractor.extract(path, max_bytes);
-            }
-        }
-
-        Err(ExtractError::Unsupported(ext.to_string()))
+        _ => Err(ExtractError::Unsupported(ext.to_string())),
     }
 }
 
@@ -466,9 +405,7 @@ mod tests {
         let target = dir.path().join("target.txt");
         std::fs::write(&target, "payload").expect("target file");
 
-        let text = PlainTextExtractor
-            .extract(&target, 1024)
-            .expect("regular file extracts");
+        let text = extract_file_text(&target, 1024).expect("regular file extracts");
         assert_eq!(text, "payload");
     }
 
@@ -489,9 +426,7 @@ mod tests {
             return;
         }
 
-        let err = PlainTextExtractor
-            .extract(&link, 1024)
-            .expect_err("extraction must not follow the link");
+        let err = extract_file_text(&link, 1024).expect_err("extraction must not follow the link");
         assert!(matches!(err, ExtractError::Io(_)));
     }
 
@@ -524,7 +459,7 @@ mod tests {
             ],
         );
 
-        let text = OfficeExtractor.extract(&path, 4096).expect("extract");
+        let text = extract_file_text(&path, 4096).expect("extract");
         for expected in ["quarterly report", "R&D", "don't", "A–B", "cdata_token"] {
             assert!(text.contains(expected), "missing {expected:?} in {text:?}");
         }
@@ -543,8 +478,7 @@ mod tests {
             .expect("set sparse length");
         drop(file);
 
-        let err = OfficeExtractor
-            .extract(&path, 1024)
+        let err = extract_file_text(&path, 1024)
             .expect_err("an oversized archive must be refused before ZIP parsing");
         assert!(matches!(err, ExtractError::ExpansionLimitExceeded));
     }
@@ -556,8 +490,7 @@ mod tests {
         let payload = "a".repeat(256 * 1024);
         write_zip(&path, &[("word/document.xml", &payload)]);
 
-        let err = OfficeExtractor
-            .extract(&path, 1024)
+        let err = extract_file_text(&path, 1024)
             .expect_err("an entry larger than the budget must be refused");
         assert!(matches!(err, ExtractError::ExpansionLimitExceeded));
     }
@@ -609,8 +542,7 @@ mod tests {
         let medium_bomb = dir.path().join("medium_bomb.docx");
         let medium_payload = "x".repeat(16 * 1024);
         write_zip(&medium_bomb, &[("word/document.xml", &medium_payload)]);
-        let err = OfficeExtractor
-            .extract(&medium_bomb, 2048)
+        let err = extract_file_text(&medium_bomb, 2048)
             .expect_err("8x entry must exceed tightened expansion budget");
         assert!(matches!(err, ExtractError::ExpansionLimitExceeded));
 
@@ -620,7 +552,7 @@ mod tests {
             "中".repeat(400)
         );
         write_zip(&cjk_doc, &[("word/document.xml", &xml)]);
-        let text = OfficeExtractor.extract(&cjk_doc, 100).expect("extract cjk");
+        let text = extract_file_text(&cjk_doc, 100).expect("extract cjk");
         assert!(text.len() <= 100, "len was {}", text.len());
         assert!(!text.is_empty());
     }
@@ -633,8 +565,7 @@ mod tests {
         let mut oversized = Vec::from(b"%PDF-1.4\n".as_slice());
         oversized.resize(32 * 1024, b' ');
         std::fs::write(&huge_pdf, &oversized).expect("write huge pdf");
-        let err = PdfExtractor
-            .extract(&huge_pdf, 1024)
+        let err = extract_file_text(&huge_pdf, 1024)
             .expect_err("oversized PDF must abort before full parse");
         assert!(
             matches!(&err, ExtractError::Pdf(msg) if msg.contains("budget")),
@@ -644,9 +575,7 @@ mod tests {
         let valid_pdf = dir.path().join("sample.pdf");
         let body = format!("Cairn PDF test {}", "alpha ".repeat(80));
         std::fs::write(&valid_pdf, build_minimal_pdf(&body)).expect("write valid pdf");
-        let extracted = PdfExtractor
-            .extract(&valid_pdf, 64)
-            .expect("extract valid pdf");
+        let extracted = extract_file_text(&valid_pdf, 64).expect("extract valid pdf");
         assert!(extracted.len() <= 64, "len was {}", extracted.len());
         assert!(extracted.contains("Cairn PDF test"), "{extracted:?}");
     }
@@ -663,8 +592,7 @@ mod tests {
         }
         writer.finish().unwrap();
 
-        let err = OfficeExtractor
-            .extract(&many_entries_zip, 64 * 1024)
+        let err = extract_file_text(&many_entries_zip, 64 * 1024)
             .expect_err("over-limit ZIP entry count must be rejected");
         assert!(matches!(err, ExtractError::ExpansionLimitExceeded));
     }

@@ -6,11 +6,10 @@
 
 use tantivy::tokenizer::{Token, TokenStream, Tokenizer};
 
-pub const CJK_BIGRAM_LATIN_TOKENIZER: &str = "cjk_bigram_latin";
+pub(crate) const CJK_BIGRAM_LATIN_TOKENIZER: &str = "cjk_bigram_latin";
 
-/// Tokenizer that produces CJK bigrams (with unigram fallback) and Latin lowercase words.
 #[derive(Clone, Default)]
-pub struct CjkBigramLatinTokenizer;
+pub(crate) struct CjkBigramLatinTokenizer;
 
 impl Tokenizer for CjkBigramLatinTokenizer {
     type TokenStream<'a> = CjkBigramLatinTokenStream<'a>;
@@ -20,8 +19,7 @@ impl Tokenizer for CjkBigramLatinTokenizer {
     }
 }
 
-/// Streaming zero-vector token stream reusing a single `Token` buffer across `advance()` calls.
-pub struct CjkBigramLatinTokenStream<'a> {
+pub(crate) struct CjkBigramLatinTokenStream<'a> {
     text: &'a str,
     byte_pos: usize,
     next_position: usize,

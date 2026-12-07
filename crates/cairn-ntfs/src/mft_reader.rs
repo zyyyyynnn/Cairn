@@ -14,7 +14,7 @@ use crate::attribute::{
     parse_mft_control_attributes,
 };
 use crate::boot_sector::{BootSectorError, NtfsBootSector};
-use crate::fixup::{RECORD_FLAG_IN_USE, apply_fixup};
+use crate::fixup::{FixupError, RECORD_FLAG_IN_USE, apply_fixup};
 use crate::mft::{
     ExtensionRecordAttrs, ExtractedItem, FRN_RECORD_NUMBER_MASK, MftError, ParsedMftRecord,
     PendingBaseRecord, build_extracted_items, parse_mft_record_raw,
@@ -41,6 +41,13 @@ pub trait BlockReader {
 
     fn byte_len(&self) -> Option<u64> {
         None
+    }
+
+    /// Whether this source is a live volume, whose records may be torn mid-update and
+    /// therefore warrant a single-record retry after a fixup mismatch. Offline images
+    /// and slices are stable, so they never retry.
+    fn is_live(&self) -> bool {
+        false
     }
 }
 
@@ -74,14 +81,13 @@ impl BlockReader for SliceBlockReader<'_> {
     }
 }
 
-/// File-backed [`BlockReader`] for offline NTFS disk images and standalone `$MFT` extracts.
-pub struct FileBlockReader {
+pub(crate) struct FileBlockReader {
     file: File,
     len: u64,
 }
 
 impl FileBlockReader {
-    pub fn open(path: &Path) -> Result<Self, VolumeError> {
+    pub(crate) fn open(path: &Path) -> Result<Self, VolumeError> {
         let file = File::open(path)?;
         let len = file.metadata()?.len();
         Ok(Self { file, len })
@@ -226,7 +232,7 @@ fn parse_extents(extents: Vec<NonResidentAttrExtent>) -> Result<Vec<ResolvedExte
 fn resolve_extent_runs(
     extents: &[ResolvedExtent],
     stop_on_gap: bool,
-) -> Result<(Vec<DataRun>, u64, Option<u64>), VolumeError> {
+) -> Result<(Vec<DataRun>, Option<u64>), VolumeError> {
     let mut merged = Vec::new();
     let mut expected_vcn = 0u64;
     let mut real_size = None;
@@ -250,7 +256,7 @@ fn resolve_extent_runs(
         merged.extend_from_slice(&extent.runs);
     }
 
-    Ok((merged, expected_vcn, real_size))
+    Ok((merged, real_size))
 }
 
 fn read_non_resident_runs<R: BlockReader + ?Sized>(
@@ -284,10 +290,7 @@ fn read_non_resident_runs<R: BlockReader + ?Sized>(
                 written += run_needed;
             }
             Some(lcn) => {
-                if lcn < 0 {
-                    return Err(VolumeError::Runlist(RunlistError::UnexpectedEnd(0)));
-                }
-                let mut offset = (lcn as u64).saturating_mul(bytes_per_cluster);
+                let mut offset = lcn.saturating_mul(bytes_per_cluster);
                 let mut remaining_in_run = run_needed;
                 while remaining_in_run > 0 {
                     let clusters_for_rem =
@@ -354,10 +357,7 @@ fn locate_physical_record_offset(
         let run_end = vcn_byte.checked_add(span)?;
         if target_byte >= vcn_byte && target_byte.checked_add(rec_bytes)? <= run_end {
             let lcn = run.lcn?;
-            if lcn < 0 {
-                return None;
-            }
-            let physical_base = (lcn as u64).checked_mul(bytes_per_cluster)?;
+            let physical_base = lcn.checked_mul(bytes_per_cluster)?;
             return physical_base.checked_add(target_byte - vcn_byte);
         }
         vcn_byte = run_end;
@@ -381,17 +381,6 @@ fn locate_volume_runs<R: BlockReader + ?Sized>(
     let bytes_per_cluster = boot_sector.bytes_per_cluster();
     let rec_size = boot_sector.mft_record_size as usize;
     let sector_size = boot_sector.bytes_per_sector as usize;
-    if bytes_per_cluster == 0
-        || sector_size == 0
-        || rec_size < 256
-        || !rec_size.is_power_of_two()
-        || boot_sector.mft_start_lcn < 0
-    {
-        return Err(VolumeError::BootSector(BootSectorError::SectorTooSmall(
-            boot_sector_bytes.len(),
-        )));
-    }
-
     let mft_start_offset = (boot_sector.mft_start_lcn as u64).saturating_mul(bytes_per_cluster);
     let mut record0_buf = read_aligned_mft_record(reader, mft_start_offset, rec_size, sector_size)?;
     apply_fixup(&mut record0_buf, sector_size)?;
@@ -431,7 +420,7 @@ fn locate_volume_runs<R: BlockReader + ?Sized>(
 
         while !pending_ext_recs.is_empty() {
             let resolved = parse_extents(data_extents.clone())?;
-            let (frontier_runs, _, _) = resolve_extent_runs(&resolved, true)?;
+            let (frontier_runs, _) = resolve_extent_runs(&resolved, true)?;
             let resolvable: Vec<(u64, u64)> = pending_ext_recs
                 .iter()
                 .filter_map(|&rec_num| {
@@ -477,7 +466,7 @@ fn locate_volume_runs<R: BlockReader + ?Sized>(
     }
 
     let resolved_data = parse_extents(data_extents)?;
-    let (runs, _, real_size) = resolve_extent_runs(&resolved_data, false)?;
+    let (runs, real_size) = resolve_extent_runs(&resolved_data, false)?;
     if runs.is_empty() {
         return Err(VolumeError::MissingMftDataAttribute);
     }
@@ -487,7 +476,7 @@ fn locate_volume_runs<R: BlockReader + ?Sized>(
         Some(res)
     } else if !bitmap_extents.is_empty() {
         let resolved_bitmap = parse_extents(bitmap_extents)?;
-        let (bitmap_runs, _, bitmap_real_size) = resolve_extent_runs(&resolved_bitmap, false)?;
+        let (bitmap_runs, bitmap_real_size) = resolve_extent_runs(&resolved_bitmap, false)?;
         let target_size =
             bitmap_real_size.ok_or(VolumeError::Runlist(RunlistError::InvalidOffset))?;
         Some(read_non_resident_runs(
@@ -679,6 +668,9 @@ fn retry_corrupt_record<R: BlockReader + ?Sized>(
     rec_num: u64,
     remaining_retries: &mut usize,
 ) -> Option<ParsedMftRecord> {
+    if !reader.is_live() {
+        return None;
+    }
     let next_remaining = remaining_retries.checked_sub(1)?;
     *remaining_retries = next_remaining;
     for _ in 0..LIVE_RECORD_RETRY_ATTEMPTS {
@@ -782,16 +774,23 @@ fn scan_contiguous_range<R: BlockReader + ?Sized>(
         for (rec_num, chunk_idx, parsed_record) in parsed {
             match parsed_record {
                 Ok(record) => assembly.apply_record(record, result),
-                Err(_) => {
+                Err(error) => {
                     let rec_offset = offset_cursor.saturating_add((chunk_idx * record_size) as u64);
-                    if let Some(recovered) = retry_corrupt_record(
-                        reader,
-                        rec_offset,
-                        record_size,
-                        sector_size,
-                        rec_num,
-                        remaining_retries,
-                    ) {
+                    let retryable = reader.is_live()
+                        && matches!(error, MftError::Fixup(FixupError::FixupMismatch { .. }));
+                    let recovered = if retryable {
+                        retry_corrupt_record(
+                            reader,
+                            rec_offset,
+                            record_size,
+                            sector_size,
+                            rec_num,
+                            remaining_retries,
+                        )
+                    } else {
+                        None
+                    };
+                    if let Some(recovered) = recovered {
                         assembly.apply_record(recovered, result);
                     } else {
                         result.stats.corrupt_records += 1;
@@ -867,11 +866,7 @@ pub fn scan_mft_from_reader<R: BlockReader + ?Sized>(
                     current_record_num += run_records;
                     continue;
                 };
-                if lcn < 0 {
-                    return Err(VolumeError::Runlist(RunlistError::UnexpectedEnd(0)));
-                }
-
-                let run_offset = (lcn as u64).saturating_mul(bytes_per_cluster);
+                let run_offset = lcn.saturating_mul(bytes_per_cluster);
                 let _hit_eof = scan_contiguous_range(
                     reader,
                     ContiguousRange {

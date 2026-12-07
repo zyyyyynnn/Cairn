@@ -134,10 +134,12 @@ mod win {
             let _guard = VolumeFindGuard(handle);
             loop {
                 let volume_guid = wide_slice_to_string(&name_buf);
-                let guid_wide: Vec<u16> = volume_guid
-                    .encode_utf16()
-                    .chain(std::iter::once(0))
-                    .collect();
+                let guid_end = name_buf
+                    .iter()
+                    .position(|&c| c == 0)
+                    .unwrap_or(name_buf.len());
+                let mut guid_wide = name_buf[..guid_end].to_vec();
+                guid_wide.push(0);
 
                 // SAFETY: `guid_wide` is null-terminated UTF-16.
                 let drive_type = unsafe { GetDriveTypeW(guid_wide.as_ptr()) };
@@ -245,11 +247,6 @@ pub fn enumerate_volumes() -> Vec<VolumeIdentity> {
     }
     #[cfg(not(windows))]
     {
-        vec![VolumeIdentity {
-            drive_letter: Some('C'),
-            mount_point: "C:\\".to_string(),
-            volume_guid: r"\\?\Volume{00000000-0000-0000-0000-000000000043}\".to_string(),
-            volume_serial: 0,
-        }]
+        Vec::new()
     }
 }

@@ -4,7 +4,6 @@
 
 //! USN (Update Sequence Number) Change Journal monitoring and event parser.
 
-use cairn_core::flags_from_win32_attributes;
 use thiserror::Error;
 
 pub use windows_sys::Win32::Storage::FileSystem::{
@@ -27,11 +26,6 @@ const RECORD_NAME_LENGTH: usize = std::mem::offset_of!(USN_RECORD_V2, FileNameLe
 const RECORD_NAME_OFFSET: usize = std::mem::offset_of!(USN_RECORD_V2, FileNameOffset);
 const RECORD_V2_FIXED_LEN: usize = std::mem::offset_of!(USN_RECORD_V2, FileName);
 
-/// Translates the Win32 attributes carried by a USN record into `FileRecord` flag bits.
-pub fn file_record_flags(attributes: u32) -> u16 {
-    flags_from_win32_attributes(attributes)
-}
-
 #[derive(Error, Debug)]
 pub enum UsnError {
     #[error("USN Journal query failed: Win32 error {0:#x}")]
@@ -46,8 +40,7 @@ pub enum UsnError {
     MalformedRecord(usize),
 }
 
-/// Decodes a `FSCTL_QUERY_USN_JOURNAL` output buffer into its generated layout.
-pub fn parse_journal_data(buf: &[u8]) -> Result<USN_JOURNAL_DATA_V0, UsnError> {
+pub(crate) fn parse_journal_data(buf: &[u8]) -> Result<USN_JOURNAL_DATA_V0, UsnError> {
     if buf.len() < size_of::<USN_JOURNAL_DATA_V0>() {
         return Err(UsnError::BufferTooSmall(buf.len()));
     }
@@ -88,10 +81,7 @@ pub enum UsnChange {
     },
 }
 
-/// Parses raw USN records from `FSCTL_READ_USN_JOURNAL` output buffer.
-///
-/// Returns `(next_usn_to_query, list_of_parsed_changes)`.
-pub fn parse_usn_records(buf: &[u8]) -> Result<(i64, Vec<UsnChange>), UsnError> {
+pub(crate) fn parse_usn_records(buf: &[u8]) -> Result<(i64, Vec<UsnChange>), UsnError> {
     if buf.len() < 8 {
         return Err(UsnError::MalformedRecord(0));
     }
@@ -248,7 +238,7 @@ mod tests {
     use super::*;
     use cairn_core::{
         FLAG_ARCHIVE, FLAG_DIRECTORY, FLAG_HIDDEN, FLAG_REPARSE_POINT, FLAG_SYSTEM,
-        WIN32_ATTR_ARCHIVE, WIN32_ATTR_HIDDEN, WIN32_ATTR_SYSTEM,
+        WIN32_ATTR_ARCHIVE, WIN32_ATTR_HIDDEN, WIN32_ATTR_SYSTEM, flags_from_win32_attributes,
     };
     use std::mem::offset_of;
 
@@ -380,15 +370,15 @@ mod tests {
             }]
         );
         assert_eq!(
-            file_record_flags(attributes) & FLAG_REPARSE_POINT,
+            flags_from_win32_attributes(attributes) & FLAG_REPARSE_POINT,
             FLAG_REPARSE_POINT
         );
         assert_eq!(
-            file_record_flags(FILE_ATTRIBUTE_DIRECTORY) & FLAG_DIRECTORY,
+            flags_from_win32_attributes(FILE_ATTRIBUTE_DIRECTORY) & FLAG_DIRECTORY,
             FLAG_DIRECTORY
         );
         assert_eq!(
-            file_record_flags(WIN32_ATTR_HIDDEN | WIN32_ATTR_SYSTEM | WIN32_ATTR_ARCHIVE),
+            flags_from_win32_attributes(WIN32_ATTR_HIDDEN | WIN32_ATTR_SYSTEM | WIN32_ATTR_ARCHIVE),
             FLAG_HIDDEN | FLAG_SYSTEM | FLAG_ARCHIVE
         );
     }
