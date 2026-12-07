@@ -14,17 +14,6 @@ pub const MAX_FRAME_PAYLOAD: usize = 16 * 1024 * 1024;
 /// `[u32 length][u16 version]` preceding every payload.
 pub const HEADER_SIZE: usize = 6;
 
-/// Encodes bytes as lowercase hexadecimal.
-pub fn encode_lower_hex(bytes: &[u8]) -> String {
-    const HEX: &[u8; 16] = b"0123456789abcdef";
-    let mut output = String::with_capacity(bytes.len() * 2);
-    for byte in bytes {
-        output.push(HEX[(byte >> 4) as usize] as char);
-        output.push(HEX[(byte & 0x0f) as usize] as char);
-    }
-    output
-}
-
 #[derive(Error, Debug)]
 pub enum CodecError {
     #[error("Frame payload too large: {0} bytes (max {MAX_FRAME_PAYLOAD})")]
@@ -152,6 +141,8 @@ pub fn try_decode_frame<T: DeserializeOwned>(buf: &[u8]) -> Result<Option<(usize
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::identity::encode_lower_hex;
+
     use crate::message::ClientRequest;
 
     #[test]

@@ -447,6 +447,7 @@ fn verify_test_args(packages: &[String], use_nextest: bool, verbose: bool) -> Ve
         vec!["test".to_string()]
     };
     args.extend(package_target_args(packages));
+    args.push("--all-features".to_string());
     if !use_nextest && !verbose {
         args.extend(["--".to_string(), "--quiet".to_string()]);
     }
@@ -540,6 +541,7 @@ fn run_verify(
 
     let mut clippy_args = vec!["clippy".to_string()];
     clippy_args.extend(package_target_args(&packages));
+    clippy_args.push("--all-features".to_string());
     clippy_args.extend([
         "--all-targets".to_string(),
         "--".to_string(),
@@ -725,25 +727,40 @@ mod tests {
     fn verify_test_args_selects_nextest_when_available_or_falls_back_to_cargo_test() {
         assert_eq!(
             verify_test_args(&[], true, false),
-            vec!["nextest", "run", "--workspace"]
+            vec!["nextest", "run", "--workspace", "--all-features"]
         );
         assert_eq!(
             verify_test_args(&[], true, true),
-            vec!["nextest", "run", "--status-level", "pass", "--workspace"]
+            vec![
+                "nextest",
+                "run",
+                "--status-level",
+                "pass",
+                "--workspace",
+                "--all-features"
+            ]
         );
         assert_eq!(
             verify_test_args(&[], false, false),
-            vec!["test", "--workspace", "--", "--quiet"]
+            vec!["test", "--workspace", "--all-features", "--", "--quiet"]
         );
         assert_eq!(
             verify_test_args(&[], false, true),
-            vec!["test", "--workspace"]
+            vec!["test", "--workspace", "--all-features"]
         );
 
         let packages = vec!["cairn-core".to_string(), "cairn-ntfs".to_string()];
         assert_eq!(
             verify_test_args(&packages, true, false),
-            vec!["nextest", "run", "-p", "cairn-core", "-p", "cairn-ntfs"]
+            vec![
+                "nextest",
+                "run",
+                "-p",
+                "cairn-core",
+                "-p",
+                "cairn-ntfs",
+                "--all-features"
+            ]
         );
         assert_eq!(
             verify_test_args(&packages, false, false),
@@ -753,6 +770,7 @@ mod tests {
                 "cairn-core",
                 "-p",
                 "cairn-ntfs",
+                "--all-features",
                 "--",
                 "--quiet"
             ]

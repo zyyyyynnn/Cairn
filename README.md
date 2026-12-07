@@ -72,7 +72,7 @@ cargo run -p cairn-cli -- "ext:rs" --max 50 --sort size-desc
 
 ```powershell
 cargo build --workspace --release
-cargo run -p xtask -- package
+cargo run -p xtask --features package -- package
 ```
 
 打包产物输出至 `dist/`，包含 `CairnSetup.exe`、`cairn.msi` 与 `SHA256SUMS.txt`。完整发布规程见[打包与发布](docs/engineering/release.md)。
@@ -82,8 +82,8 @@ cargo run -p xtask -- package
 | 命令 | 覆盖范围 |
 | --- | --- |
 | `cargo fmt --all --check` | 格式规则 |
-| `cargo clippy --workspace --all-targets -- -D warnings` | 静态检查，零警告 |
-| `$env:RUSTDOCFLAGS="-D warnings"; cargo doc --workspace --no-deps` | 文档链接与警告 |
+| `cargo clippy --workspace --all-targets --all-features -- -D warnings` | 静态检查，零警告 |
+| `$env:RUSTDOCFLAGS="-D warnings"; cargo doc --workspace --all-features --no-deps` | 文档链接与警告 |
 | `cargo deny check` | 许可证、漏洞与 yanked 依赖 |
 | `cargo xtask check` | 全部仓库门禁（详见 [testing.md](docs/engineering/testing.md)） |
 | `cargo xtask verify` | 一次执行 fmt、仓库门禁、clippy 与 workspace 测试 |

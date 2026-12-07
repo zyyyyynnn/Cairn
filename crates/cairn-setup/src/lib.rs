@@ -16,6 +16,12 @@ pub mod args;
 pub(crate) mod i18n;
 #[cfg(feature = "gui")]
 pub(crate) mod install_dir;
+pub mod identity {
+    include!("../../shared/identity.rs");
+}
+
+pub use identity::{SERVICE_NAME, encode_lower_hex};
+
 pub mod install_path;
 #[cfg(feature = "gui")]
 pub(crate) mod installation;
@@ -48,6 +54,28 @@ pub fn enable_safe_dll_search() -> std::io::Result<()> {
 #[cfg(not(windows))]
 pub fn enable_safe_dll_search() -> std::io::Result<()> {
     Ok(())
+}
+
+/// Restricts DLL search, collects argv, and parses arguments for the setup entry binaries.
+/// Exits the process with the established codes when either step fails.
+pub fn bootstrap_entry<T, E: std::fmt::Display>(
+    program: &str,
+    usage: &str,
+    parse: impl FnOnce(&[String]) -> Result<T, E>,
+) -> T {
+    if let Err(error) = enable_safe_dll_search() {
+        eprintln!("failed to restrict DLL search: {error}");
+        std::process::exit(1);
+    }
+    let args: Vec<String> = std::env::args().skip(1).collect();
+    match parse(&args) {
+        Ok(arguments) => arguments,
+        Err(error) => {
+            eprintln!("{program}: {error}");
+            eprintln!("usage: {usage}");
+            std::process::exit(2);
+        }
+    }
 }
 
 /// The payload format is a contract between the packaging step that writes it and this crate

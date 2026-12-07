@@ -21,8 +21,8 @@
 基准命令：
 
 ```text
-cargo run --release -p xtask -- bench-query --check
-cargo run --release -p xtask -- bench-query --records 4000000 --property-index --property-ratio 1 --runs 6
+cargo run --release -p xtask --features bench -- bench-query --check
+cargo run --release -p xtask --features bench -- bench-query --records 4000000 --property-index --property-ratio 1 --runs 6
 ```
 
 ## 2. 性能与内存设计约束

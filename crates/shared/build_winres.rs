@@ -1,0 +1,59 @@
+// Cairn - High-performance Windows file search engine
+// Copyright (c) 2026 Cairn Contributors
+// SPDX-License-Identifier: Apache-2.0
+
+use std::path::{Path, PathBuf};
+
+
+pub fn workspace_root(ancestors: usize) -> PathBuf {
+    let manifest_dir = std::env::var("CARGO_MANIFEST_DIR").unwrap_or_default();
+    let mut root = Path::new(&manifest_dir).to_path_buf();
+    for _ in 0..ancestors {
+        root = root.parent().unwrap().to_path_buf();
+    }
+    root
+}
+
+pub fn icon_path(root: &Path) -> PathBuf {
+    root.join("assets").join("icons").join("cairn.ico")
+}
+
+pub fn emit_rerun_directives(icon: &Path, helper: &Path) {
+    println!("cargo:rerun-if-changed={}", icon.display());
+    println!("cargo:rerun-if-changed=build.rs");
+    println!("cargo:rerun-if-changed={}", helper.display());
+    println!("cargo:rerun-if-env-changed=CAIRN_EMBED_WINRES");
+}
+
+#[cfg(windows)]
+pub fn should_embed_winres() -> bool {
+    if std::env::var("PROFILE").as_deref() == Ok("release") {
+        return true;
+    }
+    std::env::var("CAIRN_EMBED_WINRES").ok().is_some_and(|v| {
+        let trimmed = v.trim();
+        !trimmed.is_empty() && trimmed != "0" && !trimmed.eq_ignore_ascii_case("false")
+    })
+}
+
+#[cfg(windows)]
+pub fn build_resource(
+    icon: &Path,
+    file_description: &str,
+    original_filename: Option<&str>,
+    company_name: Option<&str>,
+) -> winresource::WindowsResource {
+    let mut res = winresource::WindowsResource::new();
+    assert!(icon.exists(), "missing application icon: {}", icon.display());
+    res.set_icon(icon.to_str().unwrap());
+    res.set("FileDescription", file_description);
+    res.set("ProductName", "Cairn");
+    if let Some(company_name) = company_name {
+        res.set("CompanyName", company_name);
+    }
+    if let Some(original_filename) = original_filename {
+        res.set("OriginalFilename", original_filename);
+    }
+    res.set("LegalCopyright", "Copyright (c) 2026 Cairn Contributors");
+    res
+}

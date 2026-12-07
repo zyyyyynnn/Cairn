@@ -83,7 +83,7 @@ cargo run -p cairn-cli -- "ext:rs" --max 50 --sort size-desc
 
 ```powershell
 cargo build --workspace --release
-cargo run -p xtask -- package
+cargo run -p xtask --features package -- package
 ```
 
 Artifacts are written to `dist/`, including `CairnSetup.exe`, `cairn.msi`, and `SHA256SUMS.txt`. See [Build and Release](docs/engineering/release.md) for the full release procedure.
@@ -93,8 +93,8 @@ Artifacts are written to `dist/`, including `CairnSetup.exe`, `cairn.msi`, and `
 | Command | Coverage |
 | --- | --- |
 | `cargo fmt --all --check` | Formatting rules |
-| `cargo clippy --workspace --all-targets -- -D warnings` | Static checks with zero warnings |
-| `$env:RUSTDOCFLAGS="-D warnings"; cargo doc --workspace --no-deps` | Documentation links and warnings |
+| `cargo clippy --workspace --all-targets --all-features -- -D warnings` | Static checks with zero warnings |
+| `$env:RUSTDOCFLAGS="-D warnings"; cargo doc --workspace --all-features --no-deps` | Documentation links and warnings |
 | `cargo deny check` | Licenses, advisories, and yanked dependencies |
 | `cargo xtask check` | All repository gates (see [testing.md](docs/engineering/testing.md)) |
 | `cargo xtask verify` | One-stop fmt, repository gates, clippy, and workspace tests |

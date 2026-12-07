@@ -14,9 +14,9 @@ name = "CairnXtask"
 path = "src/main.rs"
 
 [features]
-default = ["bench", "package"]
+default = []
 bench = ["dep:cairn-core", "dep:cairn-ntfs", "dep:cairn-service", "dep:tempfile"]
-package = ["dep:cairn-protocol", "dep:cairn-setup", "dep:sha2"]
+package = ["dep:cairn-setup", "dep:sha2"]
 
 [dependencies]
 clap.workspace = true
@@ -25,7 +25,6 @@ syn.workspace = true
 proc-macro2.workspace = true
 cairn-core = { workspace = true, optional = true }
 cairn-ntfs = { workspace = true, optional = true }
-cairn-protocol = { workspace = true, optional = true }
 cairn-service = { workspace = true, optional = true }
 cairn-setup = { workspace = true, optional = true }
 sha2 = { workspace = true, optional = true }

@@ -23,8 +23,7 @@ cairn-content.workspace = true
 cairn-protocol.workspace = true
 serde.workspace = true
 serde_json.workspace = true
-windows-service.workspace = true
-tokio = { workspace = true, features = ["macros"] }
+tokio = { workspace = true, features = ["macros", "net", "io-util", "rt-multi-thread", "signal"] }
 tracing.workspace = true
 tracing-subscriber.workspace = true
 toml.workspace = true
@@ -33,6 +32,10 @@ clap.workspace = true
 thiserror.workspace = true
 rayon.workspace = true
 memchr.workspace = true
+
+[target.'cfg(windows)'.dependencies]
+# cairn-service is Windows-only by construction (service host and named pipes).
+windows-service.workspace = true
 
 [target.'cfg(windows)'.dependencies.windows-sys]
 workspace = true

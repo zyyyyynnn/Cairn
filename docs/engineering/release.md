@@ -18,7 +18,7 @@
 ## 2. 构建
 
 ```powershell
-cargo run -p xtask -- package
+cargo run -p xtask --features package -- package
 ```
 
 - 默认输出目录为 `dist/`；设置 `CAIRN_MSI_COMPRESSION`（`none` / `low` / `medium` / `high` / `mszip`）可覆盖 WiX MSI 压缩级别，PR 预检使用 `none` 以加快打包验证。

@@ -559,6 +559,7 @@ fn check_sources(
     } else {
         violations.push(format!("{TESTING_DOC} is missing"));
     }
+    violations.extend(ci_scan::publish_guard_violations(workspace)?);
     check_ci_ignored_test_filters(workspace, &actual, violations)?;
 
     Ok(actual.len())

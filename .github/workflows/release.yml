@@ -116,7 +116,7 @@ jobs:
           cache-workspace-crates: "true"
           save-cache: "false"
       - name: Run repository gates
-        run: cargo run -p xtask --no-default-features -- check
+        run: cargo run -p xtask -- check
 
   release_engine:
     name: Release / Engine
@@ -222,7 +222,7 @@ jobs:
           $ErrorActionPreference = 'Stop'
           cargo build --release -p cairn-setup-bin -p cairn-install-guard
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          cargo build --release -p xtask --no-default-features --features package
+          cargo build --release -p xtask --features package
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
       - name: Upload setup and guard binaries
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7

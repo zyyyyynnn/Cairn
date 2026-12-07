@@ -189,9 +189,9 @@ jobs:
         run: |
           set -euo pipefail
           if [[ "$DOCS_ONLY" == "true" ]]; then
-            cargo run -p xtask --no-default-features -- check --docs-only
+            cargo run -p xtask -- check --docs-only
           else
-            cargo run -p xtask --no-default-features -- check
+            cargo run -p xtask -- check
           fi
 
   lint:
@@ -217,9 +217,9 @@ jobs:
           r2-access-key-id: ${{ secrets.KACHE_R2_ACCESS_KEY_ID }}
           r2-secret-access-key: ${{ secrets.KACHE_R2_SECRET_ACCESS_KEY }}
       - name: Clippy lint
-        run: cargo clippy --workspace --all-targets -- -D warnings
+        run: cargo clippy --workspace --all-targets --all-features -- -D warnings
       - name: Rust documentation
-        run: cargo doc --workspace --no-deps
+        run: cargo doc --workspace --all-features --no-deps
         env:
           RUSTDOCFLAGS: "-D warnings"
 
@@ -353,28 +353,30 @@ jobs:
         run: |
           $ErrorActionPreference = 'Stop'
 
-          if ($env:RUN_ENGINE -ne 'true') {
-            $xtaskArgs = @('nextest', 'run', '-p', 'xtask')
-            if ($env:RUN_BENCH -ne 'true' -or $env:RUN_PACKAGE -ne 'true') {
-              $xtaskArgs += '--no-default-features'
-              $features = @()
-              if ($env:RUN_BENCH -eq 'true') { $features += 'bench' }
-              if ($env:RUN_PACKAGE -eq 'true') { $features += 'package' }
-              if ($features.Count -gt 0) {
-                $xtaskArgs += @('--features', ($features -join ','))
-              }
+          function Get-XtaskFeatureArgs {
+            $names = @()
+            if ($env:RUN_BENCH -eq 'true') { $names += 'xtask/bench' }
+            if ($env:RUN_PACKAGE -eq 'true') { $names += 'xtask/package' }
+            if ($names.Count -gt 0) {
+              return @('--features', ($names -join ','))
             }
+            return @()
+          }
+
+          if ($env:RUN_ENGINE -ne 'true') {
+            $xtaskArgs = @('nextest', 'run', '-p', 'xtask') + @(Get-XtaskFeatureArgs)
             & cargo @xtaskArgs
             if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
             exit 0
           }
 
           $servicePackages = @('-p', 'cairn-service', '-p', 'cairn-cli', '-p', 'xtask')
+          $xtaskFeatureArgs = @(Get-XtaskFeatureArgs)
 
           function Invoke-IgnoredTest {
-            param([string]$Package, [string]$TargetExpr, [string]$Filter)
+            param([string]$Package, [string]$TargetExpr, [string]$Filter, [string[]]$PackageArgs, [string[]]$FeatureArgs)
             $expr = "package($Package) & ($TargetExpr) & test(=$Filter)"
-            $listJson = & cargo nextest list @servicePackages --run-ignored only -E $expr --message-format json
+            $listJson = & cargo nextest list @PackageArgs @FeatureArgs --run-ignored only -E $expr --message-format json
             if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
             $parsed = ($listJson -join "`n") | ConvertFrom-Json
             $matched = @($parsed.'rust-suites'.PSObject.Properties.Value | ForEach-Object {
@@ -385,7 +387,7 @@ jobs:
             if ($matched.Count -ne 1) {
               throw "Expected exactly 1 ignored test matching '$Filter', found $($matched.Count)."
             }
-            cargo nextest run @servicePackages --run-ignored only --no-tests=fail -E $expr
+            cargo nextest run @PackageArgs @FeatureArgs --run-ignored only --no-tests=fail -E $expr
             if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           }
 
@@ -403,7 +405,7 @@ jobs:
 
           Write-Host "::group::Build service and tooling test binaries"
           try {
-            cargo nextest run @servicePackages --no-run
+            cargo nextest run @servicePackages @xtaskFeatureArgs --no-run
             if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           }
           finally {
@@ -412,8 +414,8 @@ jobs:
 
           Write-Host "::group::Run controlled ignored service tests"
           try {
-            Invoke-IgnoredTest -Package cairn-service -TargetExpr 'kind(lib)' -Filter 'sync_engine::content_pipeline::tests::backfill::a_full_backfill_reaches_ready_and_indexes_existing_files'
-            Invoke-IgnoredTest -Package cairn-service -TargetExpr 'binary(platform_seam)' -Filter 'property_index_extracts_through_real_worker_and_recovers_from_corrupt_files'
+            Invoke-IgnoredTest -Package cairn-service -TargetExpr 'kind(lib)' -Filter 'sync_engine::content_pipeline::tests::backfill::a_full_backfill_reaches_ready_and_indexes_existing_files' -PackageArgs $servicePackages -FeatureArgs $xtaskFeatureArgs
+            Invoke-IgnoredTest -Package cairn-service -TargetExpr 'binary(platform_seam)' -Filter 'property_index_extracts_through_real_worker_and_recovers_from_corrupt_files' -PackageArgs $servicePackages -FeatureArgs $xtaskFeatureArgs
           }
           finally {
             Write-Host "::endgroup::"
@@ -421,7 +423,7 @@ jobs:
 
           Write-Host "::group::Run service and tooling tests"
           try {
-            cargo nextest run @servicePackages
+            cargo nextest run @servicePackages @xtaskFeatureArgs
             if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           }
           finally {
@@ -453,7 +455,7 @@ jobs:
           r2-access-key-id: ${{ secrets.KACHE_R2_ACCESS_KEY_ID }}
           r2-secret-access-key: ${{ secrets.KACHE_R2_SECRET_ACCESS_KEY }}
       - name: Run desktop and setup tests
-        run: cargo nextest run -p cairn-ui -p cairn-setup -p cairn-app
+        run: cargo nextest run -p cairn-ui -p cairn-setup -p cairn-app --features cairn-setup/gui
 
   bench_query:
     name: Benchmark / Query
@@ -483,7 +485,7 @@ jobs:
         shell: pwsh
         run: |
           $ErrorActionPreference = 'Stop'
-          cargo build --release -p xtask --no-default-features --features bench
+          cargo build --release -p xtask --features bench
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           & ".\target\release\CairnXtask.exe" bench-query --check
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
@@ -677,7 +679,7 @@ jobs:
         shell: pwsh
         run: |
           $ErrorActionPreference = 'Stop'
-          $json = cargo test --profile release-fast -p xtask --no-default-features --features package --lib --no-run --message-format=json
+          $json = cargo test --profile release-fast -p xtask --features package --lib --no-run --message-format=json
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           $packageTest = $json | ForEach-Object { $_ | ConvertFrom-Json } | Where-Object {
             $_.reason -eq 'compiler-artifact' -and $_.executable -and $_.profile.test -eq $true -and $_.target.name -eq 'xtask'

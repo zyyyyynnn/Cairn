@@ -296,7 +296,7 @@ fn delete_cleanup_handle(handle: HANDLE, is_dir: bool) -> std::io::Result<()> {
                 size_of::<FILE_DISPOSITION_INFO_EX>() as u32,
             )
         } else {
-            let info = FILE_DISPOSITION_INFO { DeleteFile: 1 };
+            let info = FILE_DISPOSITION_INFO { DeleteFile: true };
             SetFileInformationByHandle(
                 handle,
                 FileDispositionInfo,
