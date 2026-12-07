@@ -153,7 +153,7 @@ fn a_created_reparse_point_never_becomes_a_content_task() {
         parent_frn: public_frn,
         name: "link.txt".to_string(),
         is_dir: false,
-        attributes: FILE_ATTRIBUTE_REPARSE_POINT.0,
+        attributes: FILE_ATTRIBUTE_REPARSE_POINT,
         ts: 5,
     }]);
 
@@ -229,7 +229,7 @@ fn a_basic_info_change_to_a_reparse_point_queues_a_deletion() {
     volume.apply_usn_changes([UsnChange::BasicInfoChanged {
         frn,
         ts: 2,
-        attributes: FILE_ATTRIBUTE_REPARSE_POINT.0,
+        attributes: FILE_ATTRIBUTE_REPARSE_POINT,
     }]);
 
     let record = volume
@@ -348,10 +348,9 @@ fn compaction_keeps_pending_work_replayed_before_startup() {
 fn the_debounce_refresh_marks_reparse_and_syncs_win32_attributes() {
     use std::os::windows::ffi::OsStrExt;
     use std::path::Component;
-    use windows::Win32::Storage::FileSystem::{
+    use windows_sys::Win32::Storage::FileSystem::{
         FILE_ATTRIBUTE_HIDDEN, FILE_ATTRIBUTE_SYSTEM, SetFileAttributesW,
     };
-    use windows::core::PCWSTR;
 
     let outside = tempfile::tempdir().expect("outside target");
     let target_dir = outside.path().join("target_dir");
@@ -378,14 +377,14 @@ fn the_debounce_refresh_marks_reparse_and_syncs_win32_attributes() {
         .encode_wide()
         .chain(std::iter::once(0))
         .collect();
-    // SAFETY: wide_attr is null-terminated.
-    unsafe {
+    // SAFETY: `wide_attr` is a null-terminated UTF-16 path.
+    let attributed = unsafe {
         SetFileAttributesW(
-            PCWSTR(wide_attr.as_ptr()),
+            wide_attr.as_ptr(),
             FILE_ATTRIBUTE_HIDDEN | FILE_ATTRIBUTE_SYSTEM,
         )
-    }
-    .expect("SetFileAttributesW");
+    };
+    assert_ne!(attributed, 0, "SetFileAttributesW must succeed");
 
     let mut items = Vec::new();
     let mut parent_frn = 0u64;

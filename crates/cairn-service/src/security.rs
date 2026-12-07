@@ -6,15 +6,13 @@
 //! locations fixed by SPEC SET-02.
 
 #[cfg(windows)]
-use windows::Win32::Foundation::{HLOCAL, LocalFree};
+use windows_sys::Win32::Foundation::{GetLastError, LocalFree};
 #[cfg(windows)]
-use windows::Win32::Security::Authorization::{
+use windows_sys::Win32::Security::Authorization::{
     ConvertStringSecurityDescriptorToSecurityDescriptorW, SDDL_REVISION_1,
 };
 #[cfg(windows)]
-use windows::Win32::Security::{PSECURITY_DESCRIPTOR, SECURITY_ATTRIBUTES};
-#[cfg(windows)]
-use windows::core::PCWSTR;
+use windows_sys::Win32::Security::{PSECURITY_DESCRIPTOR, SECURITY_ATTRIBUTES};
 
 /// SDDL string granting Generic All to SYSTEM and Administrators, and Read/Write to Interactive Users:
 /// `D:(A;;GA;;;SY)(A;;GA;;;BA)(A;;GRGW;;;IU)`
@@ -36,7 +34,7 @@ pub struct SafeSecurityDescriptor {
 
 #[cfg(windows)]
 impl SafeSecurityDescriptor {
-    pub fn create(admin_only: bool) -> Result<Self, windows::core::Error> {
+    pub fn create(admin_only: bool) -> Result<Self, std::io::Error> {
         let sddl = if admin_only {
             ADMIN_ONLY_SDDL
         } else {
@@ -44,22 +42,28 @@ impl SafeSecurityDescriptor {
         };
 
         let wide_sddl: Vec<u16> = sddl.encode_utf16().chain(std::iter::once(0)).collect();
-        let mut sd_ptr = PSECURITY_DESCRIPTOR(std::ptr::null_mut());
+        let mut sd_ptr: PSECURITY_DESCRIPTOR = std::ptr::null_mut();
 
-        // SAFETY: ConvertStringSecurityDescriptorToSecurityDescriptorW parses a valid SDDL string.
-        unsafe {
+        // SAFETY: `wide_sddl` is a null-terminated SDDL string and `sd_ptr` is a writable out
+        // pointer; the optional size out-parameter is explicitly null.
+        let created = unsafe {
             ConvertStringSecurityDescriptorToSecurityDescriptorW(
-                PCWSTR(wide_sddl.as_ptr()),
+                wide_sddl.as_ptr(),
                 SDDL_REVISION_1,
-                &mut sd_ptr,
-                None,
-            )?;
+                &raw mut sd_ptr,
+                std::ptr::null_mut(),
+            )
+        };
+        if created == 0 {
+            // SAFETY: the failed conversion set the thread-local last-error value.
+            let code = unsafe { GetLastError() };
+            return Err(std::io::Error::from_raw_os_error(code as i32));
         }
 
         let sa = SECURITY_ATTRIBUTES {
             nLength: size_of::<SECURITY_ATTRIBUTES>() as u32,
-            lpSecurityDescriptor: sd_ptr.0,
-            bInheritHandle: false.into(),
+            lpSecurityDescriptor: sd_ptr,
+            bInheritHandle: 0,
         };
 
         Ok(Self { sa, sd_ptr })
@@ -69,10 +73,11 @@ impl SafeSecurityDescriptor {
 #[cfg(windows)]
 impl Drop for SafeSecurityDescriptor {
     fn drop(&mut self) {
-        if !self.sd_ptr.0.is_null() {
-            // SAFETY: Memory allocated by ConvertStringSecurityDescriptorToSecurityDescriptorW must be freed with LocalFree.
+        if !self.sd_ptr.is_null() {
+            // SAFETY: the pointer was allocated by
+            // `ConvertStringSecurityDescriptorToSecurityDescriptorW` and is freed exactly once.
             unsafe {
-                let _ = LocalFree(Some(HLOCAL(self.sd_ptr.0)));
+                let _ = LocalFree(self.sd_ptr);
             }
         }
     }
@@ -374,34 +379,33 @@ pub enum DataDirectoryError {
 mod windows_acl {
     use super::{DataDirectoryError, PathTrust, RESTRICTED_SDDL};
     use std::path::{Path, PathBuf};
-    use windows::Win32::Foundation::{
-        CloseHandle, ERROR_NOT_ALL_ASSIGNED, ERROR_SUCCESS, GetLastError, HANDLE, HLOCAL, LUID,
-        LocalFree, SetLastError, WIN32_ERROR,
+    use windows_sys::Win32::Foundation::{
+        CloseHandle, ERROR_NOT_ALL_ASSIGNED, ERROR_SUCCESS, GetLastError, HANDLE, LUID, LocalFree,
+        SetLastError, WIN32_ERROR,
     };
-    use windows::Win32::Security::Authorization::{
+    use windows_sys::Win32::Security::Authorization::{
         ConvertSidToStringSidW, ConvertStringSecurityDescriptorToSecurityDescriptorW,
         ConvertStringSidToSidW, GetNamedSecurityInfoW, SDDL_REVISION_1, SE_FILE_OBJECT,
         SetNamedSecurityInfoW,
     };
-    use windows::Win32::Security::{
+    use windows_sys::Win32::Security::{
         ACCESS_ALLOWED_ACE, ACE_HEADER, ACL, AdjustTokenPrivileges, DACL_SECURITY_INFORMATION,
         EqualSid, GetAce, GetSecurityDescriptorControl, GetSecurityDescriptorDacl,
         GetSecurityDescriptorOwner, LUID_AND_ATTRIBUTES, LookupPrivilegeValueW,
         OWNER_SECURITY_INFORMATION, PROTECTED_DACL_SECURITY_INFORMATION, PSECURITY_DESCRIPTOR,
         PSID, SE_DACL_PROTECTED, SE_PRIVILEGE_ENABLED, SE_RESTORE_NAME, SE_TAKE_OWNERSHIP_NAME,
-        TOKEN_ADJUST_PRIVILEGES, TOKEN_PRIVILEGES, TOKEN_PRIVILEGES_ATTRIBUTES, TOKEN_QUERY,
+        TOKEN_ADJUST_PRIVILEGES, TOKEN_PRIVILEGES, TOKEN_QUERY,
     };
-    use windows::Win32::Storage::FileSystem::{
-        FILE_ATTRIBUTE_REPARSE_POINT, GetFileAttributesW, INVALID_FILE_ATTRIBUTES,
+    use windows_sys::Win32::Storage::FileSystem::{
+        FILE_ALL_ACCESS, FILE_ATTRIBUTE_REPARSE_POINT, GetFileAttributesW, INVALID_FILE_ATTRIBUTES,
     };
-    use windows::Win32::System::Threading::{GetCurrentProcess, OpenProcessToken};
-    use windows::core::{BOOL, PCWSTR, PWSTR};
+    use windows_sys::Win32::System::Threading::{GetCurrentProcess, OpenProcessToken};
 
     const GENERIC_ALL: u32 = 0x1000_0000;
-    const FILE_ALL_ACCESS: u32 = windows::Win32::Storage::FileSystem::FILE_ALL_ACCESS.0;
+    const FILE_ALL_ACCESS_MASK: u32 = FILE_ALL_ACCESS;
 
     fn is_full_control(mask: u32) -> bool {
-        mask == GENERIC_ALL || mask == FILE_ALL_ACCESS
+        mask == GENERIC_ALL || mask == FILE_ALL_ACCESS_MASK
     }
     const ACCESS_ALLOWED_ACE_TYPE: u8 = 0;
     const SID_LOCAL_SYSTEM: &str = "S-1-5-18";
@@ -413,11 +417,11 @@ mod windows_acl {
 
     impl Drop for OwnedSid {
         fn drop(&mut self) {
-            if !self.0.is_invalid() {
-                // SAFETY: LocalAlloc'd block handed out by ConvertStringSidToSidW; the SID is not
+            if !self.0.is_null() {
+                // SAFETY: the block was allocated by `ConvertStringSidToSidW` and the SID is not
                 // used after this point.
                 unsafe {
-                    let _ = LocalFree(Some(HLOCAL(self.0.0)));
+                    let _ = LocalFree(self.0);
                 }
             }
         }
@@ -427,12 +431,12 @@ mod windows_acl {
 
     impl Drop for OwnedDescriptor {
         fn drop(&mut self) {
-            if !self.0.0.is_null() {
-                // SAFETY: LocalAlloc'd block handed out by GetNamedSecurityInfoW or
-                // ConvertStringSecurityDescriptorToSecurityDescriptorW. Every pointer derived from it
-                // is consumed while the guard is still alive.
+            if !self.0.is_null() {
+                // SAFETY: the block was allocated by `GetNamedSecurityInfoW` or
+                // `ConvertStringSecurityDescriptorToSecurityDescriptorW`; every pointer derived
+                // from it is consumed while the guard is still alive.
                 unsafe {
-                    let _ = LocalFree(Some(HLOCAL(self.0.0)));
+                    let _ = LocalFree(self.0);
                 }
             }
         }
@@ -442,9 +446,9 @@ mod windows_acl {
 
     impl Drop for OwnedToken {
         fn drop(&mut self) {
-            if !self.0.is_invalid() {
-                // SAFETY: the handle is the one `OpenProcessToken` wrote for this guard alone and no
-                // other handle is wrapped here, so closing it cannot invalidate anything still in use.
+            if !self.0.is_null() {
+                // SAFETY: the handle is the one `OpenProcessToken` wrote for this guard alone and
+                // no other handle is wrapped here, so closing it cannot invalidate anything in use.
                 unsafe {
                     let _ = CloseHandle(self.0);
                 }
@@ -461,70 +465,94 @@ mod windows_acl {
     }
 
     fn describe_win32(code: WIN32_ERROR) -> String {
-        std::io::Error::from_raw_os_error(code.0 as i32).to_string()
+        std::io::Error::from_raw_os_error(code as i32).to_string()
+    }
+
+    fn last_os_error() -> String {
+        // SAFETY: reads the calling thread's last-error value, set by the call that just failed.
+        let code = unsafe { GetLastError() };
+        describe_win32(code)
+    }
+
+    fn wide_to_string(ptr: *const u16) -> Option<String> {
+        if ptr.is_null() {
+            return None;
+        }
+        let mut len = 0usize;
+        // SAFETY: the caller passes a null-terminated string, so the loop stops at its terminator.
+        while unsafe { *ptr.add(len) } != 0 {
+            len += 1;
+        }
+        // SAFETY: the loop established `len` readable UTF-16 units.
+        Some(String::from_utf16_lossy(unsafe {
+            std::slice::from_raw_parts(ptr, len)
+        }))
     }
 
     fn is_reparse_point(path: &Path) -> bool {
         let wide = to_wide(path);
         // SAFETY: `wide` is a null-terminated UTF-16 path kept alive across the call.
-        let attributes = unsafe { GetFileAttributesW(PCWSTR(wide.as_ptr())) };
-        attributes != INVALID_FILE_ATTRIBUTES && (attributes & FILE_ATTRIBUTE_REPARSE_POINT.0) != 0
+        let attributes = unsafe { GetFileAttributesW(wide.as_ptr()) };
+        attributes != INVALID_FILE_ATTRIBUTES && (attributes & FILE_ATTRIBUTE_REPARSE_POINT) != 0
     }
 
     fn trusted_sid(text: &str) -> Option<OwnedSid> {
         let wide: Vec<u16> = text.encode_utf16().chain(std::iter::once(0)).collect();
-        let mut sid = PSID(std::ptr::null_mut());
+        let mut sid: PSID = std::ptr::null_mut();
         // SAFETY: `wide` holds a valid null-terminated SID string; the LocalAlloc'd result is owned
         // by `OwnedSid` from here on.
-        unsafe { ConvertStringSidToSidW(PCWSTR(wide.as_ptr()), &mut sid) }.ok()?;
+        if unsafe { ConvertStringSidToSidW(wide.as_ptr(), &raw mut sid) } == 0 {
+            return None;
+        }
         Some(OwnedSid(sid))
     }
 
     fn sid_to_string(sid: PSID) -> String {
-        let mut wide = PWSTR::null();
+        let mut wide: *mut u16 = std::ptr::null_mut();
         // SAFETY: `sid` points at a valid SID inside a descriptor that outlives this call. The
         // converted string is copied into a Rust String and its LocalAlloc'd buffer is freed.
         unsafe {
-            if ConvertSidToStringSidW(sid, &mut wide).is_err() || wide.is_null() {
+            if ConvertSidToStringSidW(sid, &raw mut wide) == 0 || wide.is_null() {
                 return "<unrenderable-sid>".to_string();
             }
-            let text = wide.to_string().unwrap_or_default();
-            let _ = LocalFree(Some(HLOCAL(wide.0 as *mut core::ffi::c_void)));
+            let text = wide_to_string(wide).unwrap_or_default();
+            let _ = LocalFree(wide.cast());
             text
         }
     }
 
     fn is_trusted_sid(sid: PSID, trusted: &[OwnedSid]) -> bool {
-        if sid.is_invalid() {
+        if sid.is_null() {
             return false;
         }
         trusted.iter().any(|candidate| {
             // SAFETY: both `sid` and `candidate.0` are valid SIDs and `EqualSid` only reads them.
-            unsafe { EqualSid(sid, candidate.0) }.is_ok()
+            let equal = unsafe { EqualSid(sid, candidate.0) };
+            equal != 0
         })
     }
 
     fn read_descriptor(path: &Path) -> Result<Option<OwnedDescriptor>, DataDirectoryError> {
         let wide = to_wide(path);
-        let mut descriptor = PSECURITY_DESCRIPTOR(std::ptr::null_mut());
+        let mut descriptor: PSECURITY_DESCRIPTOR = std::ptr::null_mut();
         // SAFETY: `wide` is a null-terminated path. Only the descriptor pointer is written here; the
         // SID and ACL pointers it yields are read while the descriptor is alive.
         let error = unsafe {
             GetNamedSecurityInfoW(
-                PCWSTR(wide.as_ptr()),
+                wide.as_ptr(),
                 SE_FILE_OBJECT,
                 DACL_SECURITY_INFORMATION | OWNER_SECURITY_INFORMATION,
-                None,
-                None,
-                None,
-                None,
-                &mut descriptor,
+                std::ptr::null_mut(),
+                std::ptr::null_mut(),
+                std::ptr::null_mut(),
+                std::ptr::null_mut(),
+                &raw mut descriptor,
             )
         };
-        if error.is_ok() {
+        if error == ERROR_SUCCESS {
             return Ok(Some(OwnedDescriptor(descriptor)));
         }
-        if error.0 == ERROR_FILE_NOT_FOUND || error.0 == ERROR_PATH_NOT_FOUND {
+        if error == ERROR_FILE_NOT_FOUND || error == ERROR_PATH_NOT_FOUND {
             return Ok(None);
         }
         Err(DataDirectoryError::Inspect {
@@ -542,50 +570,54 @@ mod windows_acl {
             .filter_map(trusted_sid)
             .collect();
 
-        let mut owner = PSID(std::ptr::null_mut());
-        let mut owner_defaulted = BOOL::default();
+        let mut owner: PSID = std::ptr::null_mut();
+        let mut owner_defaulted = 0i32;
         // SAFETY: `descriptor` is a live self-describing descriptor owned by the guard; `owner` is a
         // writable out-parameter.
-        unsafe {
-            GetSecurityDescriptorOwner(descriptor.0, &mut owner, &mut owner_defaulted).map_err(
-                |_| DataDirectoryError::Inspect {
-                    path: path.to_path_buf(),
-                    reason: "descriptor carries no owner".to_string(),
-                },
-            )?;
+        if unsafe {
+            GetSecurityDescriptorOwner(descriptor.0, &raw mut owner, &raw mut owner_defaulted)
+        } == 0
+        {
+            return Err(DataDirectoryError::Inspect {
+                path: path.to_path_buf(),
+                reason: "descriptor carries no owner".to_string(),
+            });
         }
 
-        let mut dacl_present = BOOL::default();
+        let mut dacl_present = 0i32;
         let mut dacl: *mut ACL = std::ptr::null_mut();
-        let mut dacl_defaulted = BOOL::default();
+        let mut dacl_defaulted = 0i32;
         // SAFETY: as above; the returned DACL pointer lives as long as `descriptor`.
-        unsafe {
+        if unsafe {
             GetSecurityDescriptorDacl(
                 descriptor.0,
-                &mut dacl_present,
-                &mut dacl,
-                &mut dacl_defaulted,
+                &raw mut dacl_present,
+                &raw mut dacl,
+                &raw mut dacl_defaulted,
             )
-            .map_err(|_| DataDirectoryError::Inspect {
+        } == 0
+        {
+            return Err(DataDirectoryError::Inspect {
                 path: path.to_path_buf(),
                 reason: "descriptor DACL could not be read".to_string(),
-            })?;
+            });
         }
 
         let mut control = 0u16;
         let mut revision = 0u32;
         // SAFETY: as above; both out-parameters are writable and the descriptor stays alive.
-        unsafe {
-            GetSecurityDescriptorControl(descriptor.0, &mut control, &mut revision).map_err(
-                |_| DataDirectoryError::Inspect {
-                    path: path.to_path_buf(),
-                    reason: "descriptor control flags could not be read".to_string(),
-                },
-            )?;
+        if unsafe {
+            GetSecurityDescriptorControl(descriptor.0, &raw mut control, &raw mut revision)
+        } == 0
+        {
+            return Err(DataDirectoryError::Inspect {
+                path: path.to_path_buf(),
+                reason: "descriptor control flags could not be read".to_string(),
+            });
         }
 
         let mut grants = Vec::new();
-        let ace_count = if !dacl_present.as_bool() {
+        let ace_count = if dacl_present == 0 {
             grants.push("no DACL present".to_string());
             0
         } else if dacl.is_null() {
@@ -599,7 +631,7 @@ mod windows_acl {
         for index in 0..ace_count {
             let mut entry: *mut core::ffi::c_void = std::ptr::null_mut();
             // SAFETY: `dacl` is non-null and `index` indexes its `AceCount` entries.
-            if unsafe { GetAce(dacl as *const ACL, index as u32, &mut entry) }.is_err() {
+            if unsafe { GetAce(dacl as *const ACL, index as u32, &raw mut entry) } == 0 {
                 grants.push(format!("ACE #{index} could not be read"));
                 continue;
             }
@@ -615,7 +647,8 @@ mod windows_acl {
             }
             // SAFETY: the entry was validated as an ACCESS_ALLOWED_ACE just above.
             let ace = unsafe { &*(entry as *const ACCESS_ALLOWED_ACE) };
-            let sid = PSID(entry.wrapping_add(core::mem::offset_of!(ACCESS_ALLOWED_ACE, SidStart)));
+            let sid = entry.wrapping_byte_add(core::mem::offset_of!(ACCESS_ALLOWED_ACE, SidStart))
+                as PSID;
             if !is_trusted_sid(sid, &trusted) {
                 grants.push(format!("{} holds {:#010x}", sid_to_string(sid), ace.Mask));
             } else if !is_full_control(ace.Mask) {
@@ -628,7 +661,7 @@ mod windows_acl {
         }
 
         let acl_compliant =
-            ace_count == trusted.len() && grants.is_empty() && (control & SE_DACL_PROTECTED.0) != 0;
+            ace_count == trusted.len() && grants.is_empty() && (control & SE_DACL_PROTECTED) != 0;
 
         Ok(Some(PathTrust {
             path: path.to_path_buf(),
@@ -645,49 +678,58 @@ mod windows_acl {
 
     impl ParsedDescriptor {
         fn dacl(&self) -> Option<*const ACL> {
-            let mut present = BOOL::default();
+            let mut present = 0i32;
             let mut dacl: *mut ACL = std::ptr::null_mut();
-            let mut defaulted = BOOL::default();
+            let mut defaulted = 0i32;
             // SAFETY: `self.descriptor` is a valid self-relative descriptor and the ACL it yields
             // lives as long as the borrow of self.
-            unsafe {
+            if unsafe {
                 GetSecurityDescriptorDacl(
                     self.descriptor.0,
-                    &mut present,
-                    &mut dacl,
-                    &mut defaulted,
+                    &raw mut present,
+                    &raw mut dacl,
+                    &raw mut defaulted,
                 )
+            } == 0
+            {
+                return None;
             }
-            .ok()?;
-            (!dacl.is_null() && present.as_bool()).then_some(dacl as *const ACL)
+            (!dacl.is_null() && present != 0).then_some(dacl as *const ACL)
         }
 
         fn owner(&self) -> Option<PSID> {
-            let mut owner = PSID(std::ptr::null_mut());
-            let mut defaulted = BOOL::default();
+            let mut owner: PSID = std::ptr::null_mut();
+            let mut defaulted = 0i32;
             // SAFETY: as in `dacl`; the SID pointer belongs to the borrowed descriptor.
-            unsafe { GetSecurityDescriptorOwner(self.descriptor.0, &mut owner, &mut defaulted) }
-                .ok()?;
-            (!owner.is_invalid()).then_some(owner)
+            if unsafe {
+                GetSecurityDescriptorOwner(self.descriptor.0, &raw mut owner, &raw mut defaulted)
+            } == 0
+            {
+                return None;
+            }
+            (!owner.is_null()).then_some(owner)
         }
     }
 
     fn parse_descriptor(path: &Path, sddl: &str) -> Result<ParsedDescriptor, DataDirectoryError> {
         let wide_sddl: Vec<u16> = sddl.encode_utf16().chain(std::iter::once(0)).collect();
-        let mut raw_descriptor = PSECURITY_DESCRIPTOR(std::ptr::null_mut());
-        // SAFETY: `wide_sddl` is a valid null-terminated SDDL string.
-        unsafe {
+        let mut raw_descriptor: PSECURITY_DESCRIPTOR = std::ptr::null_mut();
+        // SAFETY: `wide_sddl` is a valid null-terminated SDDL string and `raw_descriptor` is a
+        // writable out pointer; the optional size out-parameter is explicitly null.
+        let parsed_ok = unsafe {
             ConvertStringSecurityDescriptorToSecurityDescriptorW(
-                PCWSTR(wide_sddl.as_ptr()),
+                wide_sddl.as_ptr(),
                 SDDL_REVISION_1,
-                &mut raw_descriptor,
-                None,
+                &raw mut raw_descriptor,
+                std::ptr::null_mut(),
             )
+        };
+        if parsed_ok == 0 {
+            return Err(DataDirectoryError::Repair {
+                path: path.to_path_buf(),
+                reason: format!("{sddl} could not be parsed"),
+            });
         }
-        .map_err(|_| DataDirectoryError::Repair {
-            path: path.to_path_buf(),
-            reason: format!("{sddl} could not be parsed"),
-        })?;
         let parsed = ParsedDescriptor {
             descriptor: OwnedDescriptor(raw_descriptor),
         };
@@ -714,55 +756,64 @@ mod windows_acl {
         // identity is untouched.
         let error = unsafe {
             SetNamedSecurityInfoW(
-                PCWSTR(wide_path.as_ptr()),
+                wide_path.as_ptr(),
                 SE_FILE_OBJECT,
                 DACL_SECURITY_INFORMATION | PROTECTED_DACL_SECURITY_INFORMATION,
-                None,
-                None,
-                Some(dacl),
-                None,
+                std::ptr::null_mut(),
+                std::ptr::null_mut(),
+                dacl,
+                std::ptr::null(),
             )
         };
-        Ok(if error.is_ok() {
+        Ok(if error == ERROR_SUCCESS {
             None
         } else {
             Some(describe_win32(error))
         })
     }
 
-    fn adjust_privilege(label: &str, name: PCWSTR, enable: bool) -> Result<bool, String> {
+    fn adjust_privilege(
+        label: &str,
+        name: windows_sys::core::PCWSTR,
+        enable: bool,
+    ) -> Result<bool, String> {
         let mut luid = LUID {
             LowPart: 0,
             HighPart: 0,
         };
-        // SAFETY: `luid` is a writable out-parameter kept alive across the call; a NULL system name
+        // SAFETY: `luid` is a writable out-parameter kept alive across the call; a null system name
         // selects the local machine, and `name` is a static wide string.
-        unsafe { LookupPrivilegeValueW(PCWSTR::null(), name, &mut luid) }
-            .map_err(|error| format!("{label} could not be resolved: {error}"))?;
+        if unsafe { LookupPrivilegeValueW(std::ptr::null(), name, &raw mut luid) } == 0 {
+            return Err(format!(
+                "{label} could not be resolved: {}",
+                last_os_error()
+            ));
+        }
 
-        let mut raw_token = HANDLE(std::ptr::null_mut());
+        let mut raw_token: HANDLE = std::ptr::null_mut();
         // SAFETY: `GetCurrentProcess` yields the current-process pseudo-handle, which is what
-        // `OpenProcessToken` expects and must never be closed; `raw_token` is written only on success
-        // and the real handle it then holds is moved into the guard below.
-        unsafe {
+        // `OpenProcessToken` expects and must never be closed; `raw_token` is written only on
+        // success and the real handle it then holds is moved into the guard below.
+        if unsafe {
             OpenProcessToken(
                 GetCurrentProcess(),
                 TOKEN_QUERY | TOKEN_ADJUST_PRIVILEGES,
-                &mut raw_token,
+                &raw mut raw_token,
             )
+        } == 0
+        {
+            return Err(format!(
+                "this process token could not be opened: {}",
+                last_os_error()
+            ));
         }
-        .map_err(|error| format!("this process token could not be opened: {error}"))?;
         let token = OwnedToken(raw_token);
 
         let request = TOKEN_PRIVILEGES {
             PrivilegeCount: 1,
             Privileges: [LUID_AND_ATTRIBUTES {
                 Luid: luid,
-                Attributes: if enable {
-                    SE_PRIVILEGE_ENABLED
-                } else {
-                    TOKEN_PRIVILEGES_ATTRIBUTES::default()
-                },
+                Attributes: if enable { SE_PRIVILEGE_ENABLED } else { 0 },
             }],
         };
         let mut previous = TOKEN_PRIVILEGES::default();
@@ -772,18 +823,23 @@ mod windows_acl {
         // `previous` are one-entry `TOKEN_PRIVILEGES` values that outlive it, and the buffer length
         // passed is the exact size of `previous`, so nothing is written outside it.
         // See docs/engineering/ipc-security.md#4-权限使用
-        unsafe {
+        let adjusted = unsafe {
             SetLastError(ERROR_SUCCESS);
             AdjustTokenPrivileges(
                 token.0,
-                false,
-                Some(&request),
+                0,
+                &request,
                 size_of::<TOKEN_PRIVILEGES>() as u32,
-                Some(&mut previous),
-                Some(&mut previous_length),
+                &raw mut previous,
+                &raw mut previous_length,
             )
+        };
+        if adjusted == 0 {
+            return Err(format!(
+                "{label} could not be adjusted: {}",
+                last_os_error()
+            ));
         }
-        .map_err(|error| format!("{label} could not be adjusted: {error}"))?;
 
         // SAFETY: reads the calling thread's last error, which since it was cleared can only have been
         // set by the adjustment above.
@@ -824,16 +880,16 @@ mod windows_acl {
         // SAFETY: as in `apply_dacl`; the borrowed descriptor keeps the owner SID valid.
         let error = unsafe {
             SetNamedSecurityInfoW(
-                PCWSTR(wide_path.as_ptr()),
+                wide_path.as_ptr(),
                 SE_FILE_OBJECT,
                 OWNER_SECURITY_INFORMATION,
-                Some(owner),
-                None,
-                None,
-                None,
+                owner,
+                std::ptr::null_mut(),
+                std::ptr::null(),
+                std::ptr::null(),
             )
         };
-        Ok(if error.is_ok() {
+        Ok(if error == ERROR_SUCCESS {
             None
         } else {
             Some(describe_win32(error))
@@ -919,52 +975,62 @@ mod tests {
     #[cfg(windows)]
     fn apply_sddl(path: &std::path::Path, sddl: &str) -> Result<(), DataDirectoryError> {
         use std::os::windows::ffi::OsStrExt;
-        use windows::Win32::Security::Authorization::{SE_FILE_OBJECT, SetNamedSecurityInfoW};
-        use windows::Win32::Security::{
+        use windows_sys::Win32::Foundation::ERROR_SUCCESS;
+        use windows_sys::Win32::Security::Authorization::{SE_FILE_OBJECT, SetNamedSecurityInfoW};
+        use windows_sys::Win32::Security::{
             ACL, DACL_SECURITY_INFORMATION, GetSecurityDescriptorDacl,
             PROTECTED_DACL_SECURITY_INFORMATION,
         };
-        use windows::core::BOOL;
 
         struct DescriptorGuard(PSECURITY_DESCRIPTOR);
         impl Drop for DescriptorGuard {
             fn drop(&mut self) {
-                if !self.0.0.is_null() {
+                if !self.0.is_null() {
                     // SAFETY: allocated by ConvertStringSecurityDescriptorToSecurityDescriptorW.
-                    let _ = unsafe { LocalFree(Some(HLOCAL(self.0.0))) };
+                    let _ = unsafe { LocalFree(self.0) };
                 }
             }
         }
 
         let wide_sddl: Vec<u16> = sddl.encode_utf16().chain(std::iter::once(0)).collect();
-        let mut raw = PSECURITY_DESCRIPTOR(std::ptr::null_mut());
-        // SAFETY: `wide_sddl` is a null-terminated SDDL string.
-        unsafe {
+        let mut raw: PSECURITY_DESCRIPTOR = std::ptr::null_mut();
+        // SAFETY: `wide_sddl` is a null-terminated SDDL string and `raw` is a writable out pointer;
+        // the optional size out-parameter is explicitly null.
+        let ok = unsafe {
             ConvertStringSecurityDescriptorToSecurityDescriptorW(
-                PCWSTR(wide_sddl.as_ptr()),
+                wide_sddl.as_ptr(),
                 SDDL_REVISION_1,
-                &mut raw,
-                None,
+                &raw mut raw,
+                std::ptr::null_mut(),
             )
+        };
+        if ok == 0 {
+            return Err(DataDirectoryError::Repair {
+                path: path.to_path_buf(),
+                reason: format!("{sddl} could not be parsed"),
+            });
         }
-        .map_err(|_| DataDirectoryError::Repair {
-            path: path.to_path_buf(),
-            reason: format!("{sddl} could not be parsed"),
-        })?;
         let guard = DescriptorGuard(raw);
 
-        let mut dacl_present = BOOL::default();
+        let mut dacl_present = 0i32;
         let mut dacl_ptr: *mut ACL = std::ptr::null_mut();
-        let mut defaulted = BOOL::default();
+        let mut defaulted = 0i32;
         // SAFETY: `guard.0` holds a live security descriptor from the conversion above.
-        unsafe {
-            GetSecurityDescriptorDacl(guard.0, &mut dacl_present, &mut dacl_ptr, &mut defaulted)
+        if unsafe {
+            GetSecurityDescriptorDacl(
+                guard.0,
+                &raw mut dacl_present,
+                &raw mut dacl_ptr,
+                &raw mut defaulted,
+            )
+        } == 0
+        {
+            return Err(DataDirectoryError::Repair {
+                path: path.to_path_buf(),
+                reason: "descriptor DACL could not be read".to_string(),
+            });
         }
-        .map_err(|err| DataDirectoryError::Repair {
-            path: path.to_path_buf(),
-            reason: err.to_string(),
-        })?;
-        if !dacl_present.as_bool() || dacl_ptr.is_null() {
+        if dacl_present == 0 || dacl_ptr.is_null() {
             return Err(DataDirectoryError::Repair {
                 path: path.to_path_buf(),
                 reason: format!("{sddl} carries no readable DACL"),
@@ -979,48 +1045,47 @@ mod tests {
         // SAFETY: `wide_path` is null-terminated and `dacl_ptr` points inside `guard.0`.
         let status = unsafe {
             SetNamedSecurityInfoW(
-                PCWSTR(wide_path.as_ptr()),
+                wide_path.as_ptr(),
                 SE_FILE_OBJECT,
                 DACL_SECURITY_INFORMATION | PROTECTED_DACL_SECURITY_INFORMATION,
-                None,
-                None,
-                Some(dacl_ptr),
-                None,
+                std::ptr::null_mut(),
+                std::ptr::null_mut(),
+                dacl_ptr,
+                std::ptr::null(),
             )
         };
-        if status.is_ok() {
+        if status == ERROR_SUCCESS {
             Ok(())
         } else {
             Err(DataDirectoryError::Repair {
                 path: path.to_path_buf(),
-                reason: format!("SetNamedSecurityInfoW failed: {status:?}"),
+                reason: format!("SetNamedSecurityInfoW failed: {status:#x}"),
             })
         }
     }
 
     #[cfg(windows)]
     fn take_ownership_privilege_is_effective() -> bool {
-        use windows::Win32::Foundation::{CloseHandle, HANDLE, LUID};
-        use windows::Win32::Security::{
+        use windows_sys::Win32::Foundation::{CloseHandle, HANDLE, LUID};
+        use windows_sys::Win32::Security::{
             LUID_AND_ATTRIBUTES, LookupPrivilegeValueW, PRIVILEGE_SET, PrivilegeCheck,
             SE_TAKE_OWNERSHIP_NAME, TOKEN_QUERY,
         };
-        use windows::Win32::System::Threading::{GetCurrentProcess, OpenProcessToken};
-        use windows::core::BOOL;
+        use windows_sys::Win32::System::Threading::{GetCurrentProcess, OpenProcessToken};
 
         let mut luid = LUID {
             LowPart: 0,
             HighPart: 0,
         };
         // SAFETY: `luid` is a writable out-parameter that outlives the call.
-        if unsafe { LookupPrivilegeValueW(PCWSTR::null(), SE_TAKE_OWNERSHIP_NAME, &mut luid) }
-            .is_err()
+        if unsafe { LookupPrivilegeValueW(std::ptr::null(), SE_TAKE_OWNERSHIP_NAME, &raw mut luid) }
+            == 0
         {
             return false;
         }
-        let mut token = HANDLE(std::ptr::null_mut());
+        let mut token: HANDLE = std::ptr::null_mut();
         // SAFETY: TOKEN_QUERY queries the current process token without modifying it.
-        if unsafe { OpenProcessToken(GetCurrentProcess(), TOKEN_QUERY, &mut token) }.is_err() {
+        if unsafe { OpenProcessToken(GetCurrentProcess(), TOKEN_QUERY, &raw mut token) } == 0 {
             return false;
         }
         let mut required = PRIVILEGE_SET {
@@ -1028,13 +1093,13 @@ mod tests {
             Control: 0,
             Privilege: [LUID_AND_ATTRIBUTES {
                 Luid: luid,
-                Attributes: Default::default(),
+                Attributes: 0,
             }],
         };
-        let mut result = BOOL::default();
+        let mut result = 0i32;
         // SAFETY: `token` is open and `required`/`result` outlive the call.
-        let ok = unsafe { PrivilegeCheck(token, &mut required, &mut result) }
-            .is_ok_and(|_| result.as_bool());
+        let ok = unsafe { PrivilegeCheck(token, &raw mut required, &raw mut result) } != 0
+            && result != 0;
         // SAFETY: `token` was opened above.
         let _ = unsafe { CloseHandle(token) };
         ok

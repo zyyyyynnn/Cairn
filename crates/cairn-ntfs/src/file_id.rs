@@ -19,13 +19,11 @@ use std::path::Path;
 #[cfg(windows)]
 pub fn directory_file_id(path: &Path) -> Option<u64> {
     use std::os::windows::ffi::OsStrExt;
-    use windows::Win32::Foundation::{CloseHandle, INVALID_HANDLE_VALUE};
-    use windows::Win32::Storage::FileSystem::{
-        CreateFileW, FILE_FLAG_BACKUP_SEMANTICS, FILE_FLAGS_AND_ATTRIBUTES, FILE_ID_INFO,
-        FILE_SHARE_DELETE, FILE_SHARE_READ, FILE_SHARE_WRITE, FileIdInfo,
-        GetFileInformationByHandleEx, OPEN_EXISTING,
+    use windows_sys::Win32::Foundation::{CloseHandle, INVALID_HANDLE_VALUE};
+    use windows_sys::Win32::Storage::FileSystem::{
+        CreateFileW, FILE_FLAG_BACKUP_SEMANTICS, FILE_ID_128, FILE_ID_INFO, FILE_SHARE_DELETE,
+        FILE_SHARE_READ, FILE_SHARE_WRITE, FileIdInfo, GetFileInformationByHandleEx, OPEN_EXISTING,
     };
-    use windows::core::PCWSTR;
 
     let wide_path: Vec<u16> = path
         .as_os_str()
@@ -33,44 +31,46 @@ pub fn directory_file_id(path: &Path) -> Option<u64> {
         .chain(std::iter::once(0))
         .collect();
 
-    // SAFETY: `wide_path` is a valid null-terminated UTF-16 string. No access rights are requested
-    // because the identity does not require reading the directory, and `FILE_FLAG_BACKUP_SEMANTICS`
-    // is what makes opening a directory handle legal.
+    // SAFETY: `wide_path` is null-terminated UTF-16 that outlives the call, no access rights are
+    // requested, and a null security attributes pointer and template handle are permitted.
     let handle = unsafe {
         CreateFileW(
-            PCWSTR(wide_path.as_ptr()),
+            wide_path.as_ptr(),
             0,
             FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
-            None,
+            std::ptr::null(),
             OPEN_EXISTING,
-            FILE_FLAGS_AND_ATTRIBUTES(FILE_FLAG_BACKUP_SEMANTICS.0),
-            None,
+            FILE_FLAG_BACKUP_SEMANTICS,
+            std::ptr::null_mut(),
         )
-    }
-    .ok()?;
-    if handle == INVALID_HANDLE_VALUE {
+    };
+    if handle == INVALID_HANDLE_VALUE || handle.is_null() {
         return None;
     }
 
-    let mut info = FILE_ID_INFO::default();
+    let mut info = FILE_ID_INFO {
+        VolumeSerialNumber: 0,
+        FileId: FILE_ID_128 {
+            Identifier: [0; 16],
+        },
+    };
     // SAFETY: `handle` is an open directory handle and `info` is a correctly sized, writable
     // `FILE_ID_INFO` buffer for `FileIdInfo`.
     let result = unsafe {
         GetFileInformationByHandleEx(
             handle,
             FileIdInfo,
-            (&mut info as *mut FILE_ID_INFO).cast(),
+            std::ptr::from_mut(&mut info).cast(),
             size_of::<FILE_ID_INFO>() as u32,
         )
     };
 
-    // SAFETY: the handle was opened above and is owned by this function. Every return path after
-    // this point goes through this single close, so no handle can leak on an error.
+    // SAFETY: the handle is owned by this function and this is its only close on every path.
     unsafe {
         let _ = CloseHandle(handle);
     }
 
-    if result.is_err() {
+    if result == 0 {
         return None;
     }
 

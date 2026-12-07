@@ -490,8 +490,8 @@ fn directory_and_reparse(metadata: &std::fs::Metadata) -> (bool, bool) {
         use std::os::windows::fs::MetadataExt;
         let attributes = metadata.file_attributes();
         (
-            attributes & FILE_ATTRIBUTE_DIRECTORY.0 != 0,
-            attributes & FILE_ATTRIBUTE_REPARSE_POINT.0 != 0,
+            attributes & FILE_ATTRIBUTE_DIRECTORY != 0,
+            attributes & FILE_ATTRIBUTE_REPARSE_POINT != 0,
         )
     }
     #[cfg(not(windows))]

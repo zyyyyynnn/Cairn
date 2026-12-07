@@ -8,15 +8,16 @@ use crate::mft_reader::{BlockReader, MftScanOptions, MftScanResult, scan_mft_fro
 use thiserror::Error;
 
 #[cfg(windows)]
-use windows::Win32::Foundation::{CloseHandle, GENERIC_READ, HANDLE, INVALID_HANDLE_VALUE};
-#[cfg(windows)]
-use windows::Win32::Storage::FileSystem::{
-    CreateFileW, FILE_BEGIN, FILE_FLAG_BACKUP_SEMANTICS, FILE_FLAGS_AND_ATTRIBUTES,
-    FILE_SHARE_DELETE, FILE_SHARE_READ, FILE_SHARE_WRITE, OPEN_EXISTING, ReadFile,
-    SetFilePointerEx,
+use windows_sys::Win32::Foundation::{
+    CloseHandle, GENERIC_READ, GetLastError, HANDLE, INVALID_HANDLE_VALUE,
 };
 #[cfg(windows)]
-use windows::core::PCWSTR;
+use windows_sys::Win32::Storage::FileSystem::{
+    CreateFileW, FILE_BEGIN, FILE_FLAG_BACKUP_SEMANTICS, FILE_SHARE_DELETE, FILE_SHARE_READ,
+    FILE_SHARE_WRITE, OPEN_EXISTING, ReadFile, SetFilePointerEx,
+};
+#[cfg(windows)]
+use windows_sys::Win32::System::IO::DeviceIoControl;
 
 #[derive(Error, Debug)]
 pub enum VolumeError {
@@ -71,33 +72,33 @@ impl RawVolumeHandle {
         let dev_path = trimmed.to_string();
         let wide_path: Vec<u16> = dev_path.encode_utf16().chain(std::iter::once(0)).collect();
 
-        // SAFETY: CreateFileW called with explicitly permitted sharing flags and valid null-terminated string.
-        let handle_res = unsafe {
+        // SAFETY: `wide_path` is null-terminated UTF-16 that outlives the call, the optional
+        // security attributes and template handle are explicitly null, and every other argument
+        // is a constant accepted by `CreateFileW`.
+        let handle = unsafe {
             CreateFileW(
-                PCWSTR(wide_path.as_ptr()),
-                GENERIC_READ.0,
+                wide_path.as_ptr(),
+                GENERIC_READ,
                 FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
-                None,
+                std::ptr::null(),
                 OPEN_EXISTING,
-                FILE_FLAGS_AND_ATTRIBUTES(FILE_FLAG_BACKUP_SEMANTICS.0),
-                None,
+                FILE_FLAG_BACKUP_SEMANTICS,
+                std::ptr::null_mut(),
             )
         };
-
-        match handle_res {
-            Ok(handle) if handle != INVALID_HANDLE_VALUE => Ok(Self {
-                handle,
+        if handle == INVALID_HANDLE_VALUE || handle.is_null() {
+            // SAFETY: `CreateFileW` just failed, so the thread-local last-error value describes
+            // this call and no intervening Win32 call can have overwritten it.
+            let code = unsafe { GetLastError() };
+            return Err(VolumeError::OpenFailed {
                 path: dev_path,
-            }),
-            Ok(_) | Err(_) => {
-                // SAFETY: GetLastError retrieves thread's last Win32 error code.
-                let err = unsafe { windows::Win32::Foundation::GetLastError() };
-                Err(VolumeError::OpenFailed {
-                    path: dev_path,
-                    code: err.0,
-                })
-            }
+                code,
+            });
         }
+        Ok(Self {
+            handle,
+            path: dev_path,
+        })
     }
 
     /// Reads raw bytes at `offset` using `SetFilePointerEx` and `ReadFile`.
@@ -109,23 +110,33 @@ impl RawVolumeHandle {
             )
         })?;
         let mut moved_offset = 0i64;
-        // SAFETY: SetFilePointerEx moves file pointer to specified 64-bit physical offset.
+        // SAFETY: `self.handle` is a live handle owned by `self`, `moved_offset` is a valid
+        // out pointer, and `FILE_BEGIN` makes `signed_offset` an absolute stream position.
         let seek_ok = unsafe {
             SetFilePointerEx(
                 self.handle,
                 signed_offset,
-                Some(&mut moved_offset),
+                &raw mut moved_offset,
                 FILE_BEGIN,
             )
         };
-        if seek_ok.is_err() {
+        if seek_ok == 0 {
             return Err(std::io::Error::last_os_error());
         }
 
         let mut bytes_read = 0u32;
-        // SAFETY: ReadFile takes a writable slice and a pointer to the byte counter.
-        let read_ok = unsafe { ReadFile(self.handle, Some(buf), Some(&mut bytes_read), None) };
-        if read_ok.is_err() {
+        // SAFETY: `buf` is exclusively borrowed for the call and `bytes_read` is a valid out
+        // pointer; a null `OVERLAPPED` selects synchronous I/O on this handle.
+        let read_ok = unsafe {
+            ReadFile(
+                self.handle,
+                buf.as_mut_ptr(),
+                buf.len() as u32,
+                &raw mut bytes_read,
+                std::ptr::null_mut(),
+            )
+        };
+        if read_ok == 0 {
             return Err(std::io::Error::last_os_error());
         }
 
@@ -138,23 +149,24 @@ impl RawVolumeHandle {
     ) -> Result<crate::usn::USN_JOURNAL_DATA_V0, crate::usn::UsnError> {
         let mut out_buf = [0u8; 80];
         let mut bytes_returned = 0u32;
-        // SAFETY: DeviceIoControl with FSCTL_QUERY_USN_JOURNAL on opened volume handle.
-        let res = unsafe {
-            windows::Win32::System::IO::DeviceIoControl(
+        // SAFETY: `self.handle` is an open volume handle, the control code takes no input, and
+        // `out_buf` with `bytes_returned` are valid output storage for this synchronous IOCTL.
+        let ok = unsafe {
+            DeviceIoControl(
                 self.handle,
                 crate::usn::FSCTL_QUERY_USN_JOURNAL,
-                None,
+                std::ptr::null(),
                 0,
-                Some(out_buf.as_mut_ptr() as *mut _),
+                out_buf.as_mut_ptr().cast(),
                 out_buf.len() as u32,
-                Some(&mut bytes_returned),
-                None,
+                &raw mut bytes_returned,
+                std::ptr::null_mut(),
             )
         };
-        if res.is_err() {
-            // SAFETY: GetLastError reads thread-local error state set by the failing DeviceIoControl call.
-            let err = unsafe { windows::Win32::Foundation::GetLastError() };
-            return Err(crate::usn::UsnError::QueryFailed(err.0));
+        if ok == 0 {
+            // SAFETY: the failed `DeviceIoControl` call set the thread-local last-error value.
+            let code = unsafe { GetLastError() };
+            return Err(crate::usn::UsnError::QueryFailed(code));
         }
         crate::usn::parse_journal_data(&out_buf[..bytes_returned as usize])
     }
@@ -175,23 +187,25 @@ impl RawVolumeHandle {
             UsnJournalID: journal_id,
         };
         let mut bytes_returned = 0u32;
-        // SAFETY: DeviceIoControl with FSCTL_READ_USN_JOURNAL on opened volume handle.
-        let res = unsafe {
-            windows::Win32::System::IO::DeviceIoControl(
+        // SAFETY: `self.handle` is an open volume handle, `in_data` is a fully initialized
+        // input struct of the stated size, and `out_buf` with `bytes_returned` are valid output
+        // storage for this synchronous IOCTL.
+        let ok = unsafe {
+            DeviceIoControl(
                 self.handle,
                 crate::usn::FSCTL_READ_USN_JOURNAL,
-                Some(&in_data as *const _ as *const _),
+                std::ptr::from_ref(&in_data).cast(),
                 size_of::<crate::usn::READ_USN_JOURNAL_DATA_V0>() as u32,
-                Some(out_buf.as_mut_ptr() as *mut _),
+                out_buf.as_mut_ptr().cast(),
                 out_buf.len() as u32,
-                Some(&mut bytes_returned),
-                None,
+                &raw mut bytes_returned,
+                std::ptr::null_mut(),
             )
         };
-        if res.is_err() {
-            // SAFETY: GetLastError reads thread-local error state set by the failing DeviceIoControl call.
-            let err = unsafe { windows::Win32::Foundation::GetLastError() };
-            return Err(crate::usn::UsnError::ReadFailed(err.0));
+        if ok == 0 {
+            // SAFETY: the failed `DeviceIoControl` call set the thread-local last-error value.
+            let code = unsafe { GetLastError() };
+            return Err(crate::usn::UsnError::ReadFailed(code));
         }
         crate::usn::parse_usn_records(&out_buf[..bytes_returned as usize])
     }
@@ -200,8 +214,8 @@ impl RawVolumeHandle {
 #[cfg(windows)]
 impl Drop for RawVolumeHandle {
     fn drop(&mut self) {
-        if self.handle != INVALID_HANDLE_VALUE {
-            // SAFETY: CloseHandle closes the opened device handle.
+        if self.handle != INVALID_HANDLE_VALUE && !self.handle.is_null() {
+            // SAFETY: the handle is owned by `self` and this is its only close.
             unsafe {
                 let _ = CloseHandle(self.handle);
             }

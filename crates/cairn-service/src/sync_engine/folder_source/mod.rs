@@ -963,7 +963,7 @@ fn install_scanned_source(
 mod tests {
     use super::*;
     use tempfile::tempdir;
-    use windows::Win32::Storage::FileSystem::FILE_ACTION_ADDED;
+    use windows_sys::Win32::Storage::FileSystem::FILE_ACTION_ADDED;
 
     #[test]
     fn snapshot_until_live_watcher_is_enabled() {
@@ -1104,7 +1104,7 @@ mod tests {
     fn parse_notify_buffer_accepts_single_character_14_byte_record() {
         let mut buf = Vec::with_capacity(14);
         buf.extend_from_slice(&0u32.to_le_bytes());
-        buf.extend_from_slice(&FILE_ACTION_ADDED.0.to_le_bytes());
+        buf.extend_from_slice(&FILE_ACTION_ADDED.to_le_bytes());
         buf.extend_from_slice(&2u32.to_le_bytes());
         buf.extend_from_slice(&u16::from(b'a').to_le_bytes());
 

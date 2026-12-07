@@ -7,10 +7,10 @@
 use cairn_core::flags_from_win32_attributes;
 use thiserror::Error;
 
-pub use windows::Win32::Storage::FileSystem::{
+pub use windows_sys::Win32::Storage::FileSystem::{
     FILE_ATTRIBUTE_DIRECTORY, FILE_ATTRIBUTE_REPARSE_POINT,
 };
-pub use windows::Win32::System::Ioctl::{
+pub use windows_sys::Win32::System::Ioctl::{
     FSCTL_QUERY_USN_JOURNAL, FSCTL_READ_USN_JOURNAL, READ_USN_JOURNAL_DATA_V0, USN_JOURNAL_DATA_V0,
     USN_REASON_BASIC_INFO_CHANGE, USN_REASON_CLOSE, USN_REASON_DATA_EXTEND,
     USN_REASON_DATA_OVERWRITE, USN_REASON_DATA_TRUNCATION, USN_REASON_FILE_CREATE,
@@ -151,7 +151,7 @@ pub fn parse_usn_records(buf: &[u8]) -> Result<(i64, Vec<UsnChange>), UsnError> 
                     .try_into()
                     .unwrap(),
             );
-            let is_dir = (file_attrs & FILE_ATTRIBUTE_DIRECTORY.0) != 0;
+            let is_dir = (file_attrs & FILE_ATTRIBUTE_DIRECTORY) != 0;
 
             let decode_name = |scratch: &mut Vec<u16>| -> Result<String, UsnError> {
                 let fn_len = u16::from_le_bytes(
@@ -357,7 +357,7 @@ mod tests {
         buf[40..48].copy_from_slice(&1234i64.to_le_bytes());
         let reason = USN_REASON_FILE_CREATE | USN_REASON_CLOSE;
         buf[48..52].copy_from_slice(&reason.to_le_bytes());
-        let attributes = FILE_ATTRIBUTE_REPARSE_POINT.0 | 0x20;
+        let attributes = FILE_ATTRIBUTE_REPARSE_POINT | 0x20;
         buf[60..64].copy_from_slice(&attributes.to_le_bytes());
         buf[64..66].copy_from_slice(&(name_bytes as u16).to_le_bytes());
         buf[66..68].copy_from_slice(&60u16.to_le_bytes());
@@ -384,7 +384,7 @@ mod tests {
             FLAG_REPARSE_POINT
         );
         assert_eq!(
-            file_record_flags(FILE_ATTRIBUTE_DIRECTORY.0) & FLAG_DIRECTORY,
+            file_record_flags(FILE_ATTRIBUTE_DIRECTORY) & FLAG_DIRECTORY,
             FLAG_DIRECTORY
         );
         assert_eq!(
@@ -492,7 +492,7 @@ mod tests {
             15,
             1,
             USN_REASON_BASIC_INFO_CHANGE | USN_REASON_CLOSE,
-            FILE_ATTRIBUTE_DIRECTORY.0,
+            FILE_ATTRIBUTE_DIRECTORY,
             &new_bytes,
         );
 
@@ -528,7 +528,7 @@ mod tests {
                 UsnChange::BasicInfoChanged {
                     frn: 15,
                     ts: 999,
-                    attributes: FILE_ATTRIBUTE_DIRECTORY.0,
+                    attributes: FILE_ATTRIBUTE_DIRECTORY,
                 },
             ]
         );

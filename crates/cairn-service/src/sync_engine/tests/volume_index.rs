@@ -193,12 +193,12 @@ fn a_batch_with_several_kind_changes_ends_with_one_correct_aggregate() {
         UsnChange::BasicInfoChanged {
             frn: 3,
             ts: 2,
-            attributes: cairn_ntfs::usn::FILE_ATTRIBUTE_DIRECTORY.0,
+            attributes: cairn_ntfs::usn::FILE_ATTRIBUTE_DIRECTORY,
         },
         UsnChange::BasicInfoChanged {
             frn: 4,
             ts: 2,
-            attributes: cairn_ntfs::usn::FILE_ATTRIBUTE_DIRECTORY.0,
+            attributes: cairn_ntfs::usn::FILE_ATTRIBUTE_DIRECTORY,
         },
         UsnChange::Renamed {
             frn: 6,
