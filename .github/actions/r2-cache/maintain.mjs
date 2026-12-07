@@ -11,28 +11,30 @@ import {
 } from "./common.mjs";
 import { R2Client } from "./s3.mjs";
 
+const SCCACHE_PREFIX = "sccache/";
+const FREE_TIER_BYTES = 10 * 1024 * 1024 * 1024;
+const SCCACHE_BUDGET_BYTES = 8 * 1024 * 1024 * 1024;
+const SCCACHE_MAX_AGE_MS = 14 * 24 * 60 * 60 * 1000;
+
 const KEEP_ALIVE_PR_SLOTS = new Set([
+  "windows-lint",
+  "windows-test-engine",
+  "windows-test-service-worker",
+  "windows-test-desktop",
   "windows-release-engine-pr",
   "windows-release-app-pr",
   "windows-release-setup-pr",
+  "windows-release-package-test-pr",
   "windows-bench-query-pr",
 ]);
 
-function classifyObject(key, head, { toolchainHash, lockHash, configHash }) {
-  if (!key.startsWith(`${R2_PREFIX}/`)) {
-    return { action: "delete", reason: "legacy prefix" };
-  }
+function classifyObject(key, head, { lockHash, configHash }) {
   if (!head.exists || head.size <= 0 || head.meta["archive-format"] !== ARCHIVE_FORMAT) {
     return { action: "delete", reason: "unverified format" };
   }
 
   if (key.startsWith(`${R2_PREFIX}/toolchain/`)) {
-    if (head.meta["toolchain-hash"] !== toolchainHash) {
-      return { action: "delete", reason: "stale toolchain" };
-    }
-    return key.startsWith(`${R2_PREFIX}/toolchain/main/`)
-      ? { action: "refresh", reason: "active main toolchain" }
-      : { action: "keep", reason: "active pr toolchain" };
+    return { action: "delete", reason: "toolchain migrated to GitHub Actions cache" };
   }
 
   if (key.startsWith(`${R2_PREFIX}/sources/`)) {
@@ -76,6 +78,42 @@ async function runPool(items, concurrency, fn) {
   await Promise.all(workers);
 }
 
+function parseLastModifiedMs(value) {
+  const ms = Date.parse(value || "");
+  return Number.isFinite(ms) ? ms : 0;
+}
+
+async function pruneSccache(client, sccacheObjects, ciCacheBytes) {
+  let remainingBytes = sccacheObjects.reduce((sum, obj) => sum + obj.size, 0);
+  let pruned = 0;
+  let prunedBytes = 0;
+  const now = Date.now();
+
+  const survivors = [];
+  for (const obj of sccacheObjects) {
+    const ageMs = now - parseLastModifiedMs(obj.lastModified);
+    if (parseLastModifiedMs(obj.lastModified) > 0 && ageMs > SCCACHE_MAX_AGE_MS) {
+      await client.deleteObject(obj.key);
+      pruned++;
+      prunedBytes += obj.size;
+      remainingBytes -= obj.size;
+    } else {
+      survivors.push(obj);
+    }
+  }
+
+  survivors.sort((a, b) => parseLastModifiedMs(a.lastModified) - parseLastModifiedMs(b.lastModified));
+  for (const obj of survivors) {
+    if (ciCacheBytes + remainingBytes <= SCCACHE_BUDGET_BYTES) break;
+    await client.deleteObject(obj.key);
+    pruned++;
+    prunedBytes += obj.size;
+    remainingBytes -= obj.size;
+  }
+
+  return { pruned, prunedBytes, remainingBytes };
+}
+
 async function main() {
   const bucket = (process.env.R2_BUCKET || "").trim();
   const endpoint = (process.env.R2_ENDPOINT || "").trim();
@@ -89,12 +127,17 @@ async function main() {
   }
 
   const workspace = process.env.GITHUB_WORKSPACE || process.cwd();
-  const { toolchainHash, lockHash, configHash } = computeWorkspaceHashes(workspace);
+  const { lockHash, configHash } = computeWorkspaceHashes(workspace);
 
   const client = new R2Client({ endpoint, bucket, accessKeyId, secretAccessKey });
   try {
     const objects = await client.listObjects("");
     const totalBytesBefore = objects.reduce((sum, obj) => sum + obj.size, 0);
+    const ciCacheObjects = objects.filter((obj) => obj.key.startsWith(`${R2_PREFIX}/`));
+    const sccacheObjects = objects.filter((obj) => obj.key.startsWith(SCCACHE_PREFIX));
+    const legacyObjects = objects.filter(
+      (obj) => !obj.key.startsWith(`${R2_PREFIX}/`) && !obj.key.startsWith(SCCACHE_PREFIX),
+    );
 
     let refreshed = 0;
     let kept = 0;
@@ -102,15 +145,15 @@ async function main() {
     let deletedBytes = 0;
     let remainingBytes = 0;
 
-    await runPool(objects, 8, async (obj) => {
-      if (!obj.key.startsWith(`${R2_PREFIX}/`)) {
-        await client.deleteObject(obj.key);
-        deleted++;
-        deletedBytes += obj.size;
-        return;
-      }
+    for (const obj of legacyObjects) {
+      await client.deleteObject(obj.key);
+      deleted++;
+      deletedBytes += obj.size;
+    }
+
+    await runPool(ciCacheObjects, 8, async (obj) => {
       const head = await client.headObject(obj.key);
-      const decision = classifyObject(obj.key, head, { toolchainHash, lockHash, configHash });
+      const decision = classifyObject(obj.key, head, { lockHash, configHash });
       if (decision.action === "delete") {
         await client.deleteObject(obj.key);
         deleted++;
@@ -126,13 +169,20 @@ async function main() {
       }
     });
 
+    const sccache = await pruneSccache(client, sccacheObjects, remainingBytes);
+    const totalActiveBytes = remainingBytes + sccache.remainingBytes;
+    const quotaPercent = ((totalActiveBytes / FREE_TIER_BYTES) * 100).toFixed(1);
+
     const pluralObj = (n) => `${n} ${n === 1 ? "object" : "objects"}`;
     const rows = [
       ["Scanned", `${pluralObj(objects.length)} (${formatMiB(totalBytesBefore)})`],
       ["Refreshed", `${pluralObj(refreshed)} (TTL keep-alive)`],
       ["Kept", pluralObj(kept)],
       ["Deleted", `${pluralObj(deleted)} (${formatMiB(deletedBytes)} legacy/stale)`],
-      ["Active", formatMiB(remainingBytes)],
+      ["sccache pruned", `${pluralObj(sccache.pruned)} (${formatMiB(sccache.prunedBytes)} LRU)`],
+      ["Active ci-cache", formatMiB(remainingBytes)],
+      ["Active sccache", formatMiB(sccache.remainingBytes)],
+      ["Active total", `${formatMiB(totalActiveBytes)} (${quotaPercent}% of 10 GiB)`],
     ];
 
     console.log(`${formatTitle(mode, "Cloudflare R2 Cache Maintenance")}\n`);
@@ -142,7 +192,7 @@ async function main() {
         footer: {
           tag: "PASS",
           tone: "pass",
-          detail: `Active R2 storage ${formatMiB(remainingBytes)} (${deleted} deleted, ${refreshed} refreshed)`,
+          detail: `Active R2 storage ${formatMiB(totalActiveBytes)} (${quotaPercent}% of free tier, ${deleted} deleted, ${sccache.pruned} sccache pruned)`,
         },
       }),
     );
