@@ -1,0 +1,36 @@
+name: Setup Ubuntu Rust
+
+description: Resolve the pinned Rust toolchain channel on Ubuntu and install it, optionally with extra components.
+
+inputs:
+  enabled:
+    description: Whether to resolve and install the toolchain
+    required: false
+    default: "true"
+  components:
+    description: Comma-separated rustup components to install alongside the toolchain
+    required: false
+    default: ""
+
+outputs:
+  channel:
+    description: Resolved Rust toolchain channel
+    value: ${{ steps.rust-toolchain.outputs.channel }}
+
+runs:
+  using: "composite"
+  steps:
+    - name: Resolve Rust toolchain
+      if: inputs.enabled == 'true'
+      id: rust-toolchain
+      shell: bash
+      run: |
+        set -euo pipefail
+        channel="$(python3 -c "import tomllib; f=open('rust-toolchain.toml','rb'); print(tomllib.load(f)['toolchain']['channel']); f.close()")"
+        printf 'channel=%s\n' "$channel" >> "$GITHUB_OUTPUT"
+    - name: Install Rust toolchain
+      if: inputs.enabled == 'true'
+      uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca # rust-toolchain.toml
+      with:
+        toolchain: ${{ steps.rust-toolchain.outputs.channel }}
+        components: ${{ inputs.components }}

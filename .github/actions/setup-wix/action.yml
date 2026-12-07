@@ -1,0 +1,67 @@
+name: Setup WiX Toolset
+
+description: Restore the cached WiX toolset, install it on a cache miss, and add it to PATH.
+
+inputs:
+  enabled:
+    description: Whether to set up the WiX toolset
+    required: false
+    default: "true"
+  cache-save:
+    description: Whether the cache step may also save on miss
+    required: false
+    default: "true"
+  wix-version:
+    description: WiX toolset version to install and key the cache by
+    required: false
+    default: "5.0.2"
+
+outputs:
+  cache-hit:
+    description: Whether the WiX cache was hit
+    value: ${{ steps.wix-cache.outputs.cache-hit || steps.wix-cache-restore.outputs.cache-hit }}
+
+runs:
+  using: "composite"
+  steps:
+    - name: Cache WiX Toolset
+      if: inputs.enabled == 'true' && inputs.cache-save == 'true'
+      id: wix-cache
+      uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9
+      with:
+        path: |
+          ~/.dotnet/tools
+          ~/.wix
+        key: wix-${{ inputs.wix-version }}-win-x64
+    - name: Restore WiX Toolset cache
+      if: inputs.enabled == 'true' && inputs.cache-save != 'true'
+      id: wix-cache-restore
+      uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9
+      with:
+        path: |
+          ~/.dotnet/tools
+          ~/.wix
+        key: wix-${{ inputs.wix-version }}-win-x64
+    - name: Install WiX
+      if: inputs.enabled == 'true' && ((inputs.cache-save == 'true' && steps.wix-cache.outputs.cache-hit != 'true') || (inputs.cache-save != 'true' && steps.wix-cache-restore.outputs.cache-hit != 'true'))
+      shell: pwsh
+      env:
+        WIX_VERSION: ${{ inputs.wix-version }}
+      run: |
+        $ErrorActionPreference = 'Stop'
+        $toolsDir = Join-Path $env:USERPROFILE '.dotnet\tools'
+        $wixExe = Join-Path $toolsDir 'wix.exe'
+        if (-not (Test-Path -LiteralPath $wixExe)) {
+          dotnet tool install --global wix --version $env:WIX_VERSION
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+        }
+        $exts = & $wixExe extension list -g 2>&1 | Out-String
+        if ($LASTEXITCODE -ne 0 -or -not ($exts -match 'WixToolset\.Util\.wixext')) {
+          & $wixExe extension add -g "WixToolset.Util.wixext/$env:WIX_VERSION"
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+        }
+    - name: Add WiX to PATH
+      if: inputs.enabled == 'true'
+      shell: pwsh
+      run: | # zizmor: ignore[github-env]
+        Join-Path $env:USERPROFILE '.dotnet\tools' | Out-File -FilePath $env:GITHUB_PATH -Encoding utf8 -Append

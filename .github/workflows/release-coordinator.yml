@@ -245,19 +245,10 @@ jobs:
           body_path.write_text(body, encoding="utf-8")
           PY
 
-      - name: Resolve Rust toolchain
-        if: steps.plan.outputs.mode == 'prepare_pr'
-        id: rust-toolchain
-        run: |
-          set -euo pipefail
-          channel="$(python3 -c "import tomllib; f=open('rust-toolchain.toml','rb'); print(tomllib.load(f)['toolchain']['channel']); f.close()")"
-          printf 'channel=%s\n' "$channel" >> "$GITHUB_OUTPUT"
-
       - name: Install Rust toolchain
-        if: steps.plan.outputs.mode == 'prepare_pr'
-        uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca # rust-toolchain.toml
+        uses: ./.github/actions/setup-ubuntu-rust # zizmor: ignore[self-repository]
         with:
-          toolchain: ${{ steps.rust-toolchain.outputs.channel }}
+          enabled: ${{ steps.plan.outputs.mode == 'prepare_pr' }}
 
       - name: Sync Cargo.lock and validate changelog gates
         if: steps.plan.outputs.mode == 'prepare_pr'

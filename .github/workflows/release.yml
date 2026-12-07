@@ -32,6 +32,7 @@ jobs:
     outputs:
       tag: ${{ steps.resolve.outputs.tag }}
       version: ${{ steps.resolve.outputs.version }}
+      release_notes: ${{ steps.resolve.outputs.release_notes }}
     steps:
       - name: Checkout target tag
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
@@ -52,6 +53,7 @@ jobs:
           import re
           import sys
           import tomllib
+          import uuid
           from pathlib import Path
 
           manifest = tomllib.loads(Path("Cargo.toml").read_text(encoding="utf-8"))
@@ -79,6 +81,12 @@ jobs:
           with Path(os.environ["GITHUB_OUTPUT"]).open("a", encoding="utf-8") as fh:
               fh.write(f"tag={actual_tag}\n")
               fh.write(f"version={version}\n")
+              delimiter = f"CAIRN_RELEASE_NOTES_{uuid.uuid4().hex}"
+              if delimiter in sec_body.splitlines():
+                  sys.exit("CHANGELOG.md section contains the release notes delimiter")
+              fh.write(f"release_notes<<{delimiter}\n")
+              fh.write(sec_body + "\n")
+              fh.write(f"{delimiter}\n")
           PY
 
   repo_gates:
@@ -94,16 +102,8 @@ jobs:
         with:
           ref: ${{ needs.tag.outputs.tag }}
           persist-credentials: false
-      - name: Resolve Rust toolchain
-        id: rust-toolchain
-        run: |
-          set -euo pipefail
-          channel="$(python3 -c "import tomllib; f=open('rust-toolchain.toml','rb'); print(tomllib.load(f)['toolchain']['channel']); f.close()")"
-          printf 'channel=%s\n' "$channel" >> "$GITHUB_OUTPUT"
       - name: Install Rust toolchain
-        uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca # rust-toolchain.toml
-        with:
-          toolchain: ${{ steps.rust-toolchain.outputs.channel }}
+        uses: ./.github/actions/setup-ubuntu-rust # zizmor: ignore[self-repository]
       - name: Resolve Cargo home
         run: |
           set -euo pipefail
@@ -156,10 +156,6 @@ jobs:
           if-no-files-found: error
           retention-days: 1
 
-      - name: Report sccache stats
-        if: always()
-        shell: bash
-        run: command -v sccache >/dev/null 2>&1 && sccache --show-stats || true
   release_app:
     name: Release / App
     needs: tag
@@ -195,10 +191,6 @@ jobs:
           if-no-files-found: error
           retention-days: 1
 
-      - name: Report sccache stats
-        if: always()
-        shell: bash
-        run: command -v sccache >/dev/null 2>&1 && sccache --show-stats || true
   release_setup:
     name: Release / Setup & Packager
     needs: tag
@@ -250,10 +242,6 @@ jobs:
           if-no-files-found: error
           retention-days: 1
 
-      - name: Report sccache stats
-        if: always()
-        shell: bash
-        run: command -v sccache >/dev/null 2>&1 && sccache --show-stats || true
   package-and-publish:
     name: Package and Publish Release
     needs: [tag, repo_gates, release_engine, release_app, release_setup]
@@ -270,7 +258,7 @@ jobs:
           sparse-checkout: |
             assets/icons
             crates/cairn-setup-bin
-            CHANGELOG.md
+            .github/actions/setup-wix
 
       - name: Download release binaries
         uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
@@ -285,36 +273,10 @@ jobs:
           name: release-packager-binary
           path: packager-bin
 
-      - name: Cache WiX Toolset
-        id: wix-cache
-        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+      - name: Setup WiX Toolset
+        uses: ./.github/actions/setup-wix # zizmor: ignore[self-repository]
         with:
-          path: |
-            ~/.dotnet/tools
-            ~/.wix
-          key: wix-5.0.2-win-x64
-
-      - name: Install WiX
-        if: steps.wix-cache.outputs.cache-hit != 'true'
-        shell: pwsh
-        run: |
-          $ErrorActionPreference = 'Stop'
-          $toolsDir = Join-Path $env:USERPROFILE '.dotnet\tools'
-          $wixExe = Join-Path $toolsDir 'wix.exe'
-          if (-not (Test-Path -LiteralPath $wixExe)) {
-            dotnet tool install --global wix --version 5.0.2
-            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          }
-          $exts = & $wixExe extension list -g 2>&1 | Out-String
-          if ($LASTEXITCODE -ne 0 -or -not ($exts -match 'WixToolset\.Util\.wixext')) {
-            & $wixExe extension add -g WixToolset.Util.wixext/5.0.2
-            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          }
-
-      - name: Add WiX to PATH
-        shell: pwsh
-        run: |
-          Join-Path $env:USERPROFILE '.dotnet\tools' | Out-File -FilePath $env:GITHUB_PATH -Encoding utf8 -Append
+          cache-save: "false"
 
       - name: Normalize signing mode
         id: signing-mode
@@ -365,36 +327,12 @@ jobs:
             if ($sig.Status -ne 'Valid') { throw "Signature status for $file is $($sig.Status)." }
             if ($env:CAIRN_SIGN_SUBJECT_CONTAINS -and $sig.SignerCertificate.Subject -notlike "*$env:CAIRN_SIGN_SUBJECT_CONTAINS*") { throw "Signer for $file does not match CAIRN_SIGN_SUBJECT_CONTAINS." }
           }
-      - name: Extract release notes
-        shell: pwsh
-        env:
-          RELEASE_VERSION: ${{ needs.tag.outputs.version }}
-        run: |
-          $ErrorActionPreference = 'Stop'
-          @'
-          import os, re, sys
-          from pathlib import Path
-          version = os.environ["RELEASE_VERSION"]
-          text = Path("CHANGELOG.md").read_text(encoding="utf-8")
-          pattern = re.compile(rf"^## \[{re.escape(version)}\] - \d{{4}}-\d{{2}}-\d{{2}}\r?$", re.MULTILINE)
-          m = pattern.search(text)
-          if not m:
-              sys.exit(f"Missing CHANGELOG.md section for {version}")
-          rest = text[m.end():]
-          nxt = re.search(r"^## ", rest, re.MULTILINE)
-          section = (rest[:nxt.start()] if nxt else rest).strip()
-          if not section:
-              sys.exit(f"Empty CHANGELOG.md section for {version}")
-          notes_path = Path(os.environ["RUNNER_TEMP"]) / "release-notes.md"
-          notes_path.write_text(section + "\n", encoding="utf-8")
-          '@ | python -
-          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-
       - name: Publish GitHub Release
         shell: pwsh
         env:
           GH_TOKEN: ${{ github.token }}
           RELEASE_TAG: ${{ needs.tag.outputs.tag }}
+          RELEASE_NOTES: ${{ needs.tag.outputs.release_notes }}
         run: |
           $ErrorActionPreference = 'Stop'
           foreach ($file in @('dist\CairnSetup.exe', 'dist\cairn.msi', 'dist\SHA256SUMS.txt')) {
@@ -403,6 +341,7 @@ jobs:
             }
           }
           $notesFile = Join-Path $env:RUNNER_TEMP 'release-notes.md'
+          [System.IO.File]::WriteAllText($notesFile, $env:RELEASE_NOTES + "`n")
           gh release create $env:RELEASE_TAG `
             'dist\CairnSetup.exe' `
             'dist\cairn.msi' `
