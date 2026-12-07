@@ -10,12 +10,19 @@ use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::fs;
 use std::path::{Path, PathBuf};
 
+mod ci_scan;
 mod source_scan;
+
+use ci_scan::{
+    ci_substring_filters, keep_alive_slot_violations, strip_ci_comment, workflow_sparse_violations,
+};
 
 pub(crate) use source_scan::{ScannedSource, collect_rust_files, scan_rust_source};
 
 const TESTING_DOC: &str = "docs/engineering/testing.md";
 const CI_WORKFLOW_DOC: &str = ".github/workflows/ci.yml";
+const MAINTAIN_SCRIPT_DOC: &str = ".github/actions/r2-cache/maintain.mjs";
+const MUTANTS_SLOT: &str = "windows-mutants";
 const IGNORED_SECTION_HEADER: &str = "## 被忽略的测试";
 
 const FORBID_UNSAFE_ENTRYPOINTS: &[&str] = &[
@@ -535,23 +542,22 @@ fn check_sources(
     }
 
     let testing_path = workspace.join(TESTING_DOC);
-    if !testing_path.is_file() {
+    if testing_path.is_file() {
+        let testing_doc = fs::read_to_string(&testing_path)
+            .map_err(|err| format!("{}: {err}", testing_path.display()))?;
+        let registered = parse_ignored_table(&testing_doc, violations)?;
+        for (crate_name, fn_name) in actual.difference(&registered) {
+            violations.push(format!(
+                "{TESTING_DOC}: unregistered #[ignore] test `{crate_name}` `{fn_name}`"
+            ));
+        }
+        for (crate_name, fn_name) in registered.difference(&actual) {
+            violations.push(format!(
+                "{TESTING_DOC}: stale ignored-test entry `{crate_name}` `{fn_name}` (no matching #[ignore] test found)"
+            ));
+        }
+    } else {
         violations.push(format!("{TESTING_DOC} is missing"));
-        return Ok(actual.len());
-    }
-    let testing_doc = fs::read_to_string(&testing_path)
-        .map_err(|err| format!("{}: {err}", testing_path.display()))?;
-    let registered = parse_ignored_table(&testing_doc, violations)?;
-
-    for (crate_name, fn_name) in actual.difference(&registered) {
-        violations.push(format!(
-            "{TESTING_DOC}: unregistered #[ignore] test `{crate_name}` `{fn_name}`"
-        ));
-    }
-    for (crate_name, fn_name) in registered.difference(&actual) {
-        violations.push(format!(
-            "{TESTING_DOC}: stale ignored-test entry `{crate_name}` `{fn_name}` (no matching #[ignore] test found)"
-        ));
     }
     check_ci_ignored_test_filters(workspace, &actual, violations)?;
 
@@ -564,7 +570,12 @@ fn check_ci_ignored_test_filters(
     violations: &mut Vec<String>,
 ) -> Result<(), String> {
     let ci_path = workspace.join(CI_WORKFLOW_DOC);
+    let maintain_path = workspace.join(MAINTAIN_SCRIPT_DOC);
     if !ci_path.is_file() {
+        violations.push(format!("{CI_WORKFLOW_DOC} is missing"));
+        if !maintain_path.is_file() {
+            violations.push(format!("{MAINTAIN_SCRIPT_DOC} is missing"));
+        }
         return Ok(());
     }
     let ci_text =
@@ -580,6 +591,43 @@ fn check_ci_ignored_test_filters(
             ));
         }
     }
+    let leaf_names: BTreeSet<&str> = actual
+        .iter()
+        .map(|(_, name)| name.rsplit("::").next().unwrap_or(name))
+        .collect();
+    for (line_no, filter) in ci_substring_filters(&ci_text) {
+        let identifier = !filter.is_empty()
+            && filter
+                .chars()
+                .all(|c| c.is_ascii_alphanumeric() || matches!(c, '_' | ':' | '.' | '-'));
+        if filter.is_empty() || filter.starts_with('$') {
+            violations.push(format!(
+                "{CI_WORKFLOW_DOC}:{line_no}: unrecognized CI substring test filter"
+            ));
+        } else if identifier
+            && !leaf_names.contains(filter.as_str())
+            && !actual.iter().any(|(_, n)| n.contains(filter.as_str()))
+        {
+            violations.push(format!(
+                "{CI_WORKFLOW_DOC}:{line_no}: stale CI substring test filter `{filter}` (no matching #[ignore] test found)"
+            ));
+        } else if !identifier {
+            violations.push(format!(
+                "{CI_WORKFLOW_DOC}:{line_no}: unrecognized CI substring test filter"
+            ));
+        }
+    }
+    if maintain_path.is_file() {
+        violations.extend(keep_alive_slot_violations(
+            &ci_text,
+            &fs::read_to_string(&maintain_path)
+                .map_err(|err| format!("{}: {err}", maintain_path.display()))?,
+        ));
+    } else {
+        violations.push(format!("{MAINTAIN_SCRIPT_DOC} is missing"));
+    }
+    let workflows_dir = workspace.join(".github/workflows");
+    violations.extend(workflow_sparse_violations(&workflows_dir)?);
     Ok(())
 }
 
@@ -595,7 +643,7 @@ fn runtime_test_name(qualified: &str) -> &str {
 fn extract_ci_ignored_test_filters(ci_yml: &str) -> Vec<(usize, String)> {
     let mut filters = Vec::new();
     for (line_idx, raw) in ci_yml.lines().enumerate() {
-        let trimmed = raw.trim();
+        let trimmed = strip_ci_comment(raw).trim();
         if trimmed.is_empty() || trimmed.starts_with('#') {
             continue;
         }
@@ -1006,6 +1054,14 @@ mod tests {
             "# Testing\n\n## 被忽略的测试\n\n| 测试 | 忽略理由 | 运行方式与前条件 |\n| --- | --- | --- |\n| `demo` `hardware_round_trip` | Requires hardware device | Run with `-- --ignored` |\n",
         )
         .expect("testing doc");
+        fs::create_dir_all(root.join(".github/workflows")).expect("ci dir");
+        fs::create_dir_all(root.join(".github/actions/r2-cache")).expect("maintain dir");
+        fs::write(root.join(".github/workflows/ci.yml"), "name: CI\n").expect("ci");
+        fs::write(
+            root.join(".github/actions/r2-cache/maintain.mjs"),
+            "const KEEP_ALIVE_PR_SLOTS = new Set([]);\n",
+        )
+        .expect("maintain");
     }
 
     #[test]
@@ -1467,6 +1523,7 @@ function Invoke-IgnoredTest {
 Invoke-IgnoredTest -Exe $demoLib -Filter 'sub::hardware_round_trip'
 Invoke-IgnoredTest -Exe $seamBin -Filter 'seam_round_trip'
 $output = & package-test.exe sub::hardware_round_trip --ignored --nocapture --exact 2>&1
+if ($tests -match 'hardware_round_trip') { Write-Host $tests }
 ";
         fs::write(temp.path().join(".github/workflows/ci.yml"), valid_ci).expect("valid ci");
         check_hygiene(temp.path()).expect("matching CI ignored-test filters pass");
@@ -1477,5 +1534,264 @@ $output = & package-test.exe sub::hardware_round_trip --ignored --nocapture --ex
         let err = check_hygiene(temp.path()).expect_err("stale CI filter must fail");
         assert!(err.contains("stale CI ignored-test filter"), "{err}");
         assert!(err.contains("stale::hardware_round_trip"), "{err}");
+
+        let stale_substring_ci = valid_ci.replace(
+            "($tests -match 'hardware_round_trip')",
+            "($tests -match 'stale_round_trip')",
+        );
+        fs::write(
+            temp.path().join(".github/workflows/ci.yml"),
+            stale_substring_ci,
+        )
+        .expect("stale substring ci");
+        let err = check_hygiene(temp.path()).expect_err("stale CI substring filter must fail");
+        assert!(err.contains("stale CI substring test filter"), "{err}");
+        assert!(err.contains("stale_round_trip"), "{err}");
+    }
+
+    #[test]
+    fn keep_alive_slots_expand_pr_only_and_exclude_mutants() {
+        let ci = concat!(
+            "shared-key: ubuntu-xtask\n",
+            "shared-key: windows-lint\n",
+            "shared-key: windows-mutants\n",
+            "shared-key: windows-release-engine-${{ github.event_name == 'pull_request' && 'pr' || 'main' }}\n",
+            "shared-key: windows-bench-query-${{ github.event_name == 'pull_request' && 'pr' || 'main' }}\n",
+        );
+        let maintain = concat!(
+            "const KEEP_ALIVE_PR_SLOTS = new Set([\n",
+            "  \"windows-lint\",\n",
+            "  \"windows-release-engine-pr\",\n",
+            "]);\n",
+        );
+        let violations = keep_alive_slot_violations(ci, maintain);
+        assert_eq!(violations.len(), 1, "{violations:?}");
+        let full = maintain.replace("]);", "  \"windows-bench-query-pr\",\n]);");
+        assert!(keep_alive_slot_violations(ci, &full).is_empty());
+        let ci_commented = concat!(
+            "shared-key: windows-lint # primary slot\n",
+            "shared-key: windows-odd-${{ matrix.slot }}\n",
+        );
+        let maintain_lint = "const KEEP_ALIVE_PR_SLOTS = new Set([\"windows-lint\"]);\n";
+        let commented_violations = keep_alive_slot_violations(ci_commented, maintain_lint);
+        assert_eq!(commented_violations.len(), 1, "{commented_violations:?}");
+        assert!(
+            commented_violations[0].contains("unrecognized shared-key expression"),
+            "{commented_violations:?}"
+        );
+        let ci_format = "shared-key: windows-odd-${{ format('pr-{0}', matrix.slot) }}\n";
+        let format_violations = keep_alive_slot_violations(ci_format, maintain_lint);
+        assert_eq!(format_violations.len(), 2, "{format_violations:?}");
+        let maintain_single_quoted = "const KEEP_ALIVE_PR_SLOTS = new Set(['windows-lint']);\n";
+        assert!(
+            keep_alive_slot_violations("shared-key: 'windows-lint'\n", maintain_single_quoted)
+                .is_empty()
+        );
+        let maintain_commented = concat!(
+            "// KEEP_ALIVE_PR_SLOTS mentioned in a comment first\n",
+            "// const KEEP_ALIVE_PR_SLOTS = new Set([\"bogus-slot\"]);\n",
+            "const KEEP_ALIVE_PR_SLOTS = new Set([\"windows-lint\"]); // ])\n",
+        );
+        assert!(
+            keep_alive_slot_violations("shared-key: windows-lint\n", maintain_commented).is_empty()
+        );
+        let unparseable_violations =
+            keep_alive_slot_violations("shared-key: windows-lint\n", "const OTHER = 1;\n");
+        assert_eq!(
+            unparseable_violations.len(),
+            1,
+            "{unparseable_violations:?}"
+        );
+        assert!(
+            unparseable_violations[0].contains("not found or unparseable"),
+            "{unparseable_violations:?}"
+        );
+        assert!(
+            violations[0].contains("windows-bench-query-pr"),
+            "{violations:?}"
+        );
+    }
+
+    #[test]
+    fn ci_substring_filters_skip_comments_and_collect_all_matches() {
+        let ci = concat!(
+            "# $tests -match 'commented_stale'\n",
+            "if ($a -match 'alpha_test') { }\n",
+            "if ($a -match 'alpha_test' -or $b -match 'beta_test') { }\n",
+            "& pkg.exe precise_test --ignored --exact\n",
+            "if ($t -cmatch \"gamma_test\") { } # -match 'stale_test'\n",
+            "if ($t -notmatch 'delta_test') { }\n",
+            "if ($t -match) { }\n",
+            "if ($plainOutput -match 'test result: ok.') { }\n",
+            "if ($tests -match 'stale.*test') { }\n",
+            "$s = \"a # b\"; if ($t -match 'epsilon_test') { }\n",
+        );
+        assert_eq!(
+            ci_substring_filters(ci),
+            vec![
+                (2, "alpha_test".to_string()),
+                (3, "alpha_test".to_string()),
+                (3, "beta_test".to_string()),
+                (5, "gamma_test".to_string()),
+                (6, "delta_test".to_string()),
+                (7, String::new()),
+                (9, "stale.*test".to_string()),
+                (10, "epsilon_test".to_string()),
+            ]
+        );
+    }
+
+    #[test]
+    fn sparse_checkout_lists_cover_local_actions() {
+        use super::ci_scan::sparse_checkout_violations;
+
+        let resolve_none = |_: &str| None::<String>;
+        let covered = concat!(
+            "jobs:\n",
+            "  package:\n",
+            "    steps:\n",
+            "      - uses: actions/checkout@v4\n",
+            "        with:\n",
+            "          sparse-checkout: |\n",
+            "            assets/icons\n",
+            "            \".github/actions/setup-wix\"\n",
+            "      - uses: ./.github/actions/setup-wix\n",
+        );
+        assert!(
+            sparse_checkout_violations(covered, ".github/workflows/ci.yml", &resolve_none)
+                .is_empty()
+        );
+        let parent_covered = covered.replace("\".github/actions/setup-wix\"\n", "\".github\"\n");
+        assert!(parent_covered.contains("./.github/actions/setup-wix"));
+        assert!(!parent_covered.contains("\".github/actions/setup-wix\""));
+        assert!(
+            sparse_checkout_violations(&parent_covered, ".github/workflows/ci.yml", &resolve_none)
+                .is_empty()
+        );
+        let missing = covered.replace("            \".github/actions/setup-wix\"\n", "");
+        let violations =
+            sparse_checkout_violations(&missing, ".github/workflows/ci.yml", &resolve_none);
+        assert_eq!(violations.len(), 1, "{violations:?}");
+        assert!(violations[0].contains("package"), "{violations:?}");
+        assert!(
+            violations[0].contains(".github/actions/setup-wix"),
+            "{violations:?}"
+        );
+        let bare_missing = missing.replace("- uses:", "uses:");
+        let violations =
+            sparse_checkout_violations(&bare_missing, ".github/workflows/ci.yml", &resolve_none);
+        assert_eq!(violations.len(), 1, "{violations:?}");
+        let flow_covered = concat!(
+            "jobs:\n",
+            "  package:\n",
+            "    steps:\n",
+            "      - uses: actions/checkout@v4\n",
+            "        with:\n",
+            "          sparse-checkout: [assets/icons, \".github/actions/setup-wix\"]\n",
+            "      - uses: ./.github/actions/setup-wix\n",
+        );
+        assert!(
+            sparse_checkout_violations(flow_covered, ".github/workflows/ci.yml", &resolve_none)
+                .is_empty()
+        );
+        let four_space = concat!(
+            "jobs:\n",
+            "    package:\n",
+            "      steps:\n",
+            "        - uses: actions/checkout@v4\n",
+            "          with:\n",
+            "            sparse-checkout: |\n",
+            "              assets/icons\n",
+            "              .github/actions/setup-wix\n",
+            "        - uses: ./.github/actions/setup-wix\n",
+        );
+        assert!(
+            sparse_checkout_violations(four_space, ".github/workflows/ci.yml", &resolve_none)
+                .is_empty()
+        );
+        let two_jobs = concat!(
+            "jobs:\n",
+            "  alpha:\n",
+            "    steps:\n",
+            "      - uses: actions/checkout@v4\n",
+            "        with:\n",
+            "          sparse-checkout: |\n",
+            "            assets/icons\n",
+            "      - uses: ./.github/actions/setup-wix\n",
+            "  beta:\n",
+            "    steps:\n",
+            "      - uses: ./.github/actions/setup-wix\n",
+        );
+        let violations =
+            sparse_checkout_violations(two_jobs, ".github/workflows/ci.yml", &resolve_none);
+        assert_eq!(violations.len(), 1, "{violations:?}");
+        assert!(violations[0].contains("`alpha`"), "{violations:?}");
+        let script_block = concat!(
+            "jobs:\n",
+            "  package:\n",
+            "    steps:\n",
+            "      - uses: actions/checkout@v4\n",
+            "        with:\n",
+            "          sparse-checkout: |\n",
+            "            assets/icons\n",
+            "      - run: |\n",
+            "          echo \"uses: ./.github/actions/setup-wix\"\n",
+        );
+        assert!(
+            sparse_checkout_violations(script_block, ".github/workflows/ci.yml", &resolve_none)
+                .is_empty()
+        );
+        let resolve_nested = |local: &str| -> Option<String> {
+            (local == ".github/actions/setup-wix")
+                .then(|| "steps:\n  - uses: ./.github/actions/setup-nested\n".to_string())
+        };
+        let nested_violations =
+            sparse_checkout_violations(covered, ".github/workflows/ci.yml", &resolve_nested);
+        assert_eq!(nested_violations.len(), 1, "{nested_violations:?}");
+        assert!(
+            nested_violations[0].contains(".github/actions/setup-nested"),
+            "{nested_violations:?}"
+        );
+        let full_checkout =
+            "jobs:\n  package:\n    steps:\n      - uses: ./.github/actions/setup-wix\n";
+        assert!(
+            sparse_checkout_violations(full_checkout, ".github/workflows/ci.yml", &resolve_none)
+                .is_empty()
+        );
+        assert_eq!(
+            super::ci_scan::workflow_sparse_violations(std::path::Path::new(
+                "definitely/missing/workflows"
+            ))
+            .expect("missing dir handled"),
+            vec![".github/workflows is missing".to_string()]
+        );
+    }
+
+    #[test]
+    fn missing_gate_inputs_are_all_reported() {
+        let temp = tempfile::tempdir().expect("tempdir");
+        seed_valid_workspace(temp.path());
+        std::fs::remove_file(temp.path().join(CI_WORKFLOW_DOC)).expect("remove ci");
+        std::fs::remove_file(temp.path().join(MAINTAIN_SCRIPT_DOC)).expect("remove maintain");
+        let err = check_hygiene(temp.path()).expect_err("missing gate inputs must fail");
+        assert!(
+            err.contains(&format!("{CI_WORKFLOW_DOC} is missing")),
+            "{err}"
+        );
+        assert!(
+            err.contains(&format!("{MAINTAIN_SCRIPT_DOC} is missing")),
+            "{err}"
+        );
+        std::fs::remove_file(temp.path().join(TESTING_DOC)).expect("remove testing doc");
+        let err = check_hygiene(temp.path()).expect_err("missing gate inputs must fail");
+        assert!(err.contains(&format!("{TESTING_DOC} is missing")), "{err}");
+        assert!(
+            err.contains(&format!("{CI_WORKFLOW_DOC} is missing")),
+            "{err}"
+        );
+        assert!(
+            err.contains(&format!("{MAINTAIN_SCRIPT_DOC} is missing")),
+            "{err}"
+        );
     }
 }

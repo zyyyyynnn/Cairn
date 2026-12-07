@@ -1,0 +1,534 @@
+// Cairn - High-performance Windows file search engine
+// Copyright (c) 2026 Cairn Contributors
+// SPDX-License-Identifier: Apache-2.0
+
+//! CI workflow text scanning: test-filter extraction and cache-slot consistency.
+
+use super::{CI_WORKFLOW_DOC, MAINTAIN_SCRIPT_DOC, MUTANTS_SLOT};
+use std::collections::BTreeSet;
+
+pub(super) fn strip_ci_comment(line: &str) -> &str {
+    let bytes = line.as_bytes();
+    let mut quote: Option<u8> = None;
+    let mut i = 0;
+    while i < bytes.len() {
+        let b = bytes[i];
+        match quote {
+            Some(q) => {
+                if q == b'"' && (b == b'\\' || b == b'`') {
+                    i += 2;
+                    continue;
+                }
+                if b == q {
+                    if q == b'\'' && bytes.get(i + 1) == Some(&b'\'') {
+                        i += 2;
+                        continue;
+                    }
+                    quote = None;
+                }
+            }
+            None => {
+                if b == b'`' {
+                    i += 2;
+                    continue;
+                }
+                if b == b'\'' || b == b'"' {
+                    quote = Some(b);
+                } else if b == b'#' && (i == 0 || bytes[i - 1].is_ascii_whitespace()) {
+                    return &line[..i];
+                }
+            }
+        }
+        i += 1;
+    }
+    line
+}
+
+fn match_subject_before(line: &str, op_pos: usize) -> String {
+    let before = line[..op_pos]
+        .trim_end()
+        .trim_end_matches(['(', ' '])
+        .trim_end();
+    let Some(dollar) = before.rfind('$') else {
+        return String::new();
+    };
+    before[dollar + 1..]
+        .chars()
+        .take_while(|c| c.is_ascii_alphanumeric() || *c == '_')
+        .collect()
+}
+
+pub(super) fn ci_substring_filters(ci_yml: &str) -> Vec<(usize, String)> {
+    const OPERATORS: [&str; 4] = ["-notmatch", "-cmatch", "-imatch", "-match"];
+    let mut filters = Vec::new();
+    for (line_idx, raw) in ci_yml.lines().enumerate() {
+        let line = strip_ci_comment(raw);
+        let lowered = line.to_ascii_lowercase();
+        let lowered_bytes = lowered.as_bytes();
+        let mut positions: Vec<usize> = Vec::new();
+        for op in OPERATORS {
+            positions.extend(lowered.match_indices(op).map(|(pos, _)| pos));
+        }
+        positions.sort_unstable();
+        positions.dedup();
+        for pos in positions {
+            if pos > 0
+                && !lowered_bytes[pos - 1].is_ascii_whitespace()
+                && lowered_bytes[pos - 1] != b'('
+                && lowered_bytes[pos - 1] != b'{'
+            {
+                continue;
+            }
+            let op_len = OPERATORS
+                .iter()
+                .find(|op| lowered[pos..].starts_with(**op))
+                .map_or(0, |op| op.len());
+            if op_len == 0 {
+                continue;
+            }
+            let rest = line[pos + op_len..].trim_start();
+            let rest = rest.strip_prefix('(').map_or(rest, str::trim_start);
+            let Some(token) = parse_quoted_token(rest) else {
+                filters.push((line_idx + 1, String::new()));
+                continue;
+            };
+            let subject = match_subject_before(line, pos);
+            let identifier = !token.is_empty()
+                && token
+                    .chars()
+                    .all(|c| c.is_ascii_alphanumeric() || matches!(c, '_' | ':' | '.' | '-'));
+            if !identifier && subject.to_ascii_lowercase().contains("output") {
+                continue;
+            }
+            filters.push((line_idx + 1, token));
+        }
+    }
+    filters
+}
+
+fn parse_quoted_token(rest: &str) -> Option<String> {
+    let mut chars = rest.chars();
+    let quote = chars.next()?;
+    if quote != '\'' && quote != '"' {
+        return None;
+    }
+    let mut token = String::new();
+    let mut iter = chars.peekable();
+    while let Some(c) = iter.next() {
+        if c == quote {
+            if quote == '\'' && iter.peek() == Some(&'\'') {
+                iter.next();
+                token.push('\'');
+                continue;
+            }
+            return Some(token);
+        }
+        token.push(c);
+    }
+    None
+}
+
+fn shared_key_value(line: &str) -> Option<&str> {
+    let trimmed = line.trim_start().trim_start_matches(['"', '\'']);
+    let rest = trimmed.strip_prefix("shared-key")?;
+    let rest = rest.trim_start_matches(['"', '\'']).trim_start();
+    rest.strip_prefix(':')
+}
+
+fn branch_literals(expr: &str) -> Option<(&str, &str)> {
+    let (_, after_and) = expr.split_once("&&")?;
+    let pr_literal = after_and.split("||").next()?.split('\'').nth(1)?;
+    let (_, after_or) = after_and.split_once("||")?;
+    let main_literal = after_or.split('\'').nth(1)?;
+    Some((pr_literal, main_literal))
+}
+
+fn definition_start(text: &str) -> Option<usize> {
+    let bytes = text.as_bytes();
+    let mut quote: Option<u8> = None;
+    let mut i = 0;
+    while i < bytes.len() {
+        let b = bytes[i];
+        match quote {
+            Some(q) => {
+                if b == b'\\' {
+                    i += 2;
+                    continue;
+                }
+                if b == q {
+                    quote = None;
+                }
+                i += 1;
+            }
+            None => {
+                if b == b'\'' || b == b'"' || b == b'`' {
+                    quote = Some(b);
+                    i += 1;
+                } else if b == b'/' && bytes.get(i + 1) == Some(&b'/') {
+                    while i < bytes.len() && bytes[i] != b'\n' {
+                        i += 1;
+                    }
+                } else if b == b'/' && bytes.get(i + 1) == Some(&b'*') {
+                    i += 2;
+                    while i + 1 < bytes.len() && !(bytes[i] == b'*' && bytes[i + 1] == b'/') {
+                        i += 1;
+                    }
+                    i += 2;
+                } else if text[i..].starts_with("KEEP_ALIVE_PR_SLOTS")
+                    && (i == 0 || !(bytes[i - 1].is_ascii_alphanumeric() || bytes[i - 1] == b'_'))
+                {
+                    let after = text[i + "KEEP_ALIVE_PR_SLOTS".len()..].trim_start();
+                    if after.starts_with("= new Set(") || after.starts_with("=new Set(") {
+                        return Some(i);
+                    }
+                    i += 1;
+                } else {
+                    i += 1;
+                }
+            }
+        }
+    }
+    None
+}
+
+fn parse_keep_alive_slots(maintain_mjs: &str) -> Option<BTreeSet<String>> {
+    let start = definition_start(maintain_mjs)?;
+    let rest = &maintain_mjs[start..];
+    let open = rest.find('[')?;
+    let bytes = rest.as_bytes();
+    let mut slots = BTreeSet::new();
+    let mut quote: Option<u8> = None;
+    let mut token_start: Option<usize> = None;
+    let mut i = open + 1;
+    while i < bytes.len() {
+        let b = bytes[i];
+        match quote {
+            Some(q) => {
+                if b == b'\\' {
+                    i += 2;
+                    continue;
+                }
+                if b == q {
+                    if let Some(s) = token_start {
+                        slots.insert(rest[s..i].to_string());
+                    }
+                    token_start = None;
+                    quote = None;
+                }
+            }
+            None => {
+                if b == b'\'' || b == b'"' || b == b'`' {
+                    quote = Some(b);
+                    token_start = Some(i + 1);
+                } else if b == b'/' && bytes.get(i + 1) == Some(&b'/') {
+                    while i < bytes.len() && bytes[i] != b'\n' {
+                        i += 1;
+                    }
+                    continue;
+                } else if b == b'/' && bytes.get(i + 1) == Some(&b'*') {
+                    i += 2;
+                    while i + 1 < bytes.len() && !(bytes[i] == b'*' && bytes[i + 1] == b'/') {
+                        i += 1;
+                    }
+                    i += 2;
+                    continue;
+                } else if b == b']' {
+                    return Some(slots);
+                } else if b == b'[' {
+                    return None;
+                }
+            }
+        }
+        i += 1;
+    }
+    None
+}
+
+pub(super) fn keep_alive_slot_violations(ci_yml: &str, maintain_mjs: &str) -> Vec<String> {
+    let mut violations = Vec::new();
+    let mut pr_slots: BTreeSet<String> = BTreeSet::new();
+    for (idx, raw_line) in ci_yml.lines().enumerate() {
+        let line = strip_ci_comment(raw_line);
+        let Some(value) = shared_key_value(line) else {
+            continue;
+        };
+        let value = value.trim().trim_matches(['\'', '"']);
+        if value.is_empty() || value == ">" || value == "|" {
+            violations.push(format!(
+                "{CI_WORKFLOW_DOC}:{}: unrecognized shared-key form",
+                idx + 1
+            ));
+            continue;
+        }
+        if let Some((pre, expr)) = value.split_once("${{") {
+            match branch_literals(expr) {
+                Some((pr_literal, main_literal)) => {
+                    for slot in [format!("{pre}{pr_literal}"), format!("{pre}{main_literal}")] {
+                        if slot.starts_with("windows-")
+                            && slot != MUTANTS_SLOT
+                            && !slot.ends_with("-main")
+                        {
+                            pr_slots.insert(slot);
+                        }
+                    }
+                }
+                None => violations.push(format!(
+                    "{CI_WORKFLOW_DOC}:{}: unrecognized shared-key expression `{value}`",
+                    idx + 1
+                )),
+            }
+            continue;
+        }
+        if value.starts_with("windows-") && value != MUTANTS_SLOT {
+            pr_slots.insert(value.to_string());
+        }
+    }
+    match parse_keep_alive_slots(maintain_mjs) {
+        Some(keep) => {
+            violations.extend(pr_slots.difference(&keep).map(|s| {
+                format!("{CI_WORKFLOW_DOC}: PR slot `{s}` missing from {MAINTAIN_SCRIPT_DOC} KEEP_ALIVE_PR_SLOTS")
+            }));
+            violations.extend(keep.difference(&pr_slots).map(|s| {
+                format!("{MAINTAIN_SCRIPT_DOC}: stale KEEP_ALIVE_PR_SLOTS entry `{s}` (no matching PR slot in {CI_WORKFLOW_DOC})")
+            }));
+        }
+        None => violations.push(format!(
+            "{MAINTAIN_SCRIPT_DOC}: KEEP_ALIVE_PR_SLOTS not found or unparseable"
+        )),
+    }
+    violations
+}
+
+fn normalize_sparse_entry(entry: &str) -> String {
+    let mut entry = entry.trim().trim_matches(['\'', '"']).trim_end_matches('/');
+    while let Some(rest) = entry.strip_prefix("./") {
+        entry = rest;
+    }
+    entry.strip_prefix('/').unwrap_or(entry).to_string()
+}
+
+fn local_action_path(value: &str) -> Option<String> {
+    let value = value.trim().trim_matches(['\'', '"']);
+    let value = value.strip_prefix("./").unwrap_or(value);
+    let value = value.strip_prefix('/').unwrap_or(value);
+    value
+        .strip_prefix(".github/")
+        .map(|rest| format!(".github/{rest}"))
+}
+
+fn local_uses_in(text: &str) -> Vec<String> {
+    let mut uses = Vec::new();
+    for raw in text.lines() {
+        let trimmed = strip_ci_comment(raw).trim().to_string();
+        let step = trimmed
+            .strip_prefix('-')
+            .map_or(trimmed.as_str(), str::trim_start);
+        if let Some(rest) = step.strip_prefix("uses:")
+            && let Some(local) = local_action_path(rest)
+        {
+            uses.push(local);
+        }
+    }
+    uses
+}
+
+pub(super) fn sparse_checkout_violations(
+    workflow: &str,
+    workflow_path: &str,
+    resolve_action: &dyn Fn(&str) -> Option<String>,
+) -> Vec<String> {
+    struct JobScan {
+        name: String,
+        segments: Vec<Option<Vec<String>>>,
+        local_uses: Vec<(usize, String, usize)>,
+    }
+    let mut violations = Vec::new();
+    let mut jobs: Vec<JobScan> = Vec::new();
+    let mut in_jobs = false;
+    let mut job_indent: Option<usize> = None;
+    let mut in_sparse = false;
+    let mut sparse_indent = 0usize;
+    let mut in_block: Option<usize> = None;
+    for (idx, raw_line) in workflow.lines().enumerate() {
+        let line_no = idx + 1;
+        let stripped = strip_ci_comment(raw_line);
+        let trimmed = stripped.trim();
+        if trimmed.is_empty() {
+            continue;
+        }
+        let indent = stripped.len() - stripped.trim_start().len();
+        if indent == 0 {
+            if trimmed == "jobs:" {
+                in_jobs = true;
+                job_indent = None;
+            } else if trimmed.starts_with("jobs:") {
+                violations.push(format!("{workflow_path}:{line_no}: unrecognized jobs form"));
+                in_jobs = false;
+            } else {
+                in_jobs = false;
+            }
+            in_sparse = false;
+            in_block = None;
+            continue;
+        }
+        if !in_jobs {
+            continue;
+        }
+        if job_indent.is_none() && indent > 0 {
+            job_indent = Some(indent);
+        }
+        let job_name = (job_indent == Some(indent))
+            .then(|| trimmed.split_once(':'))
+            .flatten()
+            .and_then(|(name_raw, rest)| {
+                let name = name_raw.trim().trim_matches(['\'', '"']);
+                (!name.is_empty() && !name.contains(' ')).then_some((name, rest))
+            });
+        if let Some((name, rest)) = job_name {
+            if rest.trim().starts_with('{') {
+                violations.push(format!("{workflow_path}:{line_no}: unrecognized job form"));
+            }
+            jobs.push(JobScan {
+                name: name.to_string(),
+                segments: vec![None],
+                local_uses: Vec::new(),
+            });
+            in_sparse = false;
+            in_block = None;
+            continue;
+        }
+        let Some(job) = jobs.last_mut() else {
+            continue;
+        };
+        if in_sparse {
+            if indent > sparse_indent {
+                if let Some(entries) = job.segments.last_mut().and_then(|s| s.as_mut()) {
+                    entries.push(normalize_sparse_entry(trimmed));
+                }
+                continue;
+            }
+            in_sparse = false;
+        }
+        if let Some(block_indent) = in_block {
+            if indent > block_indent {
+                continue;
+            }
+            in_block = None;
+        }
+        let step = trimmed.strip_prefix('-').map_or(trimmed, str::trim_start);
+        if let Some(rest) = step.strip_prefix("sparse-checkout:") {
+            job.segments.push(Some(Vec::new()));
+            in_sparse = true;
+            sparse_indent = indent;
+            let rest = rest.trim();
+            if let Some(list) = rest.strip_prefix('[') {
+                let inner = list.trim_end_matches(']');
+                for entry in inner.split(',') {
+                    let entry = normalize_sparse_entry(entry);
+                    if !entry.is_empty()
+                        && let Some(entries) = job.segments.last_mut().and_then(|s| s.as_mut())
+                    {
+                        entries.push(entry);
+                    }
+                }
+            } else if !rest.is_empty() && !matches!(rest, "|" | ">" | "|-" | ">-" | "|+" | ">+") {
+                let entry = normalize_sparse_entry(rest);
+                if let Some(entries) = job.segments.last_mut().and_then(|s| s.as_mut()) {
+                    entries.push(entry);
+                }
+            }
+            continue;
+        }
+        if let Some(rest) = step.strip_prefix("uses:") {
+            let value = rest.trim();
+            if value.contains("actions/checkout") {
+                job.segments.push(None);
+                continue;
+            }
+            if let Some(local) = local_action_path(value) {
+                let segment = job.segments.len() - 1;
+                job.local_uses.push((line_no, local, segment));
+            }
+            continue;
+        }
+        if let Some((_, value)) = trimmed.split_once(':') {
+            let value = value.trim();
+            if matches!(value, "|" | ">" | "|-" | ">-" | "|+" | ">+") {
+                in_block = Some(indent);
+            }
+        }
+    }
+    for job in &jobs {
+        let mut visited: BTreeSet<String> = BTreeSet::new();
+        let mut queue: Vec<(usize, String, usize)> = job.local_uses.clone();
+        let mut head = 0;
+        while head < queue.len() {
+            let (line_no, local, segment_idx) = queue[head].clone();
+            head += 1;
+            if !visited.insert(local.clone()) {
+                continue;
+            }
+            let covered = match job.segments.get(segment_idx) {
+                Some(Some(entries)) => entries.iter().any(|entry| {
+                    let entry = entry.trim_end_matches('/');
+                    entry == "." || local == entry || local.starts_with(&format!("{entry}/"))
+                }),
+                _ => true,
+            };
+            if !covered {
+                violations.push(format!(
+                    "{workflow_path}:{line_no}: job `{}` sparse-checkout does not include local action `{local}`",
+                    job.name
+                ));
+            }
+            if let Some(action_text) = resolve_action(&local) {
+                for nested in local_uses_in(&action_text) {
+                    if !visited.contains(&nested) {
+                        queue.push((line_no, nested, segment_idx));
+                    }
+                }
+            }
+        }
+    }
+    violations
+}
+
+pub(super) fn workflow_sparse_violations(
+    workflows_dir: &std::path::Path,
+) -> Result<Vec<String>, String> {
+    if !workflows_dir.is_dir() {
+        return Ok(vec![".github/workflows is missing".to_string()]);
+    }
+    let root = workflows_dir
+        .parent()
+        .and_then(|p| p.parent())
+        .unwrap_or(workflows_dir);
+    let resolve_action = |local: &str| -> Option<String> {
+        ["action.yml", "action.yaml"]
+            .iter()
+            .find_map(|ext| std::fs::read_to_string(root.join(local).join(ext)).ok())
+    };
+    let mut names: Vec<String> = Vec::new();
+    for entry in std::fs::read_dir(workflows_dir)
+        .map_err(|err| format!("{}: {err}", workflows_dir.display()))?
+    {
+        let entry = entry.map_err(|err| format!("{}: {err}", workflows_dir.display()))?;
+        let name = entry.file_name().to_string_lossy().into_owned();
+        if name.ends_with(".yml") || name.ends_with(".yaml") {
+            names.push(name);
+        }
+    }
+    names.sort();
+    let mut violations = Vec::new();
+    for name in names {
+        let path = workflows_dir.join(&name);
+        let text =
+            std::fs::read_to_string(&path).map_err(|err| format!("{}: {err}", path.display()))?;
+        violations.extend(sparse_checkout_violations(
+            &text,
+            &format!(".github/workflows/{name}"),
+            &resolve_action,
+        ));
+    }
+    Ok(violations)
+}
