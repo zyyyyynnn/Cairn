@@ -28,7 +28,6 @@ serde.workspace = true
 serde_json.workspace = true
 semver.workspace = true
 sha2.workspace = true
-reqwest.workspace = true
 
 [dev-dependencies]
 gpui-pre = { package = "gpui-pre", version = "=0.3.15", features = ["test-support"] }
@@ -63,6 +62,7 @@ features = [
 [target.'cfg(windows)'.dependencies]
 tray-icon = { workspace = true }
 global-hotkey = { workspace = true }
+windows-sys = { workspace = true, features = ["Win32_Foundation", "Win32_Networking_WinHttp"] }
 
 [lints]
 workspace = true

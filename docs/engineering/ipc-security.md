@@ -86,7 +86,7 @@
 | Unsafe 收敛：安全入口 | 所有纯安全 crate 入口强制 `#![forbid(unsafe_code)]`（受 `xtask/src/hygiene_check.rs` 门禁约束），覆盖 `cairn-core`、`cairn-protocol`、`cairn-content`、`cairn-client`、`cairn-cli`、`cairn-service` 二进制入口、`cairn-worker` 二进制与解析模块、`cairn-setup-bin` 与 `cairn-install-guard` 入口及 `xtask`。 |
 | Unsafe 收敛：FFI 边界 | Win32 FFI 与裸扇区 `unsafe` 收敛于 6 个 crate（`cairn-ntfs`、`cairn-service` 库、`cairn-app`、`cairn-setup`、`cairn-ui`、`cairn-worker` 库）；所有 `unsafe` 块配 `// SAFETY:` 说明，所有 `unsafe fn` 配 `# Safety` 文档。 |
 | 第三方抽取隔离 | 富文档与外部文件的内容/属性抽取在 `CairnWorker.exe` 中执行；`cairn-service` 与 `cairn-content` 对工作进程及外部解析依赖（`lopdf`、`zip`、`quick-xml`、`chardetng`、`encoding_rs`）零直接与传递依赖。 |
-| 隐私第一 | 零遥测、零后台回传。除用户主动触发的更新检查（强制 HTTPS、GitHub 主机白名单、下载体积上限、SHA-256 校验与 `MoveFileExW` 原子替换）外不发起网络请求；内容索引默认关闭。 |
+| 隐私第一 | 零遥测、零后台回传。除用户主动触发的更新检查（WinHTTP 强制 HTTPS 与 TLS 1.2+、GitHub 主机白名单、关闭自动重定向并逐跳校验 `Location`、下载体积上限、SHA-256 校验与 `MoveFileExW` 原子替换）外不发起网络请求；内容索引默认关闭。 |
 
 ## 代码位置
 
