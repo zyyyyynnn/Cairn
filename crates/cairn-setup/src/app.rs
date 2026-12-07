@@ -624,7 +624,7 @@ impl SetupApp {
         let log = match platform::install_log_path() {
             Ok(log) => log,
             Err(error) => {
-                let _ = crate::platform::remove_dir_tree_safe(&payload_dir, &payload_dir);
+                let _ = crate::fs_cleanup::remove_dir_tree_safe(&payload_dir, &payload_dir);
                 self.fail_staging(error, cx);
                 return;
             }
@@ -830,7 +830,7 @@ impl SetupApp {
             return;
         }
         if let Some(dir) = self.payload_dir.take() {
-            let _ = crate::platform::remove_dir_tree_safe(&dir, &dir);
+            let _ = crate::fs_cleanup::remove_dir_tree_safe(&dir, &dir);
         }
         self.error = Some("error_msi_unknown");
         self.request_screen(Screen::Failed, cx);
@@ -864,7 +864,7 @@ impl SetupApp {
             MsiEvent::Done(result) => {
                 let was_uninstalling = self.is_uninstall();
                 if let Some(dir) = self.payload_dir.take() {
-                    let _ = crate::platform::remove_dir_tree_safe(&dir, &dir);
+                    let _ = crate::fs_cleanup::remove_dir_tree_safe(&dir, &dir);
                 }
                 match result {
                     Ok(success) => {

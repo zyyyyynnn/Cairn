@@ -21,9 +21,11 @@ use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::time::{SystemTime, UNIX_EPOCH};
 
+use crate::fs_cleanup::{OwnedHandle, query_utf16_path};
 use crate::identity::SERVICE_NAME;
 use crate::registry::{pwstr_to_string, user_profiles, wide};
-use handles::{OwnedHandle, query_utf16_path};
+
+pub(crate) use crate::fs_cleanup::remove_dir_tree_safe;
 
 use windows_sys::Win32::Foundation::{
     ERROR_ALREADY_EXISTS, GetLastError, HWND, LPARAM, WAIT_ABANDONED, WAIT_OBJECT_0,
@@ -432,10 +434,9 @@ fn staging_fallback() -> std::io::Result<PathBuf> {
     Ok(fallback)
 }
 
-pub(crate) use handles::open_cleanup_handle;
+pub(crate) use crate::fs_cleanup::open_cleanup_handle;
 use staging::{
-    check_staging_attributes, open_staging_directory, remove_opened_tree, secure_staging_root,
-    sweep_stale_staging,
+    check_staging_attributes, open_staging_directory, secure_staging_root, sweep_stale_staging,
 };
 
 pub fn create_payload_dir() -> std::io::Result<PathBuf> {
@@ -493,25 +494,6 @@ fn is_reparse_point(path: &Path) -> std::io::Result<bool> {
         Err(err) if err.kind() == std::io::ErrorKind::NotFound => Ok(false),
         Err(err) => Err(err),
     }
-}
-
-pub(crate) fn remove_dir_tree_safe(expected_root: &Path, target: &Path) -> std::io::Result<()> {
-    target.strip_prefix(expected_root).map_err(|_| {
-        std::io::Error::new(
-            std::io::ErrorKind::InvalidInput,
-            format!(
-                "{} escapes expected root {}",
-                target.display(),
-                expected_root.display()
-            ),
-        )
-    })?;
-    let handle = match open_cleanup_handle(target) {
-        Ok(handle) => handle,
-        Err(err) if err.kind() == std::io::ErrorKind::NotFound => return Ok(()),
-        Err(err) => return Err(err),
-    };
-    remove_opened_tree(handle, target, false)
 }
 
 pub fn remove_product_data() -> Vec<String> {

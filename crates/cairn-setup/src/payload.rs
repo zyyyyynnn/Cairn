@@ -164,7 +164,7 @@ pub(crate) fn msi_for_this_build(
     })();
 
     if let Err(error) = prepared {
-        let _ = crate::platform::remove_dir_tree_safe(&payload_dir, &payload_dir);
+        let _ = crate::fs_cleanup::remove_dir_tree_safe(&payload_dir, &payload_dir);
         return Err(error);
     }
     Ok((msi, payload_dir))
@@ -418,11 +418,11 @@ fn extract_payload_from(file: &mut File, destination: &Path) -> Result<(), Paylo
     })();
     let parent = destination.parent().unwrap_or_else(|| Path::new("."));
     if outcome.is_err() {
-        let _ = crate::platform::remove_dir_tree_safe(parent, &temporary);
+        let _ = crate::fs_cleanup::remove_dir_tree_safe(parent, &temporary);
         return outcome;
     }
     if destination.exists() {
-        crate::platform::remove_dir_tree_safe(parent, destination)?;
+        crate::fs_cleanup::remove_dir_tree_safe(parent, destination)?;
     }
     std::fs::rename(&temporary, destination)?;
     Ok(())

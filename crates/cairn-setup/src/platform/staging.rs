@@ -9,7 +9,8 @@
 //! never a reparse point. Cleanup opens every entry by handle and verifies the resolved path
 //! before deleting, so a junction planted inside the tree cannot redirect deletion outside it.
 
-use super::handles::{LocalAllocGuard, OwnedHandle, open_cleanup_handle};
+use super::handles::LocalAllocGuard;
+use crate::fs_cleanup::{OwnedHandle, open_cleanup_handle, remove_opened_tree};
 use crate::registry::{pwstr_to_string, wide};
 use crate::win32_descriptor::OwnedDescriptor;
 use std::path::Path;
@@ -95,37 +96,6 @@ pub(super) fn secure_staging_root(root: &Path) -> std::io::Result<()> {
     }
 
     verify_staging_root(root)
-}
-
-pub(super) fn remove_opened_tree(
-    handle: OwnedHandle,
-    path: &Path,
-    allow_reparse: bool,
-) -> std::io::Result<()> {
-    let attributes = handle.verify(path)?;
-    let is_reparse = attributes & FILE_ATTRIBUTE_REPARSE_POINT != 0;
-    let is_dir = attributes & FILE_ATTRIBUTE_DIRECTORY != 0;
-    if is_reparse {
-        if !allow_reparse {
-            return Err(std::io::Error::new(
-                std::io::ErrorKind::InvalidInput,
-                format!(
-                    "refusing to recurse into reparse directory {}",
-                    path.display()
-                ),
-            ));
-        }
-        return handle.delete(is_dir);
-    }
-    if !is_dir {
-        return handle.delete(false);
-    }
-    for entry in std::fs::read_dir(path)? {
-        let child = entry?;
-        let child_handle = open_cleanup_handle(&child.path())?;
-        remove_opened_tree(child_handle, &child.path(), true)?;
-    }
-    handle.delete(true)
 }
 
 pub(super) fn open_staging_directory(path: &Path, write: bool) -> std::io::Result<OwnedHandle> {

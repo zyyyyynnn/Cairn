@@ -12,10 +12,12 @@
 #[cfg(feature = "gui")]
 pub(crate) mod app;
 pub mod args;
+pub(crate) mod fs_cleanup;
 #[cfg(feature = "gui")]
 pub(crate) mod i18n;
 #[cfg(feature = "gui")]
 pub(crate) mod install_dir;
+
 pub mod identity {
     include!("../../shared/identity.rs");
 }
@@ -27,12 +29,12 @@ pub(crate) mod win32_descriptor {
     include!("../../shared/win32_descriptor.rs");
 }
 
-#[cfg(all(windows, feature = "gui"))]
+#[cfg(windows)]
 pub(crate) mod win32_wide {
     include!("../../shared/win32_wide.rs");
 }
 
-#[cfg(all(windows, feature = "gui"))]
+#[cfg(windows)]
 pub(crate) mod win32_path {
     include!("../../shared/win32_path.rs");
 }
