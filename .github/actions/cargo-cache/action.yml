@@ -1,6 +1,6 @@
 name: Setup Cargo Cache
 
-description: Restore streaming Cloudflare R2 Rust caches with automatic Swatinem/rust-cache fallback when R2 credentials are absent.
+description: Restore the toolchain and Cargo sources from the GitHub Actions cache, stream target caches from Cloudflare R2, and enable the sccache R2 compilation cache when R2 credentials are present; fall back to Swatinem/rust-cache when they are absent.
 
 inputs:
   shared-key:
@@ -38,6 +38,74 @@ inputs:
 runs:
   using: "composite"
   steps:
+    - name: Restore Rust toolchain from GitHub cache
+      id: gh-toolchain-cache
+      if: inputs.r2-bucket != '' && inputs.r2-endpoint != '' && inputs.r2-access-key-id != '' && inputs.r2-secret-access-key != '' && env.RUSTUP_HOME != ''
+      uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+      with:
+        path: ${{ env.RUSTUP_HOME }}/toolchains
+        key: toolchain-${{ runner.os }}-${{ hashFiles('rust-toolchain.toml') }}
+        restore-keys: |
+          toolchain-${{ runner.os }}-
+    - name: Restore Cargo sources from GitHub cache
+      id: gh-sources-cache
+      if: inputs.r2-bucket != '' && inputs.r2-endpoint != '' && inputs.r2-access-key-id != '' && inputs.r2-secret-access-key != ''
+      uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+      with:
+        path: |
+          ${{ env.CARGO_HOME }}/registry/index
+          ${{ env.CARGO_HOME }}/registry/cache
+          ${{ env.CARGO_HOME }}/registry/src
+          ${{ env.CARGO_HOME }}/git/db
+          ${{ env.CARGO_HOME }}/git/checkouts
+        key: cargo-sources-${{ runner.os }}-${{ hashFiles('Cargo.lock') }}
+        restore-keys: |
+          cargo-sources-${{ runner.os }}-
+    - name: Detect GitHub cache restores
+      id: gh-cache-detect
+      if: inputs.r2-bucket != '' && inputs.r2-endpoint != '' && inputs.r2-access-key-id != '' && inputs.r2-secret-access-key != ''
+      shell: bash
+      run: |
+        toolchain_restored=false
+        sources_restored=false
+        if [[ -n "${RUSTUP_HOME:-}" ]]; then
+          channel="$(sed -n 's/.*channel *= *"\([^"]*\)".*/\1/p' rust-toolchain.toml | head -n 1)"
+          if [[ -n "$channel" && -f "$RUSTUP_HOME/toolchains/${channel}-x86_64-pc-windows-msvc/bin/rustc.exe" ]]; then
+            toolchain_restored=true
+          fi
+        fi
+        cargo_home="${CARGO_HOME:-$HOME/.cargo}"
+        if [[ -d "$cargo_home/registry/src" && -n "$(ls -A "$cargo_home/registry/src" 2>/dev/null)" ]]; then
+          sources_restored=true
+        fi
+        echo "toolchain_restored=$toolchain_restored" >> "$GITHUB_OUTPUT"
+        echo "sources_restored=$sources_restored" >> "$GITHUB_OUTPUT"
+    - name: Install sccache
+      if: inputs.r2-bucket != '' && inputs.r2-endpoint != '' && inputs.r2-access-key-id != '' && inputs.r2-secret-access-key != ''
+      uses: taiki-e/install-action@43dc658ea8a4fa76c68a84c0acd17c34169b6e2a # v2
+      with:
+        tool: sccache
+    - name: Configure sccache R2 backend
+      if: inputs.r2-bucket != '' && inputs.r2-endpoint != '' && inputs.r2-access-key-id != '' && inputs.r2-secret-access-key != ''
+      shell: bash
+      env:
+        SCCACHE_R2_BUCKET: ${{ inputs.r2-bucket }}
+        SCCACHE_R2_ENDPOINT: ${{ inputs.r2-endpoint }}
+        SCCACHE_R2_ACCESS_KEY_ID: ${{ inputs.r2-access-key-id }}
+        SCCACHE_R2_SECRET_ACCESS_KEY: ${{ inputs.r2-secret-access-key }}
+      run: |
+        {
+          echo "RUSTC_WRAPPER=sccache"
+          echo "SCCACHE_BUCKET=$SCCACHE_R2_BUCKET"
+          echo "SCCACHE_ENDPOINT=$SCCACHE_R2_ENDPOINT"
+          echo "SCCACHE_REGION=auto"
+          echo "SCCACHE_S3_USE_SSL=true"
+          echo "SCCACHE_S3_KEY_PREFIX=sccache/win-x64"
+          echo "SCCACHE_S3_RW_MODE=READ_WRITE"
+          echo "SCCACHE_CACHE_SIZE=4G"
+          echo "AWS_ACCESS_KEY_ID=$SCCACHE_R2_ACCESS_KEY_ID"
+          echo "AWS_SECRET_ACCESS_KEY=$SCCACHE_R2_SECRET_ACCESS_KEY"
+        } >> "$GITHUB_ENV" # zizmor: ignore[github-env]
     - name: Cloudflare R2 build cache
       if: inputs.r2-bucket != '' && inputs.r2-endpoint != '' && inputs.r2-access-key-id != '' && inputs.r2-secret-access-key != ''
       uses: ./.github/actions/r2-cache # zizmor: ignore[self-repository]
@@ -45,6 +113,9 @@ runs:
         shared-key: ${{ inputs.shared-key }}
         fallback-keys: ${{ inputs.fallback-keys }}
         save-cache: ${{ inputs.save-cache }}
+        skip-toolchain-restore: ${{ steps.gh-cache-detect.outputs.toolchain_restored }}
+        skip-sources-restore: ${{ steps.gh-cache-detect.outputs.sources_restored }}
+        sources-exact: ${{ steps.gh-sources-cache.outputs.cache-hit }}
         r2-bucket: ${{ inputs.r2-bucket }}
         r2-endpoint: ${{ inputs.r2-endpoint }}
         r2-access-key-id: ${{ inputs.r2-access-key-id }}
@@ -80,7 +151,7 @@ runs:
           cargo-index-${{ runner.os }}-
 
     - name: Enable offline Cargo
-      if: steps.rust-cache.outputs.cache-hit == 'true' && (steps.cargo-index-save.outputs.cache-hit == 'true' || steps.cargo-index-restore.outputs.cache-hit == 'true')
+      if: steps.gh-sources-cache.outputs.cache-hit == 'true' || (steps.rust-cache.outputs.cache-hit == 'true' && (steps.cargo-index-save.outputs.cache-hit == 'true' || steps.cargo-index-restore.outputs.cache-hit == 'true'))
       shell: bash
       # Writes only a constant offline flag when the fallback cache mode hits cleanly.
       run: echo "CARGO_NET_OFFLINE=true" >> "$GITHUB_ENV" # zizmor: ignore[github-env]

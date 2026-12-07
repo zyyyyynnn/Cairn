@@ -258,7 +258,7 @@ async function main() {
   const configHash = getState("config_hash");
   const buildStartMs = Number(getState("build_start_ms", String(Date.now())));
   const toolchainHit = getState("toolchain_hit") === "true";
-  const sourcesHit = getState("sources_hit") === "true";
+  const sourcesHit = getState("sources_exact") === "true";
   const fromFallback = getState("target_from_fallback") === "true";
   const restoredTier = getState("target_restored_tier");
   const restoredLockHash = getState("target_restored_lock_hash");
