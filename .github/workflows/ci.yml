@@ -56,6 +56,8 @@ jobs:
         if: github.event_name == 'pull_request'
         uses: dorny/paths-filter@ceb8a2b8f2d89434be7ff52d3de7ec3738c5cc9d # v4
         with:
+          # Neutral paths excluded here must mirror the classify case arms below;
+          # the all-off fallback in classify catches any drift between the two.
           # `some` ignores negated patterns; `every` keeps a docs-only PR out of `code`.
           predicate-quantifier: every
           list-files: json
@@ -65,6 +67,9 @@ jobs:
               - '!README.md'
               - '!docs/**'
               - '!**/*.md'
+              - '!.codegraph/**'
+              - '!.agents/**'
+              - '!skills-lock.json'
       - id: classify
         env:
           EVENT: ${{ github.event_name }}
@@ -96,7 +101,7 @@ jobs:
             case "$file" in
               Cargo.toml|Cargo.lock|rust-toolchain.toml|.cargo/config.toml|.github/workflows/ci.yml|.github/actions/*) shared=true ;;
               .config/nextest.toml) engine=true; desktop_tests=true; tools=true ;;
-              clippy.toml|deny.toml|.github/workflows/*|.github/pull_request_template.md|.github/ISSUE_TEMPLATE/*) tools=true ;;
+              clippy.toml|deny.toml|.github/workflows/*|.github/ISSUE_TEMPLATE/*) tools=true ;;
               crates/cairn-service/Cargo.toml|crates/cairn-service/build.rs) engine=true; bench=true; packaging=true ;;
               crates/cairn-cli/Cargo.toml|crates/cairn-cli/build.rs|crates/cairn-worker/Cargo.toml|crates/cairn-worker/build.rs) engine=true; packaging=true ;;
               crates/cairn-setup/*) packaging=true; desktop_tests=true ;;
@@ -109,6 +114,8 @@ jobs:
               crates/cairn-client/*) shared_engine=true ;;
               crates/cairn-ntfs/*|crates/cairn-content/*|crates/cairn-service/*) engine=true; bench=true ;;
               crates/cairn-worker/*|crates/cairn-cli/*) engine=true ;;
+              # Neutral paths mirror the paths-filter exclusions above; keep both in sync.
+              .codegraph/*|.agents/*|skills-lock.json) ;;
               *) other=true ;;
             esac
           done < <(jq -r '.[]' <<< "${CODE_FILES:-[]}")
@@ -131,6 +138,10 @@ jobs:
             engine=true
             desktop_tests=true
           fi
+          if ! $shared && ! $other && ! $packaging && ! $desktop && ! $shared_engine && ! $engine && ! $desktop_tests && ! $tools && ! $package && ! $bench; then
+            printf 'docs_only=true\nrun_engine=false\nrun_desktop_tests=false\nrun_package=false\nrun_tools=false\nrun_bench=false\n' >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
           printf 'docs_only=false\nrun_engine=%s\nrun_desktop_tests=%s\nrun_package=%s\nrun_tools=%s\nrun_bench=%s\n' "$engine" "$desktop_tests" "$package" "$tools" "$bench" >> "$GITHUB_OUTPUT"
 
   repo-gates:
@@ -147,23 +158,21 @@ jobs:
         uses: taiki-e/install-action@43dc658ea8a4fa76c68a84c0acd17c34169b6e2a # v2
         with:
           tool: zizmor@1.33.1
-      - name: Lint GitHub Actions
+      - name: Install actionlint
+        shell: bash
         run: |
           set -euo pipefail
-          curl -fsSL "https://github.com/rhysd/actionlint/releases/download/v1.7.12/actionlint_1.7.12_linux_amd64.tar.gz" | tar -xz -C "${RUNNER_TEMP}" actionlint
-          "${RUNNER_TEMP}/actionlint"
+          asset="actionlint_1.7.12_linux_amd64.tar.gz"
+          curl -fsSL "https://github.com/rhysd/actionlint/releases/download/v1.7.12/${asset}" -o "${RUNNER_TEMP}/${asset}"
+          echo "8aca8db96f1b94770f1b0d72b6dddcb1ebb8123cb3712530b08cc387b349a3d8  ${RUNNER_TEMP}/${asset}" | sha256sum -c -
+          tar -xzf "${RUNNER_TEMP}/${asset}" -C "${RUNNER_TEMP}" actionlint
+          echo "${RUNNER_TEMP}" >> "$GITHUB_PATH"
+      - name: Lint GitHub Actions
+        run: actionlint
       - name: Audit GitHub Actions
         run: zizmor -q --no-progress --offline .github/workflows .github/actions
-      - name: Resolve Rust toolchain
-        id: rust-toolchain
-        run: |
-          set -euo pipefail
-          channel="$(python3 -c "import tomllib; f=open('rust-toolchain.toml','rb'); print(tomllib.load(f)['toolchain']['channel']); f.close()")"
-          printf 'channel=%s\n' "$channel" >> "$GITHUB_OUTPUT"
       - name: Install Rust toolchain
-        uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca # rust-toolchain.toml
-        with:
-          toolchain: ${{ steps.rust-toolchain.outputs.channel }}
+        uses: ./.github/actions/setup-ubuntu-rust # zizmor: ignore[self-repository]
       - name: Resolve Cargo home
         run: |
           set -euo pipefail
@@ -213,10 +222,6 @@ jobs:
         run: cargo doc --workspace --no-deps
         env:
           RUSTDOCFLAGS: "-D warnings"
-      - name: Report sccache stats
-        if: always()
-        shell: bash
-        run: command -v sccache >/dev/null 2>&1 && sccache --show-stats || true
 
   quality:
     name: Code Quality & Static Analysis
@@ -271,18 +276,10 @@ jobs:
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
           persist-credentials: false
-      - name: Resolve Rust toolchain
-        if: needs.changes.outputs.docs_only != 'true'
-        id: rust-toolchain
-        run: |
-          set -euo pipefail
-          channel="$(python3 -c "import tomllib; f=open('rust-toolchain.toml','rb'); print(tomllib.load(f)['toolchain']['channel']); f.close()")"
-          printf 'channel=%s\n' "$channel" >> "$GITHUB_OUTPUT"
       - name: Install Rust toolchain
-        if: needs.changes.outputs.docs_only != 'true'
-        uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca # rust-toolchain.toml
+        uses: ./.github/actions/setup-ubuntu-rust # zizmor: ignore[self-repository]
         with:
-          toolchain: ${{ steps.rust-toolchain.outputs.channel }}
+          enabled: ${{ needs.changes.outputs.docs_only != 'true' }}
           components: rustfmt
       - name: Format check
         if: needs.changes.outputs.docs_only != 'true'
@@ -322,10 +319,6 @@ jobs:
           r2-secret-access-key: ${{ secrets.KACHE_R2_SECRET_ACCESS_KEY }}
       - name: Run engine tests
         run: cargo nextest run -p cairn-protocol -p cairn-core -p cairn-ntfs -p cairn-content -p cairn-client -p cairn-worker
-      - name: Report sccache stats
-        if: always()
-        shell: bash
-        run: command -v sccache >/dev/null 2>&1 && sccache --show-stats || true
 
   test-service:
     name: Test / Service & Tooling
@@ -434,10 +427,6 @@ jobs:
           finally {
             Write-Host "::endgroup::"
           }
-      - name: Report sccache stats
-        if: always()
-        shell: bash
-        run: command -v sccache >/dev/null 2>&1 && sccache --show-stats || true
 
   test-desktop:
     name: Test / Desktop & Setup
@@ -465,10 +454,6 @@ jobs:
           r2-secret-access-key: ${{ secrets.KACHE_R2_SECRET_ACCESS_KEY }}
       - name: Run desktop and setup tests
         run: cargo nextest run -p cairn-ui -p cairn-setup -p cairn-app
-      - name: Report sccache stats
-        if: always()
-        shell: bash
-        run: command -v sccache >/dev/null 2>&1 && sccache --show-stats || true
 
   bench_query:
     name: Benchmark / Query
@@ -502,10 +487,6 @@ jobs:
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           & ".\target\release\CairnXtask.exe" bench-query --check
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-      - name: Report sccache stats
-        if: always()
-        shell: bash
-        run: command -v sccache >/dev/null 2>&1 && sccache --show-stats || true
 
   test:
     name: Domain & System Test Suite
@@ -596,10 +577,6 @@ jobs:
             target/release/CairnWorker.exe
           if-no-files-found: error
           retention-days: 1
-      - name: Report sccache stats
-        if: always()
-        shell: bash
-        run: command -v sccache >/dev/null 2>&1 && sccache --show-stats || true
 
   release_app:
     name: Release / App
@@ -635,10 +612,6 @@ jobs:
           path: target/release/Cairn.exe
           if-no-files-found: error
           retention-days: 1
-      - name: Report sccache stats
-        if: always()
-        shell: bash
-        run: command -v sccache >/dev/null 2>&1 && sccache --show-stats || true
 
   release_setup:
     name: Release / Setup & Guard
@@ -677,10 +650,6 @@ jobs:
             target/release/CairnInstallGuard.exe
           if-no-files-found: error
           retention-days: 1
-      - name: Report sccache stats
-        if: always()
-        shell: bash
-        run: command -v sccache >/dev/null 2>&1 && sccache --show-stats || true
 
   release_package_test:
     name: Release / Package Test
@@ -727,10 +696,6 @@ jobs:
           path: package-test.exe
           if-no-files-found: error
           retention-days: 1
-      - name: Report sccache stats
-        if: always()
-        shell: bash
-        run: command -v sccache >/dev/null 2>&1 && sccache --show-stats || true
 
   package:
     name: Installer Package
@@ -784,6 +749,7 @@ jobs:
           sparse-checkout: |
             assets/icons
             crates/cairn-setup-bin
+            .github/actions/setup-wix
       - name: Download release binaries
         if: needs.changes.result == 'success' && needs.changes.outputs.docs_only != 'true' && needs.changes.outputs.run_package == 'true'
         uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
@@ -797,36 +763,11 @@ jobs:
         with:
           name: package-test-binary
           path: package-test-bin
-      - name: Cache WiX Toolset
-        id: wix-cache
-        if: needs.changes.result == 'success' && needs.changes.outputs.docs_only != 'true' && needs.changes.outputs.run_package == 'true'
-        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+      - name: Setup WiX Toolset
+        uses: ./.github/actions/setup-wix # zizmor: ignore[self-repository]
         with:
-          path: |
-            ~/.dotnet/tools
-            ~/.wix
-          key: wix-5.0.2-win-x64
-      - name: Install WiX
-        if: needs.changes.result == 'success' && needs.changes.outputs.docs_only != 'true' && needs.changes.outputs.run_package == 'true' && steps.wix-cache.outputs.cache-hit != 'true'
-        shell: pwsh
-        run: |
-          $ErrorActionPreference = 'Stop'
-          $toolsDir = Join-Path $env:USERPROFILE '.dotnet\tools'
-          $wixExe = Join-Path $toolsDir 'wix.exe'
-          if (-not (Test-Path -LiteralPath $wixExe)) {
-            dotnet tool install --global wix --version 5.0.2
-            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          }
-          $exts = & $wixExe extension list -g 2>&1 | Out-String
-          if ($LASTEXITCODE -ne 0 -or -not ($exts -match 'WixToolset\.Util\.wixext')) {
-            & $wixExe extension add -g WixToolset.Util.wixext/5.0.2
-            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          }
-      - name: Add WiX to PATH
-        if: needs.changes.result == 'success' && needs.changes.outputs.docs_only != 'true' && needs.changes.outputs.run_package == 'true'
-        shell: pwsh
-        run: |
-          Join-Path $env:USERPROFILE '.dotnet\tools' | Out-File -FilePath $env:GITHUB_PATH -Encoding utf8 -Append
+          enabled: ${{ needs.changes.result == 'success' && needs.changes.outputs.docs_only != 'true' && needs.changes.outputs.run_package == 'true' }}
+          cache-save: "true"
       - name: Build and validate the installer
         if: needs.changes.result == 'success' && needs.changes.outputs.docs_only != 'true' && needs.changes.outputs.run_package == 'true'
         shell: pwsh

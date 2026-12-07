@@ -255,6 +255,49 @@ export class R2Client {
     }
   }
 
+  async deleteObjects(keys) {
+    if (keys.length === 0) return { deleted: 0, deletedKeys: [], failures: [] };
+    const body = Buffer.from(
+      "<Delete><Quiet>false</Quiet>" +
+        keys.map((key) => `<Object><Key>${escapeXml(key)}</Key></Object>`).join("") +
+        "</Delete>",
+      "utf8",
+    );
+    const contentMd5 = crypto.createHash("md5").update(body).digest("base64");
+    const res = await this.rawRequest({
+      method: "POST",
+      key: "",
+      query: { delete: "" },
+      headers: { "content-type": "application/xml", "content-md5": contentMd5 },
+      body,
+      timeoutMs: 60_000,
+    });
+    if (res.status !== 200) {
+      throw new Error(`R2 DeleteObjects failed with HTTP ${res.status}`);
+    }
+    const xml = res.body.toString("utf8");
+    const failures = [...xml.matchAll(/<Error>([\s\S]*?)<\/Error>/g)].map((match) => {
+      const code = match[1].match(/<Code>([^<]+)<\/Code>/)?.[1] || "unknown";
+      const key = unescapeXml(match[1].match(/<Key>([^<]+)<\/Key>/)?.[1] || "");
+      return { key, code };
+    });
+    const requested = new Set(keys);
+    const failedKeys = new Set(
+      failures.map((failure) => failure.key).filter((key) => requested.has(key)),
+    );
+    const deletedSet = new Set(
+      [...xml.matchAll(/<Deleted>([\s\S]*?)<\/Deleted>/g)]
+        .map((match) => unescapeXml(match[1].match(/<Key>([^<]+)<\/Key>/)?.[1] || ""))
+        .filter((key) => requested.has(key) && !failedKeys.has(key)),
+    );
+    for (const key of requested) {
+      if (!deletedSet.has(key) && !failedKeys.has(key)) {
+        failures.push({ key, code: "MissingFromResponse" });
+      }
+    }
+    return { deleted: deletedSet.size, deletedKeys: [...deletedSet], failures };
+  }
+
   async copyObjectInPlace(key, meta = {}) {
     const headers = {
       "x-amz-copy-source": `/${encodeRfc3986(this.bucket)}/${encodePath(key)}`,
