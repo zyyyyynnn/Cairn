@@ -5,20 +5,19 @@
 //! Bounded low-priority subprocess runner shared by content and property extraction pipelines.
 //!
 //! The host spawns `CairnWorker.exe` with `BELOW_NORMAL_PRIORITY_CLASS`, while the worker
-//! itself enters `PROCESS_MODE_BACKGROUND_BEGIN` on startup. Runs are bounded by wall-clock
-//! timeouts, cooperative cancellation, and 64 KiB capped pipe drains.
+//! itself enters `PROCESS_MODE_BACKGROUND_BEGIN` on startup. On Windows the worker is created
+//! suspended under a restricted token derived from the service token with every privilege except
+//! SeChangeNotifyPrivilege removed, assigned to the kill-on-close Job Object, and only then
+//! resumed; failure of any isolation step ends the run without an unrestricted fallback. Runs
+//! are bounded by wall-clock timeouts, cooperative cancellation, and 64 KiB capped pipe drains.
 
 use cairn_protocol::{PropertyExtractResult, PropertyExtractTask};
 use std::collections::HashSet;
 use std::ffi::OsString;
 use std::io::{BufRead, BufReader, Read, Write};
-#[cfg(windows)]
-use std::os::windows::io::AsRawHandle;
-#[cfg(windows)]
-use std::os::windows::process::CommandExt;
 use std::path::{Path, PathBuf};
-use std::process::{Child, Command, Stdio};
-use std::sync::Mutex;
+#[cfg(not(windows))]
+use std::process::{Command, Stdio};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::time::{Duration, Instant};
 
@@ -29,76 +28,11 @@ fn is_cancelled(cancel: &AtomicBool, shutdown: Option<&AtomicBool>) -> bool {
     cancel.load(Ordering::SeqCst) || shutdown.is_some_and(|flag| flag.load(Ordering::SeqCst))
 }
 
+mod launch;
+
+use launch::RunningProcess;
 #[cfg(windows)]
-fn worker_job_handle() -> Result<isize, String> {
-    static JOB: Mutex<Option<isize>> = Mutex::new(None);
-    let mut slot = JOB.lock().unwrap();
-    if let Some(job) = *slot {
-        return Ok(job);
-    }
-    use windows_sys::Win32::Foundation::{CloseHandle, GetLastError};
-    use windows_sys::Win32::System::JobObjects::{
-        CreateJobObjectW, JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE, JOBOBJECT_EXTENDED_LIMIT_INFORMATION,
-        JobObjectExtendedLimitInformation, SetInformationJobObject,
-    };
-
-    // SAFETY: a null security attributes pointer and null name create an anonymous process job.
-    let job = unsafe { CreateJobObjectW(std::ptr::null(), std::ptr::null()) };
-    if job.is_null() {
-        // SAFETY: the failed creation set the thread-local last-error value.
-        let code = unsafe { GetLastError() };
-        return Err(format!(
-            "could not create worker Job Object: {}",
-            std::io::Error::from_raw_os_error(code as i32)
-        ));
-    }
-    let mut info = JOBOBJECT_EXTENDED_LIMIT_INFORMATION::default();
-    info.BasicLimitInformation.LimitFlags = JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE;
-    // SAFETY: `info` matches `JobObjectExtendedLimitInformation` and is valid for the call.
-    let configured = unsafe {
-        SetInformationJobObject(
-            job,
-            JobObjectExtendedLimitInformation,
-            std::ptr::from_ref(&info).cast(),
-            size_of::<JOBOBJECT_EXTENDED_LIMIT_INFORMATION>() as u32,
-        )
-    };
-    if configured == 0 {
-        // SAFETY: the failed configuration set the thread-local last-error value.
-        let code = unsafe { GetLastError() };
-        // SAFETY: `job` was opened above and is not retained after this failure.
-        unsafe {
-            let _ = CloseHandle(job);
-        }
-        return Err(format!(
-            "could not configure worker Job Object: {}",
-            std::io::Error::from_raw_os_error(code as i32)
-        ));
-    }
-    *slot = Some(job as isize);
-    Ok(job as isize)
-}
-
-#[cfg(windows)]
-fn assign_child_to_job(child: &Child) -> Result<(), String> {
-    use windows_sys::Win32::Foundation::{GetLastError, HANDLE};
-    use windows_sys::Win32::System::JobObjects::AssignProcessToJobObject;
-
-    let job_raw = worker_job_handle()?;
-    let job = job_raw as HANDLE;
-    let process = child.as_raw_handle() as HANDLE;
-    // SAFETY: `job` is a process-lifetime job handle and `process` is owned by `child`.
-    if unsafe { AssignProcessToJobObject(job, process) } == 0 {
-        // SAFETY: the failed assignment set the thread-local last-error value.
-        let code = unsafe { GetLastError() };
-        return Err(format!(
-            "could not assign CairnWorker to Job Object: {}",
-            std::io::Error::from_raw_os_error(code as i32)
-        ));
-    }
-    Ok(())
-}
-
+use launch::launch_worker_isolated;
 pub(super) fn cleanup_stale_property_work_files(work_dir: &Path) {
     let Ok(entries) = std::fs::read_dir(work_dir) else {
         return;
@@ -173,6 +107,47 @@ pub enum PropertyIsolationOutcome {
     },
 }
 
+struct RunningWorker {
+    process: RunningProcess,
+    stdout: Option<Box<dyn Read + Send>>,
+    stderr: Option<Box<dyn Read + Send>>,
+}
+
+impl RunningWorker {
+    fn terminate(&mut self) {
+        self.process.terminate();
+    }
+}
+
+#[cfg(not(windows))]
+fn launch_worker_plain(
+    program: &Path,
+    args: &[OsString],
+) -> Result<RunningWorker, WorkerProcessOutcome> {
+    let mut command = Command::new(program);
+    command
+        .args(args)
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped());
+    let mut child = command
+        .spawn()
+        .map_err(|err| WorkerProcessOutcome::Failed {
+            exit_code: None,
+            reason: format!("could not start {}: {err}", program.display()),
+        })?;
+    Ok(RunningWorker {
+        stdout: child
+            .stdout
+            .take()
+            .map(|stdout| Box::new(stdout) as Box<dyn Read + Send>),
+        stderr: child
+            .stderr
+            .take()
+            .map(|stderr| Box::new(stderr) as Box<dyn Read + Send>),
+        process: RunningProcess::Child(child),
+    })
+}
+
 pub(super) fn run_bounded_worker(
     program: &Path,
     args: &[OsString],
@@ -185,46 +160,31 @@ pub(super) fn run_bounded_worker(
         return WorkerProcessOutcome::Cancelled;
     }
 
-    let mut command = Command::new(program);
-    command
-        .args(args)
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped());
     #[cfg(windows)]
-    {
-        use windows_sys::Win32::System::Threading::BELOW_NORMAL_PRIORITY_CLASS;
-        command.creation_flags(BELOW_NORMAL_PRIORITY_CLASS);
-    }
-
-    let mut child = match command.spawn() {
-        Ok(child) => child,
-        Err(err) => {
-            return WorkerProcessOutcome::Failed {
-                exit_code: None,
-                reason: format!("could not start {}: {err}", program.display()),
-            };
-        }
+    let mut running = match launch_worker_isolated(program, args) {
+        Ok(running) => running,
+        Err(outcome) => return outcome,
     };
-    #[cfg(windows)]
-    if let Err(error) = assign_child_to_job(&child) {
-        terminate_child(&mut child);
-        return WorkerProcessOutcome::IsolationFailed { reason: error };
-    }
+    #[cfg(not(windows))]
+    let mut running = match launch_worker_plain(program, args) {
+        Ok(running) => running,
+        Err(outcome) => return outcome,
+    };
 
-    let stdout_reader = match child.stdout.take().map(spawn_pipe_drain).transpose() {
+    let stdout_reader = match running.stdout.take().map(spawn_pipe_drain).transpose() {
         Ok(reader) => reader,
         Err(err) => {
-            terminate_child(&mut child);
+            running.terminate();
             return WorkerProcessOutcome::Failed {
                 exit_code: None,
                 reason: format!("could not spawn stdout drain thread: {err}"),
             };
         }
     };
-    let stderr_reader = match child.stderr.take().map(spawn_pipe_drain).transpose() {
+    let stderr_reader = match running.stderr.take().map(spawn_pipe_drain).transpose() {
         Ok(reader) => reader,
         Err(err) => {
-            terminate_child(&mut child);
+            running.terminate();
             join_reader(stdout_reader);
             return WorkerProcessOutcome::Failed {
                 exit_code: None,
@@ -236,20 +196,20 @@ pub(super) fn run_bounded_worker(
 
     loop {
         if is_cancelled(cancel, shutdown) {
-            terminate_child(&mut child);
+            running.terminate();
             join_reader(stdout_reader);
             join_reader(stderr_reader);
             return WorkerProcessOutcome::Cancelled;
         }
-        match child.try_wait() {
-            Ok(Some(status)) => {
+        match running.process.poll_exit() {
+            Ok(Some(exit_code)) => {
                 let stdout = join_reader(stdout_reader);
                 let stderr = join_reader(stderr_reader);
-                if !status.success() {
+                if exit_code != 0 {
                     return WorkerProcessOutcome::Failed {
-                        exit_code: status.code(),
+                        exit_code: Some(exit_code),
                         reason: format!(
-                            "worker exited with {status}: {} {}",
+                            "worker exited with code {exit_code}: {} {}",
                             stdout.trim(),
                             stderr.trim()
                         ),
@@ -258,18 +218,18 @@ pub(super) fn run_bounded_worker(
                 return WorkerProcessOutcome::Completed { stdout, stderr };
             }
             Ok(None) => {}
-            Err(err) => {
-                terminate_child(&mut child);
+            Err(reason) => {
+                running.terminate();
                 join_reader(stdout_reader);
                 join_reader(stderr_reader);
                 return WorkerProcessOutcome::Failed {
                     exit_code: None,
-                    reason: format!("failed polling worker process: {err}"),
+                    reason,
                 };
             }
         }
         if Instant::now() >= deadline {
-            terminate_child(&mut child);
+            running.terminate();
             join_reader(stdout_reader);
             join_reader(stderr_reader);
             return WorkerProcessOutcome::TimedOut {
@@ -437,11 +397,6 @@ fn read_jsonl<T: serde::de::DeserializeOwned>(path: &Path) -> Result<Vec<T>, Str
         items.push(item);
     }
     Ok(items)
-}
-
-fn terminate_child(child: &mut Child) {
-    let _ = child.kill();
-    let _ = child.wait();
 }
 
 fn spawn_pipe_drain<R: Read + Send + 'static>(
@@ -797,5 +752,114 @@ mod tests {
             0,
             "TempFileGuard must clean batch files after success"
         );
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn missing_worker_program_fails_without_starting_a_process() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let missing = dir.path().join("no-such-worker.exe");
+        let outcome = run_bounded_worker(
+            &missing,
+            &[],
+            Duration::from_secs(5),
+            Duration::from_millis(25),
+            &AtomicBool::new(false),
+            None,
+        );
+        match outcome {
+            WorkerProcessOutcome::Failed { exit_code, reason } => {
+                assert_eq!(exit_code, None);
+                assert!(reason.contains("could not start"), "{reason}");
+            }
+            other => panic!("expected Failed for missing worker, got {other:?}"),
+        }
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn isolated_launch_runs_cmd_to_successful_exit() {
+        let system_root = std::env::var("SystemRoot")
+            .ok()
+            .filter(|root| std::path::Path::new(root).is_absolute())
+            .unwrap_or_else(|| r"C:\Windows".to_string());
+        let cmd_path = PathBuf::from(&system_root).join("System32").join("cmd.exe");
+        let whoami_path = PathBuf::from(&system_root)
+            .join("System32")
+            .join("whoami.exe");
+        let field_present = |text: &str, name: &str| {
+            text.lines()
+                .any(|line| line.split_whitespace().next() == Some(name))
+        };
+        let baseline_output = std::process::Command::new(&whoami_path)
+            .arg("/priv")
+            .output()
+            .expect("baseline whoami");
+        assert!(
+            baseline_output.status.success(),
+            "baseline whoami failed: {}",
+            String::from_utf8_lossy(&baseline_output.stderr)
+        );
+        let baseline = String::from_utf8_lossy(&baseline_output.stdout);
+        let baseline_stripped: Vec<&str> = [
+            "SeDebugPrivilege",
+            "SeShutdownPrivilege",
+            "SeIncreaseWorkingSetPrivilege",
+        ]
+        .into_iter()
+        .filter(|name| field_present(&baseline, name))
+        .collect();
+        assert!(
+            !baseline_stripped.is_empty(),
+            "source token grants none of the stripped privileges; deletion cannot be verified: {baseline}"
+        );
+        let outcome = run_bounded_worker(
+            &cmd_path,
+            &[
+                OsString::from("/C"),
+                whoami_path.into_os_string(),
+                OsString::from("/priv"),
+            ],
+            Duration::from_secs(10),
+            Duration::from_millis(25),
+            &AtomicBool::new(false),
+            None,
+        );
+        match outcome {
+            WorkerProcessOutcome::Completed { stdout, .. } => {
+                let retained_line = stdout
+                    .lines()
+                    .find(|line| line.split_whitespace().next() == Some("SeChangeNotifyPrivilege"))
+                    .expect("restricted token must retain SeChangeNotifyPrivilege");
+                assert!(
+                    !retained_line.contains("Disabled"),
+                    "SeChangeNotifyPrivilege must stay enabled: {retained_line}"
+                );
+                for stripped in baseline_stripped {
+                    assert!(
+                        !field_present(&stdout, stripped),
+                        "restricted token must delete {stripped}: {stdout}"
+                    );
+                }
+            }
+            other => panic!("expected Completed under isolated launch, got {other:?}"),
+        }
+
+        let crashed = run_bounded_worker(
+            &cmd_path,
+            &[OsString::from("/C"), OsString::from("exit 42")],
+            Duration::from_secs(10),
+            Duration::from_millis(25),
+            &AtomicBool::new(false),
+            None,
+        );
+        match crashed {
+            WorkerProcessOutcome::Failed { exit_code, .. } => {
+                assert_eq!(exit_code, Some(42));
+            }
+            other => {
+                panic!("expected Failed with exit code 42 under isolated launch, got {other:?}")
+            }
+        }
     }
 }
