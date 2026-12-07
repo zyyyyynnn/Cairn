@@ -4,7 +4,8 @@
 
 use super::{
     BackfillMarker, BatchOutcome, CONTENT_BACKFILL_MARKER, CONTENT_BACKFILL_MARKER_TMP,
-    CONTENT_BACKFILL_SCHEMA, ContentCommand, ContentPipeline,
+    CONTENT_BACKFILL_SCHEMA, ContentCommand, ContentPipeline, FOLDER_DOCUMENT_SEED,
+    FOLDER_DOCUMENT_SEED_MAGIC, FOLDER_DOCUMENT_SEED_SCHEMA,
 };
 use cairn_content::{ContentIndexError, ContentSearcher, ContentWriter};
 use cairn_protocol::status::{ContentIndexState, ContentIndexStatus};
@@ -15,6 +16,15 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use crate::config::ServiceConfig;
 use crate::sync_engine::MultiVolumeEngine;
+
+fn seed_sources_match(groups: &[(u32, Vec<u64>)], expected: &[(String, u32)]) -> bool {
+    let mut seeded: Vec<u32> = groups.iter().map(|(sid, _)| *sid).collect();
+    let mut wanted: Vec<u32> = expected.iter().map(|(_, sid)| *sid).collect();
+    seeded.sort_unstable();
+    wanted.sort_unstable();
+    wanted.dedup();
+    seeded == wanted
+}
 
 impl ContentPipeline {
     pub(super) fn send_command(&self, command: ContentCommand) -> bool {
@@ -180,8 +190,115 @@ impl ContentPipeline {
         self.dir.join(CONTENT_BACKFILL_MARKER)
     }
 
+    fn folder_document_seed_path(&self) -> PathBuf {
+        self.dir.join(FOLDER_DOCUMENT_SEED)
+    }
+
+    fn write_folder_document_seed_locked(
+        &self,
+        identities: &[(String, u32)],
+    ) -> std::io::Result<()> {
+        let sids: Vec<u32> = identities.iter().map(|(_, sid)| *sid).collect();
+        let (groups, captured) = self.folder_document_snapshot_and_pending(&sids);
+        self.note_folder_document_seed_attempt();
+        let Some(captured) = captured else {
+            return Err(std::io::Error::other(
+                "folder document registry is not covered by the captured identities",
+            ));
+        };
+        let bytes = encode_folder_document_seed(&groups);
+        let path = self.folder_document_seed_path();
+        match crate::persistence::atomic_write_bytes(&path, &bytes) {
+            Ok(()) => {
+                self.note_folder_document_seed_written(captured);
+                Ok(())
+            }
+            Err(error) => {
+                self.note_folder_document_seed_attempt();
+                Err(error)
+            }
+        }
+    }
+
+    pub(super) fn flush_folder_document_seed(
+        &self,
+        force: bool,
+        identities: impl FnOnce() -> Vec<(String, u32)>,
+    ) -> bool {
+        let _write_guard = self.lock_seed_write();
+        if !self.backfill_marker_path().exists() {
+            return false;
+        }
+        if !self.folder_document_seed_due(force) {
+            return false;
+        }
+        let identities = identities();
+        match self.write_folder_document_seed_locked(&identities) {
+            Ok(()) => true,
+            Err(err) => {
+                tracing::warn!(
+                    "Could not persist the folder document seed at {}: {}",
+                    self.folder_document_seed_path().display(),
+                    err
+                );
+                false
+            }
+        }
+    }
+
+    fn load_folder_document_seed(&self, expected: &[(String, u32)]) -> bool {
+        let _write_guard = self.lock_seed_write();
+        let expected_sids: Vec<u32> = expected.iter().map(|(_, sid)| *sid).collect();
+        let path = self.folder_document_seed_path();
+        let bytes = match std::fs::read(&path) {
+            Ok(bytes) => bytes,
+            Err(err) if err.kind() == std::io::ErrorKind::NotFound => {
+                if expected_sids.is_empty() {
+                    self.seed_folder_documents(Vec::new());
+                    return true;
+                }
+                tracing::warn!(
+                    "Folder document seed is missing but folder sources are indexed; rebuilding"
+                );
+                return false;
+            }
+            Err(err) => {
+                tracing::warn!(
+                    "Could not read the folder document seed at {}: {}; rebuilding",
+                    path.display(),
+                    err
+                );
+                return false;
+            }
+        };
+        let Some(groups) = decode_folder_document_seed(&bytes) else {
+            tracing::warn!(
+                "Folder document seed at {} is corrupt; rebuilding",
+                path.display()
+            );
+            return false;
+        };
+        if !seed_sources_match(&groups, expected) {
+            tracing::warn!(
+                "Folder document seed sources do not match the backfill marker; rebuilding"
+            );
+            return false;
+        }
+        self.seed_folder_documents(groups);
+        true
+    }
+
     pub(super) fn remove_backfill_marker(&self) {
-        for name in [CONTENT_BACKFILL_MARKER, CONTENT_BACKFILL_MARKER_TMP] {
+        let _write_guard = self.lock_seed_write();
+        self.remove_backfill_marker_locked();
+    }
+
+    fn remove_backfill_marker_locked(&self) {
+        for name in [
+            CONTENT_BACKFILL_MARKER,
+            CONTENT_BACKFILL_MARKER_TMP,
+            FOLDER_DOCUMENT_SEED,
+        ] {
             let path = self.dir.join(name);
             match std::fs::remove_file(&path) {
                 Ok(()) => {}
@@ -191,9 +308,23 @@ impl ContentPipeline {
         }
     }
 
-    pub(super) fn write_backfill_marker(&self, cfg: &ServiceConfig) {
+    pub(super) fn write_backfill_marker(
+        &self,
+        cfg: &ServiceConfig,
+        folder_sources: Vec<(String, u32)>,
+    ) {
+        let _write_guard = self.lock_seed_write();
         let status = self.status();
         if !status.state.is_ready() {
+            return;
+        }
+        if let Err(err) = self.write_folder_document_seed_locked(&folder_sources) {
+            tracing::warn!(
+                "Could not persist the folder document seed at {}; the backfill marker was not written: {}",
+                self.folder_document_seed_path().display(),
+                err
+            );
+            self.remove_backfill_marker_locked();
             return;
         }
         let marker = BackfillMarker {
@@ -202,6 +333,7 @@ impl ContentPipeline {
             max_bytes: cfg.content_index_max_bytes,
             excluded_paths: cfg.excluded_paths.clone(),
             content_excluded_paths: cfg.content_excluded_paths.clone(),
+            folder_sources,
             documents: status.indexed_documents,
             completed_ts: unix_now(),
         };
@@ -222,7 +354,11 @@ impl ContentPipeline {
         }
     }
 
-    pub(super) fn try_resume_index(&self, cfg: &ServiceConfig) -> bool {
+    pub(super) fn try_resume_index(
+        &self,
+        cfg: &ServiceConfig,
+        folder_sources: &[(String, u32)],
+    ) -> bool {
         let _ = std::fs::remove_file(self.dir.join(CONTENT_BACKFILL_MARKER_TMP));
 
         let path = self.backfill_marker_path();
@@ -261,6 +397,13 @@ impl ContentPipeline {
             self.remove_backfill_marker();
             return false;
         }
+        if marker.folder_sources != folder_sources {
+            tracing::info!(
+                "Folder source identities changed since the last full backfill; rebuilding"
+            );
+            self.remove_backfill_marker();
+            return false;
+        }
 
         match ContentSearcher::open(&self.dir) {
             Ok(searcher) => {
@@ -281,6 +424,10 @@ impl ContentPipeline {
                         "Content index at {} is empty despite a completed backfill; rebuilding",
                         self.dir.display()
                     );
+                    self.remove_backfill_marker();
+                    return false;
+                }
+                if !self.load_folder_document_seed(&marker.folder_sources) {
                     self.remove_backfill_marker();
                     return false;
                 }
@@ -427,13 +574,38 @@ impl MultiVolumeEngine {
         self.content_pipeline.remove_backfill_marker();
     }
 
-    pub(super) fn write_backfill_marker(&self, cfg: &ServiceConfig) {
-        self.content_pipeline.write_backfill_marker(cfg);
+    pub(super) fn folder_source_identities(&self) -> Vec<(String, u32)> {
+        let folders = self.folder_sources.read().unwrap();
+        let mut identities: Vec<(String, u32)> = folders
+            .values()
+            .map(|folder| {
+                (
+                    folder.display_root().to_ascii_lowercase(),
+                    folder.source_id.0,
+                )
+            })
+            .collect();
+        identities.sort();
+        identities
+    }
+
+    pub(super) fn write_backfill_marker(
+        &self,
+        cfg: &ServiceConfig,
+        identities: Vec<(String, u32)>,
+    ) {
+        self.content_pipeline.write_backfill_marker(cfg, identities);
+    }
+
+    pub(super) fn flush_folder_document_seed(&self, force: bool) {
+        self.content_pipeline
+            .flush_folder_document_seed(force, || self.folder_source_identities());
     }
 
     pub(super) fn try_resume_content_index(&self) -> bool {
         let cfg = self.get_config();
-        self.content_pipeline.try_resume_index(&cfg)
+        let identities = self.folder_source_identities();
+        self.content_pipeline.try_resume_index(&cfg, &identities)
     }
 
     pub fn ensure_content_runtime(self: &Arc<Self>) {
@@ -503,6 +675,7 @@ impl MultiVolumeEngine {
     }
 
     pub fn stop_content_worker(&self) {
+        self.flush_folder_document_seed(true);
         let _clear_guard = self.content_pipeline.inline_clear_lock.lock().unwrap();
         {
             let _guard = self.content_pipeline.cancel_lock.lock().unwrap();
@@ -525,6 +698,7 @@ impl MultiVolumeEngine {
             return false;
         }
         if self.clear_content_index().is_ok() {
+            self.content_pipeline.clear_folder_documents();
             self.content_pipeline.clear_disabled();
             return true;
         }
@@ -557,7 +731,10 @@ impl MultiVolumeEngine {
         self.remove_backfill_marker();
         self.set_content_progress(0, 0);
         match self.run_worker_batch_with(port, &[], &[], true) {
-            BatchOutcome::Completed(_) => self.content_pipeline.clear_disabled(),
+            BatchOutcome::Completed(_) => {
+                self.content_pipeline.clear_folder_documents();
+                self.content_pipeline.clear_disabled()
+            }
             BatchOutcome::Cancelled => self.set_content_state(ContentIndexState::Disabled),
             BatchOutcome::Failed(failure) => self.set_content_error(failure.message),
         }
@@ -569,9 +746,111 @@ impl MultiVolumeEngine {
     }
 }
 
+fn encode_folder_document_seed(groups: &[(u32, Vec<u64>)]) -> Vec<u8> {
+    let mut bytes: Vec<u8> = Vec::new();
+    bytes.extend_from_slice(FOLDER_DOCUMENT_SEED_MAGIC);
+    bytes.extend_from_slice(&FOLDER_DOCUMENT_SEED_SCHEMA.to_le_bytes());
+    bytes.extend_from_slice(&(groups.len() as u32).to_le_bytes());
+    for (sid, frns) in groups {
+        bytes.extend_from_slice(&sid.to_le_bytes());
+        bytes.extend_from_slice(&(frns.len() as u32).to_le_bytes());
+        for frn in frns {
+            bytes.extend_from_slice(&frn.to_le_bytes());
+        }
+    }
+    let checksum = seed_checksum(&bytes);
+    bytes.extend_from_slice(&checksum.to_le_bytes());
+    bytes
+}
+
+fn seed_checksum(bytes: &[u8]) -> u64 {
+    let mut hash: u64 = 0xcbf2_9ce4_8422_2325;
+    for byte in bytes {
+        hash ^= u64::from(*byte);
+        hash = hash.wrapping_mul(0x0000_0100_0000_01b3);
+    }
+    hash
+}
+
+fn decode_folder_document_seed(bytes: &[u8]) -> Option<Vec<(u32, Vec<u64>)>> {
+    const HEADER_LEN: usize = 8 + 4 + 4;
+    const CHECKSUM_LEN: usize = 8;
+    if bytes.len() < HEADER_LEN + CHECKSUM_LEN {
+        return None;
+    }
+    if &bytes[..8] != FOLDER_DOCUMENT_SEED_MAGIC {
+        return None;
+    }
+    let (body, checksum_bytes) = bytes.split_at(bytes.len() - CHECKSUM_LEN);
+    let stored = u64::from_le_bytes(checksum_bytes.try_into().ok()?);
+    if stored != seed_checksum(body) {
+        return None;
+    }
+    let schema = u32::from_le_bytes(body[8..12].try_into().ok()?);
+    if schema != FOLDER_DOCUMENT_SEED_SCHEMA {
+        return None;
+    }
+    let group_count = u32::from_le_bytes(body[12..16].try_into().ok()?) as usize;
+    let mut cursor = HEADER_LEN;
+    let mut groups: Vec<(u32, Vec<u64>)> = Vec::with_capacity(group_count.min(body.len() / 8 + 1));
+    let mut previous_sid: Option<u32> = None;
+    for _ in 0..group_count {
+        if cursor + 8 > body.len() {
+            return None;
+        }
+        let sid = u32::from_le_bytes(body[cursor..cursor + 4].try_into().ok()?);
+        let count = u32::from_le_bytes(body[cursor + 4..cursor + 8].try_into().ok()?) as usize;
+        cursor += 8;
+        if sid < cairn_core::property_store::FOLDER_SOURCE_ID_BASE
+            || previous_sid.is_some_and(|prev| sid <= prev)
+        {
+            return None;
+        }
+        previous_sid = Some(sid);
+        let end = cursor.checked_add(count.checked_mul(8)?)?;
+        if end > body.len() {
+            return None;
+        }
+        let mut frns: Vec<u64> = Vec::with_capacity(count);
+        for chunk in body[cursor..end].as_chunks::<8>().0 {
+            let frn = u64::from_le_bytes(*chunk);
+            if frns.last().is_some_and(|prev: &u64| frn <= *prev) {
+                return None;
+            }
+            frns.push(frn);
+        }
+        cursor = end;
+        groups.push((sid, frns));
+    }
+    (cursor == body.len()).then_some(groups)
+}
+
 pub(super) fn unix_now() -> i64 {
     SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .unwrap_or_default()
         .as_secs() as i64
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{decode_folder_document_seed, encode_folder_document_seed, seed_sources_match};
+
+    #[test]
+    fn seed_matching_is_by_sid_set_not_listing_order() {
+        let groups = vec![(1000, vec![7]), (1001, vec![9])];
+        let path_ordered = vec![("a-media".to_string(), 1001), ("b-media".to_string(), 1000)];
+        assert!(seed_sources_match(&groups, &path_ordered));
+        let missing = vec![("a-media".to_string(), 1001)];
+        assert!(!seed_sources_match(&groups, &missing));
+        let unknown = vec![("a-media".to_string(), 1001), ("b-media".to_string(), 1002)];
+        assert!(!seed_sources_match(&groups, &unknown));
+    }
+
+    #[test]
+    fn seed_encoding_roundtrips_empty_source_groups() {
+        let groups = vec![(1000, Vec::new()), (1001, vec![7, 19])];
+        let bytes = encode_folder_document_seed(&groups);
+        assert_eq!(decode_folder_document_seed(&bytes), Some(groups));
+    }
 }

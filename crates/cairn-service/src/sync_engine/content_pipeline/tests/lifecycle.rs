@@ -74,7 +74,9 @@ fn ensure_content_runtime_resumes_and_clear_inline_leaves_clean_state() {
         cfg.clone(),
     ));
     engine.content_pipeline.set_ready(1, 64);
-    engine.content_pipeline.write_backfill_marker(&cfg);
+    engine
+        .content_pipeline
+        .write_backfill_marker(&cfg, Vec::new());
     assert!(engine.backfill_marker_path().exists());
     engine
         .content_pipeline

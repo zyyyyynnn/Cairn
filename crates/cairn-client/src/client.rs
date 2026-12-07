@@ -6,9 +6,9 @@
 
 use cairn_protocol::codec::{CodecError, encode_frame_into, try_decode_frame};
 use cairn_protocol::message::{
-    ClientRequest, ERROR_CODE_ADMIN_ONLY_QUERY, ERROR_CODE_HANDSHAKE_REQUIRED,
-    ERROR_CODE_PROTOCOL_VERSION_MISMATCH, ERROR_CODE_UNAUTHORIZED, Envelope, PIPE_NAME,
-    PROTOCOL_VERSION, QueryDefaults, ResponsePayload, SortSpec, SourceId,
+    ClientRequest, ERROR_CODE_ADMIN_ONLY_QUERY, ERROR_CODE_CONFIG_REVISION_CONFLICT,
+    ERROR_CODE_HANDSHAKE_REQUIRED, ERROR_CODE_PROTOCOL_VERSION_MISMATCH, ERROR_CODE_UNAUTHORIZED,
+    Envelope, PIPE_NAME, PROTOCOL_VERSION, QueryDefaults, ResponsePayload, SortSpec, SourceId,
 };
 use std::time::Duration;
 use thiserror::Error;
@@ -36,6 +36,11 @@ pub enum ClientError {
     HandshakeRejected { message: String },
     #[error("The Cairn service denied this request: {message}")]
     Unauthorized { message: String },
+    /// The service configuration changed after the caller read it, so a `SetConfig` based on
+    /// the older revision was refused without being applied. Re-read the configuration and
+    /// resubmit against the fresh revision.
+    #[error("The service configuration changed since it was read: {message}")]
+    ConfigRevisionConflict { message: String },
     #[error("Unexpected response payload received from service")]
     UnexpectedResponse,
     /// A response whose echoed identifier differs from the one the request carried.
@@ -64,6 +69,7 @@ impl ClientError {
     pub fn server_protocol_code(&self) -> Option<u32> {
         match self {
             Self::ServerProtocolError { code, .. } => Some(*code),
+            Self::ConfigRevisionConflict { .. } => Some(ERROR_CODE_CONFIG_REVISION_CONFLICT),
             _ => None,
         }
     }
@@ -80,6 +86,13 @@ impl ClientError {
     /// `true` when the connected Windows account lacks the rights the request needs (SVC-05).
     pub fn is_unauthorized(&self) -> bool {
         matches!(self, ClientError::Unauthorized { .. })
+    }
+
+    /// `true` when a configuration submission was refused because its base revision was
+    /// superseded, so the caller should re-read the configuration instead of treating the
+    /// service as unreachable.
+    pub fn is_config_revision_conflict(&self) -> bool {
+        matches!(self, ClientError::ConfigRevisionConflict { .. })
     }
 }
 
@@ -215,6 +228,7 @@ impl CairnClient {
             ERROR_CODE_UNAUTHORIZED | ERROR_CODE_ADMIN_ONLY_QUERY => {
                 ClientError::Unauthorized { message }
             }
+            ERROR_CODE_CONFIG_REVISION_CONFLICT => ClientError::ConfigRevisionConflict { message },
             other => ClientError::ServerProtocolError {
                 code: other,
                 message,
@@ -484,15 +498,20 @@ impl CairnClient {
     ///
     /// Index configuration is a local-user operation: the service validates the document, persists
     /// it with its SYSTEM/Administrators descriptor and applies it without a UAC prompt.
-    /// `Ok((false, message))` carries a policy refusal (a standard user changing
-    /// `admin_only_query`, for example) or an invalid document.
+    /// `expected_revision` must be the revision `ConfigResult` returned for the document this
+    /// submission is based on; when another writer has since changed the configuration the
+    /// service refuses the submission with [`ClientError::ConfigRevisionConflict`] and the
+    /// document is not applied. `Ok((false, message))` carries a policy refusal (a standard
+    /// user changing `admin_only_query`, for example) or an invalid document.
     pub async fn submit_service_config(
         &mut self,
         config_toml: &str,
+        expected_revision: u64,
     ) -> Result<(bool, String), ClientError> {
         let envelope = self
             .send_request(&ClientRequest::SetConfig {
                 config_toml: config_toml.to_string(),
+                expected_revision,
             })
             .await?;
         match envelope.payload {
@@ -697,6 +716,21 @@ mod tests {
             "administrators-only query mode".to_string(),
         );
         assert!(matches!(admin_only, ClientError::Unauthorized { .. }));
+
+        let conflict = CairnClient::service_error(
+            ERROR_CODE_CONFIG_REVISION_CONFLICT,
+            "service configuration changed since it was read".to_string(),
+        );
+        assert!(matches!(
+            conflict,
+            ClientError::ConfigRevisionConflict { .. }
+        ));
+        assert!(conflict.is_config_revision_conflict());
+        assert!(!conflict.is_unauthorized());
+        assert_eq!(
+            conflict.server_protocol_code(),
+            Some(ERROR_CODE_CONFIG_REVISION_CONFLICT)
+        );
 
         let expired = CairnClient::service_error(
             cairn_protocol::message::ERROR_CODE_SESSION_EXPIRED,
@@ -1192,7 +1226,7 @@ mod tests {
             ),
             (
                 "submit_service_config",
-                client.submit_service_config("x = 1").await.map(|_| ()),
+                client.submit_service_config("x = 1", 0).await.map(|_| ()),
             ),
         ];
         drop(client);
@@ -1355,7 +1389,7 @@ mod tests {
         client.set_io_timeout(Duration::from_secs(30));
 
         let payload = "x".repeat(1024 * 1024);
-        let mut pending = Box::pin(client.submit_service_config(&payload));
+        let mut pending = Box::pin(client.submit_service_config(&payload, 0));
         if tokio::time::timeout(Duration::from_millis(50), &mut pending)
             .await
             .is_ok()
@@ -1384,7 +1418,9 @@ mod tests {
         server.connect().await.expect("stub connect");
         client.set_io_timeout(Duration::from_millis(150));
 
-        let unanswered = client.submit_service_config(&"x".repeat(1024 * 1024)).await;
+        let unanswered = client
+            .submit_service_config(&"x".repeat(1024 * 1024), 0)
+            .await;
         assert!(
             matches!(unanswered, Err(ClientError::Timeout)),
             "a server that never reads must time out, got {unanswered:?}"

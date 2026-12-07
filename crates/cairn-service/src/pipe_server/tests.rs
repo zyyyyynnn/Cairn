@@ -69,6 +69,7 @@ fn index_configuration_requests_are_accepted_from_a_standard_user_caller() {
         ClientRequest::Rescan { volume_id: None },
         ClientRequest::SetConfig {
             config_toml: "content_index_enabled = true".to_string(),
+            expected_revision: 0,
         },
     ] {
         let harness = Harness::new(ServiceConfig::default());
@@ -87,6 +88,7 @@ fn a_standard_user_can_set_index_configuration_but_not_admin_only_query() {
     let payload = harness.handle(
         ClientRequest::SetConfig {
             config_toml: "content_index_enabled = true".to_string(),
+            expected_revision: harness.engine.get_config().revision,
         },
         CallerAuthorization::StandardUser,
     );
@@ -103,6 +105,7 @@ fn a_standard_user_can_set_index_configuration_but_not_admin_only_query() {
     let payload = harness.handle(
         ClientRequest::SetConfig {
             config_toml: "admin_only_query = true".to_string(),
+            expected_revision: harness.engine.get_config().revision,
         },
         CallerAuthorization::StandardUser,
     );
@@ -125,6 +128,7 @@ fn a_standard_user_may_submit_the_current_admin_only_query_value() {
     match harness.handle(
         ClientRequest::SetConfig {
             config_toml: "admin_only_query = false".to_string(),
+            expected_revision: harness.engine.get_config().revision,
         },
         CallerAuthorization::StandardUser,
     ) {
@@ -143,6 +147,7 @@ fn an_administrator_may_change_admin_only_query() {
     match harness.handle(
         ClientRequest::SetConfig {
             config_toml: "admin_only_query = true".to_string(),
+            expected_revision: harness.engine.get_config().revision,
         },
         CallerAuthorization::Administrator,
     ) {
@@ -158,6 +163,68 @@ fn an_administrator_may_change_admin_only_query() {
         }
         other => panic!("unexpected response: {other:?}"),
     }
+}
+
+#[test]
+fn a_stale_config_submission_is_refused_with_the_revision_conflict_code() {
+    use cairn_protocol::message::ERROR_CODE_CONFIG_REVISION_CONFLICT;
+
+    let harness = Harness::new(ServiceConfig::default());
+    let read = harness.engine.get_config().revision;
+    harness.engine.update_config(ServiceConfig {
+        content_index_enabled: true,
+        ..harness.engine.get_config()
+    });
+
+    let payload = harness.handle(
+        ClientRequest::SetConfig {
+            config_toml: "content_index_enabled = false".to_string(),
+            expected_revision: read,
+        },
+        CallerAuthorization::Administrator,
+    );
+    assert_eq!(
+        denial(payload).0,
+        ERROR_CODE_CONFIG_REVISION_CONFLICT,
+        "a superseded revision must surface as its dedicated error code"
+    );
+    assert!(
+        harness.engine.get_config().content_index_enabled,
+        "the refused submission must not change the configuration"
+    );
+
+    match harness.handle(ClientRequest::GetConfig, CallerAuthorization::Administrator) {
+        ResponsePayload::ConfigResult { revision, .. } => {
+            assert_eq!(revision, harness.engine.get_config().revision);
+        }
+        other => panic!("unexpected response: {other:?}"),
+    }
+}
+
+#[test]
+fn a_standard_user_switch_attempt_is_refused_as_unauthorized_before_the_revision_check() {
+    let harness = Harness::new(ServiceConfig::default());
+    let read = harness.engine.get_config().revision;
+    harness.engine.update_config(ServiceConfig {
+        content_index_enabled: true,
+        ..harness.engine.get_config()
+    });
+
+    let payload = harness.handle(
+        ClientRequest::SetConfig {
+            config_toml: "admin_only_query = true".to_string(),
+            expected_revision: read,
+        },
+        CallerAuthorization::StandardUser,
+    );
+    match payload {
+        ResponsePayload::SetConfigAck { success, message } => {
+            assert!(!success);
+            assert!(message.contains("administrator"), "{message}");
+        }
+        other => panic!("unexpected response: {other:?}"),
+    }
+    assert!(!harness.engine.get_config().admin_only_query);
 }
 
 #[test]

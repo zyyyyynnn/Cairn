@@ -118,6 +118,7 @@ pub(super) fn content_config() -> ServiceConfig {
 }
 
 mod backfill;
+mod folder;
 mod lifecycle;
 mod query;
 mod worker_output;

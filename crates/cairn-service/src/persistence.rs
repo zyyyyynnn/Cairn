@@ -68,6 +68,17 @@ pub(crate) fn create_unique_temp_file(
 }
 
 pub(crate) fn atomic_write_bytes(target: &Path, bytes: &[u8]) -> Result<(), std::io::Error> {
+    atomic_write_bytes_prepared(target, bytes, |_| Ok(()))
+}
+
+pub(crate) fn atomic_write_bytes_prepared<F>(
+    target: &Path,
+    bytes: &[u8],
+    prepare: F,
+) -> Result<(), std::io::Error>
+where
+    F: FnOnce(&Path) -> Result<(), std::io::Error>,
+{
     let parent = match target.parent() {
         Some(dir) if !dir.as_os_str().is_empty() => dir,
         _ => Path::new("."),
@@ -81,6 +92,7 @@ pub(crate) fn atomic_write_bytes(target: &Path, bytes: &[u8]) -> Result<(), std:
     file.write_all(bytes)?;
     file.sync_all()?;
     drop(file);
+    prepare(&tmp_path)?;
     atomic_replace_file(&tmp_path, target)?;
     guard.disarm();
     Ok(())
@@ -806,6 +818,54 @@ mod tests {
         assert!(
             leftover_temps.is_empty(),
             "unexpected leftover temp files: {leftover_temps:?}"
+        );
+    }
+
+    #[test]
+    fn prepare_runs_on_the_written_temporary_before_the_target_is_replaced() {
+        use std::cell::RefCell;
+
+        let temp = tempdir().unwrap();
+        let target = temp.path().join("service.toml");
+        fs::write(&target, b"old contents").unwrap();
+
+        let observed = RefCell::new(Vec::new());
+        atomic_write_bytes_prepared(&target, b"new contents", |tmp| {
+            observed.borrow_mut().push(fs::read(tmp)?);
+            observed.borrow_mut().push(fs::read(&target)?);
+            Ok(())
+        })
+        .unwrap();
+
+        assert_eq!(
+            observed.into_inner(),
+            [b"new contents".to_vec(), b"old contents".to_vec()],
+            "prepare must see the new bytes in the temporary while the target still holds the old"
+        );
+        assert_eq!(fs::read(&target).unwrap(), b"new contents");
+    }
+
+    #[test]
+    fn a_refused_prepare_leaves_the_target_untouched_and_removes_the_temporary() {
+        let temp = tempdir().unwrap();
+        let target = temp.path().join("service.toml");
+        fs::write(&target, b"old contents").unwrap();
+
+        let refused = atomic_write_bytes_prepared(&target, b"new contents", |_| {
+            Err(std::io::Error::other("refused"))
+        });
+        let error = refused.expect_err("a refused prepare must fail the write");
+        assert_eq!(error.kind(), std::io::ErrorKind::Other, "{error}");
+        assert_eq!(fs::read(&target).unwrap(), b"old contents");
+
+        let leftover_temps: Vec<_> = fs::read_dir(temp.path())
+            .unwrap()
+            .filter_map(Result::ok)
+            .filter(|entry| entry.file_name().to_string_lossy().ends_with(".tmp"))
+            .collect();
+        assert!(
+            leftover_temps.is_empty(),
+            "temporaries left: {leftover_temps:?}"
         );
     }
 }

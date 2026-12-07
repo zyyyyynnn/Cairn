@@ -4,7 +4,47 @@
 
 use super::MultiVolumeEngine;
 use crate::config::ServiceConfig;
+use std::fmt;
 use std::sync::atomic::Ordering;
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum ConfigApplyError {
+    Rejected(String),
+    RevisionConflict {
+        expected_revision: u64,
+        current_revision: u64,
+    },
+}
+
+impl fmt::Display for ConfigApplyError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            ConfigApplyError::Rejected(reason) => f.write_str(reason),
+            ConfigApplyError::RevisionConflict {
+                expected_revision,
+                current_revision,
+            } => write!(
+                f,
+                "service configuration changed since it was read (expected revision \
+                 {expected_revision}, current revision {current_revision}); re-read the \
+                 configuration and resubmit"
+            ),
+        }
+    }
+}
+
+impl std::error::Error for ConfigApplyError {}
+
+enum ConfigApplyOutcome {
+    Changed {
+        previous_content_enabled: bool,
+        property_scope_changed: bool,
+        applied: ServiceConfig,
+    },
+    Unchanged {
+        applied: ServiceConfig,
+    },
+}
 
 impl MultiVolumeEngine {
     pub fn get_config(&self) -> ServiceConfig {
@@ -20,26 +60,81 @@ impl MultiVolumeEngine {
         persist: bool,
         build: impl FnOnce(&ServiceConfig) -> Result<ServiceConfig, String>,
     ) -> Result<(), String> {
+        self.apply_config_change_checked(persist, None, build)
+            .map_err(|error| error.to_string())
+    }
+
+    fn apply_config_change_checked(
+        &self,
+        persist: bool,
+        expected_revision: Option<u64>,
+        build: impl FnOnce(&ServiceConfig) -> Result<ServiceConfig, String>,
+    ) -> Result<(), ConfigApplyError> {
         let _serialized = self.config_apply_lock.lock().unwrap();
         let path = self.config_path.clone();
-        let (previous_enabled, property_scope_changed, applied) = {
+        let outcome = {
             let mut cfg = self.config.write().unwrap();
-            let next = build(&cfg)?;
-            next.validate()?;
-            if persist {
-                next.save_atomic_secure(&path)
-                    .map_err(|e| format!("could not persist {}: {e}", path.display()))?;
+            let mut next = build(&cfg).map_err(ConfigApplyError::Rejected)?;
+            if let Some(expected_revision) = expected_revision
+                && expected_revision != cfg.revision
+            {
+                return Err(ConfigApplyError::RevisionConflict {
+                    expected_revision,
+                    current_revision: cfg.revision,
+                });
             }
-            let previous_enabled = cfg.content_index_enabled;
-            let property_scope_changed = cfg.excluded_drives != next.excluded_drives
-                || cfg.excluded_paths != next.excluded_paths
-                || cfg.content_excluded_paths != next.content_excluded_paths;
-            *cfg = next.clone();
-            (previous_enabled, property_scope_changed, next)
+            next.revision = cfg.revision;
+            if next == *cfg {
+                if persist && !self.config_trusted.load(Ordering::SeqCst) {
+                    next.save_atomic_secure(&path).map_err(|e| {
+                        ConfigApplyError::Rejected(format!(
+                            "could not persist {}: {e}",
+                            path.display()
+                        ))
+                    })?;
+                    self.config_trusted.store(true, Ordering::SeqCst);
+                }
+                ConfigApplyOutcome::Unchanged {
+                    applied: cfg.clone(),
+                }
+            } else {
+                next.revision = cfg.revision.checked_add(1).ok_or_else(|| {
+                    ConfigApplyError::Rejected(
+                        "service configuration revision overflow".to_string(),
+                    )
+                })?;
+                next.validate().map_err(ConfigApplyError::Rejected)?;
+                if persist {
+                    next.save_atomic_secure(&path).map_err(|e| {
+                        ConfigApplyError::Rejected(format!(
+                            "could not persist {}: {e}",
+                            path.display()
+                        ))
+                    })?;
+                    self.config_trusted.store(true, Ordering::SeqCst);
+                }
+                let previous_enabled = cfg.content_index_enabled;
+                let property_scope_changed = cfg.excluded_drives != next.excluded_drives
+                    || cfg.excluded_paths != next.excluded_paths
+                    || cfg.content_excluded_paths != next.content_excluded_paths;
+                *cfg = next.clone();
+                ConfigApplyOutcome::Changed {
+                    previous_content_enabled: previous_enabled,
+                    property_scope_changed,
+                    applied: next,
+                }
+            }
         };
-        if persist {
-            self.config_trusted.store(true, Ordering::SeqCst);
-        }
+        let (previous_enabled, property_scope_changed, applied) = match outcome {
+            ConfigApplyOutcome::Changed {
+                previous_content_enabled,
+                property_scope_changed,
+                applied,
+            } => (previous_content_enabled, property_scope_changed, applied),
+            ConfigApplyOutcome::Unchanged { applied } => {
+                (applied.content_index_enabled, false, applied)
+            }
+        };
         self.apply_content_switch(previous_enabled, applied.content_index_enabled);
         self.apply_property_config_change(applied.property_index_enabled, property_scope_changed);
         {
@@ -93,14 +188,21 @@ impl MultiVolumeEngine {
         })
     }
 
+    /// Applies a submitted configuration document under optimistic concurrency: the document
+    /// is accepted only while `expected_revision` is still the engine's current revision.
+    /// Parsing precedes the lock (it touches no shared state); inside the lock the
+    /// administrators-only switch check precedes the revision compare, which precedes
+    /// validation and the secured write.
     pub fn apply_config_toml(
         &self,
         config_toml: &str,
+        expected_revision: u64,
         allow_admin_only_query_change: bool,
-    ) -> Result<(), String> {
-        let parsed: ServiceConfig = toml::from_str(config_toml)
-            .map_err(|e| format!("invalid service configuration: {e}"))?;
-        self.apply_config_change(true, |current| {
+    ) -> Result<(), ConfigApplyError> {
+        let parsed: ServiceConfig = toml::from_str(config_toml).map_err(|e| {
+            ConfigApplyError::Rejected(format!("invalid service configuration: {e}"))
+        })?;
+        self.apply_config_change_checked(true, Some(expected_revision), |current| {
             check_admin_only_query_change(current, &parsed, allow_admin_only_query_change)?;
             Ok(parsed.clone())
         })
@@ -120,7 +222,7 @@ fn check_admin_only_query_change(
 
 #[cfg(test)]
 mod tests {
-    use super::{MultiVolumeEngine, check_admin_only_query_change};
+    use super::{ConfigApplyError, MultiVolumeEngine, check_admin_only_query_change};
     use crate::config::ServiceConfig;
 
     fn config(admin_only_query: bool) -> ServiceConfig {
@@ -140,14 +242,71 @@ mod tests {
         let serialized = toml::to_string_pretty(&submitted).expect("serialize config");
 
         let error = engine
-            .apply_config_toml(&serialized, true)
+            .apply_config_toml(&serialized, before.revision, true)
             .expect_err("an oversized content index must be rejected");
-        assert!(error.contains("content_index_max_bytes"), "{error}");
+        assert!(
+            error.to_string().contains("content_index_max_bytes"),
+            "{error}"
+        );
 
         let after = engine.get_config();
         assert_eq!(
             toml::to_string(&after).expect("serialize current config"),
             toml::to_string(&before).expect("serialize original config")
+        );
+        assert_eq!(
+            after.revision, before.revision,
+            "a refused change must not advance the revision"
+        );
+    }
+
+    #[test]
+    fn an_unchanged_submission_succeeds_without_advancing_the_revision() {
+        let temp = tempfile::tempdir().expect("tempdir");
+        let engine = MultiVolumeEngine::with_index_dir_and_drives(temp.path(), vec![]);
+        let before = engine.get_config();
+        engine.update_config(before.clone());
+        assert_eq!(
+            engine.get_config().revision,
+            before.revision,
+            "a submission without changes must not advance the revision"
+        );
+        let mut changed = before.clone();
+        changed.content_index_max_bytes = 2048;
+        engine.update_config(changed);
+        assert_eq!(
+            engine.get_config().revision,
+            before.revision + 1,
+            "a later real change advances from the unadvanced revision"
+        );
+    }
+
+    #[test]
+    fn an_unchanged_persisted_submission_neither_rewrites_the_file_nor_advances() {
+        let temp = tempfile::tempdir().expect("tempdir");
+        let config_path = temp.path().join("service.toml");
+        let engine = MultiVolumeEngine::with_paths(
+            &temp.path().join("index"),
+            &temp.path().join("content"),
+            &config_path,
+            vec![],
+            ServiceConfig::default(),
+        );
+        let before = engine.get_config();
+        let serialized = toml::to_string_pretty(&before).expect("serialize config");
+        std::fs::write(&config_path, &serialized).expect("write config file");
+        engine
+            .apply_config_toml(&serialized, before.revision, true)
+            .expect("an unchanged persisted submission succeeds");
+        assert_eq!(
+            engine.get_config().revision,
+            before.revision,
+            "an unchanged submission must not advance the revision"
+        );
+        assert_eq!(
+            std::fs::read(&config_path).expect("read config file"),
+            serialized.as_bytes(),
+            "an unchanged submission must not rewrite the file"
         );
     }
 
@@ -168,14 +327,18 @@ mod tests {
         let serialized = toml::to_string_pretty(&submitted).expect("serialize config");
 
         let error = engine
-            .apply_config_toml(&serialized, true)
+            .apply_config_toml(&serialized, before.revision, true)
             .expect_err("a directory cannot be replaced by the configuration file");
-        assert!(error.contains("could not persist"), "{error}");
+        assert!(error.to_string().contains("could not persist"), "{error}");
 
         let after = engine.get_config();
         assert_eq!(
             toml::to_string(&after).expect("serialize current config"),
             toml::to_string(&before).expect("serialize original config")
+        );
+        assert_eq!(
+            after.revision, before.revision,
+            "a refused change must not advance the revision"
         );
         assert!(temp.path().is_dir());
     }
@@ -200,5 +363,142 @@ mod tests {
             .expect("keeping the mode as it is is not a change");
         check_admin_only_query_change(&off, &on, true).expect("an administrator may switch it on");
         check_admin_only_query_change(&on, &off, true).expect("an administrator may switch it off");
+    }
+
+    #[test]
+    fn a_stale_expected_revision_is_refused_and_the_configuration_is_unchanged() {
+        let temp = tempfile::tempdir().expect("tempdir");
+        let engine = MultiVolumeEngine::with_index_dir_and_drives(temp.path(), vec![]);
+        let before = engine.get_config();
+
+        engine.update_config(ServiceConfig {
+            content_index_enabled: true,
+            ..before.clone()
+        });
+        let current = engine.get_config();
+        assert_eq!(current.revision, before.revision + 1);
+
+        let error = engine
+            .apply_config_toml("content_index_enabled = false\n", before.revision, true)
+            .expect_err("a submission based on a superseded revision must be refused");
+        assert_eq!(
+            error,
+            ConfigApplyError::RevisionConflict {
+                expected_revision: before.revision,
+                current_revision: current.revision,
+            }
+        );
+
+        let after = engine.get_config();
+        assert_eq!(after.revision, current.revision);
+        assert!(
+            after.content_index_enabled,
+            "the refused write must not land"
+        );
+    }
+
+    #[test]
+    fn a_second_submission_at_the_same_revision_is_refused_after_the_first_lands() {
+        let temp = tempfile::tempdir().expect("tempdir");
+        let engine = MultiVolumeEngine::with_index_dir_and_drives(temp.path(), vec![]);
+        let before = engine.get_config();
+
+        engine.update_config(ServiceConfig {
+            content_index_enabled: true,
+            ..before.clone()
+        });
+        assert_eq!(engine.get_config().revision, before.revision + 1);
+
+        let error = engine
+            .apply_config_toml("content_index_enabled = true\n", before.revision, true)
+            .expect_err("the same expected revision must not be accepted twice");
+        assert!(matches!(
+            error,
+            ConfigApplyError::RevisionConflict {
+                expected_revision,
+                ..
+            } if expected_revision == before.revision
+        ));
+        assert_eq!(engine.get_config().revision, before.revision + 1);
+    }
+
+    #[test]
+    fn a_matching_revision_is_not_refused_as_a_conflict() {
+        let temp = tempfile::tempdir().expect("tempdir");
+        let engine = MultiVolumeEngine::with_paths(
+            &temp.path().join("index"),
+            &temp.path().join("content"),
+            &temp.path().join("service.toml"),
+            vec![],
+            ServiceConfig::default(),
+        );
+        let before = engine.get_config();
+
+        match engine.apply_config_toml("content_index_enabled = true\n", before.revision, true) {
+            Ok(()) => {
+                assert_eq!(engine.get_config().revision, before.revision + 1);
+                assert!(engine.get_config().content_index_enabled);
+            }
+            Err(error) => {
+                assert!(
+                    matches!(error, ConfigApplyError::Rejected(_)),
+                    "a matching revision must not conflict: {error}"
+                );
+                assert!(error.to_string().contains("could not persist"), "{error}");
+                assert_eq!(engine.get_config().revision, before.revision);
+                assert!(!engine.get_config().content_index_enabled);
+            }
+        }
+    }
+
+    #[test]
+    fn an_administrators_only_switch_refusal_precedes_the_revision_check() {
+        let temp = tempfile::tempdir().expect("tempdir");
+        let engine = MultiVolumeEngine::with_index_dir_and_drives(temp.path(), vec![]);
+        let before = engine.get_config();
+        engine.update_config(ServiceConfig {
+            content_index_enabled: true,
+            ..before.clone()
+        });
+
+        let error = engine
+            .apply_config_toml("admin_only_query = true\n", before.revision, false)
+            .expect_err("a standard user must not switch the mode on");
+        assert!(
+            matches!(error, ConfigApplyError::Rejected(_)),
+            "authorization is reported before the stale revision: {error}"
+        );
+        assert!(error.to_string().contains("administrator"), "{error}");
+        assert_eq!(engine.get_config().revision, before.revision + 1);
+        assert!(!engine.get_config().admin_only_query);
+    }
+
+    #[test]
+    fn reload_advances_the_revision_so_pre_reload_submissions_conflict() {
+        let temp = tempfile::tempdir().expect("tempdir");
+        let config_path = temp.path().join("service.toml");
+        let engine = MultiVolumeEngine::with_paths(
+            &temp.path().join("index"),
+            &temp.path().join("content"),
+            &config_path,
+            vec![],
+            ServiceConfig::default(),
+        );
+        std::fs::write(&config_path, "content_index_enabled = true\n").expect("write config");
+        let before = engine.get_config();
+
+        engine
+            .reload_config_from(&config_path)
+            .expect("reload the written configuration");
+
+        let current = engine.get_config();
+        assert!(current.content_index_enabled);
+        assert_eq!(current.revision, before.revision + 1);
+
+        let error = engine
+            .apply_config_toml("content_index_enabled = false\n", before.revision, true)
+            .expect_err("a submission based on the pre-reload revision must be refused");
+        assert!(matches!(error, ConfigApplyError::RevisionConflict { .. }));
+        assert!(engine.get_config().content_index_enabled);
     }
 }

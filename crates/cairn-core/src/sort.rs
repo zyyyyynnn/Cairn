@@ -7,11 +7,17 @@
 use crate::arena::NamePool;
 use crate::engine::CancellationToken;
 use crate::model::FileRecord;
-use crate::path_cache::{DirectoryPathCache, root_path_for_drive};
+use crate::path_cache::DirectoryPathCache;
+#[cfg(test)]
+use crate::path_cache::root_path_for_drive;
 use crate::property_store::{PropertyKind, PropertySideTables, SourceId};
 use rayon::prelude::*;
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
 use std::sync::Arc;
+
+mod presorted;
+
+pub use self::presorted::PresortedIndices;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
 pub enum SortColumn {
@@ -57,6 +63,19 @@ impl SortColumn {
             SortColumn::Framerate => Some(PropertyKind::Framerate),
             _ => None,
         }
+    }
+
+    /// Returns whether this column has a resident presorted index.
+    pub const fn supports_presorted(self) -> bool {
+        matches!(
+            self,
+            SortColumn::Name
+                | SortColumn::Path
+                | SortColumn::Size
+                | SortColumn::DateModified
+                | SortColumn::DateCreated
+                | SortColumn::Extension
+        )
     }
 }
 
@@ -339,16 +358,6 @@ pub fn cmp_ascii_ignore_case(a: &str, b: &str) -> Ordering {
         .cmp(b.bytes().map(|b| b.to_ascii_lowercase()))
 }
 
-/// Presorted arrays of record indices for zero-latency sorting on large datasets.
-/// Each presorted index consumes exactly 4 Bytes / record (16 MB for 4 million items).
-#[derive(Default, Clone)]
-pub struct PresortedIndices {
-    pub by_name: Vec<u32>,
-    pub by_size: Vec<u32>,
-    pub by_date_modified: Vec<u32>,
-    pub by_path: Vec<u32>,
-}
-
 #[derive(Clone, Copy)]
 struct NameSortEntry {
     idx: u32,
@@ -615,30 +624,6 @@ fn apply_sort_dir(ord: Ordering, dir: SortDirection) -> Ordering {
 
 const PACKED_SORT_THRESHOLD: usize = 1024;
 
-fn build_presorted_by_key<K: Send + Sync>(
-    count: u32,
-    records: &[FileRecord],
-    arena: &NamePool,
-    make_key: impl Fn(u32, &FileRecord) -> K + Sync,
-    cmp_key: impl Fn(&K, &K) -> Ordering + Sync,
-) -> Vec<u32> {
-    let mut entries: Vec<(K, NameSortEntry)> = (0..count)
-        .into_par_iter()
-        .map(|idx| {
-            let rec = &records[idx as usize];
-            (make_key(idx, rec), make_name_entry(rec, idx, arena))
-        })
-        .collect();
-    entries.par_sort_unstable_by(|(ka, na), (kb, nb)| {
-        cmp_key(ka, kb)
-            .then_with(|| cmp_name_entries(na, nb, arena))
-            .then_with(|| na.idx.cmp(&nb.idx))
-    });
-    let mut out = Vec::with_capacity(count as usize);
-    out.extend(entries.into_iter().map(|(_, n)| n.idx));
-    out
-}
-
 fn packed_sort_by_key<K: Send + Sync>(
     indices: &mut [u32],
     records: &[FileRecord],
@@ -688,150 +673,6 @@ fn packed_sort_property_by_key<T: Send + Sync>(
     });
     for (dst, (_, index)) in indices.iter_mut().zip(entries) {
         *dst = index;
-    }
-}
-
-impl PresortedIndices {
-    pub fn clear(&mut self) {
-        *self = Self::default();
-    }
-
-    /// Clears all columns and releases backing buffers immediately.
-    pub fn clear_and_shrink(&mut self) {
-        self.clear();
-    }
-
-    /// Returns allocated backing bytes across all built presorted columns.
-    pub fn allocated_bytes(&self) -> usize {
-        (self.by_name.capacity()
-            + self.by_size.capacity()
-            + self.by_date_modified.capacity()
-            + self.by_path.capacity())
-            * size_of::<u32>()
-    }
-
-    /// Ensures a single resident presorted column (`Name`, `Size`, `DateModified`, or `Path`) is built.
-    /// Builds or updates one column's order under an arbitrary pre-normalized `root`.
-    pub fn ensure_column_with_root(
-        &mut self,
-        col: SortColumn,
-        records: &[FileRecord],
-        arena: &NamePool,
-        path_cache: &DirectoryPathCache,
-        root: &Arc<str>,
-    ) {
-        let count = records.len() as u32;
-        if count == 0 {
-            return;
-        }
-
-        match col {
-            SortColumn::Name if self.by_name.is_empty() => {
-                let mut entries: Vec<NameSortEntry> = (0..count)
-                    .into_par_iter()
-                    .map(|idx| make_name_entry(&records[idx as usize], idx, arena))
-                    .collect();
-                entries.par_sort_unstable_by(|a, b| {
-                    cmp_name_entries(a, b, arena).then_with(|| a.idx.cmp(&b.idx))
-                });
-                let mut by_name = Vec::with_capacity(count as usize);
-                by_name.extend(entries.into_iter().map(|e| e.idx));
-                self.by_name = by_name;
-            }
-            SortColumn::Size if self.by_size.is_empty() => {
-                self.by_size =
-                    build_presorted_by_key(count, records, arena, |_, r| r.size, Ord::cmp);
-            }
-            SortColumn::DateModified if self.by_date_modified.is_empty() => {
-                self.by_date_modified =
-                    build_presorted_by_key(count, records, arena, |_, r| r.modified_ts, Ord::cmp);
-            }
-            SortColumn::Path if self.by_path.is_empty() => {
-                let mut by_path: Vec<u32> = (0..count).collect();
-                by_path.par_sort_unstable_by(|&a, &b| {
-                    let pa = path_cache.get_parent_path_with_root(records, arena, root, a);
-                    let pb = path_cache.get_parent_path_with_root(records, arena, root, b);
-                    pa.cmp(&pb)
-                        .then_with(|| cmp_name_only(records, arena, a, b))
-                        .then_with(|| a.cmp(&b))
-                });
-                self.by_path = by_path;
-            }
-            _ => {}
-        }
-    }
-
-    /// Merges changed/inserted records into the cached column, filtering out `removed` indices.
-    pub fn merge_changed(
-        &mut self,
-        col: SortColumn,
-        changed: &mut Vec<u32>,
-        removed: impl Fn(u32) -> bool,
-        ctx: &SortContext<'_>,
-    ) {
-        let base = match col {
-            SortColumn::Name => &mut self.by_name,
-            SortColumn::Size => &mut self.by_size,
-            SortColumn::DateModified => &mut self.by_date_modified,
-            SortColumn::Path => &mut self.by_path,
-            _ => return,
-        };
-        changed.sort_unstable_by(|&a, &b| cmp_indices(col, a, b, ctx).then_with(|| a.cmp(&b)));
-        let base_len = base.len();
-        let mut merged = Vec::with_capacity(base_len + changed.len());
-        let (mut left, mut right) = (0usize, 0usize);
-        loop {
-            while left < base_len && removed(base[left]) {
-                left += 1;
-            }
-            if left >= base_len || right >= changed.len() {
-                break;
-            }
-            let ord = cmp_indices(col, base[left], changed[right], ctx)
-                .then_with(|| base[left].cmp(&changed[right]));
-            if ord == Ordering::Greater {
-                merged.push(changed[right]);
-                right += 1;
-            } else {
-                merged.push(base[left]);
-                left += 1;
-            }
-        }
-        while left < base_len {
-            if !removed(base[left]) {
-                merged.push(base[left]);
-            }
-            left += 1;
-        }
-        merged.extend_from_slice(&changed[right..]);
-        *base = merged;
-        changed.clear();
-    }
-
-    /// Builds the four resident presorted columns (`Name`, `Size`, `DateModified`, `Path`).
-    pub fn build(
-        records: &[FileRecord],
-        arena: &NamePool,
-        path_cache: &DirectoryPathCache,
-        drive_letter: char,
-    ) -> Self {
-        let root = root_path_for_drive(drive_letter);
-        Self::build_with_root(records, arena, path_cache, &root)
-    }
-
-    /// Variant of [`Self::build`] accepting an arbitrary pre-normalized `root`.
-    pub fn build_with_root(
-        records: &[FileRecord],
-        arena: &NamePool,
-        path_cache: &DirectoryPathCache,
-        root: &Arc<str>,
-    ) -> Self {
-        let mut indices = Self::default();
-        indices.ensure_column_with_root(SortColumn::Name, records, arena, path_cache, root);
-        indices.ensure_column_with_root(SortColumn::Size, records, arena, path_cache, root);
-        indices.ensure_column_with_root(SortColumn::DateModified, records, arena, path_cache, root);
-        indices.ensure_column_with_root(SortColumn::Path, records, arena, path_cache, root);
-        indices
     }
 }
 
@@ -1270,6 +1111,146 @@ mod tests {
             0,
             "PresortedIndices::clear must drop backing allocations instead of keeping empty Vec shells"
         );
+    }
+
+    #[test]
+    fn presorted_date_created_and_extension_match_full_sort_and_merge() {
+        let mut arena = NamePool::default();
+        let mut records = Vec::new();
+        for (name, created_ts) in [
+            ("b.TXT", 30),
+            ("a.txt", 10),
+            ("c.log", 10),
+            ("d", 20),
+            ("e.TXT", 10),
+            ("f.rs", 40),
+        ] {
+            let (name_offset, name_len, ext_offset) = arena.insert(name);
+            records.push(FileRecord {
+                frn: records.len() as u64 + 1,
+                parent_idx: FileRecord::ROOT_PARENT,
+                name_offset,
+                name_len,
+                ext_offset,
+                volume_id: 0,
+                flags: 0,
+                size: 0,
+                modified_ts: 0,
+                created_ts,
+            });
+        }
+        let path_cache = DirectoryPathCache::new();
+        let root = root_path_for_drive('C');
+        let cancel = CancellationToken::new();
+        let full_sort = |ctx: &SortContext<'_>, col: SortColumn| {
+            let mut indices: Vec<u32> = (0..records.len() as u32).collect();
+            sort_indices_with_spec(
+                &mut indices,
+                ctx,
+                &SortSpec::single(col, SortDirection::Ascending),
+                &cancel,
+            );
+            indices
+        };
+
+        let ctx = SortContext::for_root(&records, &arena, &path_cache, &root);
+        let mut presorted = PresortedIndices::default();
+        for col in [SortColumn::DateCreated, SortColumn::Extension] {
+            presorted.ensure_column_with_root(col, &records, &arena, &path_cache, &root);
+        }
+        assert_eq!(
+            presorted.by_date_created,
+            full_sort(&ctx, SortColumn::DateCreated)
+        );
+        assert_eq!(
+            presorted.by_extension,
+            full_sort(&ctx, SortColumn::Extension)
+        );
+        assert_eq!(presorted.by_extension[0], 3);
+        assert_eq!(presorted.by_date_created[0], 1);
+
+        records[5].created_ts = 5;
+        let ctx = SortContext::for_root(&records, &arena, &path_cache, &root);
+        let mut changed = vec![5];
+        presorted.merge_changed(SortColumn::DateCreated, &mut changed, |i| i == 5, &ctx);
+        let mut indices: Vec<u32> = (0..records.len() as u32).collect();
+        sort_indices_with_spec(
+            &mut indices,
+            &ctx,
+            &SortSpec::single(SortColumn::DateCreated, SortDirection::Ascending),
+            &cancel,
+        );
+        assert_eq!(presorted.by_date_created, indices);
+
+        let (name_offset, name_len, ext_offset) = arena.insert("f.md");
+        records[5].name_offset = name_offset;
+        records[5].name_len = name_len;
+        records[5].ext_offset = ext_offset;
+        let ctx = SortContext::for_root(&records, &arena, &path_cache, &root);
+        let mut changed = vec![5];
+        presorted.merge_changed(SortColumn::Extension, &mut changed, |i| i == 5, &ctx);
+        let mut indices: Vec<u32> = (0..records.len() as u32).collect();
+        sort_indices_with_spec(
+            &mut indices,
+            &ctx,
+            &SortSpec::single(SortColumn::Extension, SortDirection::Ascending),
+            &cancel,
+        );
+        assert_eq!(presorted.by_extension, indices);
+    }
+
+    #[test]
+    fn presorted_packed_date_created_and_extension_match_full_sort() {
+        let mut arena = NamePool::default();
+        let mut records = Vec::with_capacity(2_048);
+        for i in 0..2_048u64 {
+            let ext = ["txt", "log", "rs", "md"][(i % 4) as usize];
+            let (name_offset, name_len, ext_offset) = arena.insert(&format!("item_{i:04}.{ext}"));
+            records.push(FileRecord {
+                frn: i + 1,
+                parent_idx: FileRecord::ROOT_PARENT,
+                name_offset,
+                name_len,
+                ext_offset,
+                volume_id: 0,
+                flags: 0,
+                size: 0,
+                modified_ts: 0,
+                created_ts: ((i * 7919) % 500) as i64,
+            });
+        }
+        assert!(
+            records.len() > PACKED_SORT_THRESHOLD,
+            "fixture must cross the packed-sort threshold"
+        );
+
+        let path_cache = DirectoryPathCache::new();
+        let root = root_path_for_drive('C');
+        let cancel = CancellationToken::new();
+        let ctx = SortContext::for_root(&records, &arena, &path_cache, &root);
+        let full_sort = |col: SortColumn| {
+            let mut indices: Vec<u32> = (0..records.len() as u32).collect();
+            sort_indices_with_spec(
+                &mut indices,
+                &ctx,
+                &SortSpec::single(col, SortDirection::Ascending),
+                &cancel,
+            );
+            indices
+        };
+
+        let mut presorted = PresortedIndices::default();
+        for col in [SortColumn::DateCreated, SortColumn::Extension] {
+            presorted.ensure_column_with_root(col, &records, &arena, &path_cache, &root);
+        }
+        assert_eq!(presorted.by_date_created.len(), 2_048);
+        assert_eq!(presorted.by_extension.len(), 2_048);
+        assert_ne!(presorted.by_date_created, presorted.by_extension);
+        assert_eq!(
+            presorted.by_date_created,
+            full_sort(SortColumn::DateCreated)
+        );
+        assert_eq!(presorted.by_extension, full_sort(SortColumn::Extension));
     }
 
     #[test]

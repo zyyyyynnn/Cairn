@@ -8,10 +8,7 @@ use cairn_core::query::single_ascending_column;
 use cairn_core::sort::SortSpec;
 
 pub(in crate::sync_engine) fn supports_presorted_column(col: SortColumn) -> bool {
-    matches!(
-        col,
-        SortColumn::Name | SortColumn::Size | SortColumn::DateModified | SortColumn::Path
-    )
+    col.supports_presorted()
 }
 
 pub(in crate::sync_engine) fn orders_for<'a>(
@@ -93,6 +90,8 @@ impl PresortedCache {
             SortColumn::Name => &self.indices.by_name,
             SortColumn::Size => &self.indices.by_size,
             SortColumn::DateModified => &self.indices.by_date_modified,
+            SortColumn::DateCreated => &self.indices.by_date_created,
+            SortColumn::Extension => &self.indices.by_extension,
             SortColumn::Path => &self.indices.by_path,
             _ => return None,
         };
@@ -154,9 +153,9 @@ impl PresortedCache {
         dates: bool,
     ) {
         let affects = match self.column {
-            Some(SortColumn::Name | SortColumn::Path) => names,
+            Some(SortColumn::Name | SortColumn::Path | SortColumn::Extension) => names,
             Some(SortColumn::Size) => sizes,
-            Some(SortColumn::DateModified) => dates,
+            Some(SortColumn::DateModified | SortColumn::DateCreated) => dates,
             _ => false,
         };
         if !affects {
@@ -289,5 +288,177 @@ impl VolumeIndex {
 
     pub fn presorted_version(&self) -> u64 {
         self.presorted.version
+    }
+}
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn fixture() -> (Vec<FileRecord>, NamePool) {
+        let mut arena = NamePool::default();
+        let mut records = Vec::new();
+        for (name, created_ts) in [
+            ("b.TXT", 30),
+            ("a.txt", 10),
+            ("c.log", 10),
+            ("d", 20),
+            ("e.TXT", 10),
+            ("f.rs", 40),
+        ] {
+            let (name_offset, name_len, ext_offset) = arena.insert(name);
+            records.push(FileRecord {
+                frn: records.len() as u64 + 1,
+                parent_idx: FileRecord::ROOT_PARENT,
+                name_offset,
+                name_len,
+                ext_offset,
+                volume_id: 0,
+                flags: 0,
+                size: 0,
+                modified_ts: 0,
+                created_ts,
+            });
+        }
+        (records, arena)
+    }
+
+    fn full_sort(
+        records: &[FileRecord],
+        arena: &NamePool,
+        path_cache: &DirectoryPathCache,
+        root: &Arc<str>,
+        col: SortColumn,
+    ) -> Vec<u32> {
+        let ctx = cairn_core::SortContext::for_root(records, arena, path_cache, root);
+        let mut indices: Vec<u32> = (0..records.len() as u32).collect();
+        cairn_core::sort::sort_indices_with_spec(
+            &mut indices,
+            &ctx,
+            &cairn_core::sort::SortSpec::single(col, cairn_core::sort::SortDirection::Ascending),
+            &cairn_core::engine::CancellationToken::new(),
+        );
+        indices
+    }
+
+    #[test]
+    fn date_created_and_extension_are_supported_and_match_full_sort() {
+        assert!(supports_presorted_column(SortColumn::DateCreated));
+        assert!(supports_presorted_column(SortColumn::Extension));
+        assert!(!supports_presorted_column(SortColumn::Length));
+        assert!(!supports_presorted_column(SortColumn::Author));
+
+        let (records, arena) = fixture();
+        let path_cache = DirectoryPathCache::new();
+        let root = cairn_core::path_cache::root_path_for_drive('C');
+        let mut cache = PresortedCache::default();
+        for col in [SortColumn::DateCreated, SortColumn::Extension] {
+            cache.ensure_column(col, &records, &arena, &path_cache, &root);
+            assert_eq!(
+                cache.order(col).expect("column built"),
+                full_sort(&records, &arena, &path_cache, &root, col).as_slice(),
+                "{col:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn reposition_flags_gate_date_created_and_extension_snapshots() {
+        let (mut records, mut arena) = fixture();
+        let path_cache = DirectoryPathCache::new();
+        let root = cairn_core::path_cache::root_path_for_drive('C');
+        let mut cache = PresortedCache::default();
+
+        cache.ensure_column(
+            SortColumn::DateCreated,
+            &records,
+            &arena,
+            &path_cache,
+            &root,
+        );
+        let before = cache
+            .order(SortColumn::DateCreated)
+            .expect("built")
+            .to_vec();
+        records[5].created_ts = 5;
+        cache.mark_repositioned(records.len(), [5], false, true, false);
+        assert_eq!(
+            cache.order(SortColumn::DateCreated),
+            Some(before.as_slice()),
+            "a size-only change must not invalidate the date-created snapshot"
+        );
+        cache.mark_repositioned(records.len(), [5], false, false, true);
+        assert_eq!(cache.order(SortColumn::DateCreated), None);
+        cache.ensure_column(
+            SortColumn::DateCreated,
+            &records,
+            &arena,
+            &path_cache,
+            &root,
+        );
+        assert_eq!(
+            cache.order(SortColumn::DateCreated),
+            Some(
+                full_sort(
+                    &records,
+                    &arena,
+                    &path_cache,
+                    &root,
+                    SortColumn::DateCreated
+                )
+                .as_slice()
+            )
+        );
+
+        cache.ensure_column(SortColumn::Extension, &records, &arena, &path_cache, &root);
+        let (name_offset, name_len, ext_offset) = arena.insert("f.md");
+        records[5].name_offset = name_offset;
+        records[5].name_len = name_len;
+        records[5].ext_offset = ext_offset;
+        cache.mark_repositioned(records.len(), [5], false, true, true);
+        assert!(
+            cache.order(SortColumn::Extension).is_some(),
+            "size and date changes must not invalidate the extension snapshot"
+        );
+        cache.mark_repositioned(records.len(), [5], true, false, false);
+        assert_eq!(cache.order(SortColumn::Extension), None);
+        cache.ensure_column(SortColumn::Extension, &records, &arena, &path_cache, &root);
+        assert_eq!(
+            cache.order(SortColumn::Extension),
+            Some(full_sort(&records, &arena, &path_cache, &root, SortColumn::Extension).as_slice())
+        );
+    }
+
+    #[test]
+    fn appended_records_rebuild_past_the_dirty_ratio() {
+        let (mut records, mut arena) = fixture();
+        let path_cache = DirectoryPathCache::new();
+        let root = cairn_core::path_cache::root_path_for_drive('C');
+        let mut cache = PresortedCache::default();
+        cache.ensure_column(SortColumn::Extension, &records, &arena, &path_cache, &root);
+
+        let first_new = records.len() as u32;
+        for name in ["g.c", "h.log", "i.txt"] {
+            let (name_offset, name_len, ext_offset) = arena.insert(name);
+            let idx = records.len() as u64;
+            records.push(FileRecord {
+                frn: idx + 1,
+                parent_idx: FileRecord::ROOT_PARENT,
+                name_offset,
+                name_len,
+                ext_offset,
+                volume_id: 0,
+                flags: 0,
+                size: 0,
+                modified_ts: 0,
+                created_ts: 60,
+            });
+        }
+        cache.mark_appended(records.len(), first_new..records.len() as u32);
+        assert_eq!(cache.order(SortColumn::Extension), None);
+        cache.ensure_column(SortColumn::Extension, &records, &arena, &path_cache, &root);
+        assert_eq!(
+            cache.order(SortColumn::Extension),
+            Some(full_sort(&records, &arena, &path_cache, &root, SortColumn::Extension).as_slice())
+        );
     }
 }

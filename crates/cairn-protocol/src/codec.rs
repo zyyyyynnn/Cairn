@@ -470,6 +470,35 @@ mod wire_layout {
     }
 
     #[test]
+    fn protocol_version_2_carries_config_revision_fields_at_the_end_of_the_payload() {
+        assert_eq!(
+            PROTOCOL_VERSION, 2,
+            "config revision fields changed the wire layout"
+        );
+
+        let toml: &[u8] = b"a = 1";
+        let mut set_payload = vec![7u8, toml.len() as u8];
+        set_payload.extend_from_slice(toml);
+        set_payload.extend_from_slice(&[0xAC, 0x02]);
+        let set = encode_frame(&ClientRequest::SetConfig {
+            config_toml: "a = 1".to_string(),
+            expected_revision: 300,
+        })
+        .expect("encode set_config");
+        assert_eq!(&set[HEADER_SIZE..], set_payload.as_slice());
+
+        let mut config_payload = vec![5u8, toml.len() as u8];
+        config_payload.extend_from_slice(toml);
+        config_payload.extend_from_slice(&[0xAC, 0x02]);
+        let result = encode_frame(&crate::message::ResponsePayload::ConfigResult {
+            config_toml: "a = 1".to_string(),
+            revision: 300,
+        })
+        .expect("encode config_result");
+        assert_eq!(&result[HEADER_SIZE..], config_payload.as_slice());
+    }
+
+    #[test]
     fn a_scoped_query_appends_the_source_id_to_the_pinned_payload() {
         let req = ClientRequest::Query {
             query_id: 7,

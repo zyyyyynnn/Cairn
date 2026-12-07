@@ -545,6 +545,15 @@ pub const KEY_CONTROLS: &[KeyControl] = &[
         requirement: "SVC-03, SVC-04",
     },
     KeyControl {
+        key: "service-issue-config-conflict",
+        element: "service-issue",
+        indexed: false,
+        role: Role::Alert,
+        messages: &["service_config_conflict_title"],
+        named_by: "",
+        requirement: "SVC-05",
+    },
+    KeyControl {
         key: "service-issue-not-installed",
         element: "service-issue",
         indexed: false,
@@ -974,6 +983,10 @@ mod tests {
             ),
             (ServiceIssue::Unauthorized, "service-issue-unauthorized"),
             (ServiceIssue::Timeout, "service-issue-timeout"),
+            (
+                ServiceIssue::ConfigConflict,
+                "service-issue-config-conflict",
+            ),
         ];
         let mut messages = HashSet::new();
         for (_issue, key) in issues {

@@ -18,6 +18,7 @@ impl VolumeIndex {
         let is_dir = (refreshed_flags & FLAG_DIRECTORY) != 0;
         let flags = (record.flags & !FLAG_INDEXED_ATTRIBUTES_MASK) | refreshed_flags;
         let modified_changed = record.modified_ts != update.modified_ts;
+        let created_changed = record.created_ts != update.created_ts;
         record.flags = flags;
         record.created_ts = update.created_ts;
         record.modified_ts = update.modified_ts;
@@ -30,7 +31,7 @@ impl VolumeIndex {
                 self.live_file_bytes.saturating_add(update.size)
             };
         }
-        if modified_changed {
+        if modified_changed || created_changed {
             self.mark_presorted_dates_changed(std::iter::once(update.index));
         }
         if kind_changed {

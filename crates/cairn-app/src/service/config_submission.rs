@@ -16,6 +16,7 @@
 //! - `apply_change` edits the configuration as a TOML document; the service receives the whole document, so dropping a field the GUI does not model would silently lose configuration.
 //! - `SubmissionOutcome` keeps every ending visible as a named condition (SPEC SVC-04, SVC-05), never one generic failure.
 //! - `submission_from_service_answer` keeps a policy refusal (`Ok((false, _))` or `Unauthorized`) apart from an unreachable service: rejected versus never delivered.
+//! - The revision returned with the live document is echoed back as the submission's expected revision; a conflict is a refusal to re-read and retry, never an unreachable service.
 
 use cairn_client::ServiceSession;
 use cairn_client::client::ClientError;
@@ -78,7 +79,7 @@ pub fn submission_from_service_answer(
     let (outcome, detail) = match result {
         Ok((true, _)) => (SubmissionOutcome::Applied, None),
         Ok((false, message)) => (SubmissionOutcome::ServiceRefused, Some(message)),
-        Err(error) if error.is_unauthorized() => {
+        Err(error) if error.is_unauthorized() || error.is_config_revision_conflict() => {
             (SubmissionOutcome::ServiceRefused, Some(error.to_string()))
         }
         Err(error) => (
@@ -98,12 +99,13 @@ pub async fn submit_index_scope(
         Err(error) => return prepare_failed(error.to_string()),
     };
 
-    let updated = match apply_change(&live, change) {
+    let (live_toml, revision) = &live;
+    let updated = match apply_change(live_toml, change) {
         Ok(updated) => updated,
         Err(error) => return prepare_failed(error.to_string()),
     };
 
-    submission_from_service_answer(submit_config(session, &updated).await)
+    submission_from_service_answer(submit_config(session, &updated, *revision).await)
 }
 
 pub type ServiceConfigDocument = String;
@@ -115,11 +117,16 @@ fn prepare_failed(detail: String) -> SubmissionState {
     }
 }
 
-async fn read_live_config(session: &ServiceSession) -> Result<ServiceConfigDocument, ClientError> {
+async fn read_live_config(
+    session: &ServiceSession,
+) -> Result<(ServiceConfigDocument, u64), ClientError> {
     let envelope = session.get_config().await?;
 
     match envelope.payload {
-        cairn_protocol::message::ResponsePayload::ConfigResult { config_toml } => Ok(config_toml),
+        cairn_protocol::message::ResponsePayload::ConfigResult {
+            config_toml,
+            revision,
+        } => Ok((config_toml, revision)),
         _ => Err(ClientError::UnexpectedResponse),
     }
 }
@@ -127,8 +134,11 @@ async fn read_live_config(session: &ServiceSession) -> Result<ServiceConfigDocum
 async fn submit_config(
     session: &ServiceSession,
     document: &str,
+    expected_revision: u64,
 ) -> Result<(bool, String), ClientError> {
-    session.submit_service_config(document).await
+    session
+        .submit_service_config(document, expected_revision)
+        .await
 }
 
 #[cfg(test)]
@@ -154,6 +164,15 @@ mod tests {
         assert!(matches!(
             submission_from_service_answer(Err(ClientError::Unauthorized {
                 message: "admin_only_query is administrator-only".to_string()
+            })),
+            SubmissionState::Finished {
+                outcome: SubmissionOutcome::ServiceRefused,
+                ..
+            }
+        ));
+        assert!(matches!(
+            submission_from_service_answer(Err(ClientError::ConfigRevisionConflict {
+                message: "service configuration changed since it was read".to_string()
             })),
             SubmissionState::Finished {
                 outcome: SubmissionOutcome::ServiceRefused,

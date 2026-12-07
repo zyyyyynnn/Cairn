@@ -19,7 +19,7 @@ use serde::{Deserialize, Serialize};
 /// Increment only when the frame payload layout or message semantics change. It is deliberately
 /// independent of the product version so a product release that does not touch the wire protocol
 /// keeps the same compatibility boundary (SPEC SVC-03).
-pub const PROTOCOL_VERSION: u16 = 1;
+pub const PROTOCOL_VERSION: u16 = 2;
 
 pub const PIPE_NAME: &str = r"\\.\pipe\Cairn.Service";
 
@@ -44,6 +44,12 @@ pub const ERROR_CODE_SESSION_EXPIRED: u32 = 410;
 pub const ERROR_CODE_QUERY_TOO_COMPLEX: u32 = 416;
 /// The request parameters are invalid or refer to an unknown source.
 pub const ERROR_CODE_INVALID_REQUEST: u32 = 417;
+/// A `SetConfig` arrived with an `expected_revision` that is no longer the service's current
+/// configuration revision: another writer changed the configuration after the caller read it, so
+/// applying the submission would silently overwrite that change. The caller must re-read the
+/// configuration and resubmit against the fresh revision. `409` already means protocol version
+/// mismatch, so the stale-revision precondition carries its own code.
+pub const ERROR_CODE_CONFIG_REVISION_CONFLICT: u32 = 412;
 
 /// Upper bound on multi-key sort clauses accepted from a client.
 pub const MAX_SORT_KEYS: usize = 8;
@@ -88,6 +94,9 @@ pub enum ClientRequest {
     GetConfig,
     SetConfig {
         config_toml: String,
+        /// The configuration revision the caller based `config_toml` on, as returned by
+        /// `ConfigResult`. The service applies the document only while it is still current.
+        expected_revision: u64,
     },
     ReloadConfig,
     GetContentIndexStatus,
@@ -171,6 +180,10 @@ pub enum ResponsePayload {
     },
     ConfigResult {
         config_toml: String,
+        /// The service's current configuration revision. It advances on every applied
+        /// configuration change and is the value a `SetConfig` must echo back as
+        /// `expected_revision`.
+        revision: u64,
     },
     SetConfigAck {
         success: bool,
@@ -324,6 +337,7 @@ mod tests {
                 "config_result",
                 ResponsePayload::ConfigResult {
                     config_toml: String::new(),
+                    revision: 0,
                 },
             ),
             (
@@ -434,6 +448,7 @@ mod tests {
                 "set_config",
                 ClientRequest::SetConfig {
                     config_toml: String::new(),
+                    expected_revision: 0,
                 },
             ),
             ("reload_config", ClientRequest::ReloadConfig),

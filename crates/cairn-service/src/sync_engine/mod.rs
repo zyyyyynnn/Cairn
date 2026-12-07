@@ -76,6 +76,7 @@ mod volume_index;
 mod volume_status;
 mod worker_runner;
 
+pub(crate) use config_apply::ConfigApplyError;
 pub use journal_reconciliation::*;
 pub use post_scan::*;
 pub use search::{AllFilesOrigin, AllFilesView, MatchSet, SearchOutcome, SearchResultItem};
