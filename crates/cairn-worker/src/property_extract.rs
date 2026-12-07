@@ -9,7 +9,8 @@
 
 #![forbid(unsafe_code)]
 
-use crate::extractor::open_no_follow;
+use crate::detector::decode_utf16;
+use crate::extractor::{append_xml_text_event, open_no_follow};
 use cairn_core::property_store::RecordPropertyData;
 use cairn_protocol::status::{
     PropertyExtractFailure, PropertyExtractFailureKind, PropertyExtraction,
@@ -25,6 +26,12 @@ const MAX_XML_ENTRY_BYTES: u64 = 512 * 1024;
 const MAX_MP4_BOX_DEPTH: usize = 32;
 const MAX_MP4_TRAK_ATOMS: usize = 4096;
 const MAX_ZIP_ENTRIES: usize = 10_000;
+
+mod mp4;
+
+#[cfg(test)]
+use mp4::Mp4BoxIter;
+use mp4::{parse_mp4_file, parse_mp4_moov};
 
 /// Extracts extended properties (`length_ms`, `author`, `tags`, `dimensions`, `framerate_mfps`)
 /// from a file on disk using the in-repo parsers.
@@ -50,9 +57,6 @@ pub fn extract_file_properties(path: &Path) -> PropertyExtraction {
 /// Parses extended properties directly from an in-memory buffer for format `ext`.
 pub fn parse_properties_from_bytes(ext: &str, bytes: &[u8]) -> Option<RecordPropertyData> {
     let ext = ext.trim_start_matches('.').to_ascii_lowercase();
-    if !cairn_core::property_store::PROPERTY_INDEX_EXTENSIONS.contains(&ext.as_str()) {
-        return None;
-    }
     let data = match ext.as_str() {
         "png" => parse_png(bytes),
         "jpg" | "jpeg" => parse_jpeg(bytes),
@@ -86,23 +90,88 @@ fn extract_pure_rust_from_path(
             let mut file = open_no_follow(path).map_err(|err| open_failure(&err))?;
             let file_len = file.metadata().map_err(|err| read_failure(&err))?.len();
             let header = read_capped(&mut file, MAX_HEADER_READ_BYTES)?;
+            validate_mp3_header(&header)?;
             Ok(parse_mp3(&header, Some(file_len)))
         }
         "pdf" => {
             let mut file = open_no_follow(path).map_err(|err| open_failure(&err))?;
             let file_len = file.metadata().map_err(|err| read_failure(&err))?.len();
             if file_len > MAX_CONTAINER_READ_BYTES as u64 {
-                return Ok(None);
+                return Err(corrupt_failure(
+                    "corrupt pdf container: file exceeds maximum container size",
+                ));
             }
             let bytes = read_capped(&mut file, MAX_CONTAINER_READ_BYTES)?;
-            Ok(parse_pdf(&bytes))
+            parse_pdf_result(&bytes)
         }
         "png" | "jpg" | "jpeg" | "gif" | "bmp" | "webp" | "wav" | "avi" | "flac" => {
             let mut file = open_no_follow(path).map_err(|err| open_failure(&err))?;
             let bytes = read_capped(&mut file, MAX_HEADER_READ_BYTES)?;
-            Ok(parse_properties_from_bytes(ext, &bytes))
+            parse_header_properties(ext, &bytes)
         }
         _ => Ok(None),
+    }
+}
+
+fn parse_header_properties(
+    ext: &str,
+    bytes: &[u8],
+) -> Result<Option<RecordPropertyData>, PropertyExtractFailure> {
+    validate_container_header(ext, bytes)?;
+    Ok(parse_properties_from_bytes(ext, bytes))
+}
+
+fn validate_container_header(ext: &str, bytes: &[u8]) -> Result<(), PropertyExtractFailure> {
+    let valid = match ext {
+        "png" => {
+            bytes.len() >= 24
+                && bytes.get(..8) == Some([137, 80, 78, 71, 13, 10, 26, 10].as_slice())
+                && bytes.get(12..16) == Some(b"IHDR".as_slice())
+        }
+        "jpg" | "jpeg" => bytes.get(..2) == Some([0xFF, 0xD8].as_slice()),
+        "gif" => {
+            bytes.len() >= 10
+                && (bytes.get(..6) == Some(b"GIF87a".as_slice())
+                    || bytes.get(..6) == Some(b"GIF89a".as_slice()))
+        }
+        "bmp" => {
+            bytes.len() >= 26
+                && bytes.get(..2) == Some(b"BM".as_slice())
+                && read_u32_le(bytes, 14).is_some_and(|size| size >= 16)
+        }
+        "webp" => {
+            bytes.len() >= 12
+                && bytes.get(..4) == Some(b"RIFF".as_slice())
+                && bytes.get(8..12) == Some(b"WEBP".as_slice())
+        }
+        "wav" => {
+            bytes.len() >= 12
+                && bytes.get(..4) == Some(b"RIFF".as_slice())
+                && bytes.get(8..12) == Some(b"WAVE".as_slice())
+        }
+        "avi" => {
+            bytes.len() >= 12
+                && bytes.get(..4) == Some(b"RIFF".as_slice())
+                && bytes.get(8..12) == Some(b"AVI ".as_slice())
+        }
+        "flac" => bytes.get(..4) == Some(b"fLaC".as_slice()),
+        _ => true,
+    };
+    if valid {
+        Ok(())
+    } else {
+        Err(corrupt_failure(format!("corrupt {ext} container")))
+    }
+}
+
+fn validate_mp3_header(bytes: &[u8]) -> Result<(), PropertyExtractFailure> {
+    let has_id3 = bytes.len() >= 10 && bytes.get(..3) == Some(b"ID3".as_slice());
+    if has_id3 || find_mp3_frame(bytes).is_some() {
+        Ok(())
+    } else {
+        Err(corrupt_failure(
+            "corrupt mp3 container: no ID3 tag or MP3 frame found",
+        ))
     }
 }
 
@@ -136,6 +205,10 @@ fn read_failure(error: &std::io::Error) -> PropertyExtractFailure {
         PropertyExtractFailureKind::Io
     };
     PropertyExtractFailure::new(kind, error.to_string())
+}
+
+fn corrupt_failure(message: impl Into<String>) -> PropertyExtractFailure {
+    PropertyExtractFailure::new(PropertyExtractFailureKind::Io, message)
 }
 
 fn clean_opt_text(value: &str) -> Option<String> {
@@ -296,11 +369,11 @@ fn parse_wav(bytes: &[u8]) -> Option<RecordPropertyData> {
         let step = 8usize.checked_add(size)?.checked_add(size & 1)?;
         pos = pos.checked_add(step)?;
     }
-    let rate = u64::from(byte_rate?).max(1);
-    if byte_rate? == 0 {
+    let byte_rate = byte_rate?;
+    if byte_rate == 0 {
         return None;
     }
-    let ms = data_bytes?.saturating_mul(1000) / rate;
+    let ms = data_bytes?.saturating_mul(1000) / u64::from(byte_rate);
     (ms > 0).then(|| RecordPropertyData {
         length_ms: Some(ms),
         ..Default::default()
@@ -481,26 +554,10 @@ fn parse_id3v2_frames(tag: &[u8], major: u8, out: &mut RecordPropertyData) {
     }
 }
 
-fn decode_utf16_bytes(data: &[u8], little_endian: bool) -> String {
-    let units: Vec<u16> = data
-        .as_chunks::<2>()
-        .0
-        .iter()
-        .map(|&pair| {
-            if little_endian {
-                u16::from_le_bytes(pair)
-            } else {
-                u16::from_be_bytes(pair)
-            }
-        })
-        .collect();
-    String::from_utf16_lossy(&units)
-}
-
 fn decode_id3_text(payload: &[u8]) -> Option<String> {
     let (&enc, raw) = payload.split_first()?;
     let decoded = match enc {
-        0 => String::from_utf8_lossy(raw).into_owned(),
+        0 => raw.iter().map(|&byte| char::from(byte)).collect::<String>(),
         3 => String::from_utf8_lossy(raw).into_owned(),
         1 | 2 => {
             let (le, data) = if raw.starts_with(&[0xFF, 0xFE]) {
@@ -510,7 +567,7 @@ fn decode_id3_text(payload: &[u8]) -> Option<String> {
             } else {
                 (enc == 2, raw)
             };
-            decode_utf16_bytes(data, le)
+            decode_utf16(data, le)
         }
         _ => return None,
     };
@@ -563,230 +620,6 @@ fn parse_xing_frames(frame: &[u8]) -> Option<u32> {
         .flatten()
 }
 
-fn parse_mp4_file(path: &Path) -> Result<Option<RecordPropertyData>, PropertyExtractFailure> {
-    let mut file = open_no_follow(path).map_err(|err| open_failure(&err))?;
-    let file_len = file.metadata().map_err(|err| read_failure(&err))?.len();
-    let mut pos = 0u64;
-    let mut header = [0u8; 16];
-
-    while pos.checked_add(8).is_some_and(|end| end <= file_len) {
-        file.seek(SeekFrom::Start(pos))
-            .map_err(|err| read_failure(&err))?;
-        file.read_exact(&mut header[..8])
-            .map_err(|err| read_failure(&err))?;
-        let size32 = u32::from_be_bytes([header[0], header[1], header[2], header[3]]);
-        let kind: [u8; 4] = [header[4], header[5], header[6], header[7]];
-        let (box_size, header_len) = if size32 == 1 {
-            if pos.checked_add(16).is_none_or(|end| end > file_len) {
-                break;
-            }
-            file.read_exact(&mut header[8..16])
-                .map_err(|err| read_failure(&err))?;
-            let Ok(extended) = header[8..16].try_into() else {
-                break;
-            };
-            (u64::from_be_bytes(extended), 16u64)
-        } else if size32 == 0 {
-            (file_len - pos, 8u64)
-        } else {
-            (u64::from(size32), 8u64)
-        };
-        let Some(box_end) = pos.checked_add(box_size) else {
-            break;
-        };
-        if box_size < header_len || box_end > file_len {
-            break;
-        }
-        if &kind == b"moov" {
-            let capped = box_size.min(MAX_CONTAINER_READ_BYTES as u64) as usize;
-            file.seek(SeekFrom::Start(pos))
-                .map_err(|err| read_failure(&err))?;
-            let mut buf = vec![0u8; capped];
-            file.read_exact(&mut buf)
-                .map_err(|err| read_failure(&err))?;
-            return Ok(parse_mp4_moov(&buf));
-        }
-        pos = box_end;
-    }
-    Ok(None)
-}
-
-fn parse_mp4_moov(bytes: &[u8]) -> Option<RecordPropertyData> {
-    let mut out = RecordPropertyData::default();
-    walk_mp4_atoms(bytes, &mut out, 0);
-    (!out.is_empty()).then_some(out)
-}
-
-fn walk_mp4_atoms(bytes: &[u8], out: &mut RecordPropertyData, depth: usize) {
-    if depth >= MAX_MP4_BOX_DEPTH {
-        return;
-    }
-    let mut pos = 0usize;
-    while pos.checked_add(8).is_some_and(|end| end <= bytes.len()) {
-        let Some(size32) = read_u32_be(bytes, pos) else {
-            break;
-        };
-        let (size, hdr) = match size32 {
-            0 => (bytes.len() - pos, 8usize),
-            1 => {
-                let Some(ext_end) = pos.checked_add(16) else {
-                    break;
-                };
-                if ext_end > bytes.len() {
-                    break;
-                }
-                let Ok(ext) = usize::try_from(u64::from_be_bytes(
-                    bytes[pos + 8..ext_end].try_into().unwrap(),
-                )) else {
-                    break;
-                };
-                (ext, 16usize)
-            }
-            n => (n as usize, 8usize),
-        };
-        let Some(atom_end) = pos.checked_add(size) else {
-            break;
-        };
-        if size < hdr || atom_end > bytes.len() {
-            break;
-        }
-        let kind = &bytes[pos + 4..pos + 8];
-        let body = &bytes[pos + hdr..atom_end];
-        match kind {
-            b"moov" | b"udta" | b"ilst" => walk_mp4_atoms(body, out, depth + 1),
-            b"meta" if body.len() > 4 => walk_mp4_atoms(&body[4..], out, depth + 1),
-            b"trak" => parse_mp4_trak(body, out, depth + 1),
-            b"mvhd" => parse_mp4_mvhd(body, out),
-            b"\xa9ART" | b"aART" if out.author.is_none() => {
-                out.author = extract_mp4_ilst_text(body);
-            }
-            b"\xa9gen" | b"keyw" | b"\xa9cmt" if out.tags.is_none() => {
-                out.tags = extract_mp4_ilst_text(body);
-            }
-            _ => {}
-        }
-        pos = atom_end;
-    }
-}
-
-fn parse_mp4_mvhd(body: &[u8], out: &mut RecordPropertyData) {
-    let Some(&version) = body.first() else {
-        return;
-    };
-    let (timescale, duration) = if version == 0 && body.len() >= 20 {
-        (
-            read_u32_be(body, 12).unwrap_or(0),
-            u64::from(read_u32_be(body, 16).unwrap_or(0)),
-        )
-    } else if version == 1 && body.len() >= 32 {
-        (
-            read_u32_be(body, 20).unwrap_or(0),
-            u64::from_be_bytes(body[24..32].try_into().unwrap_or([0; 8])),
-        )
-    } else {
-        return;
-    };
-    if timescale > 0 && duration > 0 && out.length_ms.is_none() {
-        out.length_ms = Some(duration.saturating_mul(1000) / u64::from(timescale));
-    }
-}
-
-fn parse_mp4_trak(trak: &[u8], out: &mut RecordPropertyData, base_depth: usize) {
-    let mut dims = None;
-    let mut timescale = None;
-    let mut sample_delta = None;
-    let mut is_video = false;
-
-    let mut stack = vec![(trak, base_depth)];
-    let mut atoms_seen = 0usize;
-    while let Some((slice, depth)) = stack.pop() {
-        if depth >= MAX_MP4_BOX_DEPTH {
-            continue;
-        }
-        let mut pos = 0usize;
-        while pos.checked_add(8).is_some_and(|end| end <= slice.len()) {
-            atoms_seen += 1;
-            if atoms_seen > MAX_MP4_TRAK_ATOMS {
-                return;
-            }
-            let size = read_u32_be(slice, pos).unwrap_or(0) as usize;
-            let Some(atom_end) = pos.checked_add(size) else {
-                break;
-            };
-            if size < 8 || atom_end > slice.len() {
-                break;
-            }
-            let kind = &slice[pos + 4..pos + 8];
-            let body = &slice[pos + 8..atom_end];
-            match kind {
-                b"mdia" | b"minf" | b"stbl" => stack.push((body, depth + 1)),
-                b"tkhd" => {
-                    if let Some(&ver) = body.first() {
-                        let off = if ver == 1 { 88 } else { 76 };
-                        if let (Some(w), Some(h)) =
-                            (read_u32_be(body, off), read_u32_be(body, off + 4))
-                        {
-                            let px_w = w >> 16;
-                            let px_h = h >> 16;
-                            if px_w > 0 && px_h > 0 {
-                                dims = Some((px_w, px_h));
-                            }
-                        }
-                    }
-                }
-                b"hdlr" if body.len() >= 12 && &body[8..12] == b"vide" => {
-                    is_video = true;
-                }
-                b"mdhd" => {
-                    if let Some(&ver) = body.first() {
-                        let off = if ver == 1 { 20 } else { 12 };
-                        timescale = read_u32_be(body, off).filter(|t| *t > 0);
-                    }
-                }
-                b"stts" if body.len() >= 16 => {
-                    let entries = read_u32_be(body, 4).unwrap_or(0);
-                    if entries >= 1 {
-                        sample_delta = read_u32_be(body, 12).filter(|d| *d > 0);
-                    }
-                }
-                _ => {}
-            }
-            pos = atom_end;
-        }
-    }
-
-    if (is_video || sample_delta.is_some()) && out.dimensions.is_none() {
-        out.dimensions = dims;
-    }
-    if (is_video || out.dimensions.is_some())
-        && let (Some(ts), Some(delta)) = (timescale, sample_delta)
-    {
-        let mfps = (u64::from(ts) * 1000 + u64::from(delta) / 2) / u64::from(delta);
-        if mfps > 0 && out.framerate_mfps.is_none() {
-            out.framerate_mfps = u32::try_from(mfps).ok();
-        }
-    }
-}
-
-fn extract_mp4_ilst_text(atom: &[u8]) -> Option<String> {
-    let mut pos = 0usize;
-    while pos.checked_add(8).is_some_and(|end| end <= atom.len()) {
-        let size = read_u32_be(atom, pos)? as usize;
-        let Some(atom_end) = pos.checked_add(size) else {
-            break;
-        };
-        if size < 8 || atom_end > atom.len() {
-            break;
-        }
-        if &atom[pos + 4..pos + 8] == b"data" && size > 16 {
-            let text = String::from_utf8_lossy(&atom[pos + 16..atom_end]);
-            return clean_opt_text(&text);
-        }
-        pos = atom_end;
-    }
-    None
-}
-
 fn parse_zip_office_file<R: Read + Seek>(
     mut reader: R,
 ) -> Result<Option<RecordPropertyData>, PropertyExtractFailure> {
@@ -794,13 +627,15 @@ fn parse_zip_office_file<R: Read + Seek>(
         .seek(SeekFrom::End(0))
         .map_err(|err| read_failure(&err))?;
     if file_len > MAX_CONTAINER_READ_BYTES as u64 {
-        return Ok(None);
+        return Err(corrupt_failure(
+            "corrupt office zip container: file exceeds maximum container size",
+        ));
     }
     reader
         .seek(SeekFrom::Start(0))
         .map_err(|err| read_failure(&err))?;
     let bytes = read_capped(&mut reader, MAX_CONTAINER_READ_BYTES)?;
-    Ok(parse_zip_office(std::io::Cursor::new(bytes)))
+    parse_zip_office_archive(std::io::Cursor::new(bytes))
 }
 
 fn parse_zip_office<R: Read + Seek>(mut reader: R) -> Option<RecordPropertyData> {
@@ -809,45 +644,77 @@ fn parse_zip_office<R: Read + Seek>(mut reader: R) -> Option<RecordPropertyData>
         return None;
     }
     reader.seek(SeekFrom::Start(0)).ok()?;
-    let mut archive = zip::ZipArchive::new(reader).ok()?;
+    parse_zip_office_archive(reader).ok().flatten()
+}
+
+fn parse_zip_office_archive<R: Read + Seek>(
+    reader: R,
+) -> Result<Option<RecordPropertyData>, PropertyExtractFailure> {
+    let mut archive = zip::ZipArchive::new(reader)
+        .map_err(|err| corrupt_failure(format!("corrupt office zip container: {err}")))?;
     if archive.len() > MAX_ZIP_ENTRIES {
-        return None;
+        return Err(corrupt_failure(
+            "corrupt office zip container: entry count exceeds limit",
+        ));
     }
     let read_options = zip::read::ZipReadOptions::new().enforce_header_consistency(true);
     let mut xml_bytes = Vec::new();
+    let mut structural_error: Option<PropertyExtractFailure> = None;
     for entry_name in ["docProps/core.xml", "meta.xml"] {
-        let Ok(entry) = archive.by_name_with_options(entry_name, read_options.clone()) else {
-            continue;
+        let entry = match archive.by_name_with_options(entry_name, read_options.clone()) {
+            Ok(entry) => entry,
+            Err(zip::result::ZipError::FileNotFound) => continue,
+            Err(err) => {
+                if structural_error.is_none() {
+                    structural_error = Some(corrupt_failure(format!(
+                        "corrupt office zip container entry {entry_name}: {err}"
+                    )));
+                }
+                continue;
+            }
         };
         if entry.size() > MAX_XML_ENTRY_BYTES {
             continue;
         }
         xml_bytes.clear();
-        if entry
+        if let Err(err) = entry
             .take(MAX_XML_ENTRY_BYTES + 1)
             .read_to_end(&mut xml_bytes)
-            .is_err()
         {
+            if structural_error.is_none() {
+                structural_error = Some(corrupt_failure(format!(
+                    "corrupt office zip container entry {entry_name}: {err}"
+                )));
+            }
             continue;
         }
         if xml_bytes.len() > MAX_XML_ENTRY_BYTES as usize {
             continue;
         }
         let Ok(xml) = std::str::from_utf8(&xml_bytes) else {
+            if structural_error.is_none() {
+                structural_error = Some(corrupt_failure(format!(
+                    "corrupt office zip container entry {entry_name}: invalid UTF-8 XML"
+                )));
+            }
             continue;
         };
         let data = parse_core_properties_xml(xml);
         if !data.is_empty() {
-            return Some(data);
+            return Ok(Some(data));
         }
     }
-    None
+    match structural_error {
+        Some(error) => Err(error),
+        None => Ok(None),
+    }
 }
 
 fn parse_core_properties_xml(xml: &str) -> RecordPropertyData {
     let mut reader = Reader::from_str(xml);
     let mut current: Option<&'static str> = None;
-    let mut pending: Option<std::borrow::Cow<'_, str>> = None;
+    let mut pending = String::new();
+    let mut has_pending_text = false;
     let mut creator = None;
     let mut keywords = None;
     let mut subject = None;
@@ -866,7 +733,8 @@ fn parse_core_properties_xml(xml: &str) -> RecordPropertyData {
     loop {
         match reader.read_event() {
             Ok(Event::Start(tag)) => {
-                pending = None;
+                pending.clear();
+                has_pending_text = false;
                 current = match tag.name().as_ref() {
                     "dc:creator" | "meta:initial-creator" => Some("creator"),
                     "cp:keywords" | "meta:keyword" => Some("keywords"),
@@ -875,41 +743,20 @@ fn parse_core_properties_xml(xml: &str) -> RecordPropertyData {
                 };
             }
             Ok(Event::End(_)) => {
-                if let (Some(field), Some(raw)) = (current.take(), pending.take()) {
-                    commit_field(field, &raw);
+                if has_pending_text && let Some(field) = current.take() {
+                    commit_field(field, &pending);
+                } else {
+                    current.take();
                 }
-            }
-            Ok(Event::Text(text)) if current.is_some() => {
-                let piece = text.into_inner();
-                match &mut pending {
-                    None => pending = Some(piece),
-                    Some(acc) => acc.to_mut().push_str(&piece),
-                }
-            }
-            Ok(Event::CData(cdata)) if current.is_some() => {
-                let piece = cdata.into_inner();
-                match &mut pending {
-                    None => pending = Some(piece),
-                    Some(acc) => acc.to_mut().push_str(&piece),
-                }
-            }
-            Ok(Event::GeneralRef(entity)) if current.is_some() => {
-                if let Ok(Some(ch)) = entity.resolve_char_ref() {
-                    match &mut pending {
-                        None => pending = Some(std::borrow::Cow::Owned(ch.to_string())),
-                        Some(acc) => acc.to_mut().push(ch),
-                    }
-                } else if let Some(resolved) =
-                    quick_xml::escape::resolve_xml_entity(entity.as_ref())
-                {
-                    match &mut pending {
-                        None => pending = Some(std::borrow::Cow::Borrowed(resolved)),
-                        Some(acc) => acc.to_mut().push_str(resolved),
-                    }
-                }
+                pending.clear();
+                has_pending_text = false;
             }
             Ok(Event::Eof) | Err(_) => break,
-            _ => {}
+            Ok(event) => {
+                if current.is_some() && append_xml_text_event(&mut pending, &event) {
+                    has_pending_text = true;
+                }
+            }
         }
     }
 
@@ -921,13 +768,23 @@ fn parse_core_properties_xml(xml: &str) -> RecordPropertyData {
 }
 
 fn parse_pdf(bytes: &[u8]) -> Option<RecordPropertyData> {
+    parse_pdf_result(bytes).ok().flatten()
+}
+
+fn parse_pdf_result(bytes: &[u8]) -> Result<Option<RecordPropertyData>, PropertyExtractFailure> {
     let options = lopdf::LoadOptions::with_max_decompressed_size(MAX_CONTAINER_READ_BYTES);
-    let doc = lopdf::Document::load_mem_with_options(bytes, options).ok()?;
-    let info_obj = doc.trailer.get(b"Info").ok()?;
+    let doc = lopdf::Document::load_mem_with_options(bytes, options)
+        .map_err(|err| corrupt_failure(format!("corrupt pdf container: {err}")))?;
+    let Some(info_obj) = doc.trailer.get(b"Info").ok() else {
+        return Ok(None);
+    };
     let dict = match info_obj {
-        lopdf::Object::Reference(id) => doc.get_dictionary(*id).ok()?,
+        lopdf::Object::Reference(id) => match doc.get_dictionary(*id) {
+            Ok(dict) => dict,
+            Err(_) => return Ok(None),
+        },
         lopdf::Object::Dictionary(d) => d,
-        _ => return None,
+        _ => return Ok(None),
     };
 
     let author = read_pdf_text(dict, b"Author");
@@ -937,7 +794,7 @@ fn parse_pdf(bytes: &[u8]) -> Option<RecordPropertyData> {
         tags,
         ..Default::default()
     };
-    (!data.is_empty()).then_some(data)
+    Ok((!data.is_empty()).then_some(data))
 }
 
 fn read_pdf_text(dict: &lopdf::Dictionary, key: &[u8]) -> Option<String> {
@@ -945,7 +802,7 @@ fn read_pdf_text(dict: &lopdf::Dictionary, key: &[u8]) -> Option<String> {
         return None;
     };
     let text = if bytes.starts_with(&[0xFE, 0xFF]) {
-        std::borrow::Cow::Owned(decode_utf16_bytes(&bytes[2..], false))
+        std::borrow::Cow::Owned(decode_utf16(&bytes[2..], false))
     } else {
         String::from_utf8_lossy(bytes)
     };
@@ -1121,16 +978,33 @@ mod tests {
     }
 
     #[test]
-    fn corrupt_and_propertyless_files_are_valid_no_properties_results() {
+    fn corrupt_files_report_failure_and_propertyless_files_report_no_properties() {
         let temp = tempfile::tempdir().unwrap();
 
         let corrupt = temp.path().join("corrupt.png");
         std::fs::write(&corrupt, b"not a png").unwrap();
-        assert_eq!(
-            extract_file_properties(&corrupt),
-            PropertyExtraction::NoProperties,
-            "a structurally corrupt container degrades to no properties, not to a read failure"
-        );
+        match extract_file_properties(&corrupt) {
+            PropertyExtraction::Failed { error: failure } => {
+                assert_eq!(failure.kind, PropertyExtractFailureKind::Io);
+                assert!(failure.message.contains("corrupt"), "{}", failure.message);
+            }
+            other => panic!("a corrupt container must be an explicit failure, got {other:?}"),
+        }
+
+        for (name, bytes) in [
+            ("corrupt.docx", b"not a zip" as &[u8]),
+            ("corrupt.pdf", b"not a pdf"),
+            ("corrupt.mp4", b"not an mp4 container"),
+        ] {
+            let path = temp.path().join(name);
+            std::fs::write(&path, bytes).unwrap();
+            match extract_file_properties(&path) {
+                PropertyExtraction::Failed { error: failure } => {
+                    assert_eq!(failure.kind, PropertyExtractFailureKind::Io, "{name}");
+                }
+                other => panic!("corrupt {name} must be an explicit failure, got {other:?}"),
+            }
+        }
 
         let mut empty_bmp = vec![0u8; 26];
         empty_bmp[..2].copy_from_slice(b"BM");
@@ -1147,6 +1021,38 @@ mod tests {
         assert_eq!(
             extract_file_properties(&ineligible),
             PropertyExtraction::NoProperties
+        );
+    }
+
+    #[test]
+    fn decode_id3_text_decodes_encoding_zero_as_latin1() {
+        let payload = [0u8, b'C', b'a', b'f', 0xE9, 0xFF];
+        assert_eq!(
+            decode_id3_text(&payload).as_deref(),
+            Some("Caf\u{e9}\u{ff}")
+        );
+    }
+
+    #[test]
+    fn mp4_box_iter_supports_zero_and_extended_sizes() {
+        let mut bytes = Vec::new();
+        bytes.extend_from_slice(&1u32.to_be_bytes());
+        bytes.extend_from_slice(b"free");
+        bytes.extend_from_slice(&20u64.to_be_bytes());
+        bytes.extend_from_slice(&[1, 2, 3, 4]);
+        bytes.extend_from_slice(&0u32.to_be_bytes());
+        bytes.extend_from_slice(b"mvhd");
+        bytes.extend_from_slice(&[5, 6, 7, 8]);
+        let boxes: Vec<([u8; 4], Vec<u8>)> = Mp4BoxIter::new(&bytes)
+            .map(|bx| {
+                let mut kind = [0u8; 4];
+                kind.copy_from_slice(bx.kind);
+                (kind, bx.body.to_vec())
+            })
+            .collect();
+        assert_eq!(
+            boxes,
+            [(*b"free", vec![1, 2, 3, 4]), (*b"mvhd", vec![5, 6, 7, 8])]
         );
     }
 

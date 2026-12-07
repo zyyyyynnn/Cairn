@@ -343,7 +343,7 @@ impl VolumeIndex {
                 attributes,
                 ts,
             } => {
-                let mut flags = file_record_flags(attributes);
+                let mut flags = flags_from_win32_attributes(attributes);
                 if is_dir {
                     flags |= FLAG_DIRECTORY;
                 }
@@ -524,7 +524,7 @@ impl VolumeIndex {
                 if self.excluded_frns.contains(&frn) {
                     return;
                 }
-                let mapped = file_record_flags(attributes);
+                let mapped = flags_from_win32_attributes(attributes);
                 let mut kind_changed = false;
                 if let Some(indices) = self.frn_to_idx.get(frn) {
                     for &idx in indices {

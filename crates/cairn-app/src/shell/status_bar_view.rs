@@ -7,9 +7,9 @@
 use crate::app::{CairnApp, layout};
 use crate::search::ResultSetChange;
 use crate::shell::accessibility::{self, ControlElement};
-use crate::shell::status_bar::format_count;
 use crate::shell::theme::{self, ShellTokens};
 use crate::table::surface::{LocalListingStage, SurfaceLocation};
+use cairn_core::format::format_count;
 use cairn_protocol::message::QueryDegradedReason;
 use fluent_bundle::FluentArgs;
 use gpui_kit::assets::IconName;

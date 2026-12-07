@@ -3,11 +3,16 @@
 // SPDX-License-Identifier: Apache-2.0
 
 include!("../../crates/shared/build_winres.rs");
+include!("../../crates/shared/identity.rs");
 
 fn main() {
     let root = workspace_root(2);
     let icon = icon_path(&root);
     emit_rerun_directives(&icon, &root.join("crates/shared/build_winres.rs"));
+    println!(
+        "cargo:rerun-if-changed={}",
+        root.join("crates/shared/identity.rs").display()
+    );
 
     #[cfg(windows)]
     if should_embed_winres()
@@ -16,11 +21,11 @@ fn main() {
         let res = build_resource(
             &icon,
             "Cairn CLI",
-            Some("CairnCli.exe"),
+            Some(CLI_EXE_NAME),
             Some("Cairn Contributors"),
         );
         if let Err(e) = res.compile() {
-            panic!("failed to compile the CairnCli Windows resource: {e}");
+            panic!("failed to compile the {CLI_EXE_NAME} Windows resource: {e}");
         }
     }
 }

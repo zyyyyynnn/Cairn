@@ -4,8 +4,10 @@
 
 //! Windows Service dispatcher and background lifecycle controller.
 
+use crate::security::ServiceDataLayout;
 use crate::startup::ServiceRuntime;
 use cairn_protocol::message::SERVICE_NAME;
+use std::sync::OnceLock;
 use std::sync::mpsc::{self, RecvTimeoutError};
 use std::thread::{self, JoinHandle};
 use std::time::Duration;
@@ -26,7 +28,14 @@ const START_CHECKPOINT_INTERVAL: Duration = Duration::from_secs(2);
 
 define_windows_service!(ffi_service_main, cairn_service_main);
 
-pub fn run_service() -> Result<(), windows_service::Error> {
+static SERVICE_DATA_LAYOUT: OnceLock<ServiceDataLayout> = OnceLock::new();
+
+pub fn run_service_with_layout(
+    layout: Option<ServiceDataLayout>,
+) -> Result<(), windows_service::Error> {
+    if let Some(layout) = layout {
+        let _ = SERVICE_DATA_LAYOUT.set(layout);
+    }
     service_dispatcher::start(SERVICE_NAME, ffi_service_main)
 }
 
@@ -76,10 +85,17 @@ pub fn cairn_service_main(_arguments: Vec<std::ffi::OsString>) {
         }
     };
 
-    let runtime = match ServiceRuntime::build() {
-        Ok(runtime) => runtime,
-        Err(err) => {
-            error!("Cairn service did not start: {err}");
+    let runtime = match SERVICE_DATA_LAYOUT.get() {
+        Some(layout) => match ServiceRuntime::build_over_layout(layout) {
+            Ok(runtime) => runtime,
+            Err(err) => {
+                error!("Cairn service did not start: {err}");
+                report_start_failure(status_handle, stop_reporter, reporter);
+                return;
+            }
+        },
+        None => {
+            error!("Cairn service did not start: service data layout was not prepared");
             report_start_failure(status_handle, stop_reporter, reporter);
             return;
         }
@@ -93,7 +109,7 @@ pub fn cairn_service_main(_arguments: Vec<std::ffi::OsString>) {
         return;
     }
 
-    let _ = status_handle.set_service_status(state_after_startup(true).service_status());
+    let _ = status_handle.set_service_status(running_status());
 
     let served = rt.block_on(async move {
         let shutdown = async move {
@@ -106,41 +122,16 @@ pub fn cairn_service_main(_arguments: Vec<std::ffi::OsString>) {
     let _ = status_handle.set_service_status(stopped_status(exit_code));
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum StartupState {
-    Pending { checkpoint: u32 },
-    Running,
-    Failed { exit_code: u32 },
-}
-
-impl StartupState {
-    fn service_status(self) -> ServiceStatus {
-        match self {
-            StartupState::Pending { checkpoint } => ServiceStatus {
-                service_type: ServiceType::OWN_PROCESS,
-                current_state: ServiceState::StartPending,
-                controls_accepted: ServiceControlAccept::STOP | ServiceControlAccept::SHUTDOWN,
-                exit_code: ServiceExitCode::Win32(0),
-                checkpoint,
-                wait_hint: START_WAIT_HINT,
-                process_id: None,
-            },
-            StartupState::Running => running_status(),
-            StartupState::Failed { exit_code } => stopped_status(exit_code),
-        }
-    }
-}
-
-fn state_after_startup(runtime_built: bool) -> StartupState {
-    if runtime_built {
-        StartupState::Running
-    } else {
-        StartupState::Failed { exit_code: 1 }
-    }
-}
-
 fn pending_status(checkpoint: u32) -> ServiceStatus {
-    StartupState::Pending { checkpoint }.service_status()
+    ServiceStatus {
+        service_type: ServiceType::OWN_PROCESS,
+        current_state: ServiceState::StartPending,
+        controls_accepted: ServiceControlAccept::STOP | ServiceControlAccept::SHUTDOWN,
+        exit_code: ServiceExitCode::Win32(0),
+        checkpoint,
+        wait_hint: START_WAIT_HINT,
+        process_id: None,
+    }
 }
 
 fn running_status() -> ServiceStatus {
@@ -202,7 +193,7 @@ fn report_start_failure(
     reporter: JoinHandle<()>,
 ) {
     stop_start_checkpoint_reporter(stop_reporter, reporter);
-    let _ = status_handle.set_service_status(state_after_startup(false).service_status());
+    let _ = status_handle.set_service_status(stopped_status(1));
 }
 
 #[cfg(test)]
@@ -219,9 +210,7 @@ mod tests {
 
     #[test]
     fn pending_status_keeps_the_scm_waiting() {
-        let status = state_after_startup(true);
-        assert_eq!(status, StartupState::Running);
-        let running = status.service_status();
+        let running = running_status();
         assert_eq!(running.current_state, ServiceState::Running);
         assert_eq!(running.checkpoint, 0);
 

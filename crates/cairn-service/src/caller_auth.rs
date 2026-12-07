@@ -18,16 +18,11 @@ use cairn_protocol::message::{
     ClientRequest, ERROR_CODE_ADMIN_ONLY_QUERY, ERROR_CODE_UNAUTHORIZED,
 };
 
-/// The status of a pipe caller as derived from its access token.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum CallerAuthorization {
-    /// Token of the `LocalSystem` account.
     LocalSystem,
-    /// Token with enabled built-in Administrators membership, i.e. an elevated process.
     Administrator,
-    /// Authenticated caller that is neither of the above.
     StandardUser,
-    /// Identity could not be derived; nothing but the handshake is allowed.
     Unauthenticated,
 }
 
@@ -40,12 +35,9 @@ impl CallerAuthorization {
     }
 }
 
-/// Identity of the process connected to a pipe instance, read from its access token.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct CallerIdentity {
-    /// Process id reported by the pipe provider, never by the client itself (SVC-02).
     pub client_pid: u32,
-    /// String form of the token user SID; for logs and diagnostics only.
     pub user_sid: String,
     pub authorization: CallerAuthorization,
 }
@@ -56,7 +48,6 @@ impl CallerIdentity {
     }
 }
 
-/// Why a connection could not be attributed to a local caller.
 #[derive(Debug, thiserror::Error)]
 pub enum CallerAuthError {
     #[error("client process id unavailable, connection treated as remote or stale: {0}")]
@@ -98,10 +89,6 @@ pub enum AccessClass {
     IndexMutation,
 }
 
-/// Authorization decision for one request, evaluated per request so that configuration changes
-/// (`admin_only_query`) take effect without waiting for a new pipe instance.
-///
-/// `Ok(())` allows the request; `Err` carries the protocol error code and a technical message.
 pub fn authorize(
     req: &ClientRequest,
     caller: CallerAuthorization,
@@ -317,12 +304,6 @@ mod platform {
         Ok(buffer)
     }
 
-    /// Derives the identity of the process connected to `pipe`.
-    ///
-    /// Thread model: the whole sequence is synchronous. Impersonation is thread-bound, there is no
-    /// await point between `ImpersonateNamedPipeClient` and the `RevertToSelf` performed by
-    /// `Impersonation::drop`, so the tokio worker thread cannot be swapped underneath it and the
-    /// impersonation never outlives this call.
     pub fn authenticate_pipe_client(
         pipe: std::os::windows::io::RawHandle,
     ) -> Result<CallerIdentity, CallerAuthError> {

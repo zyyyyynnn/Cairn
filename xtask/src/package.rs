@@ -37,9 +37,9 @@ fn validate_package_version() -> Result<(), Box<dyn Error>> {
 
 pub const SETUP_EXE_NAME: &str = cairn_setup::PRODUCT_SETUP;
 pub const UNINSTALLER_NAME: &str = cairn_setup::PRODUCT_UNINSTALLER;
-pub const MSI_NAME: &str = "cairn.msi";
+pub const MSI_NAME: &str = cairn_setup::MSI_ARTIFACT_NAME;
 pub const WIX_TEMPLATE_NAME: &str = "cairn.wxs";
-pub const SHA256SUMS_NAME: &str = "SHA256SUMS.txt";
+pub const SHA256SUMS_NAME: &str = cairn_setup::SHA256SUMS_NAME;
 pub const INSTALLER_MANIFEST_NAME: &str = "cairn-setup.manifest";
 
 const RELEASE_ARTIFACTS: [&str; 6] = [

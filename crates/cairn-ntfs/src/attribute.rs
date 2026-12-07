@@ -12,7 +12,7 @@ pub const ATTR_ATTRIBUTE_LIST: u32 = 0x20;
 pub const ATTR_FILE_NAME: u32 = 0x30;
 pub const ATTR_DATA: u32 = 0x80;
 pub const ATTR_BITMAP: u32 = 0xB0;
-pub const ATTR_REPARSE_POINT: u32 = 0xC0;
+pub(crate) const ATTR_REPARSE_POINT: u32 = 0xC0;
 const ATTR_END_MARKER: u32 = 0xFFFF_FFFF;
 const ATTR_HEADER_RESIDENT_MIN_LEN: usize = 24;
 const ATTR_HEADER_NON_RESIDENT_SIZE_MIN_LEN: usize = 56;
@@ -27,51 +27,50 @@ pub enum AttributeParseError {
 }
 
 #[derive(Clone, Debug)]
-pub struct ParsedFileName {
-    pub parent_frn: u64,
-    pub name: String,
-    pub created_ts: i64,
-    pub modified_ts: i64,
-    pub flags: u32,
+pub(crate) struct ParsedFileName {
+    pub(crate) parent_frn: u64,
+    pub(crate) name: String,
+    pub(crate) created_ts: i64,
+    pub(crate) modified_ts: i64,
+    pub(crate) flags: u32,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub struct NonResidentAttrExtent {
-    pub lowest_vcn: u64,
-    pub real_size: u64,
-    pub runlist_bytes: Vec<u8>,
+pub(crate) struct NonResidentAttrExtent {
+    pub(crate) lowest_vcn: u64,
+    pub(crate) real_size: u64,
+    pub(crate) runlist_bytes: Vec<u8>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub enum AttributeListSource {
+pub(crate) enum AttributeListSource {
     Resident(Vec<u8>),
     NonResident(NonResidentAttrExtent),
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct AttributeListEntry {
-    pub attr_type: u32,
-    pub name_len: u8,
-    pub starting_vcn: u64,
-    pub mft_record_num: u64,
-    pub mft_sequence: u16,
+pub(crate) struct AttributeListEntry {
+    pub(crate) attr_type: u32,
+    pub(crate) name_len: u8,
+    pub(crate) starting_vcn: u64,
+    pub(crate) mft_record_num: u64,
+    pub(crate) mft_sequence: u16,
 }
 
 #[derive(Clone, Debug, Default)]
-pub struct ParsedAttributes {
-    pub file_names: Vec<ParsedFileName>,
-    pub dos_file_names: Vec<ParsedFileName>,
-    pub default_data_size: Option<u64>,
-    pub created_ts: Option<i64>,
-    pub modified_ts: Option<i64>,
-    pub dos_flags: Option<u32>,
-    pub has_reparse_point: bool,
-    pub has_attribute_list: bool,
+pub(crate) struct ParsedAttributes {
+    pub(crate) file_names: Vec<ParsedFileName>,
+    pub(crate) dos_file_names: Vec<ParsedFileName>,
+    pub(crate) default_data_size: Option<u64>,
+    pub(crate) created_ts: Option<i64>,
+    pub(crate) modified_ts: Option<i64>,
+    pub(crate) dos_flags: Option<u32>,
+    pub(crate) has_reparse_point: bool,
+    pub(crate) has_attribute_list: bool,
 }
 
 impl ParsedAttributes {
-    /// Merges attributes parsed from an extension MFT record into a base record.
-    pub fn merge_extension(&mut self, ext: Self) {
+    pub(crate) fn merge_extension(&mut self, ext: Self) {
         self.file_names.extend(ext.file_names);
         self.dos_file_names.extend(ext.dos_file_names);
         if self.default_data_size.is_none() {
@@ -91,11 +90,11 @@ impl ParsedAttributes {
 }
 
 #[derive(Clone, Debug, Default)]
-pub struct ParsedControlAttributes {
-    pub attribute_list: Option<AttributeListSource>,
-    pub data_extents: Vec<NonResidentAttrExtent>,
-    pub bitmap_resident: Option<Vec<u8>>,
-    pub bitmap_extents: Vec<NonResidentAttrExtent>,
+pub(crate) struct ParsedControlAttributes {
+    pub(crate) attribute_list: Option<AttributeListSource>,
+    pub(crate) data_extents: Vec<NonResidentAttrExtent>,
+    pub(crate) bitmap_resident: Option<Vec<u8>>,
+    pub(crate) bitmap_extents: Vec<NonResidentAttrExtent>,
 }
 
 struct AttrHeader<'a> {
@@ -230,12 +229,7 @@ fn visit_attributes(
     }
 }
 
-/// Parses file metadata attributes inside an MFT record starting from `first_attr_offset`.
-///
-/// The walk must reach the end marker inside `buf`; an impossible attribute length reports
-/// `CorruptAttribute`. A malformed value span inside a known attribute skips that attribute and
-/// keeps the rest of the record, so one bad hard-link name does not discard the file.
-pub fn parse_attributes(
+pub(crate) fn parse_attributes(
     buf: &[u8],
     first_attr_offset: usize,
 ) -> Result<ParsedAttributes, AttributeParseError> {
@@ -327,9 +321,7 @@ pub fn parse_attributes(
     Ok(result)
 }
 
-/// Parses control attributes (`$ATTRIBUTE_LIST`, unnamed `$DATA`, unnamed `$BITMAP`) inside `$MFT`
-/// base or extension records without cloning ordinary file metadata.
-pub fn parse_mft_control_attributes(
+pub(crate) fn parse_mft_control_attributes(
     buf: &[u8],
     first_attr_offset: usize,
 ) -> Result<ParsedControlAttributes, AttributeParseError> {
@@ -374,16 +366,16 @@ pub fn parse_mft_control_attributes(
     Ok(result)
 }
 
-/// Parses sequential `$ATTRIBUTE_LIST` (`0x20`) entries from its resident or non-resident stream.
-pub fn parse_attribute_list(bytes: &[u8]) -> Result<Vec<AttributeListEntry>, AttributeParseError> {
+pub(crate) fn parse_attribute_list(
+    bytes: &[u8],
+) -> Result<Vec<AttributeListEntry>, AttributeParseError> {
     let mut entries = Vec::new();
     let mut cursor = 0usize;
 
     while cursor < bytes.len() {
-        let Some(head_end) = cursor.checked_add(26).filter(|&end| end <= bytes.len()) else {
+        let Some(_) = cursor.checked_add(26).filter(|&end| end <= bytes.len()) else {
             return Err(AttributeParseError::CorruptAttribute(cursor));
         };
-        let _ = head_end;
         let attr_type = u32::from_le_bytes(bytes[cursor..cursor + 4].try_into().unwrap());
         let record_len = u16::from_le_bytes([bytes[cursor + 4], bytes[cursor + 5]]) as usize;
         let Some(entry_end) = cursor.checked_add(record_len) else {

@@ -43,11 +43,12 @@ use crate::service::{ServiceConnection, SubsystemState};
 use crate::shell::command_groups::MenuGroup;
 use crate::shell::i18n::I18nManager;
 use crate::shell::settings::AppSettings;
-use crate::shell::status_bar::{StatusBarModel, format_count};
+use crate::shell::status_bar::StatusBarModel;
 use crate::shell::window_resize::Observed;
 use crate::table::columns::{ColumnBoundary, ColumnWidths};
 use crate::table::model::TableState;
 use crate::table::scroll::ScrollSync;
+use cairn_core::format::format_count;
 use cairn_core::format_size_bytes;
 use cairn_protocol::status::{
     ContentIndexStatus, IndexJournalEntry, IndexJournalStatus, PropertyIndexStatus,

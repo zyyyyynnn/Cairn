@@ -16,19 +16,17 @@ pub enum BootSectorError {
     InvalidGeometry,
 }
 
-/// Key geometry and layout parameters parsed from Sector 0 of an NTFS volume.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct NtfsBootSector {
-    pub bytes_per_sector: u16,
-    pub sectors_per_cluster: u8,
-    pub mft_record_size: u32,
-    pub mft_start_lcn: i64,
-    pub volume_serial_number: u64,
+pub(crate) struct NtfsBootSector {
+    pub(crate) bytes_per_sector: u16,
+    pub(crate) sectors_per_cluster: u8,
+    pub(crate) mft_record_size: u32,
+    pub(crate) mft_start_lcn: i64,
+    pub(crate) volume_serial_number: u64,
 }
 
 impl NtfsBootSector {
-    /// Parses the NTFS Boot Sector from sector 0 raw bytes.
-    pub fn parse(buf: &[u8]) -> Result<Self, BootSectorError> {
+    pub(crate) fn parse(buf: &[u8]) -> Result<Self, BootSectorError> {
         if buf.len() < 512 {
             return Err(BootSectorError::SectorTooSmall(buf.len()));
         }
@@ -95,7 +93,7 @@ impl NtfsBootSector {
     }
 
     #[inline(always)]
-    pub fn bytes_per_cluster(&self) -> u64 {
+    pub(crate) fn bytes_per_cluster(&self) -> u64 {
         (self.bytes_per_sector as u64) * (self.sectors_per_cluster as u64)
     }
 }

@@ -413,7 +413,7 @@ impl AppSettings {
             .and_then(|n| n.to_str())
             .unwrap_or("settings.toml");
 
-        let (staged, mut file) = crate::shell::staged_file::StagedFile::create(parent, file_name)?;
+        let (staged, mut file) = cairn_core::atomic_file::StagedFile::create(parent, file_name)?;
         file.write_all(toml_str.as_bytes())?;
         file.flush()?;
         file.sync_all()?;

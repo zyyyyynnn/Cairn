@@ -9,11 +9,16 @@ publish.workspace = true
 [lib]
 doctest = false
 
+[features]
+default = []
+framed = ["dep:tokio"]
+
 [dependencies]
 cairn-core.workspace = true
 serde.workspace = true
 postcard.workspace = true
 thiserror.workspace = true
+tokio = { workspace = true, optional = true, features = ["io-util"] }
 
 [dev-dependencies]
 serde_json.workspace = true

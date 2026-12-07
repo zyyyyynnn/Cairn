@@ -11,6 +11,7 @@
 //! resumed; failure of any isolation step ends the run without an unrestricted fallback. Runs
 //! are bounded by wall-clock timeouts, cooperative cancellation, and 64 KiB capped pipe drains.
 
+use cairn_protocol::worker_cli::{ARG_BATCH, ARG_EXTRACT_PROPERTIES, ARG_OUT, PropertyOutputLine};
 use cairn_protocol::{PropertyExtractResult, PropertyExtractTask};
 use std::collections::HashSet;
 use std::ffi::OsString;
@@ -281,10 +282,10 @@ pub(super) fn extract_properties_isolated(
     }
 
     let args = vec![
-        OsString::from("--extract-properties"),
-        OsString::from("--batch"),
+        OsString::from(ARG_EXTRACT_PROPERTIES),
+        OsString::from(ARG_BATCH),
         batch_path.into_os_string(),
-        OsString::from("--out"),
+        OsString::from(ARG_OUT),
         out_path.clone().into_os_string(),
     ];
 
@@ -296,7 +297,8 @@ pub(super) fn extract_properties_isolated(
         cancel,
         shutdown,
     ) {
-        WorkerProcessOutcome::Completed { .. } => match read_jsonl(&out_path) {
+        WorkerProcessOutcome::Completed { .. } => match read_jsonl::<PropertyOutputLine>(&out_path)
+        {
             Ok(results) => match validate_property_results(tasks, &results) {
                 Ok(()) => PropertyIsolationOutcome::Completed(results),
                 Err(reason) => PropertyIsolationOutcome::WorkerFailed {
@@ -337,7 +339,7 @@ pub(super) fn write_jsonl<T: serde::Serialize>(path: &Path, items: &[T]) -> Resu
 
 fn validate_property_results(
     tasks: &[PropertyExtractTask],
-    results: &[PropertyExtractResult],
+    results: &[PropertyOutputLine],
 ) -> Result<(), String> {
     let mut expected = HashSet::with_capacity(tasks.len());
     for task in tasks {

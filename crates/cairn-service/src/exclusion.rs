@@ -43,32 +43,15 @@ fn fold_candidate_spelling(text: String) -> String {
         .replace('/', "\\")
 }
 
-/// One exclusion rule, read from the configuration.
+// See docs/engineering/indexing.md
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum ExclusionRule {
-    /// A sequence of path segments, e.g. `node_modules` or `target\debug`. A path falls under
-    /// the rule when it contains that sequence of segments at a segment boundary: `C:\proj\
-    /// node_modules` is excluded by `node_modules`, and `C:\proj\node_modules_cache` is not.
-    /// Candidates are dot-segment folded before matching, so write segment rules in folded form.
     Segments(Vec<String>),
-    /// A pattern, e.g. `*.tmp`. Matched case-insensitively against the dot-folded candidate path.
     Glob(String),
-    /// A drive-qualified prefix, e.g. `C:\Users`. A path falls under it when it starts with the
-    /// prefix at a segment boundary. Both the lexical-normalized spelling and the canonical
-    /// spelling are stored at parse time, so a rule matches candidates in either of the rule
-    /// input's own spellings: as written (short-name or junction alias) and canonical. Spellings
-    /// produced by other aliases of the same directory are not enumerated, and neither are mixed
-    /// spellings (canonical ancestors with a lexical leaf, or the reverse); production candidates
-    /// are built in a single spelling end to end. Drive-relative spellings (for example `C:..\x`)
-    /// are rejected at parse time and exclude nothing. A junction leaf recorded under a folder root
-    /// keeps its own name instead of its target form, so a rule written with the leaf's target
-    /// path does not exclude that leaf record; a junction subtree is never descended into in any
-    /// case, so this affects only the leaf record's visibility.
     AbsolutePrefix(Vec<String>),
 }
 
 impl ExclusionRule {
-    /// Reads one rule. An empty rule excludes nothing and has no rule to ask.
     pub fn parse(rule: &str) -> Option<Self> {
         let trimmed = rule.trim();
         if trimmed.is_empty() {
@@ -101,10 +84,6 @@ impl ExclusionRule {
         Some(ExclusionRule::Segments(segments))
     }
 
-    /// The one segment this rule matches, when it matches exactly one.
-    ///
-    /// A rule that matches several segments, a pattern or an absolute prefix cannot be decided
-    /// from a name alone, so the fast path only accepts the short ones.
     pub fn single_segment(&self) -> Option<&str> {
         match self {
             ExclusionRule::Segments(segments) if segments.len() == 1 => Some(&segments[0]),
@@ -112,7 +91,6 @@ impl ExclusionRule {
         }
     }
 
-    /// Whether a whole path falls under this rule.
     pub fn excludes_path(&self, path: &ExclusionPath) -> bool {
         match self {
             ExclusionRule::Glob(pattern) => {
@@ -134,7 +112,6 @@ impl ExclusionRule {
     }
 }
 
-/// A path, prepared once so every rule reads it the same way.
 #[derive(Clone, Debug)]
 pub struct ExclusionPath {
     normalized: String,
@@ -142,7 +119,6 @@ pub struct ExclusionPath {
 }
 
 impl ExclusionPath {
-    /// Prepares a path for the rules to read.
     pub fn new(path: &str) -> Self {
         let normalized = fold_candidate_spelling(path.replace('/', "\\"));
         let lower = normalized.to_ascii_lowercase();
@@ -163,14 +139,12 @@ impl ExclusionPath {
     }
 }
 
-/// The whole rule set, read once and then asked about many paths.
 #[derive(Clone, Debug, Default)]
 pub struct ExclusionRules {
     rules: Vec<ExclusionRule>,
 }
 
 impl ExclusionRules {
-    /// Reads every rule of a configuration. An empty rule is skipped: it excludes nothing.
     pub fn parse(rules: &[String]) -> Self {
         Self {
             rules: rules
@@ -210,20 +184,14 @@ impl ExclusionRules {
         false
     }
 
-    /// Whether the rule set excludes nothing at all.
     pub fn is_empty(&self) -> bool {
         self.rules.is_empty()
     }
 
-    /// Whether a path falls under any rule.
     pub fn excludes(&self, path: &ExclusionPath) -> bool {
         self.rules.iter().any(|rule| rule.excludes_path(path))
     }
 
-    /// The one segment each rule matches, when every rule matches exactly one segment.
-    ///
-    /// The fast path that decides a whole volume can only be built from such rules; anything
-    /// else falls back to the full-path check, so both routes answer the same question.
     pub fn single_segments(&self) -> Option<Vec<String>> {
         self.rules
             .iter()
@@ -232,15 +200,12 @@ impl ExclusionRules {
     }
 }
 
-/// The service's own data directories, prepared once so every content and property check folds
-/// separators and case the same way.
 #[derive(Clone, Debug, Default)]
 pub struct ExcludedRoots {
     roots: Vec<String>,
 }
 
 impl ExcludedRoots {
-    /// Reads each root in both its lexical-normalized and canonical spellings, folded.
     pub fn new(roots: &[PathBuf]) -> Self {
         let mut folded = Vec::new();
         for root in roots {
@@ -256,7 +221,6 @@ impl ExcludedRoots {
         Self { roots: folded }
     }
 
-    /// Whether `path` is one of the roots or lies below one of them.
     pub fn excludes(&self, path: &str) -> bool {
         let path = fold_candidate_spelling(fold_path(path));
         self.roots

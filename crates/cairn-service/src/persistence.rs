@@ -18,6 +18,10 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 use thiserror::Error;
 
+pub(crate) use cairn_core::atomic_file::{
+    atomic_replace_file, atomic_write_bytes, atomic_write_bytes_prepared,
+};
+
 static TEMP_FILE_SEQ: AtomicU64 = AtomicU64::new(0);
 
 pub(crate) struct TempFileGuard {
@@ -67,37 +71,6 @@ pub(crate) fn create_unique_temp_file(
     ))
 }
 
-pub(crate) fn atomic_write_bytes(target: &Path, bytes: &[u8]) -> Result<(), std::io::Error> {
-    atomic_write_bytes_prepared(target, bytes, |_| Ok(()))
-}
-
-pub(crate) fn atomic_write_bytes_prepared<F>(
-    target: &Path,
-    bytes: &[u8],
-    prepare: F,
-) -> Result<(), std::io::Error>
-where
-    F: FnOnce(&Path) -> Result<(), std::io::Error>,
-{
-    let parent = match target.parent() {
-        Some(dir) if !dir.as_os_str().is_empty() => dir,
-        _ => Path::new("."),
-    };
-    fs::create_dir_all(parent)?;
-    let stem = target
-        .file_name()
-        .and_then(|name| name.to_str())
-        .unwrap_or("cairn");
-    let (tmp_path, mut file, mut guard) = create_unique_temp_file(parent, stem)?;
-    file.write_all(bytes)?;
-    file.sync_all()?;
-    drop(file);
-    prepare(&tmp_path)?;
-    atomic_replace_file(&tmp_path, target)?;
-    guard.disarm();
-    Ok(())
-}
-
 #[derive(Error, Debug)]
 pub enum PersistenceError {
     #[error("I/O error: {0}")]
@@ -132,7 +105,7 @@ pub struct LoadedIndexData {
 }
 
 #[derive(Clone, Copy)]
-pub struct VolumeSnapshot<'a> {
+pub(crate) struct VolumeSnapshot<'a> {
     pub drive_letter: char,
     pub volume_serial: u64,
     pub journal_id: u64,
@@ -154,8 +127,7 @@ pub(crate) fn headroom_for_arena(len: usize) -> usize {
     if len == 0 { 0 } else { (len / 32).max(2_048) }
 }
 
-/// Atomically saves volume index records and arena to `vol_<drive>.idx`.
-pub fn save_volume_index_atomic(
+pub(crate) fn save_volume_index_atomic(
     dir: &Path,
     snapshot: &VolumeSnapshot<'_>,
 ) -> Result<PathBuf, PersistenceError> {
@@ -263,9 +235,10 @@ pub(crate) fn load_volume_guid_sidecar(dir: &Path, drive_letter: char) -> Option
     (!trimmed.is_empty()).then(|| trimmed.to_string())
 }
 
-/// Loads and validates a volume index from an arbitrary stream using bounded chunked decoding and
-/// incremental CRC32 verification.
-pub fn load_volume_index_from<R: Read>(reader: R) -> Result<LoadedIndexData, PersistenceError> {
+#[cfg(test)]
+pub(crate) fn load_volume_index_from<R: Read>(
+    reader: R,
+) -> Result<LoadedIndexData, PersistenceError> {
     load_volume_index_with_len(reader, None)
 }
 
@@ -440,63 +413,6 @@ fn load_volume_index_with_len<R: Read>(
         directory_sizes_valid: header.directory_sizes_valid,
         baseline_complete: header.baseline_complete,
     })
-}
-
-pub(crate) fn atomic_replace_file(src: &Path, dst: &Path) -> Result<(), std::io::Error> {
-    #[cfg(windows)]
-    {
-        use std::os::windows::ffi::OsStrExt;
-        use windows_sys::Win32::Storage::FileSystem::{
-            MOVEFILE_REPLACE_EXISTING, MOVEFILE_WRITE_THROUGH, MoveFileExW,
-        };
-
-        const MAX_REPLACE_ATTEMPTS: usize = 20;
-
-        let wide_src: Vec<u16> = src
-            .as_os_str()
-            .encode_wide()
-            .chain(std::iter::once(0))
-            .collect();
-        let wide_dst: Vec<u16> = dst
-            .as_os_str()
-            .encode_wide()
-            .chain(std::iter::once(0))
-            .collect();
-
-        for attempt in 0..MAX_REPLACE_ATTEMPTS {
-            // SAFETY: `wide_src` and `wide_dst` are NUL-terminated UTF-16 paths valid for the call.
-            let moved = unsafe {
-                MoveFileExW(
-                    wide_src.as_ptr(),
-                    wide_dst.as_ptr(),
-                    MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH,
-                )
-            };
-            match moved {
-                0 => {
-                    let os_err = std::io::Error::last_os_error();
-                    let transient = matches!(os_err.raw_os_error(), Some(5 | 32))
-                        && !fs::symlink_metadata(dst).is_ok_and(|meta| meta.is_dir());
-                    if transient && attempt + 1 < MAX_REPLACE_ATTEMPTS {
-                        if attempt < 4 {
-                            std::thread::yield_now();
-                        } else {
-                            let delay_ms = (((attempt - 3) as u64) * 5).min(50);
-                            std::thread::sleep(std::time::Duration::from_millis(delay_ms));
-                        }
-                        continue;
-                    }
-                    return Err(os_err);
-                }
-                _ => return Ok(()),
-            }
-        }
-        unreachable!("loop returns on final attempt")
-    }
-    #[cfg(not(windows))]
-    {
-        fs::rename(src, dst)
-    }
 }
 
 #[cfg(test)]

@@ -5,22 +5,19 @@
 use super::folder_source::FolderSource;
 use super::index_source::IndexSource;
 use super::path_exclusions::PathExclusions;
-use super::volume_index::presort::{orders_for, supports_presorted_column};
+use super::volume_index::presort::supports_presorted_column;
 use super::volume_index::{BitSet, SUBTREE_EXCLUDED, calculate_matched_bytes_for_records};
 use super::{MultiVolumeEngine, VolumeIndex};
 use crate::exclusion::{ExclusionPath, ExclusionRules};
-use cairn_content::{CONTENT_RESULT_TOP_K, ContentSearcher};
+use cairn_content::ContentSearcher;
 use cairn_core::FileRecord;
 use cairn_core::engine::CancellationToken;
 use cairn_core::frn_index::FrnLookup;
 use cairn_core::property_store::SourceId;
-use cairn_core::query::{
-    QueryDegradedReason, QueryPolicy, SourceView, detect_degraded_properties, execute_query,
-};
-use cairn_core::sort::{
-    SortColumn, SortContext, SortDirection, SortSpec, compare_cross_source_records,
-};
-use cairn_core::syntax::{QueryDefaults, QueryExpr, parse_query_with_extensions};
+use cairn_core::query::{QueryDegradedReason, SourceView};
+use cairn_core::sort::{SortColumn, SortDirection, SortSpec};
+use cairn_core::syntax::QueryExpr;
+use cairn_protocol::message::FileRowData;
 use rayon::prelude::*;
 use std::collections::HashMap;
 use std::sync::{Arc, OnceLock};
@@ -82,8 +79,30 @@ pub struct SearchOutcome {
     pub degraded: Option<QueryDegradedReason>,
 }
 
+pub(crate) struct SessionQueryOutcome {
+    pub session_id: u64,
+    pub total_matches: usize,
+    pub total_bytes: u64,
+    pub applied_sort: SortSpec,
+    pub degraded: Option<QueryDegradedReason>,
+    pub first_page: Vec<FileRowData>,
+}
+
+pub(super) struct PreparedSearch {
+    pub(super) excluded_drives: Vec<char>,
+    pub(super) excluded_paths: Vec<String>,
+    pub(super) query_expr: QueryExpr,
+    pub(super) highlight_terms: Vec<String>,
+    pub(super) applied_sort: SortSpec,
+    pub(super) drive_scope: Option<char>,
+    pub(super) view_drive: Option<char>,
+    pub(super) folder_view_scope: Option<SourceId>,
+    pub(super) content_plan: Option<(Arc<ContentSearcher>, ContentHits, Vec<String>)>,
+    pub(super) source_scope: Option<SourceId>,
+}
+
 impl SearchOutcome {
-    fn empty(
+    pub(super) fn empty(
         highlight_terms: Vec<String>,
         applied_sort: SortSpec,
         degraded: Option<QueryDegradedReason>,
@@ -592,13 +611,13 @@ impl MultiVolumeEngine {
     }
 }
 
-struct QuerySource<'a> {
-    view: SourceView<'a>,
-    frn_to_idx: &'a FrnLookup,
+pub(super) struct QuerySource<'a> {
+    pub(super) view: SourceView<'a>,
+    pub(super) frn_to_idx: &'a FrnLookup,
 }
 
 impl<'a> QuerySource<'a> {
-    fn from_source<S: IndexSource + ?Sized>(source: &'a S) -> Self {
+    pub(super) fn from_source<S: IndexSource + ?Sized>(source: &'a S) -> Self {
         Self {
             view: source.view(),
             frn_to_idx: source.frn_lookup(),
@@ -606,7 +625,7 @@ impl<'a> QuerySource<'a> {
     }
 }
 
-enum ContentHits {
+pub(super) enum ContentHits {
     Disjunction(HashMap<SourceId, Vec<u64>>),
     Conjunction(HashMap<SourceId, Vec<u64>>),
     General {
@@ -615,7 +634,7 @@ enum ContentHits {
     },
 }
 
-fn folder_is_on_drive(folder: &FolderSource, drive: char) -> bool {
+pub(super) fn folder_is_on_drive(folder: &FolderSource, drive: char) -> bool {
     let bytes = folder.display_root().as_bytes();
     bytes.len() >= 2 && bytes[1] == b':' && (bytes[0] as char).eq_ignore_ascii_case(&drive)
 }
@@ -630,7 +649,7 @@ fn group_frn_pairs_by_source(pairs: Vec<(u64, u64)>) -> HashMap<SourceId, Vec<u6
     grouped
 }
 
-fn collect_content_hits(
+pub(super) fn collect_content_hits(
     searcher: &ContentSearcher,
     query_expr: &QueryExpr,
     content_queries: &[String],
@@ -713,7 +732,7 @@ fn collect_content_hits(
 }
 
 impl MultiVolumeEngine {
-    fn all_files_view_drive(
+    pub(super) fn all_files_view_drive(
         &self,
         drive_scope: Option<char>,
         applied_sort: &SortSpec,
@@ -751,7 +770,7 @@ impl MultiVolumeEngine {
         }
     }
 
-    fn ensure_presorted_column_for(&self, drive: char, col: SortColumn) {
+    pub(super) fn ensure_presorted_column_for(&self, drive: char, col: SortColumn) {
         let needs_work = self
             .volumes
             .read()
@@ -767,7 +786,7 @@ impl MultiVolumeEngine {
         }
     }
 
-    fn ensure_folder_presorted_column_for(&self, scope: SourceId, col: SortColumn) {
+    pub(super) fn ensure_folder_presorted_column_for(&self, scope: SourceId, col: SortColumn) {
         let needs_work = self
             .folder_sources
             .read()
@@ -783,7 +802,7 @@ impl MultiVolumeEngine {
         }
     }
 
-    fn all_files_outcome(
+    pub(super) fn all_files_outcome(
         volume: &VolumeIndex,
         applied_sort: SortSpec,
         exclusions: PathExclusions,
@@ -846,7 +865,7 @@ impl MultiVolumeEngine {
         }
     }
 
-    fn folder_all_files_outcome(
+    pub(super) fn folder_all_files_outcome(
         folder: &FolderSource,
         applied_sort: SortSpec,
         cancel: &CancellationToken,
@@ -884,345 +903,9 @@ impl MultiVolumeEngine {
             degraded,
         }
     }
-
-    /// Evaluates metadata and optional content search uniformly across active NTFS volumes and
-    /// folder sources.
-    pub fn execute_search_multi(
-        &self,
-        raw_query: &str,
-        defaults: &QueryDefaults,
-        sort_spec: &SortSpec,
-        cancel: &CancellationToken,
-    ) -> SearchOutcome {
-        self.execute_search_multi_scoped(raw_query, defaults, sort_spec, cancel, None)
-    }
-
-    /// Evaluates a query inside `source_scope` when one is given, or across every active source
-    /// otherwise. A textless folder-scope query answers from that source's presorted view; a
-    /// volume source scope never uses the volume's whole-all-files view, which is defined to
-    /// answer the whole index rather than a scoped subset.
-    pub fn execute_search_multi_scoped(
-        &self,
-        raw_query: &str,
-        defaults: &QueryDefaults,
-        sort_spec: &SortSpec,
-        cancel: &CancellationToken,
-        source_scope: Option<SourceId>,
-    ) -> SearchOutcome {
-        let (excluded_drives, excluded_paths, quick_filter_extensions) = {
-            let cfg = self.config.read().unwrap();
-            (
-                cfg.excluded_drives.clone(),
-                cfg.excluded_paths.clone(),
-                cfg.quick_filter_extensions.clone(),
-            )
-        };
-        let query_expr = parse_query_with_extensions(raw_query, defaults, &quick_filter_extensions);
-        let highlight_terms = query_expr.collect_highlight_terms();
-        let mut applied_sort = query_expr
-            .extract_sort_spec()
-            .unwrap_or_else(|| sort_spec.clone());
-        if applied_sort.keys.is_empty() {
-            applied_sort = SortSpec::default();
-        }
-        let content_queries = query_expr.extract_content_queries();
-
-        let drive_scope = query_expr.drive_scope();
-        let all_files_shape =
-            source_scope.is_none() && (query_expr.is_empty() || drive_scope.is_some());
-        let folder_view_scope = if query_expr.is_empty()
-            && content_queries.is_empty()
-            && applied_sort.keys.len() == 1
-            && supports_presorted_column(applied_sort.primary().column)
-        {
-            source_scope.filter(|scope| scope.drive_letter().is_none())
-        } else {
-            None
-        };
-        let view_drive = if all_files_shape && content_queries.is_empty() {
-            self.all_files_view_drive(drive_scope, &applied_sort)
-        } else {
-            None
-        };
-        if let Some(drive) = view_drive {
-            self.ensure_presorted_column_for(drive, applied_sort.primary().column);
-        }
-        if let Some(scope) = folder_view_scope {
-            self.ensure_folder_presorted_column_for(scope, applied_sort.primary().column);
-        }
-
-        let mut content_plan: Option<(Arc<ContentSearcher>, ContentHits, Vec<String>)> = None;
-        if !content_queries.is_empty() {
-            let searcher = if self.content_index_status().state.is_ready() {
-                self.get_or_create_content_searcher()
-            } else {
-                None
-            };
-            let Some(searcher) = searcher else {
-                let props = self.property_pipeline.read_tables();
-                let degraded = detect_degraded_properties(&props, &query_expr, &applied_sort);
-                return SearchOutcome::empty(highlight_terms, applied_sort, degraded);
-            };
-            let Some((hits, snippet_terms)) =
-                collect_content_hits(&searcher, &query_expr, &content_queries, cancel)
-            else {
-                let props = self.property_pipeline.read_tables();
-                let degraded = detect_degraded_properties(&props, &query_expr, &applied_sort);
-                return SearchOutcome::empty(highlight_terms, applied_sort, degraded);
-            };
-            content_plan = Some((searcher, hits, snippet_terms));
-        }
-
-        type SnippetRequest = (Arc<ContentSearcher>, Vec<(u64, u64)>, Vec<String>);
-        let mut snippet_request: Option<SnippetRequest> = None;
-        let mut all_results = Vec::new();
-        let mut total_bytes = 0u64;
-        let degraded;
-
-        {
-            let volumes = self.volumes.read().unwrap();
-            let folders = self.folder_sources.read().unwrap();
-            let properties = self.property_pipeline.read_tables();
-            degraded = detect_degraded_properties(&properties, &query_expr, &applied_sort);
-            let exclusions = PathExclusions::new(&volumes, &excluded_paths);
-
-            let active_vols: Vec<&VolumeIndex> = volumes
-                .values()
-                .filter(|vol| vol.is_active(&excluded_drives))
-                .filter(|vol| {
-                    source_scope
-                        .is_none_or(|scope| SourceId::for_drive(vol.drive_letter) == Some(scope))
-                })
-                .collect();
-            let active_folders: Vec<&FolderSource> = folders
-                .values()
-                .filter(|f| f.is_active())
-                .filter(|f| source_scope.is_none_or(|scope| f.source_id == scope))
-                .collect();
-
-            if let Some(drive) = view_drive {
-                let folder_conflict = active_folders.iter().any(|f| folder_is_on_drive(f, drive));
-                let view_allowed = !folder_conflict
-                    && match drive_scope {
-                        Some(_) => active_vols.iter().any(|vol| vol.drive_letter == drive),
-                        None => {
-                            active_folders.is_empty()
-                                && active_vols.len() == 1
-                                && active_vols[0].drive_letter == drive
-                        }
-                    };
-                if view_allowed
-                    && degraded.is_none()
-                    && let Some(volume) = volumes.get(&drive)
-                    && volume
-                        .presorted_order(applied_sort.primary().column)
-                        .is_some()
-                {
-                    return Self::all_files_outcome(
-                        volume,
-                        applied_sort,
-                        exclusions,
-                        cancel,
-                        highlight_terms,
-                        degraded,
-                    );
-                }
-            }
-
-            if let Some(scope) = folder_view_scope
-                && degraded.is_none()
-                && let Some(folder) = active_folders
-                    .iter()
-                    .copied()
-                    .find(|folder| folder.source_id == scope)
-                && folder
-                    .presorted_order(applied_sort.primary().column)
-                    .is_some()
-            {
-                return Self::folder_all_files_outcome(
-                    folder,
-                    applied_sort,
-                    cancel,
-                    highlight_terms,
-                    degraded,
-                );
-            }
-
-            let single_source = active_vols.len() + active_folders.len() == 1;
-            let presorted_orders =
-                orders_for(&applied_sort, single_source, &active_vols, &active_folders);
-
-            let mut sources: Vec<QuerySource<'_>> =
-                Vec::with_capacity(active_vols.len() + active_folders.len());
-            for vol in active_vols {
-                sources.push(QuerySource::from_source(vol));
-            }
-            for folder in active_folders {
-                sources.push(QuerySource::from_source(folder));
-            }
-            let content_only_plan = content_plan.as_ref().map(|(_, hits, _)| hits);
-
-            for src in &sources {
-                if cancel.is_cancelled() {
-                    return SearchOutcome::empty(highlight_terms, applied_sort, degraded);
-                }
-                let sid = src.view.source_id;
-                let generation = src.view.generation;
-                let presorted_order = presorted_orders.get(&sid).copied();
-                let mut matched = match content_only_plan {
-                    Some(
-                        ContentHits::Disjunction(by_source) | ContentHits::Conjunction(by_source),
-                    ) => {
-                        let Some(frns) = by_source.get(&sid) else {
-                            continue;
-                        };
-                        let bits = hit_bitset_for_source(src, frns, cancel);
-                        if cancel.is_cancelled() {
-                            return SearchOutcome::empty(highlight_terms, applied_sort, degraded);
-                        }
-                        let resolver = |_term: &str, idx: u32| bits.contains(idx as usize);
-                        let policy = QueryPolicy {
-                            sort: applied_sort.clone(),
-                            content_hit: Some(&resolver),
-                            skip_sort: !single_source,
-                            presorted_order,
-                        };
-                        execute_query(&src.view, &properties, &query_expr, &policy, cancel).rows
-                    }
-                    Some(ContentHits::General {
-                        term_index,
-                        by_source,
-                    }) => {
-                        let sets: Vec<BitSet> = by_source
-                            .get(&sid)
-                            .map(|frns_by_term| {
-                                frns_by_term
-                                    .iter()
-                                    .map(|frns| hit_bitset_for_source(src, frns, cancel))
-                                    .collect()
-                            })
-                            .unwrap_or_default();
-                        if cancel.is_cancelled() {
-                            return SearchOutcome::empty(highlight_terms, applied_sort, degraded);
-                        }
-                        let resolver = |term: &str, idx: u32| {
-                            term_index.get(term).is_some_and(|&slot| {
-                                sets.get(slot)
-                                    .is_some_and(|bits| bits.contains(idx as usize))
-                            })
-                        };
-                        let policy = QueryPolicy {
-                            sort: applied_sort.clone(),
-                            content_hit: Some(&resolver),
-                            skip_sort: !single_source,
-                            presorted_order,
-                        };
-                        execute_query(&src.view, &properties, &query_expr, &policy, cancel).rows
-                    }
-                    None => {
-                        let policy = QueryPolicy {
-                            sort: applied_sort.clone(),
-                            content_hit: None,
-                            skip_sort: !single_source,
-                            presorted_order,
-                        };
-                        execute_query(&src.view, &properties, &query_expr, &policy, cancel).rows
-                    }
-                };
-
-                let Some(src_bytes) =
-                    filter_unique_source_matches(&src.view, &mut matched, &exclusions, cancel)
-                else {
-                    return SearchOutcome::empty(highlight_terms, applied_sort, degraded);
-                };
-                total_bytes = total_bytes.saturating_add(src_bytes);
-                all_results.reserve(matched.len());
-                for record_idx in matched {
-                    all_results.push(SearchResultItem {
-                        source_id: sid,
-                        record_idx,
-                        generation,
-                    });
-                }
-            }
-
-            if !single_source && all_results.len() > 1 && !cancel.is_cancelled() {
-                let ctx_by_id: HashMap<SourceId, SortContext<'_>> = sources
-                    .iter()
-                    .map(|s| (s.view.source_id, s.view.sort_context(Some(&properties))))
-                    .collect();
-                all_results.par_sort_unstable_by(|a, b| {
-                    let ctx_a = &ctx_by_id[&a.source_id];
-                    let ctx_b = &ctx_by_id[&b.source_id];
-                    compare_cross_source_records(
-                        ctx_a,
-                        a.record_idx,
-                        ctx_b,
-                        b.record_idx,
-                        &applied_sort,
-                    )
-                    .then_with(|| a.source_id.0.cmp(&b.source_id.0))
-                    .then_with(|| a.record_idx.cmp(&b.record_idx))
-                });
-            }
-
-            if cancel.is_cancelled() {
-                return SearchOutcome::empty(highlight_terms, applied_sort, degraded);
-            }
-
-            if let Some((searcher, _, snippet_terms)) = content_plan
-                && !all_results.is_empty()
-                && !snippet_terms.is_empty()
-            {
-                let src_by_id: HashMap<SourceId, &QuerySource<'_>> =
-                    sources.iter().map(|s| (s.view.source_id, s)).collect();
-                let limit = all_results.len().min(CONTENT_RESULT_TOP_K);
-                let mut keys = Vec::with_capacity(limit);
-                for item in &all_results[..limit] {
-                    if let Some(src) = src_by_id.get(&item.source_id)
-                        && let Some(rec) = src.view.records.get(item.record_idx as usize)
-                    {
-                        keys.push((item.source_id.0 as u64, rec.frn));
-                    }
-                }
-                if !keys.is_empty() {
-                    snippet_request = Some((searcher, keys, snippet_terms));
-                }
-            }
-        }
-
-        let mut snippets = HashMap::new();
-        if let Some((searcher, keys, snippet_terms)) = snippet_request
-            && !cancel.is_cancelled()
-        {
-            match searcher.snippets_for_keys(&keys, &snippet_terms) {
-                Ok(by_key) => {
-                    for ((vol_id, frn), list) in by_key {
-                        if let Ok(sid) = u32::try_from(vol_id) {
-                            snippets.insert((sid, frn), list);
-                        }
-                    }
-                }
-                Err(err) => {
-                    tracing::warn!("snippet extraction failed: {err}");
-                }
-            }
-        }
-
-        let total = all_results.len();
-        SearchOutcome {
-            rows: MatchSet::Items(all_results),
-            total,
-            highlight_terms,
-            snippets,
-            total_bytes,
-            applied_sort,
-            degraded,
-        }
-    }
 }
 
-fn filter_unique_source_matches(
+pub(super) fn filter_unique_source_matches(
     view: &SourceView<'_>,
     matches: &mut Vec<u32>,
     exclusions: &PathExclusions,
@@ -1254,7 +937,7 @@ fn is_positive_conjunction(expr: &QueryExpr) -> bool {
 
 const HIT_RESOLVE_CHUNK: usize = 16_384;
 
-fn hit_bitset_for_source(
+pub(super) fn hit_bitset_for_source(
     source: &QuerySource<'_>,
     frns: &[u64],
     cancel: &CancellationToken,

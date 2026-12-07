@@ -5,17 +5,13 @@
 //! Mandarin Pinyin lookup and bounded substring matching for CJK filenames.
 
 use crate::pinyin_data::{CJK_SYLLABLE_INDEX, SYLLABLES};
-use crate::text_match::{
-    TextMatchOptions, is_combining_mark, is_punctuation_char, normalize_for_match,
-    strip_diacritics_char,
-};
+use crate::text_match::{TextMatchOptions, filter_match_char, normalize_for_match};
 
 const CJK_START: u32 = 0x4E00;
 const CJK_END: u32 = 0x9FFF;
 
-/// Returns the primary Pinyin syllable for a Unicode CJK Unified Ideograph.
 #[inline]
-pub fn primary_syllable(ch: char) -> Option<&'static str> {
+fn primary_syllable(ch: char) -> Option<&'static str> {
     let code = ch as u32;
     if !(CJK_START..=CJK_END).contains(&code) {
         return None;
@@ -121,36 +117,17 @@ fn umlaut_alias(syl: &str) -> Option<&'static str> {
     }
 }
 
-/// Returns `true` if `haystack` contains a contiguous substring matching `query` when CJK
-/// characters expand to their Pinyin full syllables or initials (case-insensitive by default).
-pub fn pinyin_matches(haystack: &str, query: &str) -> bool {
+#[cfg(test)]
+fn pinyin_matches(haystack: &str, query: &str) -> bool {
     pinyin_matches_with_options(haystack, query, TextMatchOptions::default())
 }
 
-/// Variant of [`pinyin_matches`] honoring punctuation, whitespace, diacritics, and case options.
-pub fn pinyin_matches_with_options(haystack: &str, query: &str, opts: TextMatchOptions) -> bool {
+#[cfg(test)]
+fn pinyin_matches_with_options(haystack: &str, query: &str, opts: TextMatchOptions) -> bool {
     pinyin_matches_anchored(haystack, query, opts, false, false)
 }
 
-fn relevant_match_char(ch: char, opts: TextMatchOptions) -> Option<char> {
-    if opts.ignore_diacritics && is_combining_mark(ch) {
-        return None;
-    }
-    let mapped = if opts.ignore_diacritics {
-        strip_diacritics_char(ch)
-    } else {
-        ch
-    };
-    if opts.ignore_whitespace && mapped.is_whitespace() {
-        return None;
-    }
-    if opts.ignore_punctuation && is_punctuation_char(mapped) {
-        return None;
-    }
-    Some(mapped)
-}
-
-pub fn pinyin_matches_anchored(
+pub(crate) fn pinyin_matches_anchored(
     haystack: &str,
     query: &str,
     opts: TextMatchOptions,
@@ -178,11 +155,11 @@ pub fn pinyin_matches_anchored(
 
     let mut remaining = haystack
         .chars()
-        .filter_map(|ch| relevant_match_char(ch, opts))
+        .filter_map(|ch| filter_match_char(ch, opts, true))
         .count();
     let mut first = true;
     for ch in haystack.chars() {
-        let Some(mapped) = relevant_match_char(ch, opts) else {
+        let Some(mapped) = filter_match_char(ch, opts, true) else {
             continue;
         };
         remaining -= 1;

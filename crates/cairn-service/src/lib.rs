@@ -4,15 +4,28 @@
 
 //! `cairn-service` library: Engine lifecycle, persistence, IPC pipe server, and security.
 
-pub mod caller_auth;
+pub(crate) mod caller_auth;
+#[cfg(feature = "test-support")]
 pub mod config;
-pub mod exclusion;
-pub mod filetime;
+#[cfg(not(feature = "test-support"))]
+pub(crate) mod config;
+pub(crate) mod exclusion;
+pub(crate) mod filetime;
 pub mod persistence;
-pub mod pipe_server;
+pub(crate) mod pipe_server;
 pub mod security;
 pub mod service;
 pub mod service_log;
-pub mod session;
+pub(crate) mod session;
 pub mod startup;
 pub mod sync_engine;
+
+#[cfg(windows)]
+pub(crate) mod win32_descriptor {
+    include!("../../shared/win32_descriptor.rs");
+}
+
+#[cfg(windows)]
+pub(crate) mod win32_wide {
+    include!("../../shared/win32_wide.rs");
+}

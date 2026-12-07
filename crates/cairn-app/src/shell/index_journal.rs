@@ -7,9 +7,9 @@
 use crate::app::{CairnApp, layout};
 use crate::shell::dialogs;
 use crate::shell::i18n::I18nManager;
-use crate::shell::status_bar::format_count;
 use crate::shell::theme::{HAIRLINE, ShellTokens, overlay_scrollbar, tabular_figures};
 use crate::table::model::format_timestamp;
+use cairn_core::format::format_count;
 use cairn_core::format_size_bytes;
 use cairn_protocol::status::{IndexJournalEntry, IndexJournalStatus, JournalChangeKind};
 use fluent_bundle::FluentArgs;

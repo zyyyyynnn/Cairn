@@ -37,30 +37,28 @@ pub struct ExtractedItem {
 pub const FRN_RECORD_NUMBER_MASK: u64 = 0x0000_FFFF_FFFF_FFFF;
 
 #[derive(Clone, Debug)]
-pub struct PendingBaseRecord {
-    pub frn: u64,
-    pub record_num: u64,
-    pub is_dir: bool,
-    pub attrs: ParsedAttributes,
+pub(crate) struct PendingBaseRecord {
+    pub(crate) frn: u64,
+    pub(crate) record_num: u64,
+    pub(crate) is_dir: bool,
+    pub(crate) attrs: ParsedAttributes,
 }
 
 #[derive(Clone, Debug)]
-pub struct ExtensionRecordAttrs {
-    pub base_file_record: u64,
-    pub attrs: ParsedAttributes,
+pub(crate) struct ExtensionRecordAttrs {
+    pub(crate) base_file_record: u64,
+    pub(crate) attrs: ParsedAttributes,
 }
 
 #[derive(Clone, Debug)]
-pub enum ParsedMftRecord {
+pub(crate) enum ParsedMftRecord {
     Unused,
     BaseComplete(Vec<ExtractedItem>),
     BasePending(PendingBaseRecord),
     Extension(ExtensionRecordAttrs),
 }
 
-/// Converts a base MFT record's attributes (after merging any extension records) into
-/// indexable [`ExtractedItem`]s, rejecting records that still carry no valid `$FILE_NAME`.
-pub fn build_extracted_items(
+pub(crate) fn build_extracted_items(
     frn: u64,
     is_dir: bool,
     mut attrs: ParsedAttributes,
@@ -111,9 +109,7 @@ pub fn build_extracted_items(
     Ok(items)
 }
 
-/// Parses an MFT record into a base entry, pending `$ATTRIBUTE_LIST` base, extension fragment, or
-/// unused slot so multi-record MFT entries can be assembled cleanly across an MFT scan.
-pub fn parse_mft_record_raw(
+pub(crate) fn parse_mft_record_raw(
     record_buf: &mut [u8],
     sector_size: usize,
     default_record_num: u64,
@@ -141,18 +137,14 @@ pub fn parse_mft_record_raw(
         }));
     }
 
-    let record_num = if record_buf.len() >= 48 {
-        let rec_num_32 = u32::from_le_bytes([
-            record_buf[0x2C],
-            record_buf[0x2D],
-            record_buf[0x2E],
-            record_buf[0x2F],
-        ]);
-        if rec_num_32 != 0 {
-            rec_num_32 as u64
-        } else {
-            default_record_num
-        }
+    let rec_num_32 = u32::from_le_bytes([
+        record_buf[0x2C],
+        record_buf[0x2D],
+        record_buf[0x2E],
+        record_buf[0x2F],
+    ]);
+    let record_num = if rec_num_32 != 0 {
+        rec_num_32 as u64
     } else {
         default_record_num
     };
@@ -170,20 +162,4 @@ pub fn parse_mft_record_raw(
     }
 
     build_extracted_items(frn, is_dir, attrs).map(ParsedMftRecord::BaseComplete)
-}
-
-/// Parses an MFT record buffer (e.g. 1024 bytes), applying USA fixup and returning
-/// all extracted items (one per valid non-DOS `$FILE_NAME`, supporting hard links).
-pub fn parse_mft_record(
-    record_buf: &mut [u8],
-    sector_size: usize,
-    default_record_num: u64,
-) -> Result<Vec<ExtractedItem>, MftError> {
-    match parse_mft_record_raw(record_buf, sector_size, default_record_num)? {
-        ParsedMftRecord::Unused | ParsedMftRecord::Extension(_) => Ok(Vec::new()),
-        ParsedMftRecord::BaseComplete(items) => Ok(items),
-        ParsedMftRecord::BasePending(base) => {
-            build_extracted_items(base.frn, base.is_dir, base.attrs)
-        }
-    }
 }

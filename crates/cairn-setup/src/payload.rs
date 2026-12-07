@@ -146,7 +146,7 @@ pub(crate) fn msi_for_this_build(
     expected_sha256: Option<&str>,
 ) -> Result<(PathBuf, PathBuf), PayloadError> {
     let payload_dir = crate::platform::create_payload_dir().map_err(PayloadError::Io)?;
-    let msi = payload_dir.join("cairn.msi");
+    let msi = payload_dir.join(crate::identity::MSI_ARTIFACT_NAME);
 
     let prepared = (|| -> Result<(), PayloadError> {
         #[cfg(debug_assertions)]

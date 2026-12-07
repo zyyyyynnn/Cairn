@@ -4,15 +4,15 @@
 
 //! Named Pipe IPC client for Cairn GUI and CLI applications.
 
-use cairn_protocol::codec::{CodecError, encode_frame_into, try_decode_frame};
+use cairn_protocol::codec::CodecError;
+use cairn_protocol::framed::{BASE_IO_TIMEOUT, FramedPipeStream};
 use cairn_protocol::message::{
     ClientRequest, ERROR_CODE_ADMIN_ONLY_QUERY, ERROR_CODE_CONFIG_REVISION_CONFLICT,
     ERROR_CODE_HANDSHAKE_REQUIRED, ERROR_CODE_PROTOCOL_VERSION_MISMATCH, ERROR_CODE_UNAUTHORIZED,
     Envelope, PIPE_NAME, PROTOCOL_VERSION, QueryDefaults, ResponsePayload, SortSpec, SourceId,
 };
-use std::time::Duration;
+use std::time::{Duration, Instant};
 use thiserror::Error;
-use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::windows::named_pipe::{ClientOptions, NamedPipeClient};
 
 #[derive(Error, Debug)]
@@ -57,9 +57,6 @@ pub enum ClientError {
 
 const ERROR_PIPE_BUSY: i32 = 231;
 
-const READ_BUF_BASELINE: usize = 65_536;
-const WRITE_BUF_BASELINE: usize = 4_096;
-
 fn pipe_is_busy(error: &std::io::Error) -> bool {
     error.raw_os_error() == Some(ERROR_PIPE_BUSY)
 }
@@ -96,21 +93,27 @@ impl ClientError {
     }
 }
 
-#[derive(Debug)]
 pub struct CairnClient {
-    pipe: NamedPipeClient,
-    read_buf: Vec<u8>,
-    write_buf: Vec<u8>,
+    stream: FramedPipeStream<NamedPipeClient>,
     io_timeout: Duration,
     poisoned: bool,
     server_protocol_version: u32,
     caller_is_admin: bool,
 }
 
+impl std::fmt::Debug for CairnClient {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("CairnClient")
+            .field("io_timeout", &self.io_timeout)
+            .field("poisoned", &self.poisoned)
+            .field("server_protocol_version", &self.server_protocol_version)
+            .field("caller_is_admin", &self.caller_is_admin)
+            .finish_non_exhaustive()
+    }
+}
+
 impl CairnClient {
-    /// Default deadline for one request exchange with the Cairn service: the request write and
-    /// flush, then the response read (10 seconds).
-    pub const DEFAULT_IO_TIMEOUT: Duration = Duration::from_secs(10);
+    pub(crate) const DEFAULT_IO_TIMEOUT: Duration = BASE_IO_TIMEOUT;
 
     /// Connects to the running Cairn service and negotiates the protocol version.
     pub async fn connect() -> Result<Self, ClientError> {
@@ -129,6 +132,7 @@ impl CairnClient {
         io_timeout: Duration,
     ) -> Result<Self, ClientError> {
         let max_retries = 10;
+        let deadline = Instant::now() + io_timeout;
         let mut delay = Duration::from_millis(50);
         let mut attempt = 0;
 
@@ -136,9 +140,7 @@ impl CairnClient {
             match Self::open_pipe_to(pipe_name) {
                 Ok(pipe) => {
                     let mut client = Self {
-                        pipe,
-                        read_buf: Vec::with_capacity(READ_BUF_BASELINE),
-                        write_buf: Vec::with_capacity(WRITE_BUF_BASELINE),
+                        stream: FramedPipeStream::new(pipe),
                         io_timeout,
                         poisoned: false,
                         server_protocol_version: 0,
@@ -152,10 +154,11 @@ impl CairnClient {
                         return Err(ClientError::ConnectFailed(e));
                     }
                     attempt += 1;
-                    if attempt >= max_retries {
+                    let remaining = deadline.saturating_duration_since(Instant::now());
+                    if attempt >= max_retries || remaining.is_zero() {
                         return Err(ClientError::ConnectFailed(e));
                     }
-                    tokio::time::sleep(delay).await;
+                    tokio::time::sleep(delay.min(remaining)).await;
                     delay = (delay * 2).min(Duration::from_millis(500));
                 }
             }
@@ -191,8 +194,13 @@ impl CairnClient {
         self.caller_is_admin
     }
 
-    /// Performs handshake with the server and validates protocol version compatibility (SVC-03).
-    pub async fn hello(&mut self) -> Result<Envelope<ResponsePayload>, ClientError> {
+    /// `true` when a completed or interrupted exchange left the stream unusable, so the
+    /// connection must be discarded instead of reused.
+    pub fn is_poisoned(&self) -> bool {
+        self.poisoned
+    }
+
+    pub(crate) async fn hello(&mut self) -> Result<Envelope<ResponsePayload>, ClientError> {
         let pid = std::process::id();
         let resp = self
             .send_request(&ClientRequest::Hello {
@@ -526,7 +534,7 @@ impl CairnClient {
         self.io_timeout = timeout;
     }
 
-    fn expect_variant(
+    pub(crate) fn expect_variant(
         envelope: Envelope<ResponsePayload>,
         accepted: impl FnOnce(&ResponsePayload) -> bool,
     ) -> Result<Envelope<ResponsePayload>, ClientError> {
@@ -537,7 +545,7 @@ impl CairnClient {
         }
     }
 
-    fn expect_echoed<T: PartialEq + std::fmt::Debug>(
+    pub(crate) fn expect_echoed<T: PartialEq + std::fmt::Debug>(
         field: &'static str,
         requested: T,
         echoed: &T,
@@ -551,26 +559,31 @@ impl CairnClient {
         }
     }
 
-    async fn send_request(
+    /// Sends one request frame and reads the matching response envelope.
+    ///
+    /// A service-level `ResponsePayload::Error` reply is reported through
+    /// `ClientError::service_error` classification; payload validation against the request
+    /// variant is left to the typed helpers in this module.
+    pub async fn send_request(
         &mut self,
         req: &ClientRequest,
     ) -> Result<Envelope<ResponsePayload>, ClientError> {
         if self.poisoned {
             return Err(ClientError::ConnectionPoisoned);
         }
-        self.write_buf.clear();
-        encode_frame_into(&mut self.write_buf, PROTOCOL_VERSION, req)?;
+        if let Err(error) = self.stream.stage_frame(PROTOCOL_VERSION, req) {
+            self.stream.discard_staged_frame();
+            return Err(ClientError::Codec(error));
+        }
         self.poisoned = true;
         let exchange = tokio::time::timeout(self.io_timeout, async {
-            self.pipe.write_all(&self.write_buf).await?;
-            self.pipe.flush().await?;
+            self.stream
+                .write_staged_frame()
+                .await
+                .map_err(ClientError::ConnectFailed)?;
             self.read_response_inner().await
         })
         .await;
-        self.write_buf.clear();
-        if self.write_buf.capacity() > WRITE_BUF_BASELINE {
-            self.write_buf.shrink_to(WRITE_BUF_BASELINE);
-        }
         let envelope = match exchange {
             Ok(Ok(envelope)) => {
                 self.poisoned = false;
@@ -582,7 +595,8 @@ impl CairnClient {
             }
             Err(_) => {
                 self.poisoned = true;
-                self.reset_read_buf();
+                self.stream.discard_staged_frame();
+                self.stream.reset_read_buf();
                 return Err(ClientError::Timeout);
             }
         };
@@ -592,55 +606,36 @@ impl CairnClient {
         Ok(envelope)
     }
 
-    fn shrink_read_buf_to_baseline(&mut self) {
-        if self.read_buf.capacity() > READ_BUF_BASELINE && self.read_buf.len() <= READ_BUF_BASELINE
-        {
-            self.read_buf.shrink_to(READ_BUF_BASELINE);
-        }
-    }
-
-    fn reset_read_buf(&mut self) {
-        self.read_buf.clear();
-        if self.read_buf.capacity() > READ_BUF_BASELINE {
-            self.read_buf.shrink_to(READ_BUF_BASELINE);
-        }
-    }
-
     async fn read_response_inner(&mut self) -> Result<Envelope<ResponsePayload>, ClientError> {
         let mut temp_buf = [0u8; 8192];
         loop {
-            match try_decode_frame::<Envelope<ResponsePayload>>(&self.read_buf) {
-                Ok(Some((consumed, envelope))) => {
-                    if consumed == self.read_buf.len() {
-                        self.read_buf.clear();
-                    } else {
-                        self.read_buf.drain(0..consumed);
-                    }
-                    self.shrink_read_buf_to_baseline();
-                    return Ok(envelope);
-                }
+            match self.stream.try_decode::<Envelope<ResponsePayload>>() {
+                Ok(Some(envelope)) => return Ok(envelope),
                 Ok(None) => {}
                 Err(CodecError::IncompatibleVersion { received }) => {
-                    self.reset_read_buf();
+                    self.stream.reset_read_buf();
                     return Err(ClientError::IncompatibleProtocolVersion {
                         server_protocol_version: u32::from(received),
                         client_protocol_version: u32::from(PROTOCOL_VERSION),
                     });
                 }
                 Err(other) => {
-                    self.reset_read_buf();
+                    self.stream.reset_read_buf();
                     return Err(ClientError::Codec(other));
                 }
             }
 
-            let n = self.pipe.read(&mut temp_buf).await.inspect_err(|_| {
-                self.reset_read_buf();
-            })?;
-            if n == 0 {
-                self.reset_read_buf();
-                return Err(ClientError::ConnectionClosed);
+            match self.stream.read_more(&mut temp_buf).await {
+                Ok(0) => {
+                    self.stream.reset_read_buf();
+                    return Err(ClientError::ConnectionClosed);
+                }
+                Ok(_) => {}
+                Err(error) => {
+                    self.stream.reset_read_buf();
+                    return Err(ClientError::ConnectFailed(error));
+                }
             }
-            self.read_buf.extend_from_slice(&temp_buf[..n]);
         }
     }
 }
@@ -648,9 +643,10 @@ impl CairnClient {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use cairn_protocol::codec::{encode_frame, encode_frame_with_version};
+    use cairn_protocol::codec::{encode_frame, encode_frame_with_version, try_decode_frame};
     #[cfg(windows)]
     use cairn_protocol::message::ERROR_CODE_INVALID_REQUEST;
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
     #[cfg(windows)]
     use tokio::net::windows::named_pipe::{NamedPipeServer, ServerOptions};
 
@@ -745,9 +741,7 @@ mod tests {
     #[cfg(windows)]
     fn client_over(pipe: NamedPipeClient) -> CairnClient {
         CairnClient {
-            pipe,
-            read_buf: Vec::with_capacity(4096),
-            write_buf: Vec::with_capacity(WRITE_BUF_BASELINE),
+            stream: FramedPipeStream::new(pipe),
             io_timeout: CairnClient::DEFAULT_IO_TIMEOUT,
             poisoned: false,
             server_protocol_version: 0,

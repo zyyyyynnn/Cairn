@@ -6,11 +6,46 @@
 
 use crate::client::{CairnClient, ClientError};
 use cairn_protocol::message::{
-    Envelope, PIPE_NAME, QueryDefaults, ResponsePayload, SortSpec, SourceId,
+    ClientRequest, Envelope, PIPE_NAME, QueryDefaults, ResponsePayload, SortSpec, SourceId,
 };
 use std::sync::Arc;
 use std::time::Duration;
 use tokio::sync::Mutex;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Channel {
+    Primary,
+    Control,
+    Cancel,
+}
+
+impl Channel {
+    fn for_request(req: &ClientRequest) -> Self {
+        match req {
+            ClientRequest::Hello { .. }
+            | ClientRequest::Query { .. }
+            | ClientRequest::GetRows { .. } => Self::Primary,
+            ClientRequest::Cancel { .. } => Self::Cancel,
+            _ => Self::Control,
+        }
+    }
+}
+
+fn is_idempotent(req: &ClientRequest) -> bool {
+    matches!(
+        req,
+        ClientRequest::Hello { .. }
+            | ClientRequest::Query { .. }
+            | ClientRequest::Cancel { .. }
+            | ClientRequest::GetRows { .. }
+            | ClientRequest::GetStatus
+            | ClientRequest::GetConfig
+            | ClientRequest::GetContentIndexStatus
+            | ClientRequest::GetSources
+            | ClientRequest::GetPropertyIndexStatus
+            | ClientRequest::GetIndexJournal { .. }
+    )
+}
 
 #[derive(Debug)]
 struct SessionInner {
@@ -19,6 +54,16 @@ struct SessionInner {
     primary: Mutex<Option<CairnClient>>,
     control: Mutex<Option<CairnClient>>,
     cancel: Mutex<Option<CairnClient>>,
+}
+
+impl SessionInner {
+    fn slot(&self, channel: Channel) -> &Mutex<Option<CairnClient>> {
+        match channel {
+            Channel::Primary => &self.primary,
+            Channel::Control => &self.control,
+            Channel::Cancel => &self.cancel,
+        }
+    }
 }
 
 /// Persistent IPC session over Named Pipes.
@@ -78,8 +123,10 @@ impl ServiceSession {
     }
 
     pub async fn get_status(&self) -> Result<Envelope<ResponsePayload>, ClientError> {
-        self.call_control(true, |client| Box::pin(client.get_status()))
-            .await
+        self.call_variant(&ClientRequest::GetStatus, |payload| {
+            matches!(payload, ResponsePayload::StatusAck)
+        })
+        .await
     }
 
     pub async fn query(
@@ -91,25 +138,26 @@ impl ServiceSession {
         first_page_limit: usize,
         source_scope: Option<SourceId>,
     ) -> Result<Envelope<ResponsePayload>, ClientError> {
-        let raw_query = raw_query.to_string();
-        let sort_spec = sort_spec.clone();
-        self.call_primary(true, |client| {
-            let raw_query = raw_query.clone();
-            let sort_spec = sort_spec.clone();
-            Box::pin(async move {
-                client
-                    .query(
-                        query_id,
-                        &raw_query,
-                        defaults,
-                        &sort_spec,
-                        first_page_limit,
-                        source_scope,
-                    )
-                    .await
+        let req = ClientRequest::Query {
+            query_id,
+            raw_query: raw_query.to_string(),
+            defaults,
+            sort_spec: sort_spec.clone(),
+            first_page_limit,
+            source_scope,
+        };
+        let envelope = self
+            .call_validated(&req, |payload| match payload {
+                ResponsePayload::QueryResult {
+                    query_id: echoed, ..
+                } => CairnClient::expect_echoed("query_id", query_id, echoed),
+                _ => Err(ClientError::UnexpectedResponse),
             })
-        })
-        .await
+            .await?;
+        match &envelope.payload {
+            ResponsePayload::QueryResult { .. } => Ok(envelope),
+            _ => Err(ClientError::UnexpectedResponse),
+        }
     }
 
     pub async fn get_rows(
@@ -118,44 +166,80 @@ impl ServiceSession {
         offset: usize,
         limit: usize,
     ) -> Result<Envelope<ResponsePayload>, ClientError> {
-        self.call_primary(true, |client| {
-            Box::pin(client.get_rows(session_id, offset, limit))
+        let req = ClientRequest::GetRows {
+            session_id,
+            offset,
+            limit,
+        };
+        let envelope = self
+            .call_validated(&req, |payload| match payload {
+                ResponsePayload::RowsResult {
+                    session_id: echoed_session,
+                    offset: echoed_offset,
+                    ..
+                } => {
+                    CairnClient::expect_echoed("session_id", session_id, echoed_session)?;
+                    CairnClient::expect_echoed("offset", offset, echoed_offset)
+                }
+                _ => Err(ClientError::UnexpectedResponse),
+            })
+            .await?;
+        match &envelope.payload {
+            ResponsePayload::RowsResult { .. } => Ok(envelope),
+            _ => Err(ClientError::UnexpectedResponse),
+        }
+    }
+
+    pub async fn get_content_index_status(&self) -> Result<Envelope<ResponsePayload>, ClientError> {
+        self.call_variant(&ClientRequest::GetContentIndexStatus, |payload| {
+            matches!(payload, ResponsePayload::ContentIndexStatus { .. })
         })
         .await
     }
 
-    pub async fn get_content_index_status(&self) -> Result<Envelope<ResponsePayload>, ClientError> {
-        self.call_control(true, |client| Box::pin(client.get_content_index_status()))
-            .await
-    }
-
     pub async fn clear_content_index(&self) -> Result<Envelope<ResponsePayload>, ClientError> {
-        self.call_control(false, |client| Box::pin(client.clear_content_index()))
-            .await
+        self.call_variant(&ClientRequest::ClearContentIndex, |payload| {
+            matches!(payload, ResponsePayload::ClearContentIndexAck { .. })
+        })
+        .await
     }
 
     pub async fn rescan(
         &self,
         volume_id: Option<u16>,
     ) -> Result<Envelope<ResponsePayload>, ClientError> {
-        self.call_control(false, |client| Box::pin(client.rescan(volume_id)))
-            .await
+        let req = ClientRequest::Rescan { volume_id };
+        let envelope = self
+            .call_validated(&req, |payload| match payload {
+                ResponsePayload::RescanAck {
+                    volume_id: echoed, ..
+                } => CairnClient::expect_echoed("volume_id", volume_id, echoed),
+                _ => Err(ClientError::UnexpectedResponse),
+            })
+            .await?;
+        match &envelope.payload {
+            ResponsePayload::RescanAck { .. } => Ok(envelope),
+            _ => Err(ClientError::UnexpectedResponse),
+        }
     }
 
     pub async fn get_sources(&self) -> Result<Envelope<ResponsePayload>, ClientError> {
-        self.call_control(true, |client| Box::pin(client.get_sources()))
-            .await
+        self.call_variant(&ClientRequest::GetSources, |payload| {
+            matches!(payload, ResponsePayload::SourcesResult { .. })
+        })
+        .await
     }
 
     pub async fn add_folder_source(
         &self,
         path: &str,
     ) -> Result<Envelope<ResponsePayload>, ClientError> {
-        let path = path.to_string();
-        self.call_control(false, |client| {
-            let path = path.clone();
-            Box::pin(async move { client.add_folder_source(&path).await })
-        })
+        self.call_variant(
+            &ClientRequest::AddFolderSource {
+                path: path.to_string(),
+            },
+            |payload| matches!(payload, ResponsePayload::SourcesResult { .. }),
+        )
         .await
     }
 
@@ -163,11 +247,12 @@ impl ServiceSession {
         &self,
         path: &str,
     ) -> Result<Envelope<ResponsePayload>, ClientError> {
-        let path = path.to_string();
-        self.call_control(false, |client| {
-            let path = path.clone();
-            Box::pin(async move { client.remove_folder_source(&path).await })
-        })
+        self.call_variant(
+            &ClientRequest::RemoveFolderSource {
+                path: path.to_string(),
+            },
+            |payload| matches!(payload, ResponsePayload::SourcesResult { .. }),
+        )
         .await
     }
 
@@ -175,24 +260,38 @@ impl ServiceSession {
         &self,
         source_id: SourceId,
     ) -> Result<Envelope<ResponsePayload>, ClientError> {
-        self.call_control(false, |client| Box::pin(client.rescan_source(source_id)))
-            .await
+        let req = ClientRequest::RescanSource { source_id };
+        let envelope = self
+            .call_validated(&req, |payload| match payload {
+                ResponsePayload::RescanSourceAck {
+                    source_id: echoed, ..
+                } => CairnClient::expect_echoed("source_id", source_id, echoed),
+                _ => Err(ClientError::UnexpectedResponse),
+            })
+            .await?;
+        match &envelope.payload {
+            ResponsePayload::RescanSourceAck { .. } => Ok(envelope),
+            _ => Err(ClientError::UnexpectedResponse),
+        }
     }
 
     pub async fn get_property_index_status(
         &self,
     ) -> Result<Envelope<ResponsePayload>, ClientError> {
-        self.call_control(true, |client| Box::pin(client.get_property_index_status()))
-            .await
+        self.call_variant(&ClientRequest::GetPropertyIndexStatus, |payload| {
+            matches!(payload, ResponsePayload::PropertyIndexStatus { .. })
+        })
+        .await
     }
 
     pub async fn set_property_index_enabled(
         &self,
         enabled: bool,
     ) -> Result<Envelope<ResponsePayload>, ClientError> {
-        self.call_control(false, |client| {
-            Box::pin(client.set_property_index_enabled(enabled))
-        })
+        self.call_variant(
+            &ClientRequest::SetPropertyIndexEnabled { enabled },
+            |payload| matches!(payload, ResponsePayload::PropertyIndexStatus { .. }),
+        )
         .await
     }
 
@@ -201,9 +300,10 @@ impl ServiceSession {
         after_seq: u64,
         limit: usize,
     ) -> Result<Envelope<ResponsePayload>, ClientError> {
-        self.call_control(true, |client| {
-            Box::pin(client.get_index_journal(after_seq, limit))
-        })
+        self.call_variant(
+            &ClientRequest::GetIndexJournal { after_seq, limit },
+            |payload| matches!(payload, ResponsePayload::IndexJournalResult { .. }),
+        )
         .await
     }
 
@@ -211,20 +311,18 @@ impl ServiceSession {
         &self,
         enabled: bool,
     ) -> Result<Envelope<ResponsePayload>, ClientError> {
-        self.call_control(false, |client| {
-            Box::pin(client.set_index_journal_enabled(enabled))
-        })
+        self.call_variant(
+            &ClientRequest::SetIndexJournalEnabled { enabled },
+            |payload| matches!(payload, ResponsePayload::IndexJournalStatus { .. }),
+        )
         .await
     }
 
     pub async fn get_config(&self) -> Result<Envelope<ResponsePayload>, ClientError> {
-        self.call_control(true, |client| Box::pin(client.get_config()))
-            .await
-    }
-
-    pub async fn reload_service_config(&self) -> Result<(bool, String), ClientError> {
-        self.call_control(false, |client| Box::pin(client.reload_service_config()))
-            .await
+        self.call_variant(&ClientRequest::GetConfig, |payload| {
+            matches!(payload, ResponsePayload::ConfigResult { .. })
+        })
+        .await
     }
 
     pub async fn submit_service_config(
@@ -232,61 +330,55 @@ impl ServiceSession {
         config_toml: &str,
         expected_revision: u64,
     ) -> Result<(bool, String), ClientError> {
-        let config_toml = config_toml.to_string();
-        self.call_control(false, |client| {
-            let config_toml = config_toml.clone();
-            Box::pin(async move {
-                client
-                    .submit_service_config(&config_toml, expected_revision)
-                    .await
+        let req = ClientRequest::SetConfig {
+            config_toml: config_toml.to_string(),
+            expected_revision,
+        };
+        let envelope = self
+            .call_validated(&req, |payload| {
+                if matches!(payload, ResponsePayload::SetConfigAck { .. }) {
+                    Ok(())
+                } else {
+                    Err(ClientError::UnexpectedResponse)
+                }
             })
-        })
-        .await
+            .await?;
+        match envelope.payload {
+            ResponsePayload::SetConfigAck { success, message } => Ok((success, message)),
+            _ => Err(ClientError::UnexpectedResponse),
+        }
     }
 
     /// Sends query cancellation on a connection independent of the primary slot.
     pub async fn cancel(&self, query_id: u64) -> Result<Envelope<ResponsePayload>, ClientError> {
-        self.call_slot(&self.inner.cancel, true, |client| {
-            Box::pin(client.cancel(query_id))
+        self.call_variant(&ClientRequest::Cancel { query_id }, |payload| {
+            matches!(payload, ResponsePayload::CancelAck)
         })
         .await
     }
 
-    async fn call_primary<T, F>(&self, idempotent: bool, op: F) -> Result<T, ClientError>
-    where
-        F: for<'a> FnMut(
-            &'a mut CairnClient,
-        ) -> std::pin::Pin<
-            Box<dyn Future<Output = Result<T, ClientError>> + Send + 'a>,
-        >,
-    {
-        self.call_slot(&self.inner.primary, idempotent, op).await
-    }
-
-    async fn call_control<T, F>(&self, idempotent: bool, op: F) -> Result<T, ClientError>
-    where
-        F: for<'a> FnMut(
-            &'a mut CairnClient,
-        ) -> std::pin::Pin<
-            Box<dyn Future<Output = Result<T, ClientError>> + Send + 'a>,
-        >,
-    {
-        self.call_slot(&self.inner.control, idempotent, op).await
-    }
-
-    async fn call_slot<T, F>(
+    async fn call_variant(
         &self,
-        slot: &Mutex<Option<CairnClient>>,
-        idempotent: bool,
-        mut op: F,
-    ) -> Result<T, ClientError>
-    where
-        F: for<'a> FnMut(
-            &'a mut CairnClient,
-        ) -> std::pin::Pin<
-            Box<dyn Future<Output = Result<T, ClientError>> + Send + 'a>,
-        >,
-    {
+        req: &ClientRequest,
+        accepted: impl Fn(&ResponsePayload) -> bool,
+    ) -> Result<Envelope<ResponsePayload>, ClientError> {
+        self.call_validated(req, |payload| {
+            if accepted(payload) {
+                Ok(())
+            } else {
+                Err(ClientError::UnexpectedResponse)
+            }
+        })
+        .await
+    }
+
+    async fn call_validated(
+        &self,
+        req: &ClientRequest,
+        validate: impl Fn(&ResponsePayload) -> Result<(), ClientError>,
+    ) -> Result<Envelope<ResponsePayload>, ClientError> {
+        let slot = self.inner.slot(Channel::for_request(req));
+        let idempotent = is_idempotent(req);
         let mut guard = slot.lock().await;
 
         loop {
@@ -301,17 +393,19 @@ impl ServiceSession {
                     (client, false)
                 }
             };
-            match op(&mut client).await {
-                Ok(value) => {
+            match client.send_request(req).await {
+                Ok(envelope) => {
+                    validate(&envelope.payload)?;
                     *guard = Some(client);
-                    return Ok(value);
+                    return Ok(envelope);
                 }
                 Err(err) => {
-                    let can_retry = idempotent && used_cached && should_retry_cached(&err);
-                    if can_retry {
+                    if idempotent && used_cached && should_retry_cached(&err) {
                         continue;
                     }
-                    if !is_connection_poisoned(&err) {
+                    if !client.is_poisoned()
+                        && !matches!(err, ClientError::HandshakeRejected { .. })
+                    {
                         *guard = Some(client);
                     }
                     return Err(err);
@@ -319,21 +413,6 @@ impl ServiceSession {
             }
         }
     }
-}
-
-fn is_connection_poisoned(err: &ClientError) -> bool {
-    matches!(
-        err,
-        ClientError::ConnectFailed(_)
-            | ClientError::ConnectionClosed
-            | ClientError::ConnectionPoisoned
-            | ClientError::Timeout
-            | ClientError::Codec(_)
-            | ClientError::IncompatibleProtocolVersion { .. }
-            | ClientError::HandshakeRejected { .. }
-            | ClientError::UnexpectedResponse
-            | ClientError::ResponseMismatch { .. }
-    )
 }
 
 fn should_retry_cached(err: &ClientError) -> bool {

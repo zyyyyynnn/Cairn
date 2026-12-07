@@ -56,11 +56,6 @@ impl PresortedIndices {
         *self = Self::default();
     }
 
-    /// Clears all columns and releases backing buffers immediately.
-    pub fn clear_and_shrink(&mut self) {
-        self.clear();
-    }
-
     /// Returns allocated backing bytes across all built presorted columns.
     pub fn allocated_bytes(&self) -> usize {
         (self.by_name.capacity()

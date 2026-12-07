@@ -14,37 +14,23 @@ use crate::security::SafeSecurityDescriptor;
 use crate::session::{QueryOwner, RowsError, SessionManager};
 use crate::sync_engine::{ConfigApplyError, MultiVolumeEngine};
 use cairn_core::property_store::SourceId;
-use cairn_core::query::QueryDegradedReason;
 use cairn_core::sort::SortSpec;
 use cairn_core::syntax::{MAX_CHILD_FILTERS, MAX_CONTENT_TERMS, QueryDefaults, parse_query_with};
-use cairn_protocol::codec::{
-    encode_frame_into, encode_frame_with_version, peek_frame_header, try_decode_frame,
-};
+use cairn_protocol::framed::{BASE_IO_TIMEOUT, FramedPipeStream};
 use cairn_protocol::message::{
     ClientRequest, ERROR_CODE_CONFIG_REVISION_CONFLICT, ERROR_CODE_HANDSHAKE_REQUIRED,
     ERROR_CODE_INVALID_REQUEST, ERROR_CODE_PROTOCOL_VERSION_MISMATCH, ERROR_CODE_QUERY_TOO_COMPLEX,
-    ERROR_CODE_SESSION_EXPIRED, Envelope, FileRowData, MAX_SORT_KEYS, PIPE_NAME, PROTOCOL_VERSION,
+    ERROR_CODE_SESSION_EXPIRED, Envelope, MAX_SORT_KEYS, PIPE_NAME, PROTOCOL_VERSION,
     ResponsePayload,
 };
+use serde::Serialize;
 use std::sync::Arc;
 use std::time::Instant;
-use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::windows::named_pipe::{NamedPipeServer, ServerOptions};
 use tokio::sync::Semaphore;
 use tracing::{error, info, warn};
 
-const WRITE_BUF_SHRINK_THRESHOLD_BYTES: usize = 256 * 1024;
-const WRITE_BUF_RETAIN_BYTES: usize = 64 * 1024;
 const MAX_ACTIVE_CLIENTS: usize = 64;
-const FRAME_READ_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(10);
-const IDLE_FRAME_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(60);
-const FRAME_WRITE_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(10);
-
-fn shrink_oversized_write_buf(buf: &mut Vec<u8>) {
-    if buf.is_empty() && buf.capacity() > WRITE_BUF_SHRINK_THRESHOLD_BYTES {
-        buf.shrink_to(WRITE_BUF_RETAIN_BYTES);
-    }
-}
 
 pub struct PipeServer {
     engine: Arc<MultiVolumeEngine>,
@@ -73,8 +59,6 @@ fn is_heavy_request(req: &ClientRequest) -> bool {
 
 impl PipeServer {
     pub fn new(engine: Arc<MultiVolumeEngine>, sessions: Arc<SessionManager>) -> Self {
-        engine.ensure_content_runtime();
-        engine.ensure_property_runtime();
         Self {
             engine,
             sessions,
@@ -85,6 +69,7 @@ impl PipeServer {
         }
     }
 
+    #[cfg(test)]
     pub fn with_pipe_name(
         engine: Arc<MultiVolumeEngine>,
         sessions: Arc<SessionManager>,
@@ -97,6 +82,8 @@ impl PipeServer {
     }
 
     pub async fn run(&self) -> Result<(), Box<dyn std::error::Error>> {
+        self.engine.ensure_content_runtime();
+        self.engine.ensure_property_runtime();
         info!("Starting Named Pipe server on {}", self.pipe_name);
 
         let mut server = self.create_pipe_instance(true)?;
@@ -219,39 +206,29 @@ impl Drop for ClientLease {
     }
 }
 
-async fn write_frame_with_timeout(
-    pipe: &mut NamedPipeServer,
-    bytes: &[u8],
+async fn write_frame_with_timeout<T: Serialize>(
+    stream: &mut FramedPipeStream<NamedPipeServer>,
+    version: u16,
+    payload: &T,
 ) -> Result<bool, std::io::Error> {
-    match tokio::time::timeout(FRAME_WRITE_TIMEOUT, pipe.write_all(bytes)).await {
-        Ok(Ok(())) => {}
-        Ok(Err(e)) if is_pipe_closed_error(&e) => return Ok(false),
-        Ok(Err(e)) => return Err(e),
-        Err(_) => {
-            return Err(std::io::Error::new(
-                std::io::ErrorKind::TimedOut,
-                "timed out writing response frame",
-            ));
-        }
-    }
-    match tokio::time::timeout(FRAME_WRITE_TIMEOUT, pipe.flush()).await {
+    match tokio::time::timeout(BASE_IO_TIMEOUT, stream.write_frame(version, payload)).await {
         Ok(Ok(())) => Ok(true),
         Ok(Err(e)) if is_pipe_closed_error(&e) => Ok(false),
         Ok(Err(e)) => Err(e),
         Err(_) => Err(std::io::Error::new(
             std::io::ErrorKind::TimedOut,
-            "timed out flushing response frame",
+            "timed out writing response frame",
         )),
     }
 }
 
 async fn read_frame_chunk_with_timeout(
-    pipe: &mut NamedPipeServer,
+    stream: &mut FramedPipeStream<NamedPipeServer>,
     temp_buf: &mut [u8],
     has_partial_frame: bool,
     timeout: std::time::Duration,
 ) -> Result<usize, std::io::Error> {
-    let io_result = tokio::time::timeout(timeout, pipe.read(temp_buf))
+    let io_result = tokio::time::timeout(timeout, stream.read_more(temp_buf))
         .await
         .map_err(|_| {
             std::io::Error::new(
@@ -271,7 +248,7 @@ async fn read_frame_chunk_with_timeout(
 }
 
 async fn handle_client(
-    mut pipe: NamedPipeServer,
+    pipe: NamedPipeServer,
     engine: Arc<MultiVolumeEngine>,
     sessions: Arc<SessionManager>,
     protocol_version: u16,
@@ -306,29 +283,26 @@ async fn handle_client(
         owner: owner.clone(),
     };
 
-    let mut read_buf = Vec::with_capacity(65536);
-    let mut write_buf = Vec::with_capacity(4096);
+    let mut stream = FramedPipeStream::new(pipe);
     let mut temp_buf = [0u8; 8192];
     let mut hello_done = false;
     let mut frame_deadline: Option<Instant> = None;
+    let mut frame_started = false;
 
     loop {
-        if let Some(header) = peek_frame_header(&read_buf)? {
+        if let Some(header) = stream.peek_header()? {
             if header.version != protocol_version {
-                write_buf = protocol_mismatch_frame(header.version, protocol_version)?;
-                let _ = write_frame_with_timeout(&mut pipe, &write_buf).await?;
+                let envelope = Envelope {
+                    volumes: Vec::new(),
+                    payload: version_mismatch(protocol_version, u32::from(header.version)),
+                };
+                let _ = write_frame_with_timeout(&mut stream, header.version, &envelope).await?;
                 return Ok(());
             }
 
-            if let Some((consumed, req)) = try_decode_frame::<ClientRequest>(&read_buf)? {
-                if consumed == read_buf.len() {
-                    read_buf.clear();
-                } else {
-                    read_buf.drain(0..consumed);
-                }
-                if read_buf.is_empty() && read_buf.capacity() > 65536 {
-                    read_buf.shrink_to(65536);
-                }
+            if let Some(req) = stream.try_decode::<ClientRequest>()? {
+                frame_started = false;
+                frame_deadline = None;
 
                 let (resp_payload, volumes) =
                     if !hello_done && !matches!(req, ClientRequest::Hello { .. }) {
@@ -392,59 +366,36 @@ async fn handle_client(
                     payload: resp_payload,
                 };
 
-                write_buf.clear();
-                encode_frame_into(&mut write_buf, protocol_version, &envelope)?;
-                if !write_frame_with_timeout(&mut pipe, &write_buf).await? {
+                if !write_frame_with_timeout(&mut stream, protocol_version, &envelope).await? {
                     return Ok(());
                 }
-                write_buf.clear();
-                shrink_oversized_write_buf(&mut write_buf);
                 continue;
             }
         }
 
-        let starting_frame = read_buf.is_empty();
-        if starting_frame {
-            let timeout = if hello_done {
-                IDLE_FRAME_TIMEOUT
+        if frame_deadline.is_none() {
+            let timeout = if hello_done && !frame_started {
+                BASE_IO_TIMEOUT * 6
             } else {
-                FRAME_READ_TIMEOUT
+                BASE_IO_TIMEOUT
             };
             frame_deadline = Some(Instant::now() + timeout);
         }
         let remaining = frame_deadline
             .expect("frame deadline set")
             .saturating_duration_since(Instant::now());
-        let n = read_frame_chunk_with_timeout(
-            &mut pipe,
-            &mut temp_buf,
-            !read_buf.is_empty(),
-            remaining,
-        )
-        .await?;
-        if starting_frame && n > 0 {
-            frame_deadline = Some(Instant::now() + FRAME_READ_TIMEOUT);
+        let n = read_frame_chunk_with_timeout(&mut stream, &mut temp_buf, frame_started, remaining)
+            .await?;
+        if n > 0 && !frame_started {
+            frame_started = true;
+            frame_deadline = Some(Instant::now() + BASE_IO_TIMEOUT);
         }
         if n == 0 {
             break;
         }
-        read_buf.extend_from_slice(&temp_buf[..n]);
     }
 
     Ok(())
-}
-
-fn protocol_mismatch_frame(
-    peer_protocol_version: u16,
-    server_protocol_version: u16,
-) -> Result<Vec<u8>, cairn_protocol::codec::CodecError> {
-    encode_frame_with_version(
-        peer_protocol_version,
-        &Envelope {
-            volumes: Vec::new(),
-            payload: version_mismatch(server_protocol_version, u32::from(peer_protocol_version)),
-        },
-    )
 }
 
 fn version_mismatch(server_protocol_version: u16, client_protocol_version: u32) -> ResponsePayload {
@@ -512,15 +463,6 @@ fn handle_query_request(
     }
     sort_spec.keys.truncate(MAX_SORT_KEYS);
 
-    struct QueryReply {
-        session_id: u64,
-        total_matches: usize,
-        total_bytes: u64,
-        first_page: Vec<FileRowData>,
-        applied_sort: SortSpec,
-        degraded: Option<QueryDegradedReason>,
-    }
-
     struct ActiveQueryGuard<'a> {
         sessions: &'a SessionManager,
         owner: &'a QueryOwner,
@@ -539,79 +481,37 @@ fn handle_query_request(
         owner,
         query_id,
     };
-    let mut answered: Option<QueryReply> = None;
-    let mut fallback: Option<QueryReply> = None;
-    for attempt in 0..2 {
-        let outcome = engine.execute_search_multi_scoped(
-            &raw_query,
-            &defaults,
-            &sort_spec,
-            &query_cancel,
-            source_scope,
-        );
-        let total_matches = outcome.total;
-        let total_bytes = outcome.total_bytes;
-        let applied_sort = outcome.applied_sort;
-        let degraded = outcome.degraded;
-        let session_id = sessions.create_session(
-            owner.clone(),
-            outcome.rows,
-            &outcome.highlight_terms,
-            outcome.snippets,
-        );
-        let first_page = engine.with_sources_for_rows(|sources| {
-            sessions.get_rows_multi(owner, session_id, 0, first_page_limit, &sources)
-        });
-        match first_page {
-            Ok(rows) => {
-                answered = Some(QueryReply {
-                    session_id,
-                    total_matches,
-                    total_bytes,
-                    first_page: rows,
-                    applied_sort,
-                    degraded,
-                });
-                break;
-            }
-            Err(err) => {
-                warn!(
-                    "query session {session_id} expired before its first page \
-                     (attempt {}): {err:?}",
-                    attempt + 1
-                );
-                sessions.invalidate(session_id);
-                fallback = Some(QueryReply {
-                    session_id,
-                    total_matches,
-                    total_bytes,
-                    first_page: Vec::new(),
-                    applied_sort,
-                    degraded,
-                });
-            }
-        }
-    }
+    let reply = engine.execute_search_session_scoped(
+        &raw_query,
+        &defaults,
+        &sort_spec,
+        &query_cancel,
+        source_scope,
+        crate::sync_engine::search_execute::SessionScopedQuery {
+            sessions,
+            owner,
+            first_page_limit,
+        },
+    );
     drop(active_guard);
-
-    let QueryReply {
-        session_id,
-        total_matches,
-        total_bytes,
-        first_page,
-        applied_sort,
-        degraded,
-    } = answered
-        .or(fallback)
-        .expect("the first attempt always answers or falls back");
-    ResponsePayload::QueryResult {
-        query_id,
-        session_id,
-        total_matches,
-        total_bytes,
-        first_page,
-        applied_sort,
-        degraded,
+    match reply {
+        Ok(reply) => ResponsePayload::QueryResult {
+            query_id,
+            session_id: reply.session_id,
+            total_matches: reply.total_matches,
+            total_bytes: reply.total_bytes,
+            first_page: reply.first_page,
+            applied_sort: reply.applied_sort,
+            degraded: reply.degraded,
+        },
+        Err(RowsError::UnknownSession) => ResponsePayload::Error {
+            code: ERROR_CODE_SESSION_EXPIRED,
+            message: "query session expired before its first page".to_string(),
+        },
+        Err(err @ RowsError::Stale { .. }) => ResponsePayload::Error {
+            code: ERROR_CODE_SESSION_EXPIRED,
+            message: format!("query session is stale: {err:?}"),
+        },
     }
 }
 
@@ -744,10 +644,15 @@ fn process_request(
         }
         ClientRequest::GetConfig => {
             let cfg = engine.get_config();
-            let config_toml = toml::to_string_pretty(&cfg).unwrap_or_default();
-            ResponsePayload::ConfigResult {
-                config_toml,
-                revision: cfg.revision,
+            match toml::to_string_pretty(&cfg) {
+                Ok(config_toml) => ResponsePayload::ConfigResult {
+                    config_toml,
+                    revision: cfg.revision,
+                },
+                Err(err) => ResponsePayload::Error {
+                    code: ERROR_CODE_INVALID_REQUEST,
+                    message: format!("service configuration could not be serialized: {err}"),
+                },
             }
         }
         ClientRequest::SetConfig {

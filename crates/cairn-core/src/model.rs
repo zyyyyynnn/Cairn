@@ -10,8 +10,8 @@ pub const FLAG_READONLY: u16 = 1 << 2;
 pub const FLAG_HIDDEN: u16 = 1 << 3;
 pub const FLAG_SYSTEM: u16 = 1 << 4;
 pub const FLAG_ARCHIVE: u16 = 1 << 5;
-pub const FLAG_COMPRESSED: u16 = 1 << 6;
-pub const FLAG_SPARSE: u16 = 1 << 7;
+pub(crate) const FLAG_COMPRESSED: u16 = 1 << 6;
+pub(crate) const FLAG_SPARSE: u16 = 1 << 7;
 pub const FLAG_REPARSE_POINT: u16 = 1 << 8;
 
 /// Attribute bits owned by filesystem metadata (everything except `FLAG_TOMBSTONE`).
@@ -166,6 +166,12 @@ impl FileRecord {
         }
     }
 }
+
+pub const CONTENT_INDEX_EXTENSIONS: &[&str] = &[
+    "txt", "md", "markdown", "rs", "py", "js", "ts", "jsx", "tsx", "c", "cpp", "h", "hpp", "cs",
+    "go", "java", "json", "toml", "yaml", "yml", "xml", "html", "css", "csv", "log", "ini", "conf",
+    "bat", "cmd", "ps1", "sh", "docx", "xlsx", "pptx", "pdf",
+];
 
 #[cfg(test)]
 mod tests {

@@ -8,8 +8,23 @@
 
 use chardetng::EncodingDetector;
 
-/// Decodes raw file bytes into a UTF-8 String, automatically detecting BOM or legacy encoding.
-pub fn decode_bytes_to_string(bytes: &[u8]) -> String {
+pub(crate) fn decode_utf16(bytes: &[u8], little_endian: bool) -> String {
+    let units: Vec<u16> = bytes
+        .as_chunks::<2>()
+        .0
+        .iter()
+        .map(|&pair| {
+            if little_endian {
+                u16::from_le_bytes(pair)
+            } else {
+                u16::from_be_bytes(pair)
+            }
+        })
+        .collect();
+    String::from_utf16_lossy(&units)
+}
+
+pub(crate) fn decode_bytes_to_string(bytes: &[u8]) -> String {
     if bytes.is_empty() {
         return String::new();
     }
@@ -18,22 +33,10 @@ pub fn decode_bytes_to_string(bytes: &[u8]) -> String {
         return String::from_utf8_lossy(&bytes[3..]).to_string();
     }
     if bytes.starts_with(&[0xFF, 0xFE]) {
-        let u16s: Vec<u16> = bytes[2..]
-            .as_chunks::<2>()
-            .0
-            .iter()
-            .map(|&pair| u16::from_le_bytes(pair))
-            .collect();
-        return String::from_utf16_lossy(&u16s);
+        return decode_utf16(&bytes[2..], true);
     }
     if bytes.starts_with(&[0xFE, 0xFF]) {
-        let u16s: Vec<u16> = bytes[2..]
-            .as_chunks::<2>()
-            .0
-            .iter()
-            .map(|&pair| u16::from_be_bytes(pair))
-            .collect();
-        return String::from_utf16_lossy(&u16s);
+        return decode_utf16(&bytes[2..], false);
     }
 
     if let Ok(s) = std::str::from_utf8(bytes) {
@@ -60,6 +63,22 @@ mod tests {
         let mut bom_bytes = vec![0xEF, 0xBB, 0xBF];
         bom_bytes.extend_from_slice(utf8_text.as_bytes());
         assert_eq!(decode_bytes_to_string(&bom_bytes), utf8_text);
+    }
+
+    #[test]
+    fn test_decode_utf16_byte_orders() {
+        let mut le = Vec::new();
+        for unit in "A\u{4e2d}".encode_utf16() {
+            le.extend_from_slice(&unit.to_le_bytes());
+        }
+        le.push(0xFF);
+        assert_eq!(decode_utf16(&le, true), "A\u{4e2d}");
+
+        let mut be = Vec::new();
+        for unit in "A\u{4e2d}".encode_utf16() {
+            be.extend_from_slice(&unit.to_be_bytes());
+        }
+        assert_eq!(decode_utf16(&be, false), "A\u{4e2d}");
     }
 
     #[test]

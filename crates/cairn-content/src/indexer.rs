@@ -8,7 +8,7 @@ use crate::tokenizer::{CJK_BIGRAM_LATIN_TOKENIZER, CjkBigramLatinTokenizer};
 use std::collections::{HashMap, HashSet};
 use std::fs;
 use std::path::Path;
-use std::sync::{Arc, Mutex};
+use std::sync::Mutex;
 use tantivy::collector::{Collector, SegmentCollector, TopDocs};
 use tantivy::directory::MmapDirectory;
 use tantivy::fastfield::Column;
@@ -30,24 +30,13 @@ pub enum ContentIndexError {
     Tantivy(#[from] tantivy::TantivyError),
     #[error("I/O error: {0}")]
     Io(#[from] std::io::Error),
-    #[error("content index writer is still in use")]
-    WriterInUse,
     #[error("content index writer lock is poisoned")]
     WriterPoisoned,
 }
 
-/// Maximum number of deduplicated context snippets attached to one content hit.
-pub const MAX_CONTENT_SNIPPETS: usize = 3;
+pub(crate) const MAX_CONTENT_SNIPPETS: usize = 3;
 const SNIPPET_WINDOW_CHARS: usize = 120;
 const KEY_LOOKUP_BATCH_SIZE: usize = 256;
-
-#[derive(Clone, Debug)]
-pub struct ContentHit {
-    pub volume_id: u64,
-    pub frn: u64,
-    pub path: String,
-    pub snippets: Vec<String>,
-}
 
 /// Read-only handle onto an existing Tantivy index. It never opens a writer, so a process that
 /// only answers queries cannot hold merge threads or rewrite the index.
@@ -56,10 +45,7 @@ pub struct ContentSearcher {
     index: Index,
     index_dir: std::path::PathBuf,
     reader: IndexReader,
-    f_volume_id: Field,
-    f_frn: Field,
-    f_path: Field,
-    f_body: Field,
+    fields: ContentFields,
 }
 
 impl ContentSearcher {
@@ -87,10 +73,7 @@ impl ContentSearcher {
             index,
             index_dir: index_dir.to_path_buf(),
             reader,
-            f_volume_id: fields.volume_id,
-            f_frn: fields.frn,
-            f_path: fields.path,
-            f_body: fields.body,
+            fields,
         })
     }
 
@@ -165,7 +148,12 @@ impl ContentSearcher {
                 .map(|&(volume_id, frn)| {
                     (
                         Occur::Should,
-                        Box::new(self.key_query(volume_id, frn)) as Box<dyn tantivy::query::Query>,
+                        Box::new(frn_key_query(
+                            self.fields.volume_id,
+                            self.fields.frn,
+                            volume_id,
+                            frn,
+                        )) as Box<dyn tantivy::query::Query>,
                     )
                 })
                 .collect();
@@ -200,41 +188,10 @@ impl ContentSearcher {
         }
         let schema = self.index.schema();
         let collector = FrnSetCollector {
-            volume_field: schema.get_field_name(self.f_volume_id).to_string(),
-            frn_field: schema.get_field_name(self.f_frn).to_string(),
+            volume_field: schema.get_field_name(self.fields.volume_id).to_string(),
+            frn_field: schema.get_field_name(self.fields.frn).to_string(),
         };
         Ok(searcher.search(query, &collector)?)
-    }
-
-    fn key_query(&self, volume_id: u64, frn: u64) -> BooleanQuery {
-        BooleanQuery::new(vec![
-            (
-                Occur::Must,
-                Box::new(TermQuery::new(
-                    Term::from_field_u64(self.f_volume_id, volume_id),
-                    IndexRecordOption::Basic,
-                )),
-            ),
-            (
-                Occur::Must,
-                Box::new(TermQuery::new(
-                    Term::from_field_u64(self.f_frn, frn),
-                    IndexRecordOption::Basic,
-                )),
-            ),
-        ])
-    }
-
-    /// Queries the full-text content index.
-    pub fn search(
-        &self,
-        query_str: &str,
-        limit: usize,
-    ) -> Result<Vec<ContentHit>, ContentIndexError> {
-        self.reader.reload()?;
-        let searcher = self.reader.searcher();
-        let query = self.parsed_query(query_str)?;
-        self.collect_hits(&searcher, query.as_ref(), query_str, limit)
     }
 
     fn conjunction_query(&self, terms: &[String]) -> Result<BooleanQuery, ContentIndexError> {
@@ -257,7 +214,8 @@ impl ContentSearcher {
         &self,
         query_str: &str,
     ) -> Result<Box<dyn tantivy::query::Query>, ContentIndexError> {
-        let mut query_parser = QueryParser::for_index(&self.index, vec![self.f_body, self.f_path]);
+        let mut query_parser =
+            QueryParser::for_index(&self.index, vec![self.fields.body, self.fields.path]);
         query_parser.set_conjunction_by_default();
         match query_parser.parse_query(query_str) {
             Ok(query) => Ok(query),
@@ -266,7 +224,7 @@ impl ContentSearcher {
     }
 
     fn plain_text_query(&self, text: &str) -> Result<BooleanQuery, ContentIndexError> {
-        let mut analyzer = self.index.tokenizer_for_field(self.f_body)?;
+        let mut analyzer = self.index.tokenizer_for_field(self.fields.body)?;
         let mut stream = analyzer.token_stream(text);
         let mut clauses: Vec<(Occur, Box<dyn tantivy::query::Query>)> = Vec::new();
         while stream.advance() {
@@ -274,7 +232,7 @@ impl ContentSearcher {
             clauses.push((
                 Occur::Must,
                 Box::new(TermQuery::new(
-                    Term::from_field_text(self.f_body, &token.text),
+                    Term::from_field_text(self.fields.body, &token.text),
                     IndexRecordOption::WithFreqsAndPositions,
                 )),
             ));
@@ -284,49 +242,22 @@ impl ContentSearcher {
 
     fn extract_stored_fields<'a>(&self, doc: &'a TantivyDocument) -> (u64, u64, &'a str, &'a str) {
         let volume_id = doc
-            .get_first(self.f_volume_id)
+            .get_first(self.fields.volume_id)
             .and_then(|v| v.as_u64())
             .unwrap_or(0);
         let frn = doc
-            .get_first(self.f_frn)
+            .get_first(self.fields.frn)
             .and_then(|v| v.as_u64())
             .unwrap_or(0);
         let path = doc
-            .get_first(self.f_path)
+            .get_first(self.fields.path)
             .and_then(|v| v.as_str())
             .unwrap_or("");
         let body = doc
-            .get_first(self.f_body)
+            .get_first(self.fields.body)
             .and_then(|v| v.as_str())
             .unwrap_or("");
         (volume_id, frn, path, body)
-    }
-
-    fn collect_hits(
-        &self,
-        searcher: &tantivy::Searcher,
-        query: &dyn tantivy::query::Query,
-        query_str: &str,
-        limit: usize,
-    ) -> Result<Vec<ContentHit>, ContentIndexError> {
-        let top_docs = searcher.search(query, &TopDocs::with_limit(limit).order_by_score())?;
-        let mut hits = Vec::with_capacity(top_docs.len());
-
-        for (_score, doc_address) in top_docs {
-            let retrieved_doc: TantivyDocument = searcher.doc(doc_address)?;
-            let (volume_id, frn, path, body) = self.extract_stored_fields(&retrieved_doc);
-            let snippets =
-                create_snippets(body, query_str, SNIPPET_WINDOW_CHARS, MAX_CONTENT_SNIPPETS);
-
-            hits.push(ContentHit {
-                volume_id,
-                frn,
-                path: path.to_string(),
-                snippets,
-            });
-        }
-
-        Ok(hits)
     }
 }
 
@@ -409,6 +340,25 @@ impl ContentFields {
     }
 }
 
+fn frn_key_query(volume_field: Field, frn_field: Field, volume_id: u64, frn: u64) -> BooleanQuery {
+    BooleanQuery::new(vec![
+        (
+            Occur::Must,
+            Box::new(TermQuery::new(
+                Term::from_field_u64(volume_field, volume_id),
+                IndexRecordOption::Basic,
+            )),
+        ),
+        (
+            Occur::Must,
+            Box::new(TermQuery::new(
+                Term::from_field_u64(frn_field, frn),
+                IndexRecordOption::Basic,
+            )),
+        ),
+    ])
+}
+
 const CONTENT_WRITER_THREADS: usize = 1;
 const CONTENT_WRITER_MEMORY_BUDGET: usize = 16 * 1024 * 1024;
 
@@ -444,7 +394,7 @@ fn open_or_create_tantivy_index(dir_path: &Path) -> Result<Index, ContentIndexEr
 /// Write-only handle onto a Tantivy content index. Never opens a reader or segment mmaps.
 pub struct ContentWriter {
     fields: ContentFields,
-    writer: Arc<Mutex<IndexWriter>>,
+    writer: Mutex<IndexWriter>,
 }
 
 impl ContentWriter {
@@ -456,12 +406,10 @@ impl ContentWriter {
 
     fn from_index(index: &Index) -> Result<Self, ContentIndexError> {
         let fields = ContentFields::from_schema(&index.schema())?;
-        let writer = Arc::new(Mutex::new(
-            index.writer_with_num_threads::<TantivyDocument>(
-                CONTENT_WRITER_THREADS,
-                CONTENT_WRITER_MEMORY_BUDGET,
-            )?,
-        ));
+        let writer = Mutex::new(index.writer_with_num_threads::<TantivyDocument>(
+            CONTENT_WRITER_THREADS,
+            CONTENT_WRITER_MEMORY_BUDGET,
+        )?);
         Ok(Self { fields, writer })
     }
 
@@ -533,18 +481,12 @@ impl ContentWriter {
         volume_id: u64,
         frn: u64,
     ) -> Result<(), ContentIndexError> {
-        let volume_query = Box::new(TermQuery::new(
-            Term::from_field_u64(volume_field, volume_id),
-            IndexRecordOption::Basic,
-        )) as Box<dyn tantivy::query::Query>;
-        let frn_query = Box::new(TermQuery::new(
-            Term::from_field_u64(frn_field, frn),
-            IndexRecordOption::Basic,
-        )) as Box<dyn tantivy::query::Query>;
-        writer.delete_query(Box::new(BooleanQuery::new(vec![
-            (Occur::Must, volume_query),
-            (Occur::Must, frn_query),
-        ])))?;
+        writer.delete_query(Box::new(frn_key_query(
+            volume_field,
+            frn_field,
+            volume_id,
+            frn,
+        )))?;
         Ok(())
     }
 
@@ -578,8 +520,8 @@ impl ContentWriter {
     /// Consumes the writer and waits until Tantivy has finished every pending merge. A process
     /// that exits right after `commit` aborts its merge threads and leaves one segment per commit.
     pub fn wait_for_merges(self) -> Result<(), ContentIndexError> {
-        let writer = Arc::try_unwrap(self.writer).map_err(|_| ContentIndexError::WriterInUse)?;
-        let writer = writer
+        let writer = self
+            .writer
             .into_inner()
             .map_err(|_| ContentIndexError::WriterPoisoned)?;
         writer.wait_merging_threads()?;
@@ -589,9 +531,12 @@ impl ContentWriter {
 
 const MAX_SNIPPET_NEEDLES: usize = 16;
 
-/// Builds up to `max_count` deduplicated, non-overlapping context snippets from `body`
-/// anchored around terms in `query`.
-pub fn create_snippets(body: &str, query: &str, max_len: usize, max_count: usize) -> Vec<String> {
+pub(crate) fn create_snippets(
+    body: &str,
+    query: &str,
+    max_len: usize,
+    max_count: usize,
+) -> Vec<String> {
     if body.is_empty() || max_len == 0 || max_count == 0 {
         return Vec::new();
     }
@@ -608,7 +553,7 @@ pub fn create_snippets(body: &str, query: &str, max_len: usize, max_count: usize
     positions.dedup();
 
     if positions.is_empty() {
-        let end = floor_char_boundary(body, max_len.min(body.len()));
+        let end = body.floor_char_boundary(max_len.min(body.len()));
         return vec![format_snippet_window(body, 0, end)];
     }
 
@@ -624,7 +569,7 @@ pub fn create_snippets(body: &str, query: &str, max_len: usize, max_count: usize
             continue;
         }
 
-        let pos_boundary = floor_char_boundary(body, pos);
+        let pos_boundary = body.floor_char_boundary(pos);
         let min_allowed_start = accepted_ranges
             .iter()
             .filter(|&&(_, e)| e <= pos_boundary)
@@ -634,7 +579,7 @@ pub fn create_snippets(body: &str, query: &str, max_len: usize, max_count: usize
         let raw_start = pos_boundary
             .saturating_sub(max_len / 4)
             .max(min_allowed_start);
-        let start = ceil_char_boundary(body, raw_start).min(pos_boundary);
+        let start = body.ceil_char_boundary(raw_start).min(pos_boundary);
 
         let max_allowed_end = accepted_ranges
             .iter()
@@ -643,7 +588,7 @@ pub fn create_snippets(body: &str, query: &str, max_len: usize, max_count: usize
             .min()
             .unwrap_or(body.len());
         let raw_end = (start + max_len).min(max_allowed_end).min(body.len());
-        let end = floor_char_boundary(body, raw_end);
+        let end = body.floor_char_boundary(raw_end);
         if end <= start {
             continue;
         }
@@ -697,26 +642,6 @@ fn format_snippet_window(body: &str, start: usize, end: usize) -> String {
     snippet
 }
 
-fn floor_char_boundary(s: &str, mut idx: usize) -> usize {
-    if idx >= s.len() {
-        return s.len();
-    }
-    while idx > 0 && !s.is_char_boundary(idx) {
-        idx -= 1;
-    }
-    idx
-}
-
-fn ceil_char_boundary(s: &str, mut idx: usize) -> usize {
-    if idx >= s.len() {
-        return s.len();
-    }
-    while idx < s.len() && !s.is_char_boundary(idx) {
-        idx += 1;
-    }
-    idx
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -758,7 +683,7 @@ mod tests {
         writer.wait_for_merges().expect("reopen writer");
         let searcher = open_test_searcher(temp.path());
         assert_eq!(searcher.document_count().unwrap(), 1);
-        assert_eq!(searcher.search("persisted", 10).unwrap().len(), 1);
+        assert_eq!(searcher.search_all_frns("persisted").unwrap(), vec![(0, 1)]);
     }
 
     #[test]
@@ -821,10 +746,8 @@ mod tests {
         }
 
         let searcher = open_test_searcher(temp.path());
-        let top = searcher.search("needle", 1).expect("search failed");
-        assert_eq!(top.len(), 1, "the scored search honours its top-k bound");
         let all = searcher.search_all_frns("needle").expect("full hit set");
-        assert_eq!(all.len(), 3, "the full hit set ignores the top-k bound");
+        assert_eq!(all.len(), 3, "the full hit set returns every match");
         let mut pairs: Vec<(u64, u64)> = all;
         pairs.sort_unstable();
         assert_eq!(
@@ -922,13 +845,15 @@ mod tests {
         );
 
         let searcher = open_test_searcher(temp.path());
-        let hits = searcher.search("cairn:docs", 10).expect("fallback search");
+        let hits = searcher
+            .search_all_frns("cairn:docs")
+            .expect("fallback search");
         assert_eq!(
             hits.len(),
             1,
             "a path-like term must fall back to its tokens"
         );
-        let empty = searcher.search("(", 10).expect("tokenless fallback");
+        let empty = searcher.search_all_frns("(").expect("tokenless fallback");
         assert!(
             empty.is_empty(),
             "a term with no tokens must match nothing, not fail the query"
@@ -951,12 +876,16 @@ mod tests {
         );
 
         let searcher = open_test_searcher(temp.path());
-        let hits = searcher.search("架构设计", 10).expect("search failed");
-        assert_eq!(hits.len(), 1);
-        assert_eq!(hits[0].frn, 1001);
+        assert_eq!(
+            searcher.search_all_frns("架构设计").expect("search failed"),
+            vec![(0, 1001)]
+        );
+        let snippets = searcher
+            .snippets_for_keys(&[(0, 1001)], &["架构设计".to_string()])
+            .expect("snippets failed");
+        let hit_snippets = snippets.get(&(0, 1001)).expect("indexed document snippets");
         assert!(
-            hits[0]
-                .snippets
+            hit_snippets
                 .iter()
                 .any(|snippet| snippet.contains("架构设计"))
         );
@@ -971,21 +900,18 @@ mod tests {
         commit_document(&writer, 3, 101, 10, 1, r"D:\b.md", "beta unique");
 
         let searcher = open_test_searcher(temp.path());
-        let alpha = searcher.search("alpha", 10).unwrap();
-        assert_eq!(alpha.len(), 1);
-        assert_eq!(alpha[0].volume_id, 2);
-        let beta = searcher.search("beta", 10).unwrap();
-        assert_eq!(beta.len(), 1);
-        assert_eq!(beta[0].volume_id, 3);
+        assert_eq!(searcher.search_all_frns("alpha").unwrap(), vec![(2, 101)]);
+        assert_eq!(searcher.search_all_frns("beta").unwrap(), vec![(3, 101)]);
 
         commit_document(&writer, 2, 101, 10, 2, r"C:\a.md", "replaced alpha");
-        assert!(searcher.search("unique", 10).unwrap().len() == 1);
-        let replaced = searcher.search("replaced", 10).unwrap();
-        assert_eq!(replaced.len(), 1);
-        assert_eq!(replaced[0].volume_id, 2);
+        assert_eq!(searcher.search_all_frns("unique").unwrap(), vec![(3, 101)]);
         assert_eq!(
-            searcher.search("beta", 10).unwrap()[0].volume_id,
-            3,
+            searcher.search_all_frns("replaced").unwrap(),
+            vec![(2, 101)]
+        );
+        assert_eq!(
+            searcher.search_all_frns("beta").unwrap(),
+            vec![(3, 101)],
             "updating one volume must not delete the other volume's record"
         );
     }
@@ -1028,10 +954,10 @@ mod tests {
         writer.commit().expect("commit delete");
 
         let searcher = open_test_searcher(temp.path());
-        let hits = searcher.search("needle", 10).expect("search failed");
+        let hits = searcher.search_all_frns("needle").expect("search failed");
         assert_eq!(hits.len(), 2);
         assert!(
-            !hits.iter().any(|hit| hit.volume_id == 0 && hit.frn == 1001),
+            !hits.contains(&(0, 1001)),
             "the deleted document must not survive"
         );
         assert!(searcher.document_count().unwrap() == 2);
@@ -1056,9 +982,12 @@ mod tests {
 
         let searcher = open_test_searcher(temp.path());
         assert_eq!(searcher.document_count().unwrap(), 1);
-        let hits = searcher.search("searchable", 10).expect("search failed");
-        assert_eq!(hits.len(), 1);
-        assert_eq!(hits[0].volume_id, 1);
+        assert_eq!(
+            searcher
+                .search_all_frns("searchable")
+                .expect("search failed"),
+            vec![(1, 7)]
+        );
         assert!(searcher.index_size_bytes() > 0);
     }
 
@@ -1135,7 +1064,7 @@ mod tests {
             commits * docs_per_commit
         );
         assert_eq!(
-            searcher.search("mergeable", 1000).unwrap().len(),
+            searcher.search_all_frns("mergeable").unwrap().len(),
             (commits * docs_per_commit) as usize
         );
     }
@@ -1164,10 +1093,8 @@ mod tests {
 
         let searcher = open_test_searcher(temp.path());
         assert_eq!(searcher.document_count().unwrap(), 1);
-        let cjk_hits = searcher.search("索引架构", 10).unwrap();
-        assert_eq!(cjk_hits.len(), 1);
-        assert_eq!((cjk_hits[0].volume_id, cjk_hits[0].frn), (1, 42));
-        assert!(searcher.search("副本", 10).unwrap().is_empty());
+        assert_eq!(searcher.search_all_frns("索引架构").unwrap(), vec![(1, 42)]);
+        assert!(searcher.search_all_frns("副本").unwrap().is_empty());
 
         drop(searcher);
         let writer = open_test_writer(temp.path());
@@ -1217,7 +1144,7 @@ mod tests {
         worker
             .wait_for_merges()
             .expect("worker merge must not be blocked by the reader");
-        assert!(searcher.search("worker", 100).is_ok());
+        assert!(searcher.search_all_frns("worker").is_ok());
     }
 
     #[test]

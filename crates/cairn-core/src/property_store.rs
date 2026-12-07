@@ -74,14 +74,6 @@ pub enum PropertyKind {
 }
 
 impl PropertyKind {
-    pub const ALL: [Self; 5] = [
-        Self::Length,
-        Self::Author,
-        Self::Tags,
-        Self::Dimensions,
-        Self::Framerate,
-    ];
-
     pub const fn key(self) -> &'static str {
         match self {
             Self::Length => "length",

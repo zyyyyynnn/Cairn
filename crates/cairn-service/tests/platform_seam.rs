@@ -22,7 +22,7 @@ use cairn_service::sync_engine::folder_source::{
 use cairn_service::sync_engine::index_journal::{
     INDEX_JOURNAL_MAX_BYTES, INDEX_JOURNAL_MAX_ENTRIES, IndexJournal, IndexJournalChange,
 };
-use cairn_service::sync_engine::{RefreshedRecordMetadata, VolumeIndex};
+use cairn_service::sync_engine::{FolderSourceSnapshot, RefreshedRecordMetadata, VolumeIndex};
 use std::fs;
 use std::path::PathBuf;
 use std::time::Duration;
@@ -81,68 +81,57 @@ fn minimal_png_bytes(width: u32, height: u32) -> Vec<u8> {
     out
 }
 
-fn wait_for_folder_scan(engine: &MultiVolumeEngine, minimum: u64) {
+fn wait_for_folder_source_snapshot(
+    engine: &MultiVolumeEngine,
+    predicate: impl FnMut(&FolderSourceSnapshot) -> bool,
+) {
     engine
-        .wait_for_folder_source_snapshot(
-            |snapshot| {
-                snapshot.sources.iter().any(|source| {
-                    source.kind == SourceKind::Folder
-                        && source.indexed_count >= minimum
-                        && source.status == VolumeState::Synced
-                })
-            },
-            Duration::from_secs(10),
-        )
-        .expect("folder source scan");
+        .wait_for_folder_source_snapshot(predicate, Duration::from_secs(10))
+        .expect("folder source state did not settle");
+}
+
+fn wait_for_folder_scan(engine: &MultiVolumeEngine, minimum: u64) {
+    wait_for_folder_source_snapshot(engine, |snapshot| {
+        snapshot.sources.iter().any(|source| {
+            source.kind == SourceKind::Folder
+                && source.indexed_count >= minimum
+                && source.status == VolumeState::Synced
+        })
+    });
 }
 
 fn wait_for_folder_scans(engine: &MultiVolumeEngine, minimum: usize) {
-    engine
-        .wait_for_folder_source_snapshot(
-            |snapshot| {
-                let folders: Vec<_> = snapshot
-                    .sources
-                    .iter()
-                    .filter(|source| source.kind == SourceKind::Folder)
-                    .collect();
-                folders.len() >= minimum
-                    && folders.iter().all(|source| {
-                        source.indexed_count > 0 && source.status == VolumeState::Synced
-                    })
-            },
-            Duration::from_secs(10),
-        )
-        .expect("folder source scans");
+    wait_for_folder_source_snapshot(engine, |snapshot| {
+        let folders: Vec<_> = snapshot
+            .sources
+            .iter()
+            .filter(|source| source.kind == SourceKind::Folder)
+            .collect();
+        folders.len() >= minimum
+            && folders
+                .iter()
+                .all(|source| source.indexed_count > 0 && source.status == VolumeState::Synced)
+    });
 }
 
 fn wait_for_live_folder_watchers(engine: &MultiVolumeEngine, minimum: usize) {
-    engine
-        .wait_for_folder_source_snapshot(
-            |snapshot| {
-                snapshot
-                    .sources
-                    .iter()
-                    .filter(|source| source.kind == SourceKind::Folder && source.live_watch_enabled)
-                    .count()
-                    >= minimum
-            },
-            Duration::from_secs(10),
-        )
-        .expect("folder watchers");
+    wait_for_folder_source_snapshot(engine, |snapshot| {
+        snapshot
+            .sources
+            .iter()
+            .filter(|source| source.kind == SourceKind::Folder && source.live_watch_enabled)
+            .count()
+            >= minimum
+    });
 }
 
 fn wait_for_folder_index_count(engine: &MultiVolumeEngine, source_id: SourceId, minimum: u64) {
-    engine
-        .wait_for_folder_source_snapshot(
-            |snapshot| {
-                snapshot
-                    .sources
-                    .iter()
-                    .any(|source| source.source_id == source_id && source.indexed_count >= minimum)
-            },
-            Duration::from_secs(10),
-        )
-        .expect("folder watcher indexing");
+    wait_for_folder_source_snapshot(engine, |snapshot| {
+        snapshot
+            .sources
+            .iter()
+            .any(|source| source.source_id == source_id && source.indexed_count >= minimum)
+    });
 }
 
 fn property_refresh_epoch(engine: &MultiVolumeEngine, source_id: SourceId) -> u64 {
@@ -155,19 +144,14 @@ fn property_refresh_epoch(engine: &MultiVolumeEngine, source_id: SourceId) -> u6
 }
 
 fn wait_for_property_refresh_epoch(engine: &MultiVolumeEngine, source_id: SourceId, minimum: u64) {
-    engine
-        .wait_for_folder_source_snapshot(
-            |snapshot| {
-                snapshot
-                    .property_refresh
-                    .get(&source_id)
-                    .map(|refresh| refresh.epoch)
-                    .unwrap_or(0)
-                    >= minimum
-            },
-            Duration::from_secs(10),
-        )
-        .expect("folder property refresh");
+    wait_for_folder_source_snapshot(engine, |snapshot| {
+        snapshot
+            .property_refresh
+            .get(&source_id)
+            .map(|refresh| refresh.epoch)
+            .unwrap_or(0)
+            >= minimum
+    });
 }
 
 fn run_property_extraction_after_rescan(
@@ -176,23 +160,18 @@ fn run_property_extraction_after_rescan(
     after_epoch: u64,
 ) {
     engine.rescan_source(source_id).expect("folder rescan");
-    engine
-        .wait_for_folder_source_snapshot(
-            |snapshot| {
-                snapshot.sources.iter().any(|source| {
-                    source.source_id == source_id
-                        && source.status == VolumeState::Synced
-                        && snapshot
-                            .property_refresh
-                            .get(&source_id)
-                            .map(|refresh| refresh.epoch)
-                            .unwrap_or(0)
-                            > after_epoch
-                })
-            },
-            Duration::from_secs(10),
-        )
-        .expect("folder property refresh");
+    wait_for_folder_source_snapshot(engine, |snapshot| {
+        snapshot.sources.iter().any(|source| {
+            source.source_id == source_id
+                && source.status == VolumeState::Synced
+                && snapshot
+                    .property_refresh
+                    .get(&source_id)
+                    .map(|refresh| refresh.epoch)
+                    .unwrap_or(0)
+                    > after_epoch
+        })
+    });
     engine
         .run_property_extraction_with_worker(&cairn_worker_exe(), Duration::from_secs(10))
         .expect("isolated extraction");
@@ -724,7 +703,11 @@ fn property_index_extracts_through_real_worker_and_recovers_from_corrupt_files()
     )
     .unwrap();
     run_property_extraction_after_rescan(&engine, media_source_id, before_corrupt);
-    assert_eq!(engine.property_index_status().indexed_records, 2);
+    assert_eq!(
+        engine.property_index_status().indexed_records,
+        3,
+        "a corrupt container fails extraction and retains the previously indexed record count"
+    );
     assert_property_query_total(&engine, "dimensions:512x512", 0);
     assert_property_query_total(&engine, "dimensions:1024x768", 1);
     assert_eq!(

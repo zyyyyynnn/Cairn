@@ -17,42 +17,17 @@ use crate::filter::{
 };
 use crate::property_store::PropertyKind;
 use crate::sort::SortSpec;
-use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 
-const MAX_CONTENT_TERM_BYTES: usize = 4096;
+mod constraints;
 
+pub use constraints::{HierarchyConstraints, PropertyConstraints, QueryDefaults};
+
+const MAX_CONTENT_TERM_BYTES: usize = 4096;
 /// Maximum content terms allowed per query; enforced at the request boundary.
 pub const MAX_CONTENT_TERMS: usize = 16;
 /// Upper bound on distinct `child:` constraints in one query.
 pub const MAX_CHILD_FILTERS: usize = 8;
-
-/// Query-wide defaults applied to search items that do not state an explicit override.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
-pub struct QueryDefaults {
-    pub case_sensitive: bool,
-    pub whole_words: bool,
-    pub match_path: bool,
-    pub is_regex: bool,
-    /// Route each item's text through content search instead of name/path matching.
-    pub content: bool,
-    pub pinyin: bool,
-    pub ignore_punctuation: bool,
-    pub ignore_whitespace: bool,
-    pub ignore_diacritics: bool,
-    pub exclude_hidden: bool,
-    pub exclude_system: bool,
-}
-
-impl QueryDefaults {
-    fn attribute_filter(&self) -> Option<SearchTerm> {
-        (self.exclude_hidden || self.exclude_system).then(|| SearchTerm {
-            exclude_hidden: self.exclude_hidden,
-            exclude_system: self.exclude_system,
-            ..Default::default()
-        })
-    }
-}
 
 #[derive(Clone, Debug, PartialEq)]
 pub enum QueryExpr {
@@ -128,7 +103,7 @@ impl QueryExpr {
     pub fn child_filter_count(&self) -> usize {
         let mut patterns = std::collections::HashSet::new();
         self.visit_terms(&mut |term| {
-            if let Some(pattern) = term.child_filter.as_deref() {
+            if let Some(pattern) = term.hierarchy.child_filter.as_deref() {
                 patterns.insert(pattern.to_owned());
             }
         });
@@ -296,21 +271,7 @@ impl QueryExpr {
     pub fn required_property_kinds(&self) -> Vec<PropertyKind> {
         let mut kinds = Vec::new();
         self.visit_terms(&mut |t| {
-            if t.length_filter.is_some() {
-                kinds.push(PropertyKind::Length);
-            }
-            if t.author_filter.is_some() {
-                kinds.push(PropertyKind::Author);
-            }
-            if t.tags_filter.is_some() {
-                kinds.push(PropertyKind::Tags);
-            }
-            if t.dimensions_filter.is_some() {
-                kinds.push(PropertyKind::Dimensions);
-            }
-            if t.framerate_filter.is_some() {
-                kinds.push(PropertyKind::Framerate);
-            }
+            kinds.extend(t.required_properties());
         });
         kinds.sort();
         kinds.dedup();
@@ -321,11 +282,11 @@ impl QueryExpr {
     pub fn uses_hierarchy(&self) -> bool {
         let mut needed = false;
         self.visit_terms(&mut |t| {
-            if t.depth_filter.is_some()
-                || t.child_filter.is_some()
-                || t.child_count_filter.is_some()
-                || t.child_file_count_filter.is_some()
-                || t.child_folder_count_filter.is_some()
+            if t.hierarchy.depth_filter.is_some()
+                || t.hierarchy.child_filter.is_some()
+                || t.hierarchy.child_count_filter.is_some()
+                || t.hierarchy.child_file_count_filter.is_some()
+                || t.hierarchy.child_folder_count_filter.is_some()
                 || t.empty_folder_only
             {
                 needed = true;
@@ -361,51 +322,38 @@ impl QueryExpr {
 /// One search item of a [`QueryExpr`]: its text plus the modifiers that apply to that text.
 #[derive(Clone, Debug, PartialEq, Default)]
 pub struct SearchTerm {
-    pub raw: String,
-    pub text: String,
-    pub case_sensitive: bool,
-    pub whole_words: bool,
-    pub whole_filename: bool,
-    pub match_path: bool,
-    pub is_regex: bool,
-    pub file_only: bool,
-    pub folder_only: bool,
-    pub prefix: bool,
-    pub suffix: bool,
-    pub start_with: bool,
-    pub end_with: bool,
-    pub pinyin: bool,
-    pub ignore_punctuation: bool,
-    pub ignore_whitespace: bool,
-    pub ignore_diacritics: bool,
-    pub drive: Option<char>,
-    pub ext_filter: Vec<String>,
-    pub size_filter: Option<SizeFilter>,
-    pub dm_filter: Option<DateFilter>,
-    pub dc_filter: Option<DateFilter>,
-    pub parent_filter: Option<String>,
-    pub content_query: Option<String>,
-    pub len_filter: Option<SizeFilter>,
-    pub attrib_filter: Option<AttribFilter>,
-    pub depth_filter: Option<SizeFilter>,
-    pub child_filter: Option<String>,
-    pub child_count_filter: Option<SizeFilter>,
-    pub child_file_count_filter: Option<SizeFilter>,
-    pub child_folder_count_filter: Option<SizeFilter>,
-    pub empty_folder_only: bool,
-    pub dupe_mode: Option<DupeMode>,
-    pub length_filter: Option<SizeFilter>,
-    pub author_filter: Option<String>,
-    pub tags_filter: Option<String>,
-    pub dimensions_filter: Option<DimensionsFilter>,
-    pub framerate_filter: Option<SizeFilter>,
-    pub sort_override: Option<SortSpec>,
-    /// Rejects records carrying `FLAG_HIDDEN`.
-    pub exclude_hidden: bool,
-    /// Rejects records carrying `FLAG_SYSTEM`.
-    pub exclude_system: bool,
-    /// Marks a search item whose function value was empty or unparsable.
-    pub match_nothing: bool,
+    pub(crate) text: String,
+    pub(crate) case_sensitive: bool,
+    pub(crate) whole_words: bool,
+    pub(crate) whole_filename: bool,
+    pub(crate) match_path: bool,
+    pub(crate) is_regex: bool,
+    pub(crate) file_only: bool,
+    pub(crate) folder_only: bool,
+    pub(crate) prefix: bool,
+    pub(crate) suffix: bool,
+    pub(crate) start_with: bool,
+    pub(crate) end_with: bool,
+    pub(crate) pinyin: bool,
+    pub(crate) ignore_punctuation: bool,
+    pub(crate) ignore_whitespace: bool,
+    pub(crate) ignore_diacritics: bool,
+    pub(crate) drive: Option<char>,
+    pub(crate) ext_filter: Vec<String>,
+    pub(crate) size_filter: Option<SizeFilter>,
+    pub(crate) dm_filter: Option<DateFilter>,
+    pub(crate) dc_filter: Option<DateFilter>,
+    pub(crate) content_query: Option<String>,
+    pub(crate) hierarchy: HierarchyConstraints,
+    pub(crate) properties: PropertyConstraints,
+    pub(crate) len_filter: Option<SizeFilter>,
+    pub(crate) attrib_filter: Option<AttribFilter>,
+    pub(crate) empty_folder_only: bool,
+    pub(crate) dupe_mode: Option<DupeMode>,
+    pub(crate) sort_override: Option<SortSpec>,
+    pub(crate) exclude_hidden: bool,
+    pub(crate) exclude_system: bool,
+    pub(crate) match_nothing: bool,
 }
 
 impl SearchTerm {
@@ -426,42 +374,70 @@ impl SearchTerm {
     }
 
     fn has_no_constraints(&self) -> bool {
-        self.text.is_empty()
-            && self.drive.is_none()
-            && self.ext_filter.is_empty()
+        self.text.is_empty() && self.drive.is_none() && self.rest_is_empty()
+    }
+
+    fn rest_is_empty(&self) -> bool {
+        self.ext_filter.is_empty()
             && self.size_filter.is_none()
             && self.dm_filter.is_none()
             && self.dc_filter.is_none()
-            && self.parent_filter.is_none()
+            && self.hierarchy.is_empty()
             && self.content_query.is_none()
             && self.len_filter.is_none()
             && self.attrib_filter.is_none()
-            && self.depth_filter.is_none()
-            && self.child_filter.is_none()
-            && self.child_count_filter.is_none()
-            && self.child_file_count_filter.is_none()
-            && self.child_folder_count_filter.is_none()
             && !self.empty_folder_only
             && self.dupe_mode.is_none()
-            && self.length_filter.is_none()
-            && self.author_filter.is_none()
-            && self.tags_filter.is_none()
-            && self.dimensions_filter.is_none()
-            && self.framerate_filter.is_none()
+            && self.properties.is_empty()
             && !self.file_only
             && !self.folder_only
             && !self.exclude_hidden
             && !self.exclude_system
     }
 
+    pub fn has_hierarchy(&self) -> bool {
+        !self.hierarchy.is_empty()
+    }
+
+    pub fn required_properties(&self) -> Vec<PropertyKind> {
+        self.properties.required_properties()
+    }
+
+    pub fn has_extra_constraints(&self) -> bool {
+        self.hierarchy.depth_filter.is_some()
+            || self.hierarchy.child_filter.is_some()
+            || self.hierarchy.child_count_filter.is_some()
+            || self.hierarchy.child_file_count_filter.is_some()
+            || self.hierarchy.child_folder_count_filter.is_some()
+            || self.empty_folder_only
+            || self.dupe_mode.is_some()
+            || !self.properties.is_empty()
+    }
+
+    pub fn is_plain_substring(&self) -> bool {
+        !self.match_nothing
+            && !self.text.is_empty()
+            && !self.case_sensitive
+            && !self.is_regex
+            && !self.whole_filename
+            && !self.prefix
+            && !self.suffix
+            && !self.start_with
+            && !self.end_with
+            && !self.whole_words
+            && !self.pinyin
+            && !self.ignore_punctuation
+            && !self.ignore_whitespace
+            && !self.ignore_diacritics
+    }
+
     /// The drive this item scopes to when the drive is its only constraint.
     pub fn drive_scope(&self) -> Option<char> {
         let drive = self.drive?;
-        (Self {
-            drive: None,
-            ..self.clone()
-        })
-        .is_empty()
+        (!self.match_nothing
+            && self.sort_override.is_none()
+            && self.text.is_empty()
+            && self.rest_is_empty())
         .then_some(drive)
     }
 }
@@ -527,7 +503,6 @@ struct QueryParser<'a> {
     group_depth: usize,
     defaults: &'a QueryDefaults,
     quick_filter_extensions: &'a BTreeMap<String, String>,
-    _marker: std::marker::PhantomData<&'a str>,
 }
 
 impl<'a> QueryParser<'a> {
@@ -542,7 +517,6 @@ impl<'a> QueryParser<'a> {
             group_depth: 0,
             defaults,
             quick_filter_extensions,
-            _marker: std::marker::PhantomData,
         }
     }
 
@@ -749,15 +723,12 @@ const fn macro_names() -> [&'static str; MACRO_EXTENSIONS.len()] {
     names
 }
 
-/// Parses modifiers, functions, and search text out of a single token, expanding
-/// quick-filter macros through `quick_filter_extensions` first and the built-in lists second.
-pub fn parse_search_term(
+fn parse_search_term(
     raw_token: &str,
     defaults: &QueryDefaults,
     quick_filter_extensions: &BTreeMap<String, String>,
 ) -> SearchTerm {
     let mut term = SearchTerm {
-        raw: raw_token.to_string(),
         ..Default::default()
     };
     let mut stated = StatedModifiers::default();
@@ -880,7 +851,7 @@ pub fn parse_search_term(
                     .replace('/', "\\")
                     .trim_end_matches('\\')
                     .to_string();
-                term.parent_filter = Some(normalized);
+                term.hierarchy.parent_filter = Some(normalized);
                 return term;
             }
             "content" => {
@@ -898,8 +869,8 @@ pub fn parse_search_term(
                 return term;
             }
             "depth" | "parents" => {
-                term.depth_filter = parse_u64_filter(unquote(rest));
-                term.match_nothing = term.depth_filter.is_none();
+                term.hierarchy.depth_filter = parse_u64_filter(unquote(rest));
+                term.match_nothing = term.hierarchy.depth_filter.is_none();
                 return term;
             }
             "child" => {
@@ -907,23 +878,23 @@ pub fn parse_search_term(
                 if val.is_empty() {
                     term.match_nothing = true;
                 } else {
-                    term.child_filter = Some(val.to_string());
+                    term.hierarchy.child_filter = Some(val.to_string());
                 }
                 return term;
             }
             "childcount" => {
-                term.child_count_filter = parse_u64_filter(unquote(rest));
-                term.match_nothing = term.child_count_filter.is_none();
+                term.hierarchy.child_count_filter = parse_u64_filter(unquote(rest));
+                term.match_nothing = term.hierarchy.child_count_filter.is_none();
                 return term;
             }
             "childfilecount" => {
-                term.child_file_count_filter = parse_u64_filter(unquote(rest));
-                term.match_nothing = term.child_file_count_filter.is_none();
+                term.hierarchy.child_file_count_filter = parse_u64_filter(unquote(rest));
+                term.match_nothing = term.hierarchy.child_file_count_filter.is_none();
                 return term;
             }
             "childfoldercount" => {
-                term.child_folder_count_filter = parse_u64_filter(unquote(rest));
-                term.match_nothing = term.child_folder_count_filter.is_none();
+                term.hierarchy.child_folder_count_filter = parse_u64_filter(unquote(rest));
+                term.match_nothing = term.hierarchy.child_folder_count_filter.is_none();
                 return term;
             }
             "dupe" => {
@@ -973,8 +944,8 @@ pub fn parse_search_term(
                 return term;
             }
             "length" | "duration" => {
-                term.length_filter = parse_duration_filter(unquote(rest));
-                term.match_nothing = term.length_filter.is_none();
+                term.properties.length_filter = parse_duration_filter(unquote(rest));
+                term.match_nothing = term.properties.length_filter.is_none();
                 return term;
             }
             "author" | "artist" => {
@@ -982,7 +953,7 @@ pub fn parse_search_term(
                 if val.is_empty() {
                     term.match_nothing = true;
                 } else {
-                    term.author_filter = Some(val.to_string());
+                    term.properties.author_filter = Some(val.to_string());
                 }
                 return term;
             }
@@ -991,19 +962,19 @@ pub fn parse_search_term(
                 if val.is_empty() {
                     term.match_nothing = true;
                 } else {
-                    term.tags_filter = Some(val.to_string());
+                    term.properties.tags_filter = Some(val.to_string());
                 }
                 return term;
             }
             "dimensions" | "dim" => {
-                term.dimensions_filter = DimensionsFilter::parse(unquote(rest));
-                term.match_nothing = term.dimensions_filter.is_none();
+                term.properties.dimensions_filter = DimensionsFilter::parse(unquote(rest));
+                term.match_nothing = term.properties.dimensions_filter.is_none();
                 return term;
             }
             "width" => {
                 match parse_u64_filter(unquote(rest)) {
                     Some(w) => {
-                        term.dimensions_filter = Some(DimensionsFilter {
+                        term.properties.dimensions_filter = Some(DimensionsFilter {
                             width: Some(w),
                             height: None,
                         });
@@ -1015,7 +986,7 @@ pub fn parse_search_term(
             "height" => {
                 match parse_u64_filter(unquote(rest)) {
                     Some(h) => {
-                        term.dimensions_filter = Some(DimensionsFilter {
+                        term.properties.dimensions_filter = Some(DimensionsFilter {
                             width: None,
                             height: Some(h),
                         });
@@ -1025,8 +996,8 @@ pub fn parse_search_term(
                 return term;
             }
             "framerate" | "fps" => {
-                term.framerate_filter = parse_framerate_filter(unquote(rest));
-                term.match_nothing = term.framerate_filter.is_none();
+                term.properties.framerate_filter = parse_framerate_filter(unquote(rest));
+                term.match_nothing = term.properties.framerate_filter.is_none();
                 return term;
             }
             "sort" => {

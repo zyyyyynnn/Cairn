@@ -11,6 +11,9 @@ use crate::sync_engine::worker_runner::{
     TempFileGuard, WorkerProcessOutcome, next_batch_seq, run_bounded_worker, write_jsonl,
 };
 use cairn_protocol::status::{ContentIndexTask, WorkerBatchSummary};
+use cairn_protocol::worker_cli::{
+    ARG_BATCH, ARG_CLEAR, ARG_DELETE_BATCH, ARG_INDEX_DIR, ARG_MAX_BYTES,
+};
 use std::ffi::OsString;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -155,19 +158,19 @@ impl MultiVolumeEngine {
 
         let cfg = self.get_config();
         let mut args = vec![
-            OsString::from("--index-dir"),
+            OsString::from(ARG_INDEX_DIR),
             content_dir.as_os_str().to_os_string(),
-            OsString::from("--batch"),
+            OsString::from(ARG_BATCH),
             batch_path.into_os_string(),
-            OsString::from("--max-bytes"),
+            OsString::from(ARG_MAX_BYTES),
             OsString::from(cfg.content_index_max_bytes.to_string()),
         ];
         if let Some(path) = delete_path {
-            args.push(OsString::from("--delete-batch"));
+            args.push(OsString::from(ARG_DELETE_BATCH));
             args.push(path.into_os_string());
         }
         if clear {
-            args.push(OsString::from("--clear"));
+            args.push(OsString::from(ARG_CLEAR));
         }
 
         match run_bounded_worker(

@@ -860,7 +860,6 @@ mod tests {
             frn_lookup_bytes: 180_000,
             presorted_bytes: 0,
             property_store_bytes: 0,
-            directory_sizes_bytes: 0,
             path_cache_bytes: 8_000,
             scratch_bytes: 0,
         };
@@ -907,7 +906,6 @@ mod tests {
             frn_lookup_bytes: 442_000,
             presorted_bytes: 0,
             property_store_bytes: 0,
-            directory_sizes_bytes: 0,
             path_cache_bytes: 8_000,
             scratch_bytes: 0,
         };

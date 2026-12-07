@@ -4,9 +4,8 @@
 
 //! Text folding, diacritic stripping, and configurable matching primitives.
 
-/// Options governing character normalization during text comparison.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
-pub struct TextMatchOptions {
+pub(crate) struct TextMatchOptions {
     pub case_sensitive: bool,
     pub ignore_punctuation: bool,
     pub ignore_whitespace: bool,
@@ -14,16 +13,13 @@ pub struct TextMatchOptions {
 }
 
 impl TextMatchOptions {
-    /// Returns `true` when normalization transforms are needed beyond plain case-folded matching.
     #[inline]
     pub const fn needs_custom_normalization(self) -> bool {
         self.ignore_punctuation || self.ignore_whitespace || self.ignore_diacritics
     }
 }
 
-/// Appends the case-folded form of `text`. A character whose lowercase form changes the UTF-8
-/// byte length keeps its original bytes, so arena offsets remain aligned between original and folded copies.
-pub fn fold_append(text: &str, folded: &mut Vec<u8>) {
+pub(crate) fn fold_append(text: &str, folded: &mut Vec<u8>) {
     if text.is_ascii() {
         let start = folded.len();
         folded.extend_from_slice(text.as_bytes());
@@ -56,18 +52,16 @@ pub fn fold_query_bytes(query: &str) -> Vec<u8> {
     out
 }
 
-/// Returns `true` for Unicode combining diacritical marks.
 #[inline]
-pub fn is_combining_mark(ch: char) -> bool {
+fn is_combining_mark(ch: char) -> bool {
     matches!(
         ch as u32,
         0x0300..=0x036F | 0x1AB0..=0x1AFF | 0x1DC0..=0x1DFF | 0x20D0..=0x20FF | 0xFE20..=0xFE2F
     )
 }
 
-/// Returns `true` for ASCII and common Unicode/CJK punctuation characters.
 #[inline]
-pub fn is_punctuation_char(ch: char) -> bool {
+fn is_punctuation_char(ch: char) -> bool {
     if ch.is_ascii() {
         return ch.is_ascii_punctuation();
     }
@@ -86,9 +80,8 @@ pub fn is_punctuation_char(ch: char) -> bool {
     )
 }
 
-/// Strips Latin diacritical accents from common precomposed Unicode characters.
 #[inline]
-pub fn strip_diacritics_char(ch: char) -> char {
+fn strip_diacritics_char(ch: char) -> char {
     match ch {
         'À' | 'Á' | 'Â' | 'Ã' | 'Ä' | 'Å' | 'Ā' | 'Ă' | 'Ą' | 'Ǎ' | 'Ǟ' | 'Ǡ' | 'Ǻ' | 'Ȁ' | 'Ȃ'
         | 'Ȧ' | 'Ạ' | 'Ả' | 'Ấ' | 'Ầ' | 'Ẩ' | 'Ẫ' | 'Ậ' | 'Ắ' | 'Ằ' | 'Ẳ' | 'Ẵ' | 'Ặ' => {
@@ -150,11 +143,14 @@ pub fn strip_diacritics_char(ch: char) -> char {
     }
 }
 
-/// Pushes a single character into `out` after applying `opts`, returning `false` when skipped.
 #[inline]
-pub fn push_normalized_char(ch: char, opts: TextMatchOptions, out: &mut String) -> bool {
+pub(crate) fn filter_match_char(
+    ch: char,
+    opts: TextMatchOptions,
+    preserve_glob: bool,
+) -> Option<char> {
     if opts.ignore_diacritics && is_combining_mark(ch) {
-        return false;
+        return None;
     }
     let mapped = if opts.ignore_diacritics {
         strip_diacritics_char(ch)
@@ -162,11 +158,43 @@ pub fn push_normalized_char(ch: char, opts: TextMatchOptions, out: &mut String) 
         ch
     };
     if opts.ignore_whitespace && mapped.is_whitespace() {
+        return None;
+    }
+    if opts.ignore_punctuation
+        && is_punctuation_char(mapped)
+        && !(preserve_glob && matches!(mapped, '*' | '?'))
+    {
+        return None;
+    }
+    Some(mapped)
+}
+
+#[inline]
+pub(crate) fn ascii_contains(haystack: &str, needle: &str, case_sensitive: bool) -> bool {
+    if needle.is_empty() {
+        return true;
+    }
+    if haystack.len() < needle.len() {
         return false;
     }
-    if opts.ignore_punctuation && is_punctuation_char(mapped) && !matches!(mapped, '*' | '?') {
-        return false;
+    let haystack = haystack.as_bytes();
+    let needle = needle.as_bytes();
+    if case_sensitive {
+        haystack
+            .windows(needle.len())
+            .any(|window| window == needle)
+    } else {
+        haystack
+            .windows(needle.len())
+            .any(|window| window.eq_ignore_ascii_case(needle))
     }
+}
+
+#[inline]
+fn push_normalized_char(ch: char, opts: TextMatchOptions, out: &mut String) -> bool {
+    let Some(mapped) = filter_match_char(ch, opts, true) else {
+        return false;
+    };
     if opts.case_sensitive {
         out.push(mapped);
     } else {
@@ -177,8 +205,7 @@ pub fn push_normalized_char(ch: char, opts: TextMatchOptions, out: &mut String) 
     true
 }
 
-/// Normalizes `input` according to `opts`.
-pub fn normalize_for_match(input: &str, opts: TextMatchOptions) -> String {
+pub(crate) fn normalize_for_match(input: &str, opts: TextMatchOptions) -> String {
     let mut out = String::with_capacity(input.len());
     for ch in input.chars() {
         push_normalized_char(ch, opts, &mut out);

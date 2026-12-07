@@ -868,7 +868,7 @@ fn a_failed_incremental_batch_keeps_the_ready_snapshot() {
         .content_searcher()
         .expect("the last committed snapshot must keep serving queries");
     assert_eq!(
-        retained.search("needle", 10).expect("search").len(),
+        retained.search_all_frns("needle").expect("search").len(),
         1,
         "the failed batch must leave the published snapshot searchable"
     );
@@ -898,7 +898,7 @@ fn a_completed_backfill_is_reused_on_restart_without_a_writer() {
     let searcher = engine
         .get_or_create_content_searcher()
         .expect("the resumed index must answer queries");
-    let hits = searcher.search("needle", 10).expect("query");
+    let hits = searcher.search_all_frns("needle").expect("query");
     assert_eq!(hits.len(), 1, "the indexed document must stay searchable");
     assert!(
         !writer_lock.exists(),
@@ -1039,7 +1039,7 @@ fn an_incremental_commit_keeps_the_index_searchable_until_reopen() {
         .get_or_create_content_searcher()
         .expect("the published searcher must survive the batch");
     assert_eq!(
-        searcher.search("needle", 10).expect("search").len(),
+        searcher.search_all_frns("needle").expect("search").len(),
         2,
         "the reader must keep serving after the worker commit"
     );
@@ -1051,7 +1051,7 @@ fn an_incremental_commit_keeps_the_index_searchable_until_reopen() {
     let searcher = engine
         .get_or_create_content_searcher()
         .expect("reopened searcher");
-    assert_eq!(searcher.search("needle", 10).expect("search").len(), 2);
+    assert_eq!(searcher.search_all_frns("needle").expect("search").len(), 2);
 }
 
 #[test]

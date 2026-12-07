@@ -6,9 +6,9 @@
 
 use thiserror::Error;
 
-pub const FILE_SIGNATURE: &[u8; 4] = b"FILE";
-pub const RECORD_FLAG_IN_USE: u16 = 0x0001;
-pub const RECORD_FLAG_IS_DIR: u16 = 0x0002;
+pub(crate) const FILE_SIGNATURE: &[u8; 4] = b"FILE";
+pub(crate) const RECORD_FLAG_IN_USE: u16 = 0x0001;
+pub(crate) const RECORD_FLAG_IS_DIR: u16 = 0x0002;
 
 #[derive(Error, Debug)]
 pub enum FixupError {
@@ -28,11 +28,7 @@ pub enum FixupError {
     },
 }
 
-/// Validates the `FILE` signature and restores sector-end bytes from the Update Sequence Array (USA).
-///
-/// Modifies `buf` in-place, restoring the bytes the record carried when it was written so a record
-/// read from disk parses as stored.
-pub fn apply_fixup(buf: &mut [u8], sector_size: usize) -> Result<(), FixupError> {
+pub(crate) fn apply_fixup(buf: &mut [u8], sector_size: usize) -> Result<(), FixupError> {
     if buf.len() < 48 || sector_size < 512 || !sector_size.is_power_of_two() {
         return Err(FixupError::BufferTooSmall(buf.len()));
     }

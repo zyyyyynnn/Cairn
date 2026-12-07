@@ -88,7 +88,7 @@ impl Default for PresortedCache {
 
 impl PresortedCache {
     pub(in crate::sync_engine) fn reset(&mut self, increment_version: bool) {
-        self.indices.clear_and_shrink();
+        self.indices.clear();
         self.column = None;
         self.clear_tracking();
         if increment_version {
@@ -216,7 +216,7 @@ impl PresortedCache {
         }
         let rebuild = !built || path_stale || self.delta.len().saturating_mul(4) > records.len();
         if rebuild {
-            self.indices.clear_and_shrink();
+            self.indices.clear();
             self.indices
                 .ensure_column_with_root(col, records, arena, path_cache, root);
             self.column = Some(col);

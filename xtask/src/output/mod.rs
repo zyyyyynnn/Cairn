@@ -239,22 +239,11 @@ pub fn format_mib(bytes: usize) -> String {
     format!("{:.2} MiB", bytes as f64 / (1024.0 * 1024.0))
 }
 
-/// Formats an integer with ASCII comma thousands separators.
-pub fn format_count(value: usize) -> String {
-    let digits = value.to_string();
-    let len = digits.len();
-    if len <= 3 {
-        return digits;
-    }
-    let mut out = String::with_capacity(len + (len - 1) / 3);
-    for (idx, ch) in digits.chars().enumerate() {
-        if idx > 0 && (len - idx).is_multiple_of(3) {
-            out.push(',');
-        }
-        out.push(ch);
-    }
-    out
+mod format_count_source {
+    include!("../../../crates/shared/format_count.rs");
 }
+
+pub use format_count_source::format_count;
 
 /// Selects singular or plural noun form for `count`.
 pub fn plural<'a>(count: usize, singular: &'a str, plural_form: &'a str) -> &'a str {

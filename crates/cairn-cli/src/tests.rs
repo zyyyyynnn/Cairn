@@ -5,7 +5,7 @@
 use super::common::TransportError;
 use super::*;
 use cairn_core::sort::{SortColumn, SortDirection, SortKey};
-use cairn_protocol::message::Envelope;
+use cairn_protocol::message::{ClientRequest, Envelope};
 
 #[test]
 fn test_cli_args_custom_options() {
@@ -215,6 +215,7 @@ struct StubTransport {
     control_response: Option<Envelope<ResponsePayload>>,
     reload_response: Option<Result<(bool, String), TransportError>>,
     pages: Vec<(usize, Vec<cairn_protocol::message::FileRowData>)>,
+    rows_echo_delta: usize,
     recorded_offsets: std::cell::RefCell<Vec<(usize, usize)>>,
     recorded_queries: std::cell::RefCell<Vec<(String, QueryDefaults, SortSpec)>>,
     recorded_controls: std::cell::RefCell<Vec<String>>,
@@ -233,151 +234,106 @@ impl StubTransport {
 }
 
 impl CliTransport for StubTransport {
-    fn get_status(&self) -> Result<Envelope<ResponsePayload>, TransportError> {
-        self.check_err()?;
-        Ok(self.control_response.clone().unwrap_or(Envelope {
-            volumes: Vec::new(),
-            payload: ResponsePayload::StatusAck,
-        }))
-    }
-
-    fn query(
-        &self,
-        _query_id: u64,
-        raw_query: &str,
-        defaults: QueryDefaults,
-        sort_spec: &SortSpec,
-        _first_page_limit: usize,
-    ) -> Result<Envelope<ResponsePayload>, TransportError> {
-        self.check_err()?;
-        self.recorded_queries.borrow_mut().push((
-            raw_query.to_string(),
-            defaults,
-            sort_spec.clone(),
-        ));
-        Ok(self.query_response.clone().expect("query_response"))
-    }
-
-    fn get_rows(
-        &self,
-        session_id: u64,
-        offset: usize,
-        limit: usize,
-    ) -> Result<Envelope<ResponsePayload>, TransportError> {
-        self.recorded_offsets.borrow_mut().push((offset, limit));
-        let rows = self
-            .pages
-            .iter()
-            .find(|(page_off, _)| *page_off == offset)
-            .map(|(_, rows)| rows.clone())
-            .unwrap_or_default();
-        Ok(Envelope {
-            volumes: vec![],
-            payload: ResponsePayload::RowsResult {
+    fn send(&self, req: ClientRequest) -> Result<Envelope<ResponsePayload>, TransportError> {
+        match req {
+            ClientRequest::GetStatus => {
+                self.check_err()?;
+                Ok(self.control_response.clone().unwrap_or(Envelope {
+                    volumes: Vec::new(),
+                    payload: ResponsePayload::StatusAck,
+                }))
+            }
+            ClientRequest::Query {
+                raw_query,
+                defaults,
+                sort_spec,
+                ..
+            } => {
+                self.check_err()?;
+                self.recorded_queries
+                    .borrow_mut()
+                    .push((raw_query, defaults, sort_spec));
+                Ok(self.query_response.clone().expect("query_response"))
+            }
+            ClientRequest::GetRows {
                 session_id,
                 offset,
-                rows,
-            },
-        })
-    }
-
-    fn get_sources(&self) -> Result<Envelope<ResponsePayload>, TransportError> {
-        self.check_err()?;
-        self.recorded_controls
-            .borrow_mut()
-            .push("get_sources".into());
-        Ok(self.control_response.clone().expect("control_response"))
-    }
-
-    fn add_folder_source(&self, path: &str) -> Result<Envelope<ResponsePayload>, TransportError> {
-        self.check_err()?;
-        self.recorded_controls
-            .borrow_mut()
-            .push(format!("add_folder:{path}"));
-        Ok(self.control_response.clone().expect("control_response"))
-    }
-
-    fn remove_folder_source(
-        &self,
-        path: &str,
-    ) -> Result<Envelope<ResponsePayload>, TransportError> {
-        self.check_err()?;
-        self.recorded_controls
-            .borrow_mut()
-            .push(format!("remove_folder:{path}"));
-        Ok(self.control_response.clone().expect("control_response"))
-    }
-
-    fn rescan(&self, volume_id: Option<u16>) -> Result<Envelope<ResponsePayload>, TransportError> {
-        self.check_err()?;
-        self.recorded_controls
-            .borrow_mut()
-            .push(format!("rescan:{volume_id:?}"));
-        Ok(self.control_response.clone().expect("control_response"))
-    }
-
-    fn rescan_source(
-        &self,
-        source_id: cairn_protocol::message::SourceId,
-    ) -> Result<Envelope<ResponsePayload>, TransportError> {
-        self.check_err()?;
-        self.recorded_controls
-            .borrow_mut()
-            .push(format!("rescan_source:{}", source_id.0));
-        Ok(self.control_response.clone().expect("control_response"))
-    }
-
-    fn reload_service_config(&self) -> Result<(bool, String), TransportError> {
-        self.check_err()?;
-        self.recorded_controls
-            .borrow_mut()
-            .push("reload_config".into());
-        self.reload_response.clone().expect("reload_response")
-    }
-
-    fn get_property_index_status(&self) -> Result<Envelope<ResponsePayload>, TransportError> {
-        self.check_err()?;
-        self.recorded_controls
-            .borrow_mut()
-            .push("get_property_index_status".into());
-        Ok(self.control_response.clone().expect("control_response"))
-    }
-
-    fn set_property_index_enabled(
-        &self,
-        enabled: bool,
-    ) -> Result<Envelope<ResponsePayload>, TransportError> {
-        self.check_err()?;
-        self.recorded_controls
-            .borrow_mut()
-            .push(format!("set_property_index:{enabled}"));
-        Ok(self.control_response.clone().expect("control_response"))
-    }
-
-    fn get_index_journal(
-        &self,
-        after_seq: u64,
-        limit: usize,
-    ) -> Result<Envelope<ResponsePayload>, TransportError> {
-        self.check_err()?;
-        self.recorded_controls
-            .borrow_mut()
-            .push(format!("get_index_journal:{after_seq}:{limit}"));
-        Ok(self.control_response.clone().expect("control_response"))
-    }
-
-    fn set_index_journal_enabled(
-        &self,
-        enabled: bool,
-    ) -> Result<Envelope<ResponsePayload>, TransportError> {
-        self.check_err()?;
-        self.recorded_controls
-            .borrow_mut()
-            .push(format!("set_index_journal:{enabled}"));
-        Ok(self.control_response.clone().expect("control_response"))
+                limit,
+            } => {
+                self.recorded_offsets.borrow_mut().push((offset, limit));
+                let rows = self
+                    .pages
+                    .iter()
+                    .find(|(page_off, _)| *page_off == offset)
+                    .map(|(_, rows)| rows.clone())
+                    .unwrap_or_default();
+                Ok(Envelope {
+                    volumes: vec![],
+                    payload: ResponsePayload::RowsResult {
+                        session_id,
+                        offset: offset + self.rows_echo_delta,
+                        rows,
+                    },
+                })
+            }
+            ClientRequest::ReloadConfig => {
+                self.check_err()?;
+                self.recorded_controls
+                    .borrow_mut()
+                    .push("reload_config".into());
+                match self.reload_response.clone().expect("reload_response") {
+                    Ok((success, message)) => Ok(Envelope {
+                        volumes: Vec::new(),
+                        payload: ResponsePayload::ReloadConfigAck { success, message },
+                    }),
+                    Err(error) => Err(error),
+                }
+            }
+            ClientRequest::GetSources
+            | ClientRequest::AddFolderSource { .. }
+            | ClientRequest::RemoveFolderSource { .. }
+            | ClientRequest::Rescan { .. }
+            | ClientRequest::RescanSource { .. }
+            | ClientRequest::GetPropertyIndexStatus
+            | ClientRequest::SetPropertyIndexEnabled { .. }
+            | ClientRequest::GetIndexJournal { .. }
+            | ClientRequest::SetIndexJournalEnabled { .. } => {
+                self.check_err()?;
+                let label = match &req {
+                    ClientRequest::GetSources => "get_sources".to_string(),
+                    ClientRequest::AddFolderSource { path } => {
+                        format!("add_folder:{path}")
+                    }
+                    ClientRequest::RemoveFolderSource { path } => {
+                        format!("remove_folder:{path}")
+                    }
+                    ClientRequest::Rescan { volume_id } => {
+                        format!("rescan:{volume_id:?}")
+                    }
+                    ClientRequest::RescanSource { source_id } => {
+                        format!("rescan_source:{}", source_id.0)
+                    }
+                    ClientRequest::GetPropertyIndexStatus => {
+                        "get_property_index_status".to_string()
+                    }
+                    ClientRequest::SetPropertyIndexEnabled { enabled } => {
+                        format!("set_property_index:{enabled}")
+                    }
+                    ClientRequest::GetIndexJournal { after_seq, limit } => {
+                        format!("get_index_journal:{after_seq}:{limit}")
+                    }
+                    ClientRequest::SetIndexJournalEnabled { enabled } => {
+                        format!("set_index_journal:{enabled}")
+                    }
+                    _ => unreachable!(),
+                };
+                self.recorded_controls.borrow_mut().push(label);
+                Ok(self.control_response.clone().expect("control_response"))
+            }
+            other => panic!("unexpected stub request: {other:?}"),
+        }
     }
 }
-
 #[test]
 fn execute_cli_returns_exit_code_2_on_connect_failure() {
     let args = CliArgs::try_parse_from(["CairnCli", "hello"]).unwrap();
@@ -845,5 +801,120 @@ fn import_mft_runs_locally_without_touching_the_transport() {
         transport.recorded_queries.borrow().is_empty()
             && transport.recorded_controls.borrow().is_empty(),
         "the offline import must not reach the service"
+    );
+}
+
+#[test]
+fn execute_cli_rejects_a_mismatched_query_echo() {
+    let args = CliArgs::try_parse_from(["CairnCli", "report"]).unwrap();
+    let transport = StubTransport {
+        query_response: Some(Envelope {
+            volumes: vec![],
+            payload: ResponsePayload::QueryResult {
+                query_id: 99,
+                session_id: 77,
+                total_matches: 0,
+                total_bytes: 0,
+                first_page: vec![],
+                applied_sort: SortSpec::default(),
+                degraded: None,
+            },
+        }),
+        ..Default::default()
+    };
+    let mut out = Vec::new();
+    let mut err = Vec::new();
+    let code = execute_cli(args, &transport, &mut out, &mut err);
+    assert_eq!(code, ExitCode::from(1), "a mismatched query_id must fail");
+    assert!(
+        String::from_utf8(err)
+            .unwrap()
+            .contains("Unexpected service response")
+    );
+}
+
+#[test]
+fn execute_cli_rejects_mismatched_paging_echoes() {
+    let args = CliArgs::try_parse_from(["CairnCli", "--max", "2", "report"]).unwrap();
+    let transport = StubTransport {
+        query_response: Some(Envelope {
+            volumes: vec![],
+            payload: ResponsePayload::QueryResult {
+                query_id: 1,
+                session_id: 77,
+                total_matches: 2,
+                total_bytes: 0,
+                first_page: vec![make_row(1, "a.txt", "C:\\a.txt", 1)],
+                applied_sort: SortSpec::default(),
+                degraded: None,
+            },
+        }),
+        pages: vec![(1, vec![make_row(2, "b.txt", "C:\\b.txt", 1)])],
+        rows_echo_delta: 1,
+        ..Default::default()
+    };
+    let mut out = Vec::new();
+    let mut err = Vec::new();
+    let code = execute_cli(args, &transport, &mut out, &mut err);
+    assert_eq!(
+        code,
+        ExitCode::from(1),
+        "a mismatched paging offset must fail"
+    );
+}
+
+#[test]
+fn execute_cli_rejects_mismatched_rescan_echo() {
+    let args = CliArgs::try_parse_from(["CairnCli", "rescan", "--volume", "c"]).unwrap();
+    let transport = StubTransport {
+        control_response: Some(Envelope {
+            volumes: vec![],
+            payload: ResponsePayload::RescanAck {
+                volume_id: Some(9),
+                success: true,
+            },
+        }),
+        ..Default::default()
+    };
+    let mut out = Vec::new();
+    let mut err = Vec::new();
+    let code = execute_cli(args, &transport, &mut out, &mut err);
+    assert_eq!(
+        code,
+        ExitCode::from(1),
+        "a mismatched rescan volume must fail"
+    );
+    assert!(
+        String::from_utf8(err)
+            .unwrap()
+            .contains("Unexpected service response")
+    );
+}
+
+#[test]
+fn execute_cli_rejects_mismatched_rescan_source_echo() {
+    let args = CliArgs::try_parse_from(["CairnCli", "rescan-source", "1000"]).unwrap();
+    let transport = StubTransport {
+        control_response: Some(Envelope {
+            volumes: vec![],
+            payload: ResponsePayload::RescanSourceAck {
+                source_id: cairn_core::property_store::SourceId(999),
+                success: true,
+            },
+        }),
+        ..Default::default()
+    };
+    let mut out = Vec::new();
+    let mut err = Vec::new();
+    let code = execute_cli(args, &transport, &mut out, &mut err);
+    assert_eq!(
+        code,
+        ExitCode::from(1),
+        "a mismatched rescan source must fail"
+    );
+    assert!(
+        String::from_utf8(err)
+            .unwrap()
+            .contains("Unexpected service response")
     );
 }

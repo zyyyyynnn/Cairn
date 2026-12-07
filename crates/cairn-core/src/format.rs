@@ -7,6 +7,8 @@
 //! The same file is shown by the table, the status bar and the command line, so the wording of a
 //! size is one decision rather than one per surface.
 
+include!("../../shared/format_count.rs");
+
 /// Formats a raw byte count into a human-readable string with units (B, KB, MB, GB, TB).
 pub fn format_size_bytes(bytes: u64) -> String {
     const KB: f64 = 1024.0;
@@ -29,7 +31,7 @@ pub fn format_size_bytes(bytes: u64) -> String {
 
 #[cfg(test)]
 mod tests {
-    use super::format_size_bytes;
+    use super::{format_count, format_size_bytes};
 
     #[test]
     fn sizes_format_with_binary_units() {
@@ -39,5 +41,12 @@ mod tests {
         assert_eq!(format_size_bytes(5 * 1024 * 1024), "5.0 MB");
         assert_eq!(format_size_bytes(3 * 1024 * 1024 * 1024), "3.00 GB");
         assert_eq!(format_size_bytes(2 * 1024 * 1024 * 1024 * 1024), "2.00 TB");
+    }
+    #[test]
+    fn counts_are_grouped_in_threes() {
+        assert_eq!(format_count(0), "0");
+        assert_eq!(format_count(999), "999");
+        assert_eq!(format_count(1_000), "1,000");
+        assert_eq!(format_count(1_234_567), "1,234,567");
     }
 }

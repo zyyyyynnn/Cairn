@@ -10,6 +10,7 @@
 //! before deleting, so a junction planted inside the tree cannot redirect deletion outside it.
 
 use crate::registry::{pwstr_to_string, wide};
+use crate::win32_descriptor::OwnedDescriptor;
 use std::path::Path;
 use std::time::SystemTime;
 use windows_sys::Win32::Foundation::{
@@ -33,25 +34,11 @@ use windows_sys::Win32::Storage::FileSystem::{
     FILE_FLAG_OPEN_REPARSE_POINT, FILE_NAME_NORMALIZED, FILE_SHARE_DELETE, FILE_SHARE_READ,
     FILE_SHARE_WRITE, FileAttributeTagInfo, FileDispositionInfo, FileDispositionInfoEx,
     GetFileInformationByHandle, GetFileInformationByHandleEx, GetFinalPathNameByHandleW,
-    GetFullPathNameW, GetLongPathNameW, OPEN_EXISTING, READ_CONTROL, SYNCHRONIZE,
-    SetFileInformationByHandle, VOLUME_NAME_DOS, WRITE_DAC, WRITE_OWNER,
+    OPEN_EXISTING, READ_CONTROL, SYNCHRONIZE, SetFileInformationByHandle, VOLUME_NAME_DOS,
+    WRITE_DAC, WRITE_OWNER,
 };
 
 const STAGING_SDDL: &str = "O:BAD:P(A;OICI;GA;;;SY)(A;OICI;GA;;;BA)";
-
-struct OwnedDescriptor(PSECURITY_DESCRIPTOR);
-
-impl Drop for OwnedDescriptor {
-    fn drop(&mut self) {
-        if !self.0.is_null() {
-            // SAFETY: LocalAlloc'd by ConvertStringSecurityDescriptorToSecurityDescriptorW or
-            // GetNamedSecurityInfoW; every pointer derived from it is gone by this point.
-            unsafe {
-                let _ = LocalFree(self.0);
-            }
-        }
-    }
-}
 
 pub(super) fn secure_staging_root(root: &Path) -> std::io::Result<()> {
     let sddl: Vec<u16> = STAGING_SDDL
@@ -190,60 +177,6 @@ pub(crate) fn open_cleanup_handle(path: &Path) -> std::io::Result<OwnedHandle> {
     Ok(OwnedHandle(handle))
 }
 
-fn normalized_cleanup_path(path: &Path) -> String {
-    path.to_string_lossy()
-        .replace('/', "\\")
-        .trim_start_matches(r"\\?\")
-        .to_lowercase()
-}
-
-fn expand_expected_cleanup_path(path: &Path) -> std::io::Result<String> {
-    let raw_wide = wide(path.as_os_str());
-    let mut full_buf = vec![0u16; 32_768];
-    let full_len = loop {
-        // SAFETY: `raw_wide` is NUL-terminated and `full_buf` is writable for its full length.
-        let len = unsafe {
-            GetFullPathNameW(
-                raw_wide.as_ptr(),
-                full_buf.len() as u32,
-                full_buf.as_mut_ptr(),
-                std::ptr::null_mut(),
-            )
-        };
-        if len == 0 {
-            return Err(std::io::Error::last_os_error());
-        }
-        if (len as usize) < full_buf.len() {
-            break len as usize;
-        }
-        full_buf.resize(len as usize + 1, 0);
-    };
-    full_buf[full_len] = 0;
-
-    let mut long_buf = vec![0u16; full_len.max(32_768) + 1];
-    let long_len = loop {
-        // SAFETY: `full_buf` is NUL-terminated at `full_len` and `long_buf` is writable.
-        let len = unsafe {
-            GetLongPathNameW(
-                full_buf.as_ptr(),
-                long_buf.as_mut_ptr(),
-                long_buf.len() as u32,
-            )
-        };
-        if len == 0 {
-            return Err(std::io::Error::last_os_error());
-        }
-        if (len as usize) < long_buf.len() {
-            break len as usize;
-        }
-        long_buf.resize(len as usize + 1, 0);
-    };
-
-    Ok(normalized_cleanup_path(Path::new(
-        &String::from_utf16_lossy(&long_buf[..long_len]),
-    )))
-}
-
 fn verify_cleanup_handle(handle: HANDLE, expected: &Path) -> std::io::Result<u32> {
     let attributes = staging_attributes(handle)?;
     let mut buf = vec![0u16; 32_768];
@@ -261,13 +194,13 @@ fn verify_cleanup_handle(handle: HANDLE, expected: &Path) -> std::io::Result<u32
             return Err(std::io::Error::last_os_error());
         }
         if len < buf.len() as u32 {
-            break normalized_cleanup_path(Path::new(&String::from_utf16_lossy(
+            break crate::win32_path::normalized_dos_path(&String::from_utf16_lossy(
                 &buf[..len as usize],
-            )));
+            ));
         }
         buf.resize(len as usize + 1, 0);
     };
-    if actual != expand_expected_cleanup_path(expected)? {
+    if actual != crate::win32_path::expand_long_dos_path(expected)? {
         return Err(std::io::Error::new(
             std::io::ErrorKind::InvalidInput,
             format!(

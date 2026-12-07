@@ -6,12 +6,13 @@
 
 #![forbid(unsafe_code)]
 
-use crate::extractor::CompositeExtractor;
 use crate::property_extract::extract_file_properties;
 use cairn_content::indexer::ContentWriter;
-use cairn_protocol::{
-    ContentIndexTask, PropertyExtractResult, PropertyExtractTask, WorkerBatchSummary,
+use cairn_protocol::worker_cli::{
+    ARG_BATCH, ARG_CLEAR, ARG_DELETE_BATCH, ARG_EXTRACT_PROPERTIES, ARG_INDEX_DIR, ARG_MAX_BYTES,
+    ARG_OUT, PropertyOutputLine, WORKER_EXE_NAME,
 };
+use cairn_protocol::{ContentIndexTask, PropertyExtractTask, WorkerBatchSummary};
 use clap::Parser;
 use std::fs::{File, OpenOptions};
 use std::io::{BufRead, BufReader, BufWriter, Write};
@@ -20,53 +21,51 @@ use tracing::{error, info};
 use tracing_subscriber::{layer::SubscriberExt, util::SubscriberInitExt};
 
 #[derive(Parser, Debug)]
-#[command(name = "CairnWorker", about = "Cairn Service Worker")]
+#[command(name = WORKER_EXE_NAME, about = "Cairn Service Worker")]
 struct WorkerCli {
     #[arg(
         short,
-        long,
+        long = ARG_INDEX_DIR.trim_start_matches('-'),
         required_unless_present = "extract_properties",
         help = "Directory where Tantivy content index is stored"
     )]
     index_dir: Option<PathBuf>,
 
     #[arg(
-        long,
+        long = ARG_EXTRACT_PROPERTIES.trim_start_matches('-'),
         help = "Extract extended file properties instead of writing the content index"
     )]
     extract_properties: bool,
 
-    #[arg(long, help = "JSON Lines output path for property extraction mode")]
+    #[arg(long = ARG_OUT.trim_start_matches('-'), help = "JSON Lines output path for property extraction mode")]
     out: Option<PathBuf>,
 
-    #[arg(short, long, help = "JSON Lines batch produced by the service")]
+    #[arg(short, long = ARG_BATCH.trim_start_matches('-'), help = "JSON Lines batch produced by the service")]
     batch: Option<PathBuf>,
 
     #[arg(
-        long,
+        long = ARG_DELETE_BATCH.trim_start_matches('-'),
         help = "JSON Lines deletions produced by the service: one [volume_id, frn] pair per line"
     )]
     delete_batch: Option<PathBuf>,
 
     #[arg(
-        long,
+        long = ARG_MAX_BYTES.trim_start_matches('-'),
         default_value_t = 2 * 1024 * 1024,
         help = "Maximum document bytes to extract per file"
     )]
     max_bytes: usize,
 
-    #[arg(long, help = "Remove every document before applying this batch")]
+    #[arg(long = ARG_CLEAR.trim_start_matches('-'), help = "Remove every document before applying this batch")]
     clear: bool,
 }
 
 fn extract_and_index(
-    extractor: &CompositeExtractor,
     writer: &ContentWriter,
     task: &ContentIndexTask,
     max_bytes: usize,
 ) -> Result<(), String> {
-    let body = extractor
-        .extract_file(Path::new(&task.path), max_bytes)
+    let body = crate::extractor::extract_file_text(Path::new(&task.path), max_bytes)
         .map_err(|err| err.to_string())?;
     writer
         .index_document_deferred(
@@ -102,7 +101,6 @@ where
 }
 
 fn apply_batches<RB: BufRead, RD: BufRead>(
-    extractor: &CompositeExtractor,
     writer: &ContentWriter,
     batch: Option<RB>,
     delete_batch: Option<RD>,
@@ -127,7 +125,7 @@ fn apply_batches<RB: BufRead, RD: BufRead>(
     if let Some(batch_reader) = batch {
         for_each_non_empty_line(batch_reader, |line| {
             let task: ContentIndexTask = serde_json::from_str(line)?;
-            match extract_and_index(extractor, writer, &task, max_bytes) {
+            match extract_and_index(writer, &task, max_bytes) {
                 Ok(()) => processed += 1,
                 Err(err) => {
                     failed += 1;
@@ -148,12 +146,13 @@ fn apply_batches<RB: BufRead, RD: BufRead>(
 /// Parses CLI flags, enters background priority, and runs the requested worker batch.
 pub fn main_entry() -> std::process::ExitCode {
     let args = WorkerCli::parse();
-    crate::enter_background_mode();
 
     tracing_subscriber::registry()
         .with(tracing_subscriber::EnvFilter::from_default_env())
         .with(tracing_subscriber::fmt::layer().with_writer(std::io::stderr))
         .init();
+
+    crate::enter_background_mode();
 
     match run(args) {
         Ok(()) => std::process::ExitCode::SUCCESS,
@@ -185,24 +184,19 @@ fn run_worker<RB: BufRead, RD: BufRead, W: Write>(
     max_bytes: usize,
     out: &mut W,
 ) -> Result<(), Box<dyn std::error::Error>> {
-    let extractor = CompositeExtractor::new();
     let writer = ContentWriter::open_or_create(index_dir)?;
 
     let mut summary = WorkerBatchSummary::default();
     if batch.is_some() || delete_batch.is_some() {
-        let (processed, failed) =
-            apply_batches(&extractor, &writer, batch, delete_batch, clear, max_bytes)?;
+        let (processed, failed) = apply_batches(&writer, batch, delete_batch, clear, max_bytes)?;
         summary.processed = processed;
         summary.failed = failed;
-        writer.wait_for_merges()?;
+    } else if clear {
+        writer.clear()?;
     } else {
-        if clear {
-            writer.clear()?;
-        } else {
-            info!("Nothing to do: pass --batch, --delete-batch or --clear");
-        }
-        writer.wait_for_merges()?;
+        info!("Nothing to do: pass {ARG_BATCH}, {ARG_DELETE_BATCH} or {ARG_CLEAR}");
     }
+    writer.wait_for_merges()?;
 
     writeln!(out, "{}", serde_json::to_string(&summary)?)?;
     out.flush()?;
@@ -238,7 +232,7 @@ fn run_property_worker<RB: BufRead, W: Write>(
                     return Ok::<(), Box<dyn std::error::Error>>(());
                 }
             };
-            let result = PropertyExtractResult {
+            let result: PropertyOutputLine = PropertyOutputLine {
                 source_id: task.source_id,
                 record_key: task.record_key,
                 modified_ts: task.modified_ts,
@@ -257,26 +251,26 @@ fn run_property_worker<RB: BufRead, W: Write>(
 }
 
 fn run(args: WorkerCli) -> Result<(), Box<dyn std::error::Error>> {
-    let batch = args.batch.as_deref().map(open_buf_reader).transpose()?;
     if args.extract_properties {
-        if let Some(out_path) = &args.out {
-            write_property_output_file(out_path, batch)?;
-            let stdout = std::io::stdout();
-            let mut lock = stdout.lock();
-            writeln!(lock, "{{}}")?;
-            lock.flush()?;
-        } else {
-            let stdout = std::io::stdout();
-            let mut lock = stdout.lock();
-            run_property_worker(batch, &mut lock)?;
-        }
+        let Some(out_path) = args.out.as_deref() else {
+            return Err(format!("{ARG_EXTRACT_PROPERTIES} requires {ARG_OUT}").into());
+        };
+        let batch = args.batch.as_deref().map(open_buf_reader).transpose()?;
+        write_property_output_file(out_path, batch)?;
+        let stdout = std::io::stdout();
+        let mut lock = stdout.lock();
+        writeln!(lock, "{{}}")?;
+        lock.flush()?;
         return Ok(());
     }
 
     let index_dir = args
         .index_dir
         .as_deref()
-        .ok_or("--index-dir is required unless --extract-properties is set")?;
+        .ok_or_else(|| -> Box<dyn std::error::Error> {
+            format!("{ARG_INDEX_DIR} is required unless {ARG_EXTRACT_PROPERTIES} is set").into()
+        })?;
+    let batch = args.batch.as_deref().map(open_buf_reader).transpose()?;
     let delete_batch = args
         .delete_batch
         .as_deref()
@@ -322,6 +316,18 @@ mod tests {
     }
 
     #[test]
+    fn extract_properties_without_out_is_an_explicit_error() {
+        let args = WorkerCli::try_parse_from(["CairnWorker", "--extract-properties"])
+            .expect("parse extract-properties");
+        let error = run(args).expect_err("extract-properties without out must fail");
+        assert!(error.to_string().contains(ARG_OUT), "{error}");
+        assert!(
+            error.to_string().contains(ARG_EXTRACT_PROPERTIES),
+            "{error}"
+        );
+    }
+
+    #[test]
     fn malformed_property_task_fails_the_worker() {
         use std::io::Cursor;
 
@@ -342,10 +348,8 @@ mod tests {
         let temp = tempfile::tempdir().expect("tempdir");
         let idx_dir = temp.path().join("idx");
         let writer = ContentWriter::open_or_create(&idx_dir).expect("create writer");
-        let extractor = CompositeExtractor::new();
 
         let (processed, failed) = apply_batches(
-            &extractor,
             &writer,
             None::<Cursor<&[u8]>>,
             None::<Cursor<&[u8]>>,
@@ -378,7 +382,6 @@ mod tests {
         std::fs::write(&batch_file, batch_contents).expect("write batch");
 
         apply_batches(
-            &extractor,
             &writer,
             Some(open_buf_reader(&batch_file).expect("open batch")),
             Some(open_buf_reader(&del_file).expect("open dels")),
@@ -389,7 +392,6 @@ mod tests {
 
         std::fs::write(&del_file, "[1, 2]\n").expect("write valid dels");
         apply_batches(
-            &extractor,
             &writer,
             Some(open_buf_reader(&batch_file).expect("open batch")),
             Some(open_buf_reader(&del_file).expect("open dels")),
@@ -404,7 +406,6 @@ mod tests {
         )
         .expect("rewrite batch");
         let (processed, failed) = apply_batches(
-            &extractor,
             &writer,
             Some(open_buf_reader(&batch_file).expect("open batch")),
             Some(open_buf_reader(&del_file).expect("open dels")),
@@ -517,10 +518,9 @@ mod tests {
 
         let searcher = ContentSearcher::open(&idx_dir).expect("open searcher");
         assert_eq!(searcher.document_count().unwrap(), 1);
-        let hits = searcher.search("全文检索", 10).unwrap();
-        assert_eq!(hits.len(), 1);
-        assert_eq!((hits[0].volume_id, hits[0].frn), (1, 100));
-        assert!(searcher.search("旧文档", 10).unwrap().is_empty());
+        let hits = searcher.search_all_frns("全文检索").unwrap();
+        assert_eq!(hits, [(1, 100)]);
+        assert!(searcher.search_all_frns("旧文档").unwrap().is_empty());
     }
 
     #[test]

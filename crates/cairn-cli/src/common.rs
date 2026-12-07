@@ -2,9 +2,7 @@
 // Copyright (c) 2026 Cairn Contributors
 // SPDX-License-Identifier: Apache-2.0
 
-use cairn_core::property_store::SourceId;
-use cairn_core::sort::SortSpec;
-use cairn_protocol::message::{Envelope, QueryDefaults, ResponsePayload};
+use cairn_protocol::message::{ClientRequest, Envelope, ResponsePayload};
 use clap::Subcommand;
 use std::path::PathBuf;
 
@@ -18,57 +16,7 @@ pub(super) enum TransportError {
 }
 
 pub(super) trait CliTransport {
-    fn get_status(&self) -> Result<Envelope<ResponsePayload>, TransportError>;
-
-    fn query(
-        &self,
-        query_id: u64,
-        raw_query: &str,
-        defaults: QueryDefaults,
-        sort_spec: &SortSpec,
-        first_page_limit: usize,
-    ) -> Result<Envelope<ResponsePayload>, TransportError>;
-
-    fn get_rows(
-        &self,
-        session_id: u64,
-        offset: usize,
-        limit: usize,
-    ) -> Result<Envelope<ResponsePayload>, TransportError>;
-
-    fn get_sources(&self) -> Result<Envelope<ResponsePayload>, TransportError>;
-
-    fn add_folder_source(&self, path: &str) -> Result<Envelope<ResponsePayload>, TransportError>;
-
-    fn remove_folder_source(&self, path: &str)
-    -> Result<Envelope<ResponsePayload>, TransportError>;
-
-    fn rescan(&self, volume_id: Option<u16>) -> Result<Envelope<ResponsePayload>, TransportError>;
-
-    fn rescan_source(
-        &self,
-        source_id: SourceId,
-    ) -> Result<Envelope<ResponsePayload>, TransportError>;
-
-    fn reload_service_config(&self) -> Result<(bool, String), TransportError>;
-
-    fn get_property_index_status(&self) -> Result<Envelope<ResponsePayload>, TransportError>;
-
-    fn set_property_index_enabled(
-        &self,
-        enabled: bool,
-    ) -> Result<Envelope<ResponsePayload>, TransportError>;
-
-    fn get_index_journal(
-        &self,
-        after_seq: u64,
-        limit: usize,
-    ) -> Result<Envelope<ResponsePayload>, TransportError>;
-
-    fn set_index_journal_enabled(
-        &self,
-        enabled: bool,
-    ) -> Result<Envelope<ResponsePayload>, TransportError>;
+    fn send(&self, req: ClientRequest) -> Result<Envelope<ResponsePayload>, TransportError>;
 }
 
 fn parse_volume_letter(value: &str) -> Result<char, String> {

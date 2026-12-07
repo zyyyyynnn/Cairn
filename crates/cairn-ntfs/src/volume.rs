@@ -43,14 +43,6 @@ pub enum VolumeError {
     MissingMftDataAttribute,
 }
 
-/// Enumerates all local fixed NTFS drive letters (e.g. ['C', 'D']).
-pub fn enumerate_fixed_drives() -> Vec<char> {
-    crate::volume_identity::enumerate_volumes()
-        .into_iter()
-        .filter_map(|vol| vol.drive_letter)
-        .collect()
-}
-
 /// An open raw volume device handle; the stored path has no trailing separator.
 #[cfg(windows)]
 pub struct RawVolumeHandle {
@@ -228,6 +220,10 @@ impl BlockReader for RawVolumeHandle {
     fn read_at(&mut self, offset: u64, buf: &mut [u8]) -> Result<usize, std::io::Error> {
         RawVolumeHandle::read_at(self, offset, buf)
     }
+
+    fn is_live(&self) -> bool {
+        true
+    }
 }
 
 /// Scans a live NTFS volume by reading raw MFT clusters via `RawVolumeHandle`.
@@ -241,12 +237,4 @@ pub fn scan_live_volume_mft(
         &mut raw_vol,
         MftScanOptions::default().with_chunk_records(chunk_records),
     )
-}
-
-#[cfg(not(windows))]
-pub fn scan_live_volume_mft(
-    _drive_letter: char,
-    _chunk_records: usize,
-) -> Result<MftScanResult, VolumeError> {
-    Ok(MftScanResult::default())
 }

@@ -41,13 +41,10 @@ fn default_content_excluded_paths() -> Vec<String> {
 }
 
 fn default_content_index_extensions() -> Vec<String> {
-    vec![
-        "txt", "md", "rs", "py", "js", "ts", "c", "cpp", "h", "go", "java", "json", "toml", "yaml",
-        "xml", "csv", "log", "docx", "xlsx", "pptx", "pdf",
-    ]
-    .into_iter()
-    .map(String::from)
-    .collect()
+    cairn_core::CONTENT_INDEX_EXTENSIONS
+        .iter()
+        .map(|ext| (*ext).to_string())
+        .collect()
 }
 
 pub const MAX_CONTENT_INDEX_MAX_BYTES: u64 = 64 * 1024 * 1024;
@@ -169,10 +166,6 @@ impl ServiceConfig {
         Ok(())
     }
 
-    pub fn load_or_default<P: AsRef<Path>>(path: P) -> Self {
-        Self::load(path).unwrap_or_default()
-    }
-
     pub fn save_atomic<P: AsRef<Path>>(&self, path: P) -> Result<(), std::io::Error> {
         let path = path.as_ref();
         let serialized = toml::to_string_pretty(self).map_err(std::io::Error::other)?;
@@ -274,9 +267,6 @@ mod tests {
         fs::write(&invalid_path, "invalid toml syntax [[[[").unwrap();
         assert!(ServiceConfig::load(&invalid_path).is_err());
         assert!(ServiceConfig::load(&missing_path).is_err());
-
-        let def = ServiceConfig::load_or_default(&missing_path);
-        assert!(!def.admin_only_query);
 
         std::thread::scope(|scope| {
             for idx in 0u32..6 {

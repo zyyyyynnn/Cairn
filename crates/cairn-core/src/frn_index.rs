@@ -339,7 +339,6 @@ pub struct IndexMemoryFootprint {
     pub frn_lookup_bytes: usize,
     pub presorted_bytes: usize,
     pub property_store_bytes: usize,
-    pub directory_sizes_bytes: usize,
     pub path_cache_bytes: usize,
     pub scratch_bytes: usize,
 }
@@ -355,12 +354,6 @@ impl IndexMemoryFootprint {
             + self.property_store_bytes
             + self.path_cache_bytes
             + self.scratch_bytes
-    }
-
-    /// Transient on-demand allocations such as directory size buffers, reported separately from
-    /// the resident footprint.
-    pub fn transient_bytes(&self) -> usize {
-        self.directory_sizes_bytes
     }
 
     /// Average tracked resident bytes per indexed record (returns `0.0` when empty).
@@ -382,7 +375,6 @@ impl IndexMemoryFootprint {
         self.frn_lookup_bytes += other.frn_lookup_bytes;
         self.presorted_bytes += other.presorted_bytes;
         self.property_store_bytes += other.property_store_bytes;
-        self.directory_sizes_bytes += other.directory_sizes_bytes;
         self.path_cache_bytes += other.path_cache_bytes;
         self.scratch_bytes += other.scratch_bytes;
     }
