@@ -95,31 +95,41 @@ function parseLastModifiedMs(value) {
 }
 
 async function pruneSccache(client, sccacheObjects, ciCacheBytes) {
-  let remainingBytes = sccacheObjects.reduce((sum, obj) => sum + obj.size, 0);
-  let pruned = 0;
-  let prunedBytes = 0;
   const now = Date.now();
-
+  const toDelete = [];
   const survivors = [];
+
   for (const obj of sccacheObjects) {
-    const ageMs = now - parseLastModifiedMs(obj.lastModified);
-    if (parseLastModifiedMs(obj.lastModified) > 0 && ageMs > SCCACHE_MAX_AGE_MS) {
-      await client.deleteObject(obj.key);
-      pruned++;
-      prunedBytes += obj.size;
-      remainingBytes -= obj.size;
+    const modifiedMs = parseLastModifiedMs(obj.lastModified);
+    if (modifiedMs > 0 && now - modifiedMs > SCCACHE_MAX_AGE_MS) {
+      toDelete.push(obj);
     } else {
       survivors.push(obj);
     }
   }
 
+  let remainingBytes = survivors.reduce((sum, obj) => sum + obj.size, 0);
   survivors.sort((a, b) => parseLastModifiedMs(a.lastModified) - parseLastModifiedMs(b.lastModified));
   for (const obj of survivors) {
     if (ciCacheBytes + remainingBytes <= SCCACHE_BUDGET_BYTES) break;
-    await client.deleteObject(obj.key);
-    pruned++;
-    prunedBytes += obj.size;
+    toDelete.push(obj);
     remainingBytes -= obj.size;
+  }
+
+  let pruned = 0;
+  let prunedBytes = 0;
+  const failures = [];
+  await runPool(toDelete, 8, async (obj) => {
+    try {
+      await client.deleteObject(obj.key);
+      pruned++;
+      prunedBytes += obj.size;
+    } catch (err) {
+      failures.push(`${obj.key}: ${err.message}`);
+    }
+  });
+  if (failures.length > 0) {
+    throw new Error(`sccache prune failures: ${failures.join("; ")}`);
   }
 
   return { pruned, prunedBytes, remainingBytes };

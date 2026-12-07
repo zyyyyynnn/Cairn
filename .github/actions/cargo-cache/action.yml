@@ -47,23 +47,19 @@ runs:
       if: inputs.r2-bucket != '' && inputs.r2-endpoint != '' && inputs.r2-access-key-id != '' && inputs.r2-secret-access-key != ''
       shell: bash
       env:
-        SCCACHE_R2_BUCKET: ${{ inputs.r2-bucket }}
-        SCCACHE_R2_ENDPOINT: ${{ inputs.r2-endpoint }}
-        SCCACHE_R2_ACCESS_KEY_ID: ${{ inputs.r2-access-key-id }}
-        SCCACHE_R2_SECRET_ACCESS_KEY: ${{ inputs.r2-secret-access-key }}
+        SCCACHE_BUCKET: ${{ inputs.r2-bucket }}
+        SCCACHE_ENDPOINT: ${{ inputs.r2-endpoint }}
+        SCCACHE_REGION: auto
+        SCCACHE_S3_USE_SSL: "true"
+        SCCACHE_S3_KEY_PREFIX: sccache/win-x64
+        SCCACHE_S3_RW_MODE: ${{ inputs.save-cache == 'true' && 'READ_WRITE' || 'READ_ONLY' }}
+        SCCACHE_CACHE_SIZE: 4G
+        SCCACHE_IDLE_TIMEOUT: "0"
+        AWS_ACCESS_KEY_ID: ${{ inputs.r2-access-key-id }}
+        AWS_SECRET_ACCESS_KEY: ${{ inputs.r2-secret-access-key }}
       run: |
-        {
-          echo "RUSTC_WRAPPER=sccache"
-          echo "SCCACHE_BUCKET=$SCCACHE_R2_BUCKET"
-          echo "SCCACHE_ENDPOINT=$SCCACHE_R2_ENDPOINT"
-          echo "SCCACHE_REGION=auto"
-          echo "SCCACHE_S3_USE_SSL=true"
-          echo "SCCACHE_S3_KEY_PREFIX=sccache/win-x64"
-          echo "SCCACHE_S3_RW_MODE=READ_WRITE"
-          echo "SCCACHE_CACHE_SIZE=4G"
-          echo "AWS_ACCESS_KEY_ID=$SCCACHE_R2_ACCESS_KEY_ID"
-          echo "AWS_SECRET_ACCESS_KEY=$SCCACHE_R2_SECRET_ACCESS_KEY"
-        } >> "$GITHUB_ENV" # zizmor: ignore[github-env]
+        sccache --start-server || true
+        echo "RUSTC_WRAPPER=sccache" >> "$GITHUB_ENV" # zizmor: ignore[github-env]
     - name: Cloudflare R2 build cache
       if: inputs.r2-bucket != '' && inputs.r2-endpoint != '' && inputs.r2-access-key-id != '' && inputs.r2-secret-access-key != ''
       uses: ./.github/actions/r2-cache # zizmor: ignore[self-repository]
