@@ -13,7 +13,9 @@ use std::time::Duration;
 #[cfg(windows)]
 use std::ffi::c_void;
 #[cfg(windows)]
-use windows_sys::Win32::Foundation::{ERROR_INSUFFICIENT_BUFFER, GetLastError};
+use windows_sys::Win32::Foundation::{
+    ERROR_INSUFFICIENT_BUFFER, ERROR_INVALID_PARAMETER, GetLastError,
+};
 #[cfg(windows)]
 use windows_sys::Win32::Networking::WinHttp::{
     ERROR_WINHTTP_HEADER_NOT_FOUND, INTERNET_DEFAULT_HTTPS_PORT,
@@ -106,7 +108,7 @@ impl Client {
             }
             let client = Self { session };
 
-            let protocols: u32 =
+            let mut protocols: u32 =
                 WINHTTP_FLAG_SECURE_PROTOCOL_TLS1_2 | WINHTTP_FLAG_SECURE_PROTOCOL_TLS1_3;
             // SAFETY: `client.session` is a live session handle and `protocols` is a single u32
             // matching the declared length.
@@ -119,7 +121,26 @@ impl Client {
                 )
             } == 0
             {
-                return Err(io::Error::last_os_error());
+                // SAFETY: reads the error left by the failed `WinHttpSetOption`.
+                let code = unsafe { GetLastError() };
+                if code != ERROR_INVALID_PARAMETER {
+                    return Err(io::Error::from_raw_os_error(code as i32));
+                }
+                protocols = WINHTTP_FLAG_SECURE_PROTOCOL_TLS1_2;
+                // SAFETY: `client.session` is a live session handle and `protocols` is a single u32
+                // matching the declared length; older Windows builds reject the TLS 1.3 flag with
+                // `ERROR_INVALID_PARAMETER`, so the retry pins the TLS 1.2 floor.
+                if unsafe {
+                    WinHttpSetOption(
+                        client.session,
+                        WINHTTP_OPTION_SECURE_PROTOCOLS,
+                        (&raw const protocols).cast(),
+                        size_of::<u32>() as u32,
+                    )
+                } == 0
+                {
+                    return Err(io::Error::last_os_error());
+                }
             }
 
             let timeout = i32::try_from(timeout.as_millis()).unwrap_or(i32::MAX);
@@ -238,7 +259,9 @@ impl Client {
         if (300..400).contains(&status) {
             return Ok((status, query_location(request.0)?));
         }
-        read_body(request.0, max_bytes, on_chunk)?;
+        if (200..300).contains(&status) {
+            read_body(request.0, max_bytes, on_chunk)?;
+        }
         Ok((status, None))
     }
 

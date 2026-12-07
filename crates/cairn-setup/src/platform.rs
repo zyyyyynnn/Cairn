@@ -793,6 +793,19 @@ mod tests {
     }
 
     #[test]
+    fn opening_a_missing_cleanup_path_fails_instead_of_wrapping_invalid_handle() {
+        let missing = Path::new(r"C:\CairnSetupMissingDir\missing.bin");
+        match super::open_cleanup_handle(missing) {
+            Ok(_) => panic!("opening a missing path must fail"),
+            Err(err) => assert!(matches!(err.kind(), std::io::ErrorKind::NotFound)),
+        }
+        match super::staging::open_staging_directory(missing, false) {
+            Ok(_) => panic!("opening a missing staging directory must fail"),
+            Err(err) => assert!(matches!(err.kind(), std::io::ErrorKind::NotFound)),
+        }
+    }
+
+    #[test]
     fn staging_attributes_reject_reparse_points_and_files() {
         assert!(check_staging_attributes(FILE_ATTRIBUTE_DIRECTORY).is_ok());
         assert!(

@@ -13,7 +13,8 @@ use crate::registry::{pwstr_to_string, wide};
 use std::path::Path;
 use std::time::SystemTime;
 use windows_sys::Win32::Foundation::{
-    CloseHandle, ERROR_ALREADY_EXISTS, ERROR_SUCCESS, GENERIC_READ, GetLastError, HANDLE, LocalFree,
+    CloseHandle, ERROR_ALREADY_EXISTS, ERROR_SUCCESS, GENERIC_READ, GetLastError, HANDLE,
+    INVALID_HANDLE_VALUE, LocalFree,
 };
 use windows_sys::Win32::Security::Authorization::{
     ConvertSidToStringSidW, ConvertStringSecurityDescriptorToSecurityDescriptorW,
@@ -159,7 +160,7 @@ impl OwnedHandle {
 
 impl Drop for OwnedHandle {
     fn drop(&mut self) {
-        if !self.0.is_null() {
+        if !self.0.is_null() && self.0 != INVALID_HANDLE_VALUE {
             // SAFETY: the handle was opened by CreateFileW for this guard alone.
             unsafe {
                 let _ = CloseHandle(self.0);
@@ -183,7 +184,7 @@ pub(crate) fn open_cleanup_handle(path: &Path) -> std::io::Result<OwnedHandle> {
             std::ptr::null_mut(),
         )
     };
-    if handle.is_null() {
+    if handle.is_null() || handle == INVALID_HANDLE_VALUE {
         return Err(std::io::Error::last_os_error());
     }
     Ok(OwnedHandle(handle))
@@ -361,7 +362,7 @@ pub(super) fn open_staging_directory(path: &Path, write: bool) -> std::io::Resul
             std::ptr::null_mut(),
         )
     };
-    if handle.is_null() {
+    if handle.is_null() || handle == INVALID_HANDLE_VALUE {
         return Err(std::io::Error::last_os_error());
     }
     Ok(OwnedHandle(handle))
@@ -369,8 +370,7 @@ pub(super) fn open_staging_directory(path: &Path, write: bool) -> std::io::Resul
 
 fn staging_attributes(handle: HANDLE) -> std::io::Result<u32> {
     let mut info = FILE_ATTRIBUTE_TAG_INFO::default();
-    // SAFETY: the handle is open and `info` is the exact structure the class writes.
-    // SAFETY: the handle is open and `info` is writable for the structure the class writes.
+    // SAFETY: the handle is open and `info` is writable storage for the exact structure the class writes.
     if unsafe {
         GetFileInformationByHandleEx(
             handle,
@@ -387,7 +387,6 @@ fn staging_attributes(handle: HANDLE) -> std::io::Result<u32> {
 
 fn file_identity(handle: HANDLE) -> std::io::Result<(u32, u32, u32)> {
     let mut info = BY_HANDLE_FILE_INFORMATION::default();
-    // SAFETY: the handle is open and `info` is the structure the call writes.
     // SAFETY: the handle is open and `info` is the structure the call writes.
     if unsafe { GetFileInformationByHandle(handle, &raw mut info) } == 0 {
         return Err(std::io::Error::last_os_error());
