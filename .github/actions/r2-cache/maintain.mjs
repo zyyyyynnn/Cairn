@@ -12,9 +12,16 @@ import {
 import { R2Client } from "./s3.mjs";
 
 const SCCACHE_PREFIX = "sccache/";
-const FREE_TIER_BYTES = 10 * 1024 * 1024 * 1024;
+// Cloudflare bills R2 storage in decimal GB; the sccache budget below is binary GiB.
+// The 85% decimal-quota warning line sits just under the binary budget, so both
+// constraints trip at roughly the same active-usage level by design.
+const FREE_TIER_BYTES = 10_000_000_000;
+const FREE_TIER_WARNING_RATIO = 0.85;
 const SCCACHE_BUDGET_BYTES = 8 * 1024 * 1024 * 1024;
+const LEGACY_PREFIXES = ["cairn/", "cairn-pr/"];
+const MUTANTS_SLOT = "windows-mutants";
 const SCCACHE_MAX_AGE_MS = 14 * 24 * 60 * 60 * 1000;
+const MUTANTS_RETENTION_MS = 14 * 24 * 60 * 60 * 1000;
 
 const KEEP_ALIVE_PR_SLOTS = new Set([
   "windows-lint",
@@ -60,6 +67,23 @@ function classifyObject(key, head, { toolchainHash, lockHash, configHash, mainHa
   if (key.startsWith(`${R2_PREFIX}/target/main/`)) {
     if (head.meta["config-hash"] !== configHash) {
       return { action: "delete", reason: "stale main config" };
+    }
+    const slot = key.slice(`${R2_PREFIX}/target/main/`.length).replace(/\.tar\.zst$/, "");
+    if (slot === MUTANTS_SLOT) {
+      const savedAtMs = Number(head.meta?.["saved-at"] || 0);
+      const modifiedMs =
+        parseLastModifiedMs(head.lastModified) ||
+        (Number.isFinite(savedAtMs) && savedAtMs > 0 ? savedAtMs : 0);
+      if (modifiedMs > 0 && Date.now() - modifiedMs > MUTANTS_RETENTION_MS) {
+        return { action: "delete", reason: "stale mutants target" };
+      }
+      return {
+        action: "keep",
+        reason:
+          modifiedMs > 0
+            ? "mutants target within retention"
+            : "mutants target retained (timestamp unknown)",
+      };
     }
     return { action: "refresh", reason: "active main target" };
   }
@@ -119,15 +143,23 @@ async function pruneSccache(client, sccacheObjects, ciCacheBytes) {
   let pruned = 0;
   let prunedBytes = 0;
   const failures = [];
-  await runPool(toDelete, 8, async (obj) => {
+  for (let i = 0; i < toDelete.length; i += 1000) {
+    const batch = toDelete.slice(i, i + 1000);
+    const batchLabel = `batch ${i / 1000 + 1}`;
     try {
-      await client.deleteObject(obj.key);
-      pruned++;
-      prunedBytes += obj.size;
+      const result = await client.deleteObjects(batch.map((obj) => obj.key));
+      const deletedKeys = new Set(result.deletedKeys || []);
+      pruned += deletedKeys.size;
+      prunedBytes += batch
+        .filter((obj) => deletedKeys.has(obj.key))
+        .reduce((sum, obj) => sum + obj.size, 0);
+      for (const failure of result.failures) {
+        failures.push(`${batchLabel}: ${failure.key}: ${failure.code}`);
+      }
     } catch (err) {
-      failures.push(`${obj.key}: ${err.message}`);
+      failures.push(`${batchLabel}: ${err.message}`);
     }
-  });
+  }
   if (failures.length > 0) {
     throw new Error(`sccache prune failures: ${failures.join("; ")}`);
   }
@@ -156,9 +188,19 @@ async function main() {
     const totalBytesBefore = objects.reduce((sum, obj) => sum + obj.size, 0);
     const ciCacheObjects = objects.filter((obj) => obj.key.startsWith(`${R2_PREFIX}/`));
     const sccacheObjects = objects.filter((obj) => obj.key.startsWith(SCCACHE_PREFIX));
-    const legacyObjects = objects.filter(
-      (obj) => !obj.key.startsWith(`${R2_PREFIX}/`) && !obj.key.startsWith(SCCACHE_PREFIX),
+    const legacyObjects = objects.filter((obj) => LEGACY_PREFIXES.some((prefix) => obj.key.startsWith(prefix)));
+    const unknownObjects = objects.filter(
+      (obj) =>
+        !obj.key.startsWith(`${R2_PREFIX}/`) &&
+        !obj.key.startsWith(SCCACHE_PREFIX) &&
+        !LEGACY_PREFIXES.some((prefix) => obj.key.startsWith(prefix)),
     );
+    const unknownBytes = unknownObjects.reduce((sum, obj) => sum + obj.size, 0);
+    if (unknownObjects.length > 0) {
+      console.log(
+        `::warning::Retained ${unknownObjects.length} unknown R2 object(s) outside registered prefixes (${formatMiB(unknownBytes)}); samples: ${unknownObjects.slice(0, 5).map((obj) => obj.key).join(", ")}`,
+      );
+    }
 
     let refreshed = 0;
     let kept = 0;
@@ -197,9 +239,14 @@ async function main() {
       }
     });
 
-    const sccache = await pruneSccache(client, sccacheObjects, remainingBytes);
-    const totalActiveBytes = remainingBytes + sccache.remainingBytes;
+    const sccache = await pruneSccache(client, sccacheObjects, remainingBytes + unknownBytes);
+    const totalActiveBytes = remainingBytes + sccache.remainingBytes + unknownBytes;
     const quotaPercent = ((totalActiveBytes / FREE_TIER_BYTES) * 100).toFixed(1);
+    if (totalActiveBytes / FREE_TIER_BYTES > FREE_TIER_WARNING_RATIO) {
+      console.log(
+        `::warning::Active R2 storage ${formatMiB(totalActiveBytes)} exceeds the free-tier warning threshold (${quotaPercent}%)`,
+      );
+    }
 
     const pluralObj = (n) => `${n} ${n === 1 ? "object" : "objects"}`;
     const rows = [
@@ -210,7 +257,8 @@ async function main() {
       ["sccache pruned", `${pluralObj(sccache.pruned)} (${formatMiB(sccache.prunedBytes)} LRU)`],
       ["Active ci-cache", formatMiB(remainingBytes)],
       ["Active sccache", formatMiB(sccache.remainingBytes)],
-      ["Active total", `${formatMiB(totalActiveBytes)} (${quotaPercent}% of 10 GiB)`],
+      ["Active total", `${formatMiB(totalActiveBytes)} (${quotaPercent}% of free tier)`],
+      ["Unknown retained", `${unknownObjects.length} objects (${formatMiB(unknownBytes)})`],
     ];
 
     console.log(`${formatTitle(mode, "Cloudflare R2 Cache Maintenance")}\n`);

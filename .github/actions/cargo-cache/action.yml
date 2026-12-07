@@ -43,6 +43,8 @@ runs:
       uses: taiki-e/install-action@43dc658ea8a4fa76c68a84c0acd17c34169b6e2a # v2
       with:
         tool: sccache
+    # SCCACHE_CACHE_SIZE is deliberately unset: the S3 backend ignores the local-disk
+    # size knob, and unbounded prefix growth is bounded by the maintain prune budget.
     - name: Configure sccache R2 backend
       if: inputs.r2-bucket != '' && inputs.r2-endpoint != '' && inputs.r2-access-key-id != '' && inputs.r2-secret-access-key != ''
       shell: bash
@@ -53,13 +55,21 @@ runs:
         SCCACHE_S3_USE_SSL: "true"
         SCCACHE_S3_KEY_PREFIX: sccache/win-x64
         SCCACHE_S3_RW_MODE: ${{ inputs.save-cache == 'true' && 'READ_WRITE' || 'READ_ONLY' }}
-        SCCACHE_CACHE_SIZE: 4G
         SCCACHE_IDLE_TIMEOUT: "0"
         AWS_ACCESS_KEY_ID: ${{ inputs.r2-access-key-id }}
         AWS_SECRET_ACCESS_KEY: ${{ inputs.r2-secret-access-key }}
       run: |
-        sccache --start-server || true
-        echo "RUSTC_WRAPPER=sccache" >> "$GITHUB_ENV" # zizmor: ignore[github-env]
+        if ! sccache --start-server; then
+          echo "::warning::sccache failed to start; continuing without sccache."
+        elif ! sccache --show-stats >/dev/null 2>&1; then
+          echo "::warning::sccache started but failed its probe; stopping it and continuing without sccache."
+          sccache --stop-server >/dev/null 2>&1 || true
+        else
+          echo "RUSTC_WRAPPER=sccache" >> "$GITHUB_ENV" # zizmor: ignore[github-env]
+        fi
+    - name: Report sccache stats after job
+      if: inputs.r2-bucket != '' && inputs.r2-endpoint != '' && inputs.r2-access-key-id != '' && inputs.r2-secret-access-key != ''
+      uses: ./.github/actions/sccache-stats # zizmor: ignore[self-repository]
     - name: Cloudflare R2 build cache
       if: inputs.r2-bucket != '' && inputs.r2-endpoint != '' && inputs.r2-access-key-id != '' && inputs.r2-secret-access-key != ''
       uses: ./.github/actions/r2-cache # zizmor: ignore[self-repository]

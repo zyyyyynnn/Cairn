@@ -9,7 +9,7 @@ import zlib from "node:zlib";
 export const R2_PREFIX = "ci-cache";
 export const TARGET_PLATFORM = "x86_64-pc-windows-msvc";
 export const ARCHIVE_FORMAT = "tar-zstd-verified";
-export const TARGET_LAYOUT = "runner-temp-cargo";
+const TARGET_LAYOUT = "runner-temp-cargo";
 
 export function computeWorkspaceHashes(workspace) {
   const toolchainHash = hashFileShort(path.join(workspace, "rust-toolchain.toml"));
@@ -60,11 +60,11 @@ export function warn(message) {
   console.log(`::warning::${message}`);
 }
 
-export function sha256Short(data) {
+function sha256Short(data) {
   return crypto.createHash("sha256").update(data).digest("hex").slice(0, 16);
 }
 
-export function hashFileShort(filePath) {
+function hashFileShort(filePath) {
   if (!fs.existsSync(filePath)) return "missing";
   return sha256Short(fs.readFileSync(filePath));
 }
@@ -91,7 +91,7 @@ export function parseFallbackSlots(raw, primarySlot) {
   return out;
 }
 
-export function parseToolchainChannel(workspace) {
+function parseToolchainChannel(workspace) {
   const tomlPath = path.join(workspace, "rust-toolchain.toml");
   const content = fs.readFileSync(tomlPath, "utf8");
   const match = content.match(/^\s*channel\s*=\s*"([^"]+)"/m);
@@ -110,7 +110,7 @@ export function resolveRustPaths(workspace) {
   return { cargoHome, rustupHome, channel, toolchainDirName };
 }
 
-export function archiveTarExecutable() {
+function archiveTarExecutable() {
   if (process.platform === "win32") {
     const candidates = [
       process.env.CAIRN_TAR_ARCHIVE_BIN,
@@ -125,7 +125,7 @@ export function archiveTarExecutable() {
   return "tar";
 }
 
-export function extractTarExecutable() {
+function extractTarExecutable() {
   if (process.platform === "win32") {
     const candidates = [
       process.env.CAIRN_TAR_EXTRACT_BIN,
@@ -314,7 +314,7 @@ function charDisplayWidth(cp) {
   return 1;
 }
 
-export function displayWidth(text) {
+function displayWidth(text) {
   let width = 0;
   for (const ch of stripAnsi(text)) {
     width += charDisplayWidth(ch.codePointAt(0));

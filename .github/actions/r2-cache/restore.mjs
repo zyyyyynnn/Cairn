@@ -381,7 +381,6 @@ async function main() {
   saveState("config_hash", configHash);
   saveState("build_start_ms", String(buildStartMs));
   saveState("toolchain_hit", String(tcRes.hit));
-  saveState("sources_hit", String(srcRes.hit));
   saveState("sources_exact", String(srcRes.exact === true));
   saveState("target_from_fallback", String(tgtRes.fromFallback));
   saveState("target_restored_tier", tgtRes.tier);

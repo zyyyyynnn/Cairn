@@ -2,7 +2,7 @@ import crypto from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
 
-export const MANIFEST_REL_PATH = path.join("target", ".cairn-src-manifest.json");
+const MANIFEST_REL_PATH = path.join("target", ".cairn-src-manifest.json");
 
 const ROOT_FILES = [
   "Cargo.toml",
@@ -39,7 +39,7 @@ function walkFiles(workspace, relDir, out) {
   }
 }
 
-export function collectTrackedFiles(workspace) {
+function collectTrackedFiles(workspace) {
   const files = [];
   for (const rel of ROOT_FILES) {
     if (fs.existsSync(path.join(workspace, rel))) {
@@ -53,7 +53,7 @@ export function collectTrackedFiles(workspace) {
   return files;
 }
 
-export function scanWorkspaceSources(workspace) {
+function scanWorkspaceSources(workspace) {
   const relFiles = collectTrackedFiles(workspace);
   const files = {};
   const wsHasher = crypto.createHash("sha256");

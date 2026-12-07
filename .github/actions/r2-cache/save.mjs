@@ -106,42 +106,90 @@ async function saveSources(client, { keys, isPr, lockHash, sourcesHit, cargoHome
   return `uploaded ${formatMiB(res.bytes)} (${res.parts}p, ${formatSec(Date.now() - start)})`;
 }
 
-function hasArtifactWritesSince(dir, thresholdMs, depth = 0) {
-  if (depth > 4 || !fs.existsSync(dir)) return false;
-  const entries = fs.readdirSync(dir, { withFileTypes: true });
+function hasArtifactWritesSince(dir, thresholdMs, depth = 0, seen = new Set()) {
+  let key;
+  try {
+    key = fs.realpathSync(dir);
+  } catch {
+    return true;
+  }
+  if (seen.has(key)) return false;
+  seen.add(key);
+  let entries;
+  try {
+    entries = fs.readdirSync(dir, { withFileTypes: true });
+  } catch {
+    return true;
+  }
   for (const entry of entries) {
     if (
-      entry.name.startsWith(".cargo-") ||
-      entry.name.startsWith("doc-") ||
-      entry.name === ".cairn-src-manifest.json" ||
-      entry.name === ".rustc_info.json" ||
-      entry.name === "CACHEDIR.TAG" ||
-      entry.name === "doc" ||
-      entry.name === "tmp" ||
-      entry.name === "nextest" ||
-      entry.name === "incremental"
+      depth === 0 &&
+      (entry.name.startsWith(".cargo-") ||
+        entry.name.startsWith("doc-") ||
+        entry.name === ".cairn-src-manifest.json" ||
+        entry.name === ".rustc_info.json" ||
+        entry.name === "CACHEDIR.TAG" ||
+        entry.name === "doc" ||
+        entry.name === "tmp" ||
+        entry.name === "nextest" ||
+        entry.name === "incremental")
     ) {
       continue;
     }
     const full = path.join(dir, entry.name);
-    const stat = fs.statSync(full);
-    if (entry.isFile()) {
+    let stat;
+    try {
+      stat = fs.statSync(full);
+    } catch {
+      return true;
+    }
+    if (stat.isFile()) {
       if (!entry.name.endsWith(".pdb") && stat.mtimeMs >= thresholdMs) return true;
-    } else if (entry.isDirectory()) {
-      if (hasArtifactWritesSince(full, thresholdMs, depth + 1)) return true;
+    } else if (stat.isDirectory()) {
+      if (hasArtifactWritesSince(full, thresholdMs, depth + 1, seen)) return true;
     }
   }
   return false;
 }
 
 function hasTargetWritesSince(targetDir, thresholdMs) {
-  for (const profile of ["debug", "release"]) {
-    const profileDir = path.join(targetDir, profile);
-    if (!fs.existsSync(profileDir)) continue;
-    for (const sub of ["deps", ".fingerprint", "build"]) {
-      if (hasArtifactWritesSince(path.join(profileDir, sub), thresholdMs, 0)) {
-        return true;
+  if (!fs.existsSync(targetDir)) return false;
+  const profileDirs = [];
+  let scanFailed = false;
+  const collect = (dir, depth) => {
+    let entries;
+    try {
+      entries = fs.readdirSync(dir, { withFileTypes: true });
+    } catch {
+      scanFailed = true;
+      return;
+    }
+    for (const entry of entries) {
+      if (!entry.isDirectory() && !entry.isSymbolicLink()) continue;
+      const candidate = path.join(dir, entry.name);
+      let stat;
+      try {
+        stat = fs.statSync(candidate);
+      } catch {
+        scanFailed = true;
+        continue;
       }
+      if (!stat.isDirectory()) continue;
+      if (
+        fs.existsSync(path.join(candidate, "deps")) ||
+        fs.existsSync(path.join(candidate, ".fingerprint"))
+      ) {
+        profileDirs.push(candidate);
+      } else if (depth < 2) {
+        collect(candidate, depth + 1);
+      }
+    }
+  };
+  collect(targetDir, 0);
+  if (scanFailed) return true;
+  for (const profileDir of profileDirs) {
+    if (hasArtifactWritesSince(profileDir, thresholdMs, 0)) {
+      return true;
     }
   }
   return false;

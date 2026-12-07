@@ -1,0 +1,9 @@
+name: Report sccache Stats
+
+description: Report sccache statistics after the job regardless of its result.
+
+runs:
+  using: "node24"
+  main: "main.mjs"
+  post: "stats.mjs"
+  post-if: "always()"
