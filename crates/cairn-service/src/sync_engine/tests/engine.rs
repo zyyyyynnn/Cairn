@@ -826,11 +826,7 @@ fn sm5_10000_usn_operations_match_full_rebuild_with_zero_difference() {
                     parent_frn,
                     name,
                     is_dir,
-                    attributes: if is_dir {
-                        FILE_ATTRIBUTE_DIRECTORY.0
-                    } else {
-                        0
-                    },
+                    attributes: if is_dir { FILE_ATTRIBUTE_DIRECTORY } else { 0 },
                     ts: 1_600_000_000 + i as i64,
                 }]);
             }

@@ -9,6 +9,8 @@
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
+mod winhttp;
+
 use crate::app::{CairnApp, WindowLifecycle};
 use crate::service::elevation::{
     ElevationError, InstallerLockError, launch_elevated_installer, lock_verified_installer,
@@ -116,108 +118,45 @@ enum UpdateError {
     Verify,
 }
 
-fn validate_trusted_url(url: &str, allowed_hosts: &[&str]) -> Result<reqwest::Url, UpdateError> {
-    let parsed = reqwest::Url::parse(url).map_err(|_| UpdateError::Data)?;
-    if parsed.scheme() != "https"
-        || !parsed.username().is_empty()
-        || parsed.password().is_some()
-        || parsed.port().is_some()
-    {
-        return Err(UpdateError::Data);
-    }
-    let host = parsed
-        .host_str()
-        .map(str::to_ascii_lowercase)
-        .ok_or(UpdateError::Data)?;
-    if !allowed_hosts
-        .iter()
-        .any(|allowed| host.eq_ignore_ascii_case(allowed))
-    {
-        return Err(UpdateError::Data);
-    }
-    Ok(parsed)
+fn user_agent() -> String {
+    format!("Cairn/{}", current_version())
 }
 
-fn validate_release_url(url: &str) -> Result<reqwest::Url, UpdateError> {
-    validate_trusted_url(url, TRUSTED_RELEASE_HOSTS)
-}
-
-fn host_is_trusted(url: &reqwest::Url, allowed_hosts: &[&str]) -> bool {
-    url.scheme() == "https"
-        && url.username().is_empty()
-        && url.password().is_none()
-        && url.port().is_none()
-        && url.host_str().is_some_and(|host| {
-            allowed_hosts
-                .iter()
-                .any(|allowed| host.eq_ignore_ascii_case(allowed))
-        })
-}
-
-fn client_with_timeout(
-    timeout: Duration,
-    allowed_hosts: &'static [&'static str],
-) -> Result<reqwest::Client, UpdateError> {
-    let policy = reqwest::redirect::Policy::custom(move |attempt| {
-        if attempt.previous().len() >= 8 {
-            attempt.error("too many update redirects")
-        } else if !host_is_trusted(attempt.url(), allowed_hosts) {
-            attempt.error("untrusted update redirect target")
-        } else {
-            attempt.follow()
-        }
-    });
-    reqwest::Client::builder()
-        .https_only(true)
-        .min_tls_version(reqwest::tls::Version::TLS_1_2)
-        .user_agent(format!("Cairn/{}", current_version()))
-        .timeout(timeout)
-        .redirect(policy)
-        .build()
-        .map_err(|_| UpdateError::Network)
-}
-
-fn api_client() -> Result<reqwest::Client, UpdateError> {
-    client_with_timeout(CHECK_TIMEOUT, TRUSTED_API_HOSTS)
-}
-
-async fn read_bounded_text(
-    mut response: reqwest::Response,
-    max_bytes: usize,
-    size_error: UpdateError,
-) -> Result<String, UpdateError> {
-    if response
-        .content_length()
-        .is_some_and(|len| len > max_bytes as u64)
-    {
-        return Err(size_error);
-    }
-    let mut bytes = Vec::new();
-    while let Some(chunk) = response.chunk().await.map_err(|_| size_error)? {
-        if bytes.len().saturating_add(chunk.len()) > max_bytes {
-            return Err(size_error);
-        }
-        bytes.extend_from_slice(&chunk);
-    }
-    String::from_utf8(bytes).map_err(|_| UpdateError::Data)
+fn validate_release_url(url: &str) -> Result<String, UpdateError> {
+    winhttp::HttpsUrl::parse(url, TRUSTED_RELEASE_HOSTS).map_err(|_| UpdateError::Data)?;
+    Ok(url.to_string())
 }
 
 async fn check_latest() -> Result<Option<ReleaseInfo>, UpdateError> {
-    let _ = validate_trusted_url(RELEASES_API, TRUSTED_API_HOSTS)?;
-    let response = api_client()?
-        .get(RELEASES_API)
-        .header(reqwest::header::ACCEPT, "application/vnd.github+json")
-        .send()
+    tokio::task::spawn_blocking(check_latest_blocking)
         .await
+        .map_err(|_| UpdateError::Network)?
+}
+
+fn check_latest_blocking() -> Result<Option<ReleaseInfo>, UpdateError> {
+    let client =
+        winhttp::Client::open(&user_agent(), CHECK_TIMEOUT).map_err(|_| UpdateError::Network)?;
+    let mut body = Vec::new();
+    let status = client
+        .get(
+            RELEASES_API,
+            TRUSTED_API_HOSTS,
+            &[("Accept", "application/vnd.github+json")],
+            MAX_API_RESPONSE_BYTES as u64,
+            |chunk| {
+                body.extend_from_slice(chunk);
+                Ok(())
+            },
+        )
         .map_err(|_| UpdateError::Network)?;
 
-    match response.status().as_u16() {
+    match status {
         200 => {}
         404 => return Ok(None),
         _ => return Err(UpdateError::Response),
     }
 
-    let body = read_bounded_text(response, MAX_API_RESPONSE_BYTES, UpdateError::Network).await?;
+    let body = String::from_utf8(body).map_err(|_| UpdateError::Data)?;
     release_from_json(&body).map(Some)
 }
 
@@ -241,25 +180,41 @@ fn release_from_json(body: &str) -> Result<ReleaseInfo, UpdateError> {
     let sums_url = validate_release_url(&sums.browser_download_url)?;
     Ok(ReleaseInfo {
         version,
-        setup_url: setup_url.into(),
-        sums_url: sums_url.into(),
+        setup_url,
+        sums_url,
     })
 }
 
 async fn download_and_verify(release: &ReleaseInfo) -> Result<(PathBuf, String), UpdateError> {
-    use tokio::io::AsyncWriteExt as _;
-
-    let sums_url = validate_release_url(&release.sums_url).map_err(|_| UpdateError::Download)?;
-    let setup_url = validate_release_url(&release.setup_url).map_err(|_| UpdateError::Download)?;
-    let client = client_with_timeout(DOWNLOAD_TIMEOUT, TRUSTED_RELEASE_HOSTS)?;
-    let sums_response = client
-        .get(sums_url)
-        .send()
+    let release = release.clone();
+    tokio::task::spawn_blocking(move || download_and_verify_blocking(&release))
         .await
         .map_err(|_| UpdateError::Download)?
-        .error_for_status()
+}
+
+fn download_and_verify_blocking(release: &ReleaseInfo) -> Result<(PathBuf, String), UpdateError> {
+    use std::io::Write as _;
+
+    let client = winhttp::Client::open(&user_agent(), DOWNLOAD_TIMEOUT)
         .map_err(|_| UpdateError::Download)?;
-    let sums = read_bounded_text(sums_response, MAX_SUMS_BYTES, UpdateError::Download).await?;
+
+    let mut sums = Vec::new();
+    let status = client
+        .get(
+            &release.sums_url,
+            TRUSTED_RELEASE_HOSTS,
+            &[],
+            MAX_SUMS_BYTES as u64,
+            |chunk| {
+                sums.extend_from_slice(chunk);
+                Ok(())
+            },
+        )
+        .map_err(|_| UpdateError::Download)?;
+    if !(200..300).contains(&status) {
+        return Err(UpdateError::Download);
+    }
+    let sums = String::from_utf8(sums).map_err(|_| UpdateError::Data)?;
     let expected = parse_checksum(&sums, SETUP_ASSET).ok_or(UpdateError::Data)?;
 
     let dir = updates_dir();
@@ -272,46 +227,35 @@ async fn download_and_verify(release: &ReleaseInfo) -> Result<(PathBuf, String),
     );
     let setup_path = dir.join(format!("{stem}.exe"));
 
-    let (staged, file) = crate::shell::staged_file::StagedFile::create(&dir, &stem)
+    let (staged, mut file) = crate::shell::staged_file::StagedFile::create(&dir, &stem)
         .map_err(|_| UpdateError::Download)?;
-    let mut file = tokio::fs::File::from_std(file);
+    let mut hasher = Sha256::new();
 
-    let result = async {
-        let mut response = client
-            .get(setup_url)
-            .send()
-            .await
-            .map_err(|_| UpdateError::Download)?
-            .error_for_status()
+    let result = (|| {
+        let status = client
+            .get(
+                &release.setup_url,
+                TRUSTED_RELEASE_HOSTS,
+                &[],
+                MAX_SETUP_BYTES,
+                |chunk| {
+                    hasher.update(chunk);
+                    file.write_all(chunk)
+                },
+            )
             .map_err(|_| UpdateError::Download)?;
-        if response
-            .content_length()
-            .is_some_and(|len| len > MAX_SETUP_BYTES)
-        {
+        if !(200..300).contains(&status) {
             return Err(UpdateError::Download);
         }
-        let mut downloaded_bytes = 0u64;
-        let mut hasher = Sha256::new();
-        while let Some(chunk) = response.chunk().await.map_err(|_| UpdateError::Download)? {
-            downloaded_bytes = downloaded_bytes
-                .checked_add(chunk.len() as u64)
-                .filter(|&len| len <= MAX_SETUP_BYTES)
-                .ok_or(UpdateError::Download)?;
-            hasher.update(&chunk);
-            file.write_all(&chunk)
-                .await
-                .map_err(|_| UpdateError::Download)?;
-        }
-        file.flush().await.map_err(|_| UpdateError::Download)?;
-        file.sync_all().await.map_err(|_| UpdateError::Download)?;
+        file.flush().map_err(|_| UpdateError::Download)?;
+        file.sync_all().map_err(|_| UpdateError::Download)?;
 
         let actual = cairn_protocol::encode_lower_hex(&hasher.finalize());
         if !actual.eq_ignore_ascii_case(&expected) {
             return Err(UpdateError::Verify);
         }
         Ok(())
-    }
-    .await;
+    })();
 
     drop(file);
     result?;

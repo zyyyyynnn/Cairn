@@ -36,15 +36,22 @@ fn worker_job_handle() -> Result<isize, String> {
     if let Some(job) = *slot {
         return Ok(job);
     }
-    use windows::Win32::Foundation::CloseHandle;
-    use windows::Win32::System::JobObjects::{
+    use windows_sys::Win32::Foundation::{CloseHandle, GetLastError};
+    use windows_sys::Win32::System::JobObjects::{
         CreateJobObjectW, JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE, JOBOBJECT_EXTENDED_LIMIT_INFORMATION,
         JobObjectExtendedLimitInformation, SetInformationJobObject,
     };
 
-    // SAFETY: CreateJobObjectW with null security/name creates an anonymous process job.
-    let job = unsafe { CreateJobObjectW(None, None) }
-        .map_err(|error| format!("could not create worker Job Object: {error}"))?;
+    // SAFETY: a null security attributes pointer and null name create an anonymous process job.
+    let job = unsafe { CreateJobObjectW(std::ptr::null(), std::ptr::null()) };
+    if job.is_null() {
+        // SAFETY: the failed creation set the thread-local last-error value.
+        let code = unsafe { GetLastError() };
+        return Err(format!(
+            "could not create worker Job Object: {}",
+            std::io::Error::from_raw_os_error(code as i32)
+        ));
+    }
     let mut info = JOBOBJECT_EXTENDED_LIMIT_INFORMATION::default();
     info.BasicLimitInformation.LimitFlags = JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE;
     // SAFETY: `info` matches `JobObjectExtendedLimitInformation` and is valid for the call.
@@ -56,28 +63,40 @@ fn worker_job_handle() -> Result<isize, String> {
             size_of::<JOBOBJECT_EXTENDED_LIMIT_INFORMATION>() as u32,
         )
     };
-    if let Err(error) = configured {
+    if configured == 0 {
+        // SAFETY: the failed configuration set the thread-local last-error value.
+        let code = unsafe { GetLastError() };
         // SAFETY: `job` was opened above and is not retained after this failure.
         unsafe {
             let _ = CloseHandle(job);
         }
-        return Err(format!("could not configure worker Job Object: {error}"));
+        return Err(format!(
+            "could not configure worker Job Object: {}",
+            std::io::Error::from_raw_os_error(code as i32)
+        ));
     }
-    *slot = Some(job.0 as isize);
-    Ok(job.0 as isize)
+    *slot = Some(job as isize);
+    Ok(job as isize)
 }
 
 #[cfg(windows)]
 fn assign_child_to_job(child: &Child) -> Result<(), String> {
-    use windows::Win32::Foundation::HANDLE;
-    use windows::Win32::System::JobObjects::AssignProcessToJobObject;
+    use windows_sys::Win32::Foundation::{GetLastError, HANDLE};
+    use windows_sys::Win32::System::JobObjects::AssignProcessToJobObject;
 
     let job_raw = worker_job_handle()?;
-    let job = HANDLE(job_raw as *mut core::ffi::c_void);
-    let process = HANDLE(child.as_raw_handle());
+    let job = job_raw as HANDLE;
+    let process = child.as_raw_handle() as HANDLE;
     // SAFETY: `job` is a process-lifetime job handle and `process` is owned by `child`.
-    unsafe { AssignProcessToJobObject(job, process) }
-        .map_err(|error| format!("could not assign CairnWorker to Job Object: {error}"))
+    if unsafe { AssignProcessToJobObject(job, process) } == 0 {
+        // SAFETY: the failed assignment set the thread-local last-error value.
+        let code = unsafe { GetLastError() };
+        return Err(format!(
+            "could not assign CairnWorker to Job Object: {}",
+            std::io::Error::from_raw_os_error(code as i32)
+        ));
+    }
+    Ok(())
 }
 
 pub(super) fn cleanup_stale_property_work_files(work_dir: &Path) {
@@ -173,8 +192,8 @@ pub(super) fn run_bounded_worker(
         .stderr(Stdio::piped());
     #[cfg(windows)]
     {
-        use windows::Win32::System::Threading::BELOW_NORMAL_PRIORITY_CLASS;
-        command.creation_flags(BELOW_NORMAL_PRIORITY_CLASS.0);
+        use windows_sys::Win32::System::Threading::BELOW_NORMAL_PRIORITY_CLASS;
+        command.creation_flags(BELOW_NORMAL_PRIORITY_CLASS);
     }
 
     let mut child = match command.spawn() {

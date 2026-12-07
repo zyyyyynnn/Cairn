@@ -19,7 +19,7 @@ use std::time::{SystemTime, UNIX_EPOCH};
 
 use crate::PRODUCT_FILES;
 use crate::platform::{log_directory, open_cleanup_handle};
-use windows::Win32::Storage::FileSystem::FILE_ATTRIBUTE_DIRECTORY;
+use windows_sys::Win32::Storage::FileSystem::FILE_ATTRIBUTE_DIRECTORY;
 
 #[derive(Debug, Default, PartialEq, Eq)]
 pub struct DeferredCleanup {
@@ -108,10 +108,11 @@ if ($remaining.Count -gt 0) { \
 [System.IO.File]::WriteAllText($result, $outcome)";
 
 fn system32(program: &str) -> PathBuf {
-    use windows::Win32::System::SystemInformation::GetSystemDirectoryW;
+    use windows_sys::Win32::System::SystemInformation::GetSystemDirectoryW;
     let mut buffer = [0u16; 260];
-    // SAFETY: `buffer` is a writable stack array of MAX_PATH UTF-16 code units.
-    let length = unsafe { GetSystemDirectoryW(Some(&mut buffer)) } as usize;
+    // SAFETY: `buffer` is a writable stack array of MAX_PATH UTF-16 code units and its length is
+    // passed as the capacity.
+    let length = unsafe { GetSystemDirectoryW(buffer.as_mut_ptr(), buffer.len() as u32) } as usize;
     let directory = if length > 0 && length < buffer.len() {
         PathBuf::from(String::from_utf16_lossy(&buffer[..length]))
     } else {
@@ -135,7 +136,7 @@ fn cleanup_result_path() -> std::io::Result<PathBuf> {
 fn remove_verified_file(path: &Path) -> std::io::Result<()> {
     let handle = open_cleanup_handle(path)?;
     let attributes = handle.verify(path)?;
-    if attributes & FILE_ATTRIBUTE_DIRECTORY.0 != 0 {
+    if attributes & FILE_ATTRIBUTE_DIRECTORY != 0 {
         return Err(std::io::Error::new(
             std::io::ErrorKind::InvalidInput,
             format!("{} is a directory, not a product file", path.display()),
@@ -288,11 +289,11 @@ mod tests {
 
     fn lock_file(path: &Path) -> std::fs::File {
         use std::os::windows::fs::OpenOptionsExt;
-        use windows::Win32::Storage::FileSystem::FILE_SHARE_READ;
+        use windows_sys::Win32::Storage::FileSystem::FILE_SHARE_READ;
 
         std::fs::OpenOptions::new()
             .read(true)
-            .share_mode(FILE_SHARE_READ.0)
+            .share_mode(FILE_SHARE_READ)
             .open(path)
             .expect("lock the product file against deletion")
     }

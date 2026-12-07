@@ -24,11 +24,11 @@ impl Drop for FolderWatcherHandle {
     fn drop(&mut self) {
         #[cfg(windows)]
         if self.stop_event != 0 {
-            use windows::Win32::Foundation::{CloseHandle, HANDLE};
-            use windows::Win32::System::Threading::SetEvent;
+            use windows_sys::Win32::Foundation::{CloseHandle, HANDLE};
+            use windows_sys::Win32::System::Threading::SetEvent;
             // SAFETY: stop_event is an owned Win32 event handle created by CreateEventW.
             unsafe {
-                let handle = HANDLE(self.stop_event as *mut core::ffi::c_void);
+                let handle = self.stop_event as HANDLE;
                 let _ = SetEvent(handle);
                 if let Some(join) = self.join.take() {
                     let _ = join.join();
@@ -50,20 +50,19 @@ pub(crate) fn spawn_folder_watcher(
     on_events: impl Fn(Vec<FolderWatchEvent>) + Send + 'static,
 ) -> Option<FolderWatcherHandle> {
     use std::os::windows::ffi::OsStrExt;
-    use windows::Win32::Foundation::{
-        CloseHandle, HANDLE, INVALID_HANDLE_VALUE, WAIT_EVENT, WAIT_OBJECT_0,
+    use windows_sys::Win32::Foundation::{
+        CloseHandle, HANDLE, INVALID_HANDLE_VALUE, WAIT_OBJECT_0,
     };
-    use windows::Win32::Storage::FileSystem::{
+    use windows_sys::Win32::Storage::FileSystem::{
         CreateFileW, FILE_FLAG_BACKUP_SEMANTICS, FILE_FLAG_OVERLAPPED, FILE_LIST_DIRECTORY,
         FILE_NOTIFY_CHANGE_ATTRIBUTES, FILE_NOTIFY_CHANGE_CREATION, FILE_NOTIFY_CHANGE_DIR_NAME,
         FILE_NOTIFY_CHANGE_FILE_NAME, FILE_NOTIFY_CHANGE_LAST_WRITE, FILE_NOTIFY_CHANGE_SIZE,
         FILE_SHARE_DELETE, FILE_SHARE_READ, FILE_SHARE_WRITE, OPEN_EXISTING, ReadDirectoryChangesW,
     };
-    use windows::Win32::System::IO::{CancelIoEx, GetOverlappedResult, OVERLAPPED};
-    use windows::Win32::System::Threading::{
+    use windows_sys::Win32::System::IO::{CancelIoEx, GetOverlappedResult, OVERLAPPED};
+    use windows_sys::Win32::System::Threading::{
         CreateEventW, INFINITE, SetEvent, WaitForMultipleObjects,
     };
-    use windows::core::PCWSTR;
 
     let wide_dir: Vec<u16> = root_path
         .as_os_str()
@@ -73,49 +72,51 @@ pub(crate) fn spawn_folder_watcher(
     // SAFETY: wide_dir is null-terminated; flags request async ReadDirectoryChangesW handle.
     let dir_handle = unsafe {
         CreateFileW(
-            PCWSTR(wide_dir.as_ptr()),
-            FILE_LIST_DIRECTORY.0,
+            wide_dir.as_ptr(),
+            FILE_LIST_DIRECTORY,
             FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
-            None,
+            std::ptr::null(),
             OPEN_EXISTING,
             FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OVERLAPPED,
-            None,
+            std::ptr::null_mut(),
         )
-    }
-    .ok()?;
-    if dir_handle == INVALID_HANDLE_VALUE || dir_handle.is_invalid() {
+    };
+    if dir_handle == INVALID_HANDLE_VALUE || dir_handle.is_null() {
         return None;
     }
 
-    // SAFETY: manual-reset Win32 event closed on FolderWatcherHandle::drop.
-    let Ok(stop_event) = (unsafe { CreateEventW(None, true, false, None) }) else {
+    // SAFETY: manual-reset Win32 event closed on FolderWatcherHandle::drop; a null security
+    // attributes pointer and null name are permitted.
+    let stop_event = unsafe { CreateEventW(std::ptr::null(), 1, 0, std::ptr::null()) };
+    if stop_event.is_null() {
         // SAFETY: dir_handle was opened above and is no longer used.
         unsafe {
             let _ = CloseHandle(dir_handle);
         }
         return None;
-    };
-    // SAFETY: auto-reset overlapped IO completion event owned by watcher thread.
-    let Ok(io_event) = (unsafe { CreateEventW(None, false, false, None) }) else {
+    }
+    // SAFETY: auto-reset overlapped IO completion event owned by the watcher thread.
+    let io_event = unsafe { CreateEventW(std::ptr::null(), 0, 0, std::ptr::null()) };
+    if io_event.is_null() {
         // SAFETY: both handles were opened above and are no longer used.
         unsafe {
             let _ = CloseHandle(stop_event);
             let _ = CloseHandle(dir_handle);
         }
         return None;
-    };
+    }
 
-    let dir_raw = dir_handle.0 as usize;
-    let stop_raw = stop_event.0 as usize;
-    let io_raw = io_event.0 as usize;
+    let dir_raw = dir_handle as usize;
+    let stop_raw = stop_event as usize;
+    let io_raw = io_event as usize;
     let (ready_tx, ready_rx) = std::sync::mpsc::sync_channel::<bool>(1);
 
     let join = std::thread::Builder::new()
         .name("cairn-folder-watch".to_string())
         .spawn(move || {
-            let dir_h = HANDLE(dir_raw as *mut core::ffi::c_void);
-            let stop_h = HANDLE(stop_raw as *mut core::ffi::c_void);
-            let io_h = HANDLE(io_raw as *mut core::ffi::c_void);
+            let dir_h = dir_raw as HANDLE;
+            let stop_h = stop_raw as HANDLE;
+            let io_h = io_raw as HANDLE;
             let mut ready_tx = Some(ready_tx);
             let mut buffer = vec![0u8; 64 * 1024];
             let filter = FILE_NOTIFY_CHANGE_FILE_NAME
@@ -136,14 +137,14 @@ pub(crate) fn spawn_folder_watcher(
                         dir_h,
                         buffer.as_mut_ptr().cast(),
                         buffer.len() as u32,
-                        true,
+                        1,
                         filter,
-                        None,
-                        Some(&mut overlapped),
+                        std::ptr::null_mut(),
+                        &raw mut overlapped,
                         None,
                     )
                 };
-                if issued.is_err() {
+                if issued == 0 {
                     if let Some(tx) = ready_tx.take() {
                         let _ = tx.send(false);
                     }
@@ -155,17 +156,18 @@ pub(crate) fn spawn_folder_watcher(
 
                 let waits = [stop_h, io_h];
                 // SAFETY: Both event handles stay valid until the loop exits before FolderWatcherHandle closes stop_h.
-                let wait = unsafe { WaitForMultipleObjects(&waits, false, INFINITE) };
+                let wait = unsafe { WaitForMultipleObjects(2, waits.as_ptr(), 0, INFINITE) };
                 if wait == WAIT_OBJECT_0 {
                     // SAFETY: `stop_h` signaled stop; cancel pending overlapped I/O on `dir_h` before closing.
                     unsafe {
-                        let _ = CancelIoEx(dir_h, Some(&overlapped));
+                        let _ = CancelIoEx(dir_h, &overlapped);
                         let mut cancelled_bytes = 0u32;
-                        let _ = GetOverlappedResult(dir_h, &overlapped, &mut cancelled_bytes, true);
+                        let _ =
+                            GetOverlappedResult(dir_h, &overlapped, &raw mut cancelled_bytes, 1);
                     }
                     break;
                 }
-                if wait != WAIT_EVENT(WAIT_OBJECT_0.0 + 1) {
+                if wait != WAIT_OBJECT_0 + 1 {
                     on_events(vec![FolderWatchEvent::WatchFailed]);
                     break;
                 }
@@ -173,8 +175,8 @@ pub(crate) fn spawn_folder_watcher(
                 let mut bytes_returned = 0u32;
                 // SAFETY: overlapped signaled completion on io_h.
                 let completed =
-                    unsafe { GetOverlappedResult(dir_h, &overlapped, &mut bytes_returned, true) };
-                if completed.is_err() {
+                    unsafe { GetOverlappedResult(dir_h, &overlapped, &raw mut bytes_returned, 1) };
+                if completed == 0 {
                     on_events(vec![FolderWatchEvent::WatchFailed]);
                     break;
                 }
@@ -228,9 +230,9 @@ pub(crate) fn spawn_folder_watcher(
 
 #[cfg(windows)]
 pub(super) fn parse_notify_buffer(root: &Path, buf: &[u8]) -> Vec<FolderWatchEvent> {
-    use windows::Win32::Storage::FileSystem::{
-        FILE_ACTION, FILE_ACTION_ADDED, FILE_ACTION_MODIFIED, FILE_ACTION_REMOVED,
-        FILE_ACTION_RENAMED_NEW_NAME, FILE_ACTION_RENAMED_OLD_NAME,
+    use windows_sys::Win32::Storage::FileSystem::{
+        FILE_ACTION_ADDED, FILE_ACTION_MODIFIED, FILE_ACTION_REMOVED, FILE_ACTION_RENAMED_NEW_NAME,
+        FILE_ACTION_RENAMED_OLD_NAME,
     };
 
     const FILE_NOTIFY_HEADER_BYTES: usize = 12;
@@ -242,11 +244,11 @@ pub(super) fn parse_notify_buffer(root: &Path, buf: &[u8]) -> Vec<FolderWatchEve
     while offset + FILE_NOTIFY_HEADER_BYTES <= buf.len() {
         let next_entry_offset =
             u32::from_le_bytes(buf[offset..offset + 4].try_into().expect("4-byte header")) as usize;
-        let action = FILE_ACTION(u32::from_le_bytes(
+        let action = u32::from_le_bytes(
             buf[offset + 4..offset + 8]
                 .try_into()
                 .expect("4-byte header"),
-        ));
+        );
         let name_bytes = u32::from_le_bytes(
             buf[offset + 8..offset + 12]
                 .try_into()

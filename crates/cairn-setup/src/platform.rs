@@ -21,52 +21,36 @@ use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::time::{SystemTime, UNIX_EPOCH};
 
-use crate::registry::{user_profiles, wide};
+use crate::registry::{pwstr_to_string, user_profiles, wide};
 use cairn_protocol::message::SERVICE_NAME;
 
-use windows::Win32::Foundation::{
-    CloseHandle, ERROR_ALREADY_EXISTS, ERROR_FILE_NOT_FOUND, ERROR_SUCCESS, GENERIC_READ,
-    GetLastError, HANDLE, HLOCAL, LPARAM, LocalFree, WAIT_ABANDONED, WAIT_OBJECT_0, WPARAM,
-};
-use windows::Win32::Security::Authorization::{
-    ConvertSidToStringSidW, ConvertStringSecurityDescriptorToSecurityDescriptorW,
-    GetNamedSecurityInfoW, SE_FILE_OBJECT, SetSecurityInfo,
-};
-use windows::Win32::Security::{
-    ACL, DACL_SECURITY_INFORMATION, GetSecurityDescriptorControl, GetSecurityDescriptorDacl,
-    GetSecurityDescriptorOwner, OWNER_SECURITY_INFORMATION, PROTECTED_DACL_SECURITY_INFORMATION,
-    PSECURITY_DESCRIPTOR, PSID, SE_DACL_PROTECTED,
-};
-use windows::Win32::Storage::FileSystem::{
-    BY_HANDLE_FILE_INFORMATION, CreateDirectoryW, CreateFileW, DELETE, FILE_ATTRIBUTE_DIRECTORY,
-    FILE_ATTRIBUTE_REPARSE_POINT, FILE_ATTRIBUTE_TAG_INFO, FILE_DISPOSITION_FLAG_DELETE,
-    FILE_DISPOSITION_FLAG_IGNORE_READONLY_ATTRIBUTE, FILE_DISPOSITION_FLAG_POSIX_SEMANTICS,
-    FILE_DISPOSITION_INFO, FILE_DISPOSITION_INFO_EX, FILE_DISPOSITION_INFO_EX_FLAGS,
-    FILE_FLAG_BACKUP_SEMANTICS, FILE_FLAG_OPEN_REPARSE_POINT, FILE_NAME_NORMALIZED,
-    FILE_SHARE_DELETE, FILE_SHARE_READ, FILE_SHARE_WRITE, FileAttributeTagInfo,
-    FileDispositionInfo, FileDispositionInfoEx, GETFINALPATHNAMEBYHANDLE_FLAGS,
-    GetFileInformationByHandle, GetFileInformationByHandleEx, GetFinalPathNameByHandleW,
-    GetFullPathNameW, GetLongPathNameW, OPEN_EXISTING, READ_CONTROL, SYNCHRONIZE,
-    SetFileInformationByHandle, VOLUME_NAME_DOS, WRITE_DAC, WRITE_OWNER,
-};
 use windows::Win32::System::Com::{
-    CLSCTX_INPROC_SERVER, COINIT_APARTMENTTHREADED, CoCreateInstance, CoInitializeEx, CoTaskMemFree,
+    CLSCTX_INPROC_SERVER, COINIT_APARTMENTTHREADED, CoCreateInstance, CoInitializeEx,
 };
-use windows::Win32::System::Registry::{
-    HKEY, HKEY_CURRENT_USER, HKEY_LOCAL_MACHINE, HKEY_USERS, KEY_READ, KEY_SET_VALUE,
-    KEY_WOW64_64KEY, REG_EXPAND_SZ, REG_SZ, RegCloseKey, RegDeleteTreeW, RegDeleteValueW,
-    RegOpenKeyExW, RegQueryValueExW, RegSetValueExW,
-};
-use windows::Win32::System::Threading::{CreateMutexW, ReleaseMutex, WaitForSingleObject};
 use windows::Win32::UI::Shell::{
     FOS_FORCEFILESYSTEM, FOS_PATHMUSTEXIST, FOS_PICKFOLDERS, FileOpenDialog, IFileOpenDialog,
     IShellItem, SIGDN_FILESYSPATH,
 };
-use windows::Win32::UI::WindowsAndMessaging::{
-    EnumWindows, GetForegroundWindow, GetWindowTextW, HWND_BROADCAST, SMTO_ABORTIFHUNG, SW_RESTORE,
-    SendMessageTimeoutW, SetForegroundWindow, ShowWindow, WM_SETTINGCHANGE,
+use windows_sys::Win32::Foundation::{
+    CloseHandle, ERROR_ALREADY_EXISTS, ERROR_FILE_NOT_FOUND, ERROR_SUCCESS, GetLastError, HANDLE,
+    HWND, LPARAM, WAIT_ABANDONED, WAIT_OBJECT_0,
 };
-use windows::core::{BOOL, PCWSTR, PWSTR};
+use windows_sys::Win32::Storage::FileSystem::FILE_ATTRIBUTE_REPARSE_POINT;
+use windows_sys::Win32::System::Com::CoTaskMemFree;
+use windows_sys::Win32::System::Registry::{
+    HKEY, HKEY_CURRENT_USER, HKEY_LOCAL_MACHINE, HKEY_USERS, KEY_READ, KEY_SET_VALUE,
+    KEY_WOW64_64KEY, REG_EXPAND_SZ, REG_SZ, RegCloseKey, RegDeleteTreeW, RegDeleteValueW,
+    RegOpenKeyExW, RegQueryValueExW, RegSetValueExW,
+};
+use windows_sys::Win32::System::Threading::{CreateMutexW, ReleaseMutex, WaitForSingleObject};
+use windows_sys::Win32::UI::Shell::{
+    FOLDERID_ProgramData, FOLDERID_PublicDesktop, KF_FLAG_DEFAULT, SHGetKnownFolderPath,
+};
+use windows_sys::Win32::UI::WindowsAndMessaging::{
+    EnumWindows, GetWindowTextW, HWND_BROADCAST, SMTO_ABORTIFHUNG, SW_RESTORE, SendMessageTimeoutW,
+    SetForegroundWindow, ShowWindow, WM_SETTINGCHANGE,
+};
+use windows_sys::core::GUID;
 
 impl Drop for InstanceLock {
     fn drop(&mut self) {
@@ -94,7 +78,10 @@ impl Drop for MsiExecutionLock {
 pub fn acquire_msi_execution(timeout_ms: u32) -> Option<MsiExecutionLock> {
     let name = wide(OsStr::new(r"Global\_MSIExecute"));
     // SAFETY: `name` is null-terminated and lives for the `CreateMutexW` call.
-    let handle = unsafe { CreateMutexW(None, false, PCWSTR(name.as_ptr())) }.ok()?;
+    let handle = unsafe { CreateMutexW(std::ptr::null(), 0, name.as_ptr()) };
+    if handle.is_null() {
+        return None;
+    }
     // SAFETY: `handle` is an open mutex handle returned by `CreateMutexW`.
     let wait = unsafe { WaitForSingleObject(handle, timeout_ms) };
     if matches!(wait, WAIT_OBJECT_0 | WAIT_ABANDONED) {
@@ -116,9 +103,10 @@ pub enum InstanceLock {
 pub fn acquire_instance(mutex_name: &str, window_titles: &[&str]) -> InstanceLock {
     let name = wide(OsStr::new(mutex_name));
     // SAFETY: `name` is null-terminated and lives for the `CreateMutexW` call.
-    let Ok(handle) = (unsafe { CreateMutexW(None, true, PCWSTR(name.as_ptr())) }) else {
+    let handle = unsafe { CreateMutexW(std::ptr::null(), 1, name.as_ptr()) };
+    if handle.is_null() {
         return InstanceLock::Unavailable;
-    };
+    }
     // SAFETY: `GetLastError` checks whether `CreateMutexW` opened an existing named mutex.
     if unsafe { GetLastError() } == ERROR_ALREADY_EXISTS {
         for title in window_titles {
@@ -136,28 +124,25 @@ pub fn acquire_instance(mutex_name: &str, window_titles: &[&str]) -> InstanceLoc
 pub fn activate_window(window_title: &str) -> bool {
     struct Context {
         title: String,
-        found: Option<windows::Win32::Foundation::HWND>,
+        found: Option<HWND>,
     }
 
     /// # Safety
     ///
     /// `EnumWindows` must invoke this callback synchronously with a valid top-level `hwnd` and a
     /// non-null `lparam` pointing to a live `Context` for the duration of enumeration.
-    unsafe extern "system" fn enum_proc(
-        hwnd: windows::Win32::Foundation::HWND,
-        lparam: LPARAM,
-    ) -> BOOL {
+    unsafe extern "system" fn enum_proc(hwnd: HWND, lparam: LPARAM) -> i32 {
         // SAFETY: `lparam` is `&mut Context` passed synchronously by `EnumWindows`, which does not return
         // until enumeration finishes, and `hwnd` is the top-level window enumerated by Win32.
         unsafe {
-            let context = &mut *(lparam.0 as *mut Context);
+            let context = &mut *(lparam as *mut Context);
             let mut buffer = [0u16; 96];
-            let length = GetWindowTextW(hwnd, &mut buffer);
+            let length = GetWindowTextW(hwnd, buffer.as_mut_ptr(), buffer.len() as i32);
             if length > 0 && String::from_utf16_lossy(&buffer[..length as usize]) == context.title {
                 context.found = Some(hwnd);
-                return BOOL(0);
+                return 0;
             }
-            BOOL(1)
+            1
         }
     }
 
@@ -167,10 +152,7 @@ pub fn activate_window(window_title: &str) -> bool {
     };
     // SAFETY: `enum_proc` runs synchronously inside `EnumWindows` while `context` lives on this stack frame.
     unsafe {
-        let _ = EnumWindows(
-            Some(enum_proc),
-            LPARAM(&mut context as *mut Context as isize),
-        );
+        let _ = EnumWindows(Some(enum_proc), &raw mut context as isize);
     }
     if let Some(hwnd) = context.found {
         // SAFETY: `hwnd` was found by `EnumWindows`; restoring and focusing an existing HWND is checked by Win32.
@@ -196,14 +178,21 @@ pub fn browse_for_folder(title: &str) -> Option<PathBuf> {
             .SetOptions(options | FOS_PICKFOLDERS | FOS_FORCEFILESYSTEM | FOS_PATHMUSTEXIST)
             .ok()?;
         let title = wide(OsStr::new(title));
-        dialog.SetTitle(PCWSTR(title.as_ptr())).ok()?;
-        if dialog.Show(Some(GetForegroundWindow())).is_err() {
+        dialog
+            .SetTitle(windows::core::PCWSTR(title.as_ptr()))
+            .ok()?;
+        if dialog
+            .Show(Some(
+                windows::Win32::UI::WindowsAndMessaging::GetForegroundWindow(),
+            ))
+            .is_err()
+        {
             return None;
         }
         let item: IShellItem = dialog.GetResult().ok()?;
         let display = item.GetDisplayName(SIGDN_FILESYSPATH).ok()?;
         let path = display.to_string().ok().map(PathBuf::from);
-        CoTaskMemFree(Some(display.0 as *const core::ffi::c_void));
+        windows::Win32::System::Com::CoTaskMemFree(Some(display.0 as *const core::ffi::c_void));
         path
     }
 }
@@ -220,7 +209,10 @@ pub fn explorer_executable() -> PathBuf {
     let mut buffer = [0u16; 260];
     // SAFETY: `buffer` is a writable stack array of MAX_PATH UTF-16 code units.
     let length = unsafe {
-        windows::Win32::System::SystemInformation::GetWindowsDirectoryW(Some(&mut buffer))
+        windows_sys::Win32::System::SystemInformation::GetWindowsDirectoryW(
+            buffer.as_mut_ptr(),
+            buffer.len() as u32,
+        )
     } as usize;
     let windows = if length > 0 && length < buffer.len() {
         PathBuf::from(String::from_utf16_lossy(&buffer[..length]))
@@ -284,35 +276,37 @@ fn is_stale_log(name: &str, age: std::time::Duration) -> bool {
     age >= A_WEEK && name.starts_with("CairnSetup-") && name.ends_with(".log")
 }
 
-fn known_folder(folder: &windows::core::GUID) -> std::io::Result<PathBuf> {
-    use windows::Win32::UI::Shell::{KF_FLAG_DEFAULT, SHGetKnownFolderPath};
-
-    // SAFETY: the shell returns a CoTaskMem-allocated, null-terminated path that is freed below.
-    let path = unsafe { SHGetKnownFolderPath(folder, KF_FLAG_DEFAULT, None) }
-        .map_err(|error| std::io::Error::other(error.to_string()))?;
-    if path.is_null() {
-        return Err(std::io::Error::other("the known folder has no path"));
+fn known_folder(folder: &GUID) -> std::io::Result<PathBuf> {
+    let mut path: windows_sys::core::PWSTR = std::ptr::null_mut();
+    // SAFETY: `folder` is a known-folder GUID; the shell returns a CoTaskMem-allocated,
+    // null-terminated path that is freed below.
+    let result = unsafe {
+        SHGetKnownFolderPath(
+            folder,
+            KF_FLAG_DEFAULT as u32,
+            std::ptr::null_mut(),
+            &raw mut path,
+        )
+    };
+    if result < 0 || path.is_null() {
+        return Err(std::io::Error::other(format!(
+            "SHGetKnownFolderPath failed: 0x{result:08X}"
+        )));
     }
     // SAFETY: `path` is the null-terminated string returned above.
-    let text = unsafe { path.to_string() };
+    let text = unsafe { pwstr_to_string(path) };
     // SAFETY: `path` is the CoTaskMem allocation returned by SHGetKnownFolderPath.
     unsafe {
-        CoTaskMemFree(Some(path.0 as *const core::ffi::c_void));
+        CoTaskMemFree(path as *const std::ffi::c_void);
     }
-    Ok(PathBuf::from(text.map_err(|error| {
-        std::io::Error::other(error.to_string())
-    })?))
+    Ok(PathBuf::from(text))
 }
 
 fn program_data_root() -> std::io::Result<PathBuf> {
-    use windows::Win32::UI::Shell::FOLDERID_ProgramData;
-
     known_folder(&FOLDERID_ProgramData)
 }
 
 fn public_desktop_root() -> std::io::Result<PathBuf> {
-    use windows::Win32::UI::Shell::FOLDERID_PublicDesktop;
-
     known_folder(&FOLDERID_PublicDesktop)
 }
 
@@ -369,458 +363,13 @@ fn staging_root() -> std::io::Result<PathBuf> {
     Ok(fallback)
 }
 
-const STAGING_SDDL: &str = "O:BAD:P(A;OICI;GA;;;SY)(A;OICI;GA;;;BA)";
+mod staging;
 
-struct OwnedDescriptor(PSECURITY_DESCRIPTOR);
-
-impl Drop for OwnedDescriptor {
-    fn drop(&mut self) {
-        if !self.0.0.is_null() {
-            // SAFETY: LocalAlloc'd by ConvertStringSecurityDescriptorToSecurityDescriptorW or
-            // GetNamedSecurityInfoW; every pointer derived from it is gone by this point.
-            unsafe {
-                let _ = LocalFree(Some(HLOCAL(self.0.0)));
-            }
-        }
-    }
-}
-
-fn secure_staging_root(root: &Path) -> std::io::Result<()> {
-    let sddl: Vec<u16> = STAGING_SDDL
-        .encode_utf16()
-        .chain(std::iter::once(0))
-        .collect();
-    let mut descriptor = PSECURITY_DESCRIPTOR(std::ptr::null_mut());
-    // SAFETY: `sddl` is a valid null-terminated SDDL string.
-    unsafe {
-        ConvertStringSecurityDescriptorToSecurityDescriptorW(
-            PCWSTR(sddl.as_ptr()),
-            1,
-            &mut descriptor,
-            None,
-        )
-    }
-    .map_err(|error| std::io::Error::other(error.to_string()))?;
-    let descriptor = OwnedDescriptor(descriptor);
-
-    let mut owner = PSID(std::ptr::null_mut());
-    let mut dacl: *mut ACL = std::ptr::null_mut();
-    let mut present = BOOL::default();
-    let mut defaulted = BOOL::default();
-    // SAFETY: `descriptor` is alive for the whole block, and the out-parameters point at locals.
-    unsafe {
-        GetSecurityDescriptorOwner(descriptor.0, &mut owner, &mut defaulted)
-            .map_err(|error| std::io::Error::other(error.to_string()))?;
-        GetSecurityDescriptorDacl(descriptor.0, &mut present, &mut dacl, &mut defaulted)
-            .map_err(|error| std::io::Error::other(error.to_string()))?;
-    }
-    if owner.is_invalid() || !present.as_bool() || dacl.is_null() {
-        return Err(std::io::Error::other(
-            "the staging security descriptor is incomplete",
-        ));
-    }
-
-    let path = wide(root.as_os_str());
-    let security = windows::Win32::Security::SECURITY_ATTRIBUTES {
-        nLength: size_of::<windows::Win32::Security::SECURITY_ATTRIBUTES>() as u32,
-        lpSecurityDescriptor: descriptor.0.0,
-        bInheritHandle: BOOL(0),
-    };
-    // SAFETY: `path` is null-terminated and `security` stays alive across the call.
-    let created = unsafe { CreateDirectoryW(PCWSTR(path.as_ptr()), Some(&security as *const _)) };
-    if created.is_err() {
-        // SAFETY: reads the error left by the failed CreateDirectoryW.
-        let error = unsafe { GetLastError() };
-        if error != ERROR_ALREADY_EXISTS {
-            return Err(std::io::Error::from_raw_os_error(error.0 as i32));
-        }
-        secure_existing_staging_root(root, owner, dacl)?;
-    }
-
-    verify_staging_root(root)
-}
-
-pub(crate) struct OwnedHandle(HANDLE);
-
-impl OwnedHandle {
-    pub(crate) fn verify(&self, expected: &Path) -> std::io::Result<u32> {
-        verify_cleanup_handle(self.0, expected)
-    }
-
-    pub(crate) fn delete(&self, is_dir: bool) -> std::io::Result<()> {
-        delete_cleanup_handle(self.0, is_dir)
-    }
-
-    pub(crate) fn staging_attributes(&self) -> std::io::Result<u32> {
-        staging_attributes(self.0)
-    }
-
-    pub(crate) fn file_identity(&self) -> std::io::Result<(u32, u32, u32)> {
-        file_identity(self.0)
-    }
-
-    pub(crate) fn set_security(&self, owner: PSID, dacl: *mut ACL) -> std::io::Result<()> {
-        // SAFETY: the handle is open with WRITE_DAC/WRITE_OWNER; `owner` and `dacl` belong to the
-        // live descriptor built by `secure_staging_root`.
-        let error = unsafe {
-            SetSecurityInfo(
-                self.0,
-                SE_FILE_OBJECT,
-                OWNER_SECURITY_INFORMATION
-                    | DACL_SECURITY_INFORMATION
-                    | PROTECTED_DACL_SECURITY_INFORMATION,
-                Some(owner),
-                None,
-                Some(dacl as *const ACL),
-                None,
-            )
-        };
-        if error.is_err() {
-            return Err(std::io::Error::from_raw_os_error(error.0 as i32));
-        }
-        Ok(())
-    }
-}
-
-impl Drop for OwnedHandle {
-    fn drop(&mut self) {
-        if !self.0.is_invalid() {
-            // SAFETY: the handle was opened by CreateFileW for this guard alone.
-            unsafe {
-                let _ = CloseHandle(self.0);
-            }
-        }
-    }
-}
-
-pub(crate) fn open_cleanup_handle(path: &Path) -> std::io::Result<OwnedHandle> {
-    let wide_path = wide(path.as_os_str());
-    // SAFETY: `wide_path` is null-terminated; the returned handle is owned by the guard.
-    let handle = unsafe {
-        CreateFileW(
-            PCWSTR(wide_path.as_ptr()),
-            DELETE.0 | SYNCHRONIZE.0,
-            FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
-            None,
-            OPEN_EXISTING,
-            FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_REPARSE_POINT,
-            None,
-        )
-    }
-    .map_err(|error| std::io::Error::from_raw_os_error(error.code().0))?;
-    Ok(OwnedHandle(handle))
-}
-
-fn normalized_cleanup_path(path: &Path) -> String {
-    path.to_string_lossy()
-        .replace('/', "\\")
-        .trim_start_matches(r"\\?\")
-        .to_lowercase()
-}
-
-fn expand_expected_cleanup_path(path: &Path) -> std::io::Result<String> {
-    let raw_wide = wide(path.as_os_str());
-    let mut full_buf = vec![0u16; 32_768];
-    let full_len = loop {
-        // SAFETY: `raw_wide` is NUL-terminated and `full_buf` is writable for its full length.
-        let len = unsafe { GetFullPathNameW(PCWSTR(raw_wide.as_ptr()), Some(&mut full_buf), None) };
-        if len == 0 {
-            return Err(std::io::Error::last_os_error());
-        }
-        if (len as usize) < full_buf.len() {
-            break len as usize;
-        }
-        full_buf.resize(len as usize + 1, 0);
-    };
-    full_buf[full_len] = 0;
-
-    let mut long_buf = vec![0u16; full_len.max(32_768) + 1];
-    let long_len = loop {
-        // SAFETY: `full_buf` is NUL-terminated at `full_len` and `long_buf` is writable.
-        let len = unsafe { GetLongPathNameW(PCWSTR(full_buf.as_ptr()), Some(&mut long_buf)) };
-        if len == 0 {
-            return Err(std::io::Error::last_os_error());
-        }
-        if (len as usize) < long_buf.len() {
-            break len as usize;
-        }
-        long_buf.resize(len as usize + 1, 0);
-    };
-
-    Ok(normalized_cleanup_path(Path::new(
-        &String::from_utf16_lossy(&long_buf[..long_len]),
-    )))
-}
-
-fn verify_cleanup_handle(handle: HANDLE, expected: &Path) -> std::io::Result<u32> {
-    let attributes = staging_attributes(handle)?;
-    let mut buf = vec![0u16; 32_768];
-    let actual = loop {
-        // SAFETY: the handle remains open and `buf` is writable for its full length.
-        let len = unsafe {
-            GetFinalPathNameByHandleW(
-                handle,
-                &mut buf,
-                GETFINALPATHNAMEBYHANDLE_FLAGS(FILE_NAME_NORMALIZED.0 | VOLUME_NAME_DOS.0),
-            )
-        };
-        if len == 0 {
-            return Err(std::io::Error::last_os_error());
-        }
-        if len < buf.len() as u32 {
-            break normalized_cleanup_path(Path::new(&String::from_utf16_lossy(
-                &buf[..len as usize],
-            )));
-        }
-        buf.resize(len as usize + 1, 0);
-    };
-    if actual != expand_expected_cleanup_path(expected)? {
-        return Err(std::io::Error::new(
-            std::io::ErrorKind::InvalidInput,
-            format!(
-                "cleanup handle for {} resolved to {}",
-                expected.display(),
-                actual
-            ),
-        ));
-    }
-    Ok(attributes)
-}
-
-fn delete_cleanup_handle(handle: HANDLE, is_dir: bool) -> std::io::Result<()> {
-    // SAFETY: the handle is owned by the caller and the information structure matches the class.
-    let result = unsafe {
-        if is_dir {
-            let info = FILE_DISPOSITION_INFO_EX {
-                Flags: FILE_DISPOSITION_INFO_EX_FLAGS(
-                    FILE_DISPOSITION_FLAG_DELETE.0
-                        | FILE_DISPOSITION_FLAG_POSIX_SEMANTICS.0
-                        | FILE_DISPOSITION_FLAG_IGNORE_READONLY_ATTRIBUTE.0,
-                ),
-            };
-            SetFileInformationByHandle(
-                handle,
-                FileDispositionInfoEx,
-                std::ptr::from_ref(&info).cast(),
-                size_of::<FILE_DISPOSITION_INFO_EX>() as u32,
-            )
-        } else {
-            let info = FILE_DISPOSITION_INFO { DeleteFile: 1 };
-            SetFileInformationByHandle(
-                handle,
-                FileDispositionInfo,
-                std::ptr::from_ref(&info).cast(),
-                size_of::<FILE_DISPOSITION_INFO>() as u32,
-            )
-        }
-    };
-    result.map_err(|error| std::io::Error::from_raw_os_error(error.code().0))
-}
-
-fn remove_opened_tree(
-    handle: OwnedHandle,
-    path: &Path,
-    allow_reparse: bool,
-) -> std::io::Result<()> {
-    let attributes = handle.verify(path)?;
-    let is_reparse = attributes & FILE_ATTRIBUTE_REPARSE_POINT.0 != 0;
-    let is_dir = attributes & FILE_ATTRIBUTE_DIRECTORY.0 != 0;
-    if is_reparse {
-        if !allow_reparse {
-            return Err(std::io::Error::new(
-                std::io::ErrorKind::InvalidInput,
-                format!(
-                    "refusing to recurse into reparse directory {}",
-                    path.display()
-                ),
-            ));
-        }
-        return handle.delete(is_dir);
-    }
-    if !is_dir {
-        return handle.delete(false);
-    }
-    for entry in std::fs::read_dir(path)? {
-        let child = entry?;
-        let child_handle = open_cleanup_handle(&child.path())?;
-        remove_opened_tree(child_handle, &child.path(), true)?;
-    }
-    handle.delete(true)
-}
-
-fn open_staging_directory(path: &Path, write: bool) -> std::io::Result<OwnedHandle> {
-    let wide_path = wide(path.as_os_str());
-    let access = if write {
-        GENERIC_READ.0 | READ_CONTROL.0 | WRITE_DAC.0 | WRITE_OWNER.0
-    } else {
-        GENERIC_READ.0 | READ_CONTROL.0
-    };
-    // SAFETY: `wide_path` is null-terminated; the returned handle is owned by the guard.
-    let handle = unsafe {
-        CreateFileW(
-            PCWSTR(wide_path.as_ptr()),
-            access,
-            FILE_SHARE_READ,
-            None,
-            OPEN_EXISTING,
-            FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_REPARSE_POINT,
-            None,
-        )
-    }
-    .map_err(|error| std::io::Error::other(error.to_string()))?;
-    Ok(OwnedHandle(handle))
-}
-
-fn staging_attributes(handle: HANDLE) -> std::io::Result<u32> {
-    let mut info = FILE_ATTRIBUTE_TAG_INFO::default();
-    // SAFETY: the handle is open and `info` is the exact structure the class writes.
-    unsafe {
-        GetFileInformationByHandleEx(
-            handle,
-            FileAttributeTagInfo,
-            &mut info as *mut _ as *mut core::ffi::c_void,
-            size_of::<FILE_ATTRIBUTE_TAG_INFO>() as u32,
-        )
-    }
-    .map_err(|error| std::io::Error::other(error.to_string()))?;
-    Ok(info.FileAttributes)
-}
-
-fn file_identity(handle: HANDLE) -> std::io::Result<(u32, u32, u32)> {
-    let mut info = BY_HANDLE_FILE_INFORMATION::default();
-    // SAFETY: the handle is open and `info` is the structure the call writes.
-    unsafe { GetFileInformationByHandle(handle, &mut info) }
-        .map_err(|error| std::io::Error::other(error.to_string()))?;
-    Ok((
-        info.dwVolumeSerialNumber,
-        info.nFileIndexHigh,
-        info.nFileIndexLow,
-    ))
-}
-
-fn secure_existing_staging_root(root: &Path, owner: PSID, dacl: *mut ACL) -> std::io::Result<()> {
-    let handle = open_staging_directory(root, true)?;
-    check_staging_attributes(handle.staging_attributes()?)?;
-    handle.set_security(owner, dacl)?;
-    let secured = handle.file_identity()?;
-    let named = open_staging_directory(root, false)?;
-    check_staging_attributes(named.staging_attributes()?)?;
-    if named.file_identity()? != secured {
-        return Err(std::io::Error::other(
-            "the installer staging directory changed while it was secured",
-        ));
-    }
-    Ok(())
-}
-
-fn check_staging_attributes(attributes: u32) -> std::io::Result<()> {
-    if attributes & FILE_ATTRIBUTE_REPARSE_POINT.0 != 0 {
-        return Err(std::io::Error::other(
-            "the installer staging directory is a reparse point",
-        ));
-    }
-    if attributes & FILE_ATTRIBUTE_DIRECTORY.0 == 0 {
-        return Err(std::io::Error::other(
-            "the installer staging path is not a directory",
-        ));
-    }
-    Ok(())
-}
-
-fn verify_staging_root(root: &Path) -> std::io::Result<()> {
-    let path = wide(root.as_os_str());
-    let mut descriptor = PSECURITY_DESCRIPTOR(std::ptr::null_mut());
-    // SAFETY: `path` is null-terminated and the descriptor is freed by the guard below.
-    let error = unsafe {
-        GetNamedSecurityInfoW(
-            PCWSTR(path.as_ptr()),
-            SE_FILE_OBJECT,
-            OWNER_SECURITY_INFORMATION | DACL_SECURITY_INFORMATION,
-            None,
-            None,
-            None,
-            None,
-            &mut descriptor,
-        )
-    };
-    if error.is_err() {
-        return Err(std::io::Error::from_raw_os_error(error.0 as i32));
-    }
-    let descriptor = OwnedDescriptor(descriptor);
-
-    let mut owner = PSID(std::ptr::null_mut());
-    let mut defaulted = BOOL::default();
-    let mut present = BOOL::default();
-    let mut dacl: *mut ACL = std::ptr::null_mut();
-    let mut control = 0u16;
-    let mut revision = 0u32;
-    // SAFETY: `descriptor` is alive for the whole block; the pointers are read-only views into it.
-    unsafe {
-        GetSecurityDescriptorOwner(descriptor.0, &mut owner, &mut defaulted)
-            .map_err(|error| std::io::Error::other(error.to_string()))?;
-        GetSecurityDescriptorDacl(descriptor.0, &mut present, &mut dacl, &mut defaulted)
-            .map_err(|error| std::io::Error::other(error.to_string()))?;
-        GetSecurityDescriptorControl(descriptor.0, &mut control, &mut revision)
-            .map_err(|error| std::io::Error::other(error.to_string()))?;
-    }
-    if !present.as_bool() || dacl.is_null() || control & SE_DACL_PROTECTED.0 == 0 {
-        return Err(std::io::Error::other(
-            "the staging directory lost its protected DACL",
-        ));
-    }
-
-    let mut text = PWSTR::null();
-    // SAFETY: `owner` points into `descriptor`; the returned string is released below.
-    unsafe { ConvertSidToStringSidW(owner, &mut text) }
-        .map_err(|error| std::io::Error::other(error.to_string()))?;
-    if text.is_null() {
-        return Err(std::io::Error::other("the staging owner SID is unreadable"));
-    }
-    // SAFETY: `text` is the null-terminated string returned by ConvertSidToStringSidW above.
-    let owner_text = unsafe { text.to_string() }.unwrap_or_default();
-    // SAFETY: `text` is the LocalAlloc'd string returned by ConvertSidToStringSidW.
-    unsafe {
-        let _ = LocalFree(Some(HLOCAL(text.0 as *mut core::ffi::c_void)));
-    }
-    if owner_text != "S-1-5-32-544" && owner_text != "S-1-5-18" {
-        return Err(std::io::Error::other(format!(
-            "the staging directory is owned by {owner_text}"
-        )));
-    }
-    Ok(())
-}
-
-fn sweep_stale_staging(root: &Path) {
-    let Ok(entries) = std::fs::read_dir(root) else {
-        return;
-    };
-    let now = SystemTime::now();
-    for entry in entries.flatten() {
-        let name = entry.file_name();
-        let name = name.to_string_lossy();
-        let Ok(metadata) = entry.metadata() else {
-            continue;
-        };
-        let age = metadata
-            .modified()
-            .ok()
-            .and_then(|modified| now.duration_since(modified).ok())
-            .unwrap_or_default();
-        if !is_stale_staging_entry(&name, age) {
-            continue;
-        }
-        if metadata.is_dir() {
-            let _ = std::fs::remove_dir_all(entry.path());
-        } else {
-            let _ = std::fs::remove_file(entry.path());
-        }
-    }
-}
-
-fn is_stale_staging_entry(name: &str, age: std::time::Duration) -> bool {
-    const A_DAY: std::time::Duration = std::time::Duration::from_secs(24 * 60 * 60);
-    age >= A_DAY && name.starts_with("payload-")
-}
+pub(crate) use staging::open_cleanup_handle;
+use staging::{
+    check_staging_attributes, open_staging_directory, remove_opened_tree, secure_staging_root,
+    sweep_stale_staging,
+};
 
 pub fn create_payload_dir() -> std::io::Result<PathBuf> {
     let nanos = SystemTime::now()
@@ -873,7 +422,7 @@ fn push_unique_pair(dirs: &mut Vec<(PathBuf, PathBuf)>, root: PathBuf, target: P
 fn is_reparse_point(path: &Path) -> std::io::Result<bool> {
     use std::os::windows::fs::MetadataExt;
     match std::fs::symlink_metadata(path) {
-        Ok(meta) => Ok((meta.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT.0) != 0),
+        Ok(meta) => Ok((meta.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT) != 0),
         Err(err) if err.kind() == std::io::ErrorKind::NotFound => Ok(false),
         Err(err) => Err(err),
     }
@@ -955,17 +504,10 @@ fn remove_autostart_values_for(profiles: &[(String, PathBuf)]) -> Vec<String> {
 
 fn remove_run_value(root: HKEY, subkey: &str) -> Result<(), String> {
     let subkey_wide = wide(OsStr::new(subkey));
-    let mut key = HKEY::default();
+    let mut key: HKEY = std::ptr::null_mut();
     // SAFETY: `subkey_wide` is null-terminated and outlives `RegOpenKeyExW`; `key` is a stack out-parameter.
-    let status = unsafe {
-        RegOpenKeyExW(
-            root,
-            PCWSTR(subkey_wide.as_ptr()),
-            None,
-            KEY_SET_VALUE,
-            &mut key,
-        )
-    };
+    let status =
+        unsafe { RegOpenKeyExW(root, subkey_wide.as_ptr(), 0, KEY_SET_VALUE, &raw mut key) };
     if status == ERROR_FILE_NOT_FOUND {
         return Ok(());
     }
@@ -973,7 +515,7 @@ fn remove_run_value(root: HKEY, subkey: &str) -> Result<(), String> {
         return Err(format!("RegOpenKeyExW failed: {status:?}"));
     }
     // SAFETY: `key` is an open registry key with `KEY_SET_VALUE` permission and static wide literal `"Cairn"`.
-    let deleted = unsafe { RegDeleteValueW(key, windows::core::w!("Cairn")) };
+    let deleted = unsafe { RegDeleteValueW(key, windows_sys::core::w!("Cairn")) };
     // SAFETY: `key` was opened above and is closed exactly once here.
     unsafe {
         let _ = RegCloseKey(key);
@@ -1012,7 +554,7 @@ pub fn remove_orphan_registration(install_dir: &Path) -> Result<Vec<String>, Str
 fn remove_hklm_key_tree(subkey: &str) -> Result<(), String> {
     let subkey = wide(OsStr::new(subkey));
     // SAFETY: `subkey` is a null-terminated registry path under `HKEY_LOCAL_MACHINE`.
-    let status = unsafe { RegDeleteTreeW(HKEY_LOCAL_MACHINE, PCWSTR(subkey.as_ptr())) };
+    let status = unsafe { RegDeleteTreeW(HKEY_LOCAL_MACHINE, subkey.as_ptr()) };
     if status == ERROR_SUCCESS || status == ERROR_FILE_NOT_FOUND {
         return Ok(());
     }
@@ -1021,15 +563,15 @@ fn remove_hklm_key_tree(subkey: &str) -> Result<(), String> {
 
 fn remove_machine_path_entry(install_dir: &Path) -> Result<(), String> {
     let key_name = wide(OsStr::new(ENVIRONMENT_KEY));
-    let mut key = HKEY::default();
+    let mut key: HKEY = std::ptr::null_mut();
     // SAFETY: `key_name` is null-terminated and lives for the call; `key` receives the opened handle.
     let status = unsafe {
         RegOpenKeyExW(
             HKEY_LOCAL_MACHINE,
-            PCWSTR(key_name.as_ptr()),
-            None,
+            key_name.as_ptr(),
+            0,
             KEY_READ | KEY_SET_VALUE | KEY_WOW64_64KEY,
-            &mut key,
+            &raw mut key,
         )
     };
     if status == ERROR_FILE_NOT_FOUND {
@@ -1046,11 +588,11 @@ fn remove_machine_path_entry(install_dir: &Path) -> Result<(), String> {
         let status = unsafe {
             RegQueryValueExW(
                 key,
-                windows::core::w!("Path"),
-                None,
-                Some(&mut value_type),
-                None,
-                Some(&mut size),
+                windows_sys::core::w!("Path"),
+                std::ptr::null(),
+                &raw mut value_type,
+                std::ptr::null_mut(),
+                &raw mut size,
             )
         };
         if status == ERROR_FILE_NOT_FOUND {
@@ -1065,11 +607,11 @@ fn remove_machine_path_entry(install_dir: &Path) -> Result<(), String> {
         let status = unsafe {
             RegQueryValueExW(
                 key,
-                windows::core::w!("Path"),
-                None,
-                Some(&mut value_type),
-                Some(buffer.as_mut_ptr() as *mut u8),
-                Some(&mut read),
+                windows_sys::core::w!("Path"),
+                std::ptr::null(),
+                &raw mut value_type,
+                buffer.as_mut_ptr().cast(),
+                &raw mut read,
             )
         };
         if status != ERROR_SUCCESS {
@@ -1099,10 +641,11 @@ fn remove_machine_path_entry(install_dir: &Path) -> Result<(), String> {
         let status = unsafe {
             RegSetValueExW(
                 key,
-                windows::core::w!("Path"),
-                None,
+                windows_sys::core::w!("Path"),
+                0,
                 write_type,
-                Some(bytes),
+                bytes.as_ptr(),
+                bytes.len() as u32,
             )
         };
         if status != ERROR_SUCCESS {
@@ -1151,11 +694,11 @@ fn broadcast_environment_change() {
         let _ = SendMessageTimeoutW(
             HWND_BROADCAST,
             WM_SETTINGCHANGE,
-            WPARAM(0),
-            LPARAM(environment.as_ptr() as isize),
+            0,
+            environment.as_ptr() as isize,
             SMTO_ABORTIFHUNG,
             5000,
-            None,
+            std::ptr::null_mut(),
         );
     }
 }
@@ -1188,13 +731,11 @@ fn remove_orphan_shortcuts() -> Vec<String> {
 
 #[cfg(test)]
 mod tests {
-    use super::{
-        check_staging_attributes, explorer_executable, is_stale_log, is_stale_staging_entry,
-        path_without_entry, push_user_data_dirs, secure_staging_root,
-    };
+    use super::staging::{check_staging_attributes, is_stale_staging_entry, secure_staging_root};
+    use super::{explorer_executable, is_stale_log, path_without_entry, push_user_data_dirs};
     use std::path::{Path, PathBuf};
     use std::time::Duration;
-    use windows::Win32::Storage::FileSystem::{
+    use windows_sys::Win32::Storage::FileSystem::{
         FILE_ATTRIBUTE_DIRECTORY, FILE_ATTRIBUTE_REPARSE_POINT,
     };
 
@@ -1252,10 +793,23 @@ mod tests {
     }
 
     #[test]
+    fn opening_a_missing_cleanup_path_fails_instead_of_wrapping_invalid_handle() {
+        let missing = Path::new(r"C:\CairnSetupMissingDir\missing.bin");
+        match super::open_cleanup_handle(missing) {
+            Ok(_) => panic!("opening a missing path must fail"),
+            Err(err) => assert!(matches!(err.kind(), std::io::ErrorKind::NotFound)),
+        }
+        match super::staging::open_staging_directory(missing, false) {
+            Ok(_) => panic!("opening a missing staging directory must fail"),
+            Err(err) => assert!(matches!(err.kind(), std::io::ErrorKind::NotFound)),
+        }
+    }
+
+    #[test]
     fn staging_attributes_reject_reparse_points_and_files() {
-        assert!(check_staging_attributes(FILE_ATTRIBUTE_DIRECTORY.0).is_ok());
+        assert!(check_staging_attributes(FILE_ATTRIBUTE_DIRECTORY).is_ok());
         assert!(
-            check_staging_attributes(FILE_ATTRIBUTE_DIRECTORY.0 | FILE_ATTRIBUTE_REPARSE_POINT.0)
+            check_staging_attributes(FILE_ATTRIBUTE_DIRECTORY | FILE_ATTRIBUTE_REPARSE_POINT)
                 .is_err()
         );
         assert!(check_staging_attributes(0).is_err());
@@ -1376,7 +930,7 @@ mod tests {
 
     #[test]
     fn remove_dir_tree_safe_accepts_short_paths_and_still_blocks_junctions() {
-        use windows::Win32::Storage::FileSystem::GetShortPathNameW;
+        use windows_sys::Win32::Storage::FileSystem::GetShortPathNameW;
 
         let temp = tempfile::tempdir().expect("temp dir");
         let root = temp.path().join("LongRunnerProfileDirectory");
@@ -1389,8 +943,9 @@ mod tests {
         // SAFETY: `wide_root` is NUL-terminated and `short_buf` is writable.
         let short_len = unsafe {
             GetShortPathNameW(
-                windows::core::PCWSTR(wide_root.as_ptr()),
-                Some(&mut short_buf),
+                wide_root.as_ptr(),
+                short_buf.as_mut_ptr(),
+                short_buf.len() as u32,
             )
         };
         assert!(short_len > 0, "GetShortPathNameW failed");

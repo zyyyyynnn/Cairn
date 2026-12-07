@@ -28,12 +28,13 @@ pub fn parse_volume_path_names(multi_sz: &[u16]) -> Vec<String> {
 mod win {
     use super::{VolumeIdentity, drive_letter_of_mount, parse_volume_path_names};
     use std::collections::HashSet;
-    use windows::Win32::Foundation::{ERROR_MORE_DATA, HANDLE, INVALID_HANDLE_VALUE};
-    use windows::Win32::Storage::FileSystem::{
+    use windows_sys::Win32::Foundation::{
+        ERROR_MORE_DATA, GetLastError, HANDLE, INVALID_HANDLE_VALUE,
+    };
+    use windows_sys::Win32::Storage::FileSystem::{
         FindFirstVolumeW, FindNextVolumeW, FindVolumeClose, GetDriveTypeW, GetLogicalDrives,
         GetVolumeInformationW, GetVolumeNameForVolumeMountPointW, GetVolumePathNamesForVolumeNameW,
     };
-    use windows::core::PCWSTR;
 
     const DRIVE_FIXED: u32 = 3;
 
@@ -41,8 +42,8 @@ mod win {
 
     impl Drop for VolumeFindGuard {
         fn drop(&mut self) {
-            if self.0 != INVALID_HANDLE_VALUE && !self.0.is_invalid() {
-                // SAFETY: Handle came from FindFirstVolumeW and is closed exactly once on drop.
+            if self.0 != INVALID_HANDLE_VALUE && !self.0.is_null() {
+                // SAFETY: the handle came from `FindFirstVolumeW` and is closed exactly once.
                 unsafe {
                     let _ = FindVolumeClose(self.0);
                 }
@@ -58,18 +59,21 @@ mod win {
     fn query_ntfs_serial(root_wide: &[u16]) -> Option<u64> {
         let mut serial = 0u32;
         let mut fs_name_buf = [0u16; 64];
-        // SAFETY: root_wide is null-terminated UTF-16; output buffers are valid stack arrays.
+        // SAFETY: `root_wide` is null-terminated UTF-16 and every output buffer is valid storage
+        // for the length passed with it.
         let ok = unsafe {
             GetVolumeInformationW(
-                PCWSTR(root_wide.as_ptr()),
-                None,
-                Some(&mut serial),
-                None,
-                None,
-                Some(&mut fs_name_buf),
+                root_wide.as_ptr(),
+                std::ptr::null_mut(),
+                0,
+                &raw mut serial,
+                std::ptr::null_mut(),
+                std::ptr::null_mut(),
+                fs_name_buf.as_mut_ptr(),
+                fs_name_buf.len() as u32,
             )
         };
-        if ok.is_err() {
+        if ok == 0 {
             return None;
         }
         let fs_name = wide_slice_to_string(&fs_name_buf);
@@ -81,26 +85,32 @@ mod win {
     fn query_volume_mount_paths(volume_guid_wide: &[u16]) -> Vec<String> {
         let mut buf = vec![0u16; 512];
         let mut return_len = 0u32;
-        // SAFETY: volume_guid_wide is null-terminated; buf is writable for buf.len() u16s.
+        // SAFETY: `volume_guid_wide` is null-terminated and `buf` is writable for the length
+        // passed with it; `return_len` is a valid out pointer.
         let res = unsafe {
             GetVolumePathNamesForVolumeNameW(
-                PCWSTR(volume_guid_wide.as_ptr()),
-                Some(&mut buf),
-                &mut return_len,
+                volume_guid_wide.as_ptr(),
+                buf.as_mut_ptr(),
+                buf.len() as u32,
+                &raw mut return_len,
             )
         };
-        if let Err(err) = res {
-            if err.code() == ERROR_MORE_DATA.to_hresult() && return_len > 0 {
+        if res == 0 {
+            // SAFETY: the failed call set the thread-local last-error value.
+            let code = unsafe { GetLastError() };
+            if code == ERROR_MORE_DATA && return_len > 0 {
                 buf.resize(return_len as usize, 0);
-                // SAFETY: resized buffer holds at least `return_len` UTF-16 units.
+                // SAFETY: the resized buffer holds at least `return_len` UTF-16 units and
+                // `return_len` is a valid out pointer.
                 let retry = unsafe {
                     GetVolumePathNamesForVolumeNameW(
-                        PCWSTR(volume_guid_wide.as_ptr()),
-                        Some(&mut buf),
-                        &mut return_len,
+                        volume_guid_wide.as_ptr(),
+                        buf.as_mut_ptr(),
+                        buf.len() as u32,
+                        &raw mut return_len,
                     )
                 };
-                if retry.is_err() {
+                if retry == 0 {
                     return Vec::new();
                 }
             } else {
@@ -116,8 +126,11 @@ mod win {
         let mut seen_letters = HashSet::new();
 
         let mut name_buf = [0u16; 512];
-        // SAFETY: name_buf is valid for receiving a null-terminated Win32 volume GUID path.
-        if let Ok(handle) = unsafe { FindFirstVolumeW(&mut name_buf) } {
+        // SAFETY: `name_buf` is writable for its full length and receives a null-terminated
+        // Win32 volume GUID path.
+        let find = unsafe { FindFirstVolumeW(name_buf.as_mut_ptr(), name_buf.len() as u32) };
+        if find != INVALID_HANDLE_VALUE && !find.is_null() {
+            let handle = find;
             let _guard = VolumeFindGuard(handle);
             loop {
                 let volume_guid = wide_slice_to_string(&name_buf);
@@ -126,8 +139,8 @@ mod win {
                     .chain(std::iter::once(0))
                     .collect();
 
-                // SAFETY: guid_wide is a valid null-terminated UTF-16 volume path.
-                let drive_type = unsafe { GetDriveTypeW(PCWSTR(guid_wide.as_ptr())) };
+                // SAFETY: `guid_wide` is null-terminated UTF-16.
+                let drive_type = unsafe { GetDriveTypeW(guid_wide.as_ptr()) };
                 if drive_type == DRIVE_FIXED
                     && let Some(serial) = query_ntfs_serial(&guid_wide)
                 {
@@ -156,8 +169,12 @@ mod win {
                 }
 
                 name_buf.fill(0);
-                // SAFETY: FindNextVolumeW uses the live find handle owned by `_guard`.
-                if unsafe { FindNextVolumeW(handle, &mut name_buf) }.is_err() {
+                // SAFETY: `handle` is the live find handle owned by `_guard` and `name_buf`
+                // is writable for its full length.
+                let next = unsafe {
+                    FindNextVolumeW(handle, name_buf.as_mut_ptr(), name_buf.len() as u32)
+                };
+                if next == 0 {
                     break;
                 }
             }
@@ -175,8 +192,8 @@ mod win {
             }
             let root = format!("{letter}:\\");
             let root_wide: Vec<u16> = root.encode_utf16().chain(std::iter::once(0)).collect();
-            // SAFETY: root_wide is a valid null-terminated UTF-16 drive root.
-            if unsafe { GetDriveTypeW(PCWSTR(root_wide.as_ptr())) } != DRIVE_FIXED {
+            // SAFETY: `root_wide` is null-terminated UTF-16.
+            if unsafe { GetDriveTypeW(root_wide.as_ptr()) } != DRIVE_FIXED {
                 continue;
             }
             let Some(serial) = query_ntfs_serial(&root_wide) else {
@@ -184,11 +201,14 @@ mod win {
             };
             let mut guid_buf = [0u16; 128];
             // SAFETY: root_wide is null-terminated; guid_buf receives `\\?\Volume{...}\`.
-            if unsafe {
-                GetVolumeNameForVolumeMountPointW(PCWSTR(root_wide.as_ptr()), &mut guid_buf)
-            }
-            .is_err()
-            {
+            let named = unsafe {
+                GetVolumeNameForVolumeMountPointW(
+                    root_wide.as_ptr(),
+                    guid_buf.as_mut_ptr(),
+                    guid_buf.len() as u32,
+                )
+            };
+            if named == 0 {
                 continue;
             }
             let volume_guid = wide_slice_to_string(&guid_buf);

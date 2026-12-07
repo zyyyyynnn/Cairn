@@ -184,12 +184,12 @@ fn is_pipe_closed_error(err: &std::io::Error) -> bool {
         _ => {
             #[cfg(windows)]
             if let Some(code) = err.raw_os_error() {
-                use windows::Win32::Foundation::{
+                use windows_sys::Win32::Foundation::{
                     ERROR_BROKEN_PIPE, ERROR_NO_DATA, ERROR_PIPE_NOT_CONNECTED,
                 };
-                return code == ERROR_BROKEN_PIPE.0 as i32
-                    || code == ERROR_NO_DATA.0 as i32
-                    || code == ERROR_PIPE_NOT_CONNECTED.0 as i32;
+                return code == ERROR_BROKEN_PIPE as i32
+                    || code == ERROR_NO_DATA as i32
+                    || code == ERROR_PIPE_NOT_CONNECTED as i32;
             }
             false
         }

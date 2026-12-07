@@ -133,17 +133,17 @@ pub fn authorize(
 mod platform {
     use super::{CallerAuthError, CallerAuthorization, CallerIdentity};
     use std::io;
-    use windows::Win32::Foundation::{CloseHandle, GetLastError, HANDLE, HLOCAL, LocalFree};
-    use windows::Win32::Security::Authorization::ConvertSidToStringSidW;
-    use windows::Win32::Security::{
+    use windows_sys::Win32::Foundation::{CloseHandle, GetLastError, HANDLE, LocalFree};
+    use windows_sys::Win32::Security::Authorization::ConvertSidToStringSidW;
+    use windows_sys::Win32::Security::{
         CheckTokenMembership, CreateWellKnownSid, GetTokenInformation, PSID, RevertToSelf,
         TOKEN_GROUPS, TOKEN_INFORMATION_CLASS, TOKEN_QUERY, TOKEN_USER, TokenGroups, TokenUser,
         WELL_KNOWN_SID_TYPE, WinBuiltinAdministratorsSid, WinLocalSystemSid,
     };
-    use windows::Win32::System::Pipes::{GetNamedPipeClientProcessId, ImpersonateNamedPipeClient};
-    use windows::Win32::System::Threading::{GetCurrentThread, OpenThreadToken};
-    use windows::core::BOOL;
-    use windows::core::PWSTR;
+    use windows_sys::Win32::System::Pipes::{
+        GetNamedPipeClientProcessId, ImpersonateNamedPipeClient,
+    };
+    use windows_sys::Win32::System::Threading::{GetCurrentThread, OpenThreadToken};
 
     pub struct Impersonation;
 
@@ -157,19 +157,20 @@ mod platform {
         unsafe fn begin(pipe: HANDLE) -> Result<Self, CallerAuthError> {
             // SAFETY: caller guarantees `pipe` is a connected named pipe handle that remains valid
             // on the current OS thread for the lifetime of the returned `Impersonation` guard.
-            match unsafe { ImpersonateNamedPipeClient(pipe) } {
-                Ok(()) => Ok(Self),
-                Err(_) => Err(CallerAuthError::ImpersonationFailed(last_os_error())),
+            if unsafe { ImpersonateNamedPipeClient(pipe) } == 0 {
+                return Err(CallerAuthError::ImpersonationFailed(last_os_error()));
             }
+            Ok(Self)
         }
     }
 
     impl Drop for Impersonation {
         fn drop(&mut self) {
             // SAFETY: paired with a successful ImpersonateNamedPipeClient on this same thread.
-            if let Err(err) = unsafe { RevertToSelf() } {
+            if unsafe { RevertToSelf() } == 0 {
                 tracing::error!(
-                    "RevertToSelf failed, this thread may still be impersonating a pipe client: {err}"
+                    "RevertToSelf failed, this thread may still be impersonating a pipe client: {}",
+                    last_os_error()
                 );
             }
         }
@@ -177,29 +178,54 @@ mod platform {
 
     fn last_os_error() -> String {
         // SAFETY: GetLastError reads the calling thread's last error value.
-        let code = unsafe { GetLastError().0 };
+        let code = unsafe { GetLastError() };
         io::Error::from_raw_os_error(code as i32).to_string()
     }
 
-    pub(super) fn sid_to_string(sid: PSID) -> Option<String> {
-        if sid.is_invalid() {
+    fn wide_to_string(ptr: *const u16) -> Option<String> {
+        if ptr.is_null() {
             return None;
         }
-        let mut wide = PWSTR::null();
+        let mut len = 0usize;
+        // SAFETY: the caller passes a null-terminated string, so the loop stops at its terminator.
+        while unsafe { *ptr.add(len) } != 0 {
+            len += 1;
+        }
+        // SAFETY: the loop established `len` readable UTF-16 units.
+        Some(String::from_utf16_lossy(unsafe {
+            std::slice::from_raw_parts(ptr, len)
+        }))
+    }
+
+    pub(super) fn sid_to_string(sid: PSID) -> Option<String> {
+        if sid.is_null() {
+            return None;
+        }
+        let mut wide: *mut u16 = std::ptr::null_mut();
         // SAFETY: `sid` points at a valid SID inside a caller-owned buffer; the converted string is
         // copied out and the LocalAlloc'd buffer is freed immediately afterwards.
         unsafe {
-            ConvertSidToStringSidW(sid, &mut wide).ok()?;
-            let text = wide.to_string().ok();
-            let _ = LocalFree(Some(HLOCAL(wide.0 as *mut core::ffi::c_void)));
+            if ConvertSidToStringSidW(sid, &raw mut wide) == 0 {
+                return None;
+            }
+            let text = wide_to_string(wide);
+            let _ = LocalFree(wide.cast());
             text
         }
     }
 
     pub(super) fn well_known_sid(kind: WELL_KNOWN_SID_TYPE) -> Option<Vec<u8>> {
         let mut size = 0u32;
-        // SAFETY: passing a null target buffer queries only the required byte length and intentionally returns ERROR_INSUFFICIENT_BUFFER.
-        let _ = unsafe { CreateWellKnownSid(kind, None, None, &mut size) };
+        // SAFETY: a null target buffer queries only the required byte length and intentionally
+        // returns ERROR_INSUFFICIENT_BUFFER.
+        let _ = unsafe {
+            CreateWellKnownSid(
+                kind,
+                std::ptr::null_mut(),
+                std::ptr::null_mut(),
+                &raw mut size,
+            )
+        };
         if size == 0 {
             return None;
         }
@@ -208,12 +234,12 @@ mod platform {
         let result = unsafe {
             CreateWellKnownSid(
                 kind,
-                None,
-                Some(PSID(buffer.as_mut_ptr() as *mut core::ffi::c_void)),
-                &mut size,
+                std::ptr::null_mut(),
+                buffer.as_mut_ptr().cast(),
+                &raw mut size,
             )
         };
-        result.is_ok().then_some(buffer)
+        (result != 0).then_some(buffer)
     }
 
     pub(super) struct AlignedTokenBuffer {
@@ -267,22 +293,20 @@ mod platform {
     ) -> io::Result<AlignedTokenBuffer> {
         let mut needed = 0u32;
         // SAFETY: a null buffer with length 0 asks GetTokenInformation for the required size.
-        let _ = unsafe { GetTokenInformation(token, class, None, 0, &mut needed) };
+        let _ =
+            unsafe { GetTokenInformation(token, class, std::ptr::null_mut(), 0, &raw mut needed) };
         if needed == 0 {
             return Err(io::Error::last_os_error());
         }
         let mut buffer = AlignedTokenBuffer::new(needed as usize);
         let mut written = 0u32;
         // SAFETY: `buffer` is 8-byte aligned and has at least `needed` bytes capacity.
-        unsafe {
-            GetTokenInformation(
-                token,
-                class,
-                Some(buffer.as_mut_ptr()),
-                needed,
-                &mut written,
-            )
-        }?;
+        if unsafe {
+            GetTokenInformation(token, class, buffer.as_mut_ptr(), needed, &raw mut written)
+        } == 0
+        {
+            return Err(io::Error::last_os_error());
+        }
         if (written as usize) > buffer.capacity_bytes() {
             return Err(io::Error::new(
                 io::ErrorKind::InvalidData,
@@ -302,11 +326,11 @@ mod platform {
     pub fn authenticate_pipe_client(
         pipe: std::os::windows::io::RawHandle,
     ) -> Result<CallerIdentity, CallerAuthError> {
-        let pipe_handle = HANDLE(pipe);
+        let pipe_handle = pipe;
 
         let mut client_pid = 0u32;
         // SAFETY: `pipe_handle` is a connected pipe instance handle provided by the caller.
-        if unsafe { GetNamedPipeClientProcessId(pipe_handle, &mut client_pid) }.is_err() {
+        if unsafe { GetNamedPipeClientProcessId(pipe_handle, &raw mut client_pid) } == 0 {
             return Err(CallerAuthError::NoLocalClient(last_os_error()));
         }
 
@@ -317,9 +341,10 @@ mod platform {
         // `openasself` is TRUE so opening the thread token is authorized as the service account,
         // which holds the right; the handle returned still refers to the impersonated client token.
         let token = unsafe {
-            let mut token = HANDLE::default();
-            OpenThreadToken(GetCurrentThread(), TOKEN_QUERY, true, &mut token)
-                .map_err(|_| CallerAuthError::TokenUnavailable(last_os_error()))?;
+            let mut token: HANDLE = std::ptr::null_mut();
+            if OpenThreadToken(GetCurrentThread(), TOKEN_QUERY, 1, &raw mut token) == 0 {
+                return Err(CallerAuthError::TokenUnavailable(last_os_error()));
+            }
             token
         };
         // SAFETY: `token` was opened above and stays valid until the matching CloseHandle below.
@@ -359,27 +384,25 @@ mod platform {
             let Some(sid_buffer) = well_known_sid(kind) else {
                 continue;
             };
-            let mut member = BOOL::default();
-            // SAFETY: `token` is an impersonated access token handle and `sid_buffer` holds a valid well-known SID.
+            let mut member = 0i32;
+            // SAFETY: `token` is an impersonated access token handle and `sid_buffer` holds a valid
+            // well-known SID.
             let probe = unsafe {
                 CheckTokenMembership(
-                    Some(token),
-                    PSID(sid_buffer.as_ptr() as *mut core::ffi::c_void),
-                    &mut member,
+                    token,
+                    sid_buffer.as_ptr().cast_mut().cast(),
+                    &raw mut member,
                 )
             };
-            match probe {
-                Ok(()) => {
-                    groups_readable = true;
-                    if member.as_bool() && authorization == CallerAuthorization::StandardUser {
-                        authorization = granted;
-                    }
-                }
-                Err(_) => {
-                    tracing::debug!(
-                        "group membership probe for pid {client_pid} failed: {}",
-                        last_os_error()
-                    );
+            if probe == 0 {
+                tracing::debug!(
+                    "group membership probe for pid {client_pid} failed: {}",
+                    last_os_error()
+                );
+            } else {
+                groups_readable = true;
+                if member != 0 && authorization == CallerAuthorization::StandardUser {
+                    authorization = granted;
                 }
             }
         }
@@ -627,7 +650,7 @@ mod tests {
     #[cfg(windows)]
     #[test]
     fn aligned_token_buffer_guarantees_8_byte_alignment_and_rejects_short_buffers() {
-        use windows::Win32::Security::{TOKEN_GROUPS, TOKEN_USER};
+        use windows_sys::Win32::Security::{TOKEN_GROUPS, TOKEN_USER};
 
         let aligned =
             platform::AlignedTokenBuffer::from_words(vec![0u64; 8], size_of::<TOKEN_USER>());
@@ -663,11 +686,11 @@ mod tests {
     #[cfg(windows)]
     #[test]
     fn well_known_sid_resolves_system_and_administrators() {
-        use windows::Win32::Security::{PSID, WinBuiltinAdministratorsSid, WinLocalSystemSid};
+        use windows_sys::Win32::Security::{WinBuiltinAdministratorsSid, WinLocalSystemSid};
 
         let mut system_buf =
             platform::well_known_sid(WinLocalSystemSid).expect("LocalSystem SID must resolve");
-        let system_sid = PSID(system_buf.as_mut_ptr().cast());
+        let system_sid = system_buf.as_mut_ptr().cast();
         assert_eq!(
             platform::sid_to_string(system_sid).as_deref(),
             Some("S-1-5-18")
@@ -675,7 +698,7 @@ mod tests {
 
         let mut admins_buf = platform::well_known_sid(WinBuiltinAdministratorsSid)
             .expect("Builtin Administrators SID must resolve");
-        let admins_sid = PSID(admins_buf.as_mut_ptr().cast());
+        let admins_sid = admins_buf.as_mut_ptr().cast();
         assert_eq!(
             platform::sid_to_string(admins_sid).as_deref(),
             Some("S-1-5-32-544")

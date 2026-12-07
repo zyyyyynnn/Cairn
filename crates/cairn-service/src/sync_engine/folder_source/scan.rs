@@ -102,8 +102,7 @@ pub fn normalize_folder_root(path: &Path) -> Result<(PathBuf, String), String> {
 
 #[cfg(windows)]
 fn ensure_local_drive(drive: char) -> Result<(), String> {
-    use windows::Win32::Storage::FileSystem::GetDriveTypeW;
-    use windows::core::PCWSTR;
+    use windows_sys::Win32::Storage::FileSystem::GetDriveTypeW;
 
     const DRIVE_UNKNOWN: u32 = 0;
     const DRIVE_NO_ROOT_DIR: u32 = 1;
@@ -111,7 +110,7 @@ fn ensure_local_drive(drive: char) -> Result<(), String> {
 
     let root = [drive as u16, b':' as u16, b'\\' as u16, 0];
     // SAFETY: `root` is a null-terminated "X:\" drive root.
-    let kind = unsafe { GetDriveTypeW(PCWSTR(root.as_ptr())) };
+    let kind = unsafe { GetDriveTypeW(root.as_ptr()) };
     if kind == DRIVE_REMOTE || kind == DRIVE_UNKNOWN || kind == DRIVE_NO_ROOT_DIR {
         return Err(format!("folder source drive {drive}: is not a local disk"));
     }

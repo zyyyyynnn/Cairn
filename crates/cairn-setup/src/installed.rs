@@ -15,15 +15,14 @@
 
 use std::path::PathBuf;
 
-use windows::Win32::Foundation::{ERROR_NO_MORE_ITEMS, ERROR_SUCCESS};
-use windows::Win32::System::ApplicationInstallationAndServicing::{
+use windows_sys::Win32::Foundation::{ERROR_MORE_DATA, ERROR_NO_MORE_ITEMS, ERROR_SUCCESS};
+use windows_sys::Win32::System::ApplicationInstallationAndServicing::{
     INSTALLPROPERTY_INSTALLLOCATION, INSTALLPROPERTY_VERSIONSTRING, MsiEnumRelatedProductsW,
     MsiGetProductInfoW,
 };
-use windows::Win32::System::Registry::{
+use windows_sys::Win32::System::Registry::{
     KEY_WOW64_32KEY, KEY_WOW64_64KEY, RRF_RT_REG_EXPAND_SZ, RRF_RT_REG_SZ,
 };
-use windows::core::PCWSTR;
 
 use crate::model::{InstalledProduct, default_install_dir};
 use crate::msi::LegacyUninstall;
@@ -196,18 +195,12 @@ pub fn find_product_codes_checked() -> Result<Vec<String>, u32> {
     loop {
         let mut product = [0u16; 39];
         // SAFETY: `upgrade` is null-terminated and lives for the call; `product` fits a 38-char GUID plus NUL.
-        let result = unsafe {
-            MsiEnumRelatedProductsW(
-                PCWSTR(upgrade.as_ptr()),
-                None,
-                index,
-                windows::core::PWSTR(product.as_mut_ptr()),
-            )
-        };
-        if result == ERROR_NO_MORE_ITEMS.0 {
+        let result =
+            unsafe { MsiEnumRelatedProductsW(upgrade.as_ptr(), 0, index, product.as_mut_ptr()) };
+        if result == ERROR_NO_MORE_ITEMS {
             return Ok(codes);
         }
-        if result != ERROR_SUCCESS.0 {
+        if result != ERROR_SUCCESS {
             return Err(result);
         }
         let code = utf16_until_nul(&product);
@@ -302,9 +295,15 @@ fn product_info(product_code: &str, attribute: ProductAttribute) -> Option<Strin
     let product = wide(std::ffi::OsStr::new(product_code));
     let mut length = 0u32;
     // SAFETY: `product` and `attribute` are null-terminated; passing `None` buffer queries required length into `length`.
-    let status =
-        unsafe { MsiGetProductInfoW(PCWSTR(product.as_ptr()), attribute, None, Some(&mut length)) };
-    if status != ERROR_SUCCESS.0 && status != 234 {
+    let status = unsafe {
+        MsiGetProductInfoW(
+            product.as_ptr(),
+            attribute,
+            std::ptr::null_mut(),
+            &raw mut length,
+        )
+    };
+    if status != ERROR_SUCCESS && status != ERROR_MORE_DATA {
         return None;
     }
     let mut buffer = vec![0u16; length as usize + 1];
@@ -312,13 +311,13 @@ fn product_info(product_code: &str, attribute: ProductAttribute) -> Option<Strin
     // SAFETY: `buffer` has capacity `length` UTF-16 code units matching the `length` pointer passed to MsiGetProductInfoW.
     let status = unsafe {
         MsiGetProductInfoW(
-            PCWSTR(product.as_ptr()),
+            product.as_ptr(),
             attribute,
-            Some(windows::core::PWSTR(buffer.as_mut_ptr())),
-            Some(&mut length),
+            buffer.as_mut_ptr(),
+            &raw mut length,
         )
     };
-    if status != ERROR_SUCCESS.0 {
+    if status != ERROR_SUCCESS {
         return None;
     }
     let length = (length as usize).min(buffer.len());

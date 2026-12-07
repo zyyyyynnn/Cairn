@@ -222,7 +222,7 @@ mod tests {
     fn service_log_keeps_appending_under_rotation_lock_and_recovers_when_released() {
         use std::fs::OpenOptions;
         use std::os::windows::fs::OpenOptionsExt;
-        use windows::Win32::Storage::FileSystem::FILE_SHARE_READ;
+        use windows_sys::Win32::Storage::FileSystem::FILE_SHARE_READ;
 
         let dir = tempfile::tempdir().expect("tempdir");
         let log_path = dir.path().join("service.log");
@@ -231,7 +231,7 @@ mod tests {
 
         let lock_handle = OpenOptions::new()
             .read(true)
-            .share_mode(FILE_SHARE_READ.0)
+            .share_mode(FILE_SHARE_READ)
             .open(&prev_path)
             .expect("lock prev log");
 

@@ -60,7 +60,6 @@ const EXTERNAL_CONTEXT: &[&str] = &[
     "lopdf",
     "serde",
     "tokio",
-    "reqwest",
     "clap",
     "postcard",
     "zip",

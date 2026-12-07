@@ -48,7 +48,7 @@
 | 滚动条外观 | `Theme::sync_scrollbar_appearance` 将 Windows 自动隐藏设置映射为 `ScrollbarMode::Hover`（开启自动隐藏）或 `ScrollbarMode::Always`（关闭）。 |
 | 显式状态机 | 搜索匹配使用 `QueryMatchMode::{Plain(TextModifiers), Regex}`；导航历史使用 `NavHistory`；工作区位置与结果表面使用 `ActiveLocation::{Index, RecycleBin}`、`LocationProfile` 与 `SurfaceLocation::{Index, LocalListing(LocalListingStage)}`，约束命令、排序回退与列显隐。 |
 | 异步代次 | `ServiceDomain::probe_generation`、`SubsystemState::generation`（配合 `begin_load` / `finish_load_if_current` / `supersede_load` / `begin_action`）与 `DeleteRefreshContext` 隔离并发异步回调，防止过期任务覆盖当前状态；`schedule_delayed_refresh` 仅在服务已连接时调度。 |
-| 运行时端口 | `AppRuntimePorts` 注入设置持久化、全局热键与更新状态读取。更新只接受 `https://` 且命中 GitHub 主机白名单的重定向/下载链路，限制下载体量，并通过唯一临时文件 `sync_all()` + `MoveFileExW` 原子落盘；配置持久化同样使用 `create_new(true)` + `sync_all()` + `MoveFileExW`。定位文件经 Shell COM `SHParseDisplayName` + `SHOpenFolderAndSelectItems` 执行；托盘命令通过类型化 `TrayCommand` 的 `tokio::sync::mpsc` channel 投递到 GPUI 主线程，退出由主线程在后台服务停止成功后调用 `cx.quit()`；窗口激活使用绑定当前 GPUI `Window` 的 `WindowActivation` adapter。 |
+| 运行时端口 | `AppRuntimePorts` 注入设置持久化、全局热键与更新状态读取。更新经 WinHTTP 强制 `https://` 与 TLS 1.2+，只跟随命中 GitHub 主机白名单的 `Location` 重定向，限制下载体量，并通过唯一临时文件 `sync_all()` + `MoveFileExW` 原子落盘；配置持久化同样使用 `create_new(true)` + `sync_all()` + `MoveFileExW`。定位文件经 Shell COM `SHParseDisplayName` + `SHOpenFolderAndSelectItems` 执行；托盘命令通过类型化 `TrayCommand` 的 `tokio::sync::mpsc` channel 投递到 GPUI 主线程，退出由主线程在后台服务停止成功后调用 `cx.quit()`；窗口激活使用绑定当前 GPUI `Window` 的 `WindowActivation` adapter。 |
 
 ## 壳层布局与动效
 

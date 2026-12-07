@@ -8,14 +8,13 @@
 //! - `remove_service` drives SCM directly instead of parsing localized `sc.exe` text; stop and delete outcomes come from status codes.
 //! - `stop_request` and `deletion_result` are the whole decision seam: a service that is already stopped or already gone is a successful removal, while "marked for delete" is reported as pending a restart.
 
-use windows::Win32::Foundation::GetLastError;
-use windows::Win32::Storage::FileSystem::DELETE;
-use windows::Win32::System::Services::{
+use windows_sys::Win32::Foundation::GetLastError;
+use windows_sys::Win32::Storage::FileSystem::DELETE;
+use windows_sys::Win32::System::Services::{
     CloseServiceHandle, ControlService, DeleteService, OpenSCManagerW, OpenServiceW,
-    QueryServiceStatus, SC_MANAGER_CONNECT, SERVICE_CONTROL_STOP, SERVICE_QUERY_STATUS,
+    QueryServiceStatus, SC_HANDLE, SC_MANAGER_CONNECT, SERVICE_CONTROL_STOP, SERVICE_QUERY_STATUS,
     SERVICE_RUNNING, SERVICE_STATUS, SERVICE_STOP, SERVICE_STOPPED,
 };
-use windows::core::HSTRING;
 
 const ERROR_SERVICE_DOES_NOT_EXIST: u32 = 1060;
 const ERROR_SERVICE_CANNOT_ACCEPT_CTRL: u32 = 1061;
@@ -49,29 +48,35 @@ fn deletion_result(outcome: Result<(), u32>) -> Result<(), String> {
 }
 
 pub fn remove_service(name: &str) -> Result<(), String> {
-    // SAFETY: every SCM handle opened here is closed before returning; the service name is a
-    // null-terminated HSTRING that outlives all calls, and `SERVICE_STATUS` is the structure the
+    // SAFETY: every SCM handle opened here is closed before returning, each Win32 call receives a
+    // null-terminated UTF-16 service name that outlives it, and `status` is the structure the
     // status APIs write.
     unsafe {
-        let scm = OpenSCManagerW(None, None, SC_MANAGER_CONNECT)
-            .map_err(|_| format!("OpenSCManagerW failed: {}", GetLastError().0))?;
-        let service_name = HSTRING::from(name);
+        let scm = OpenSCManagerW(std::ptr::null(), std::ptr::null(), SC_MANAGER_CONNECT);
+        if scm.is_null() {
+            return Err(format!("OpenSCManagerW failed: {}", GetLastError()));
+        }
+        let service_name = crate::registry::wide(std::ffi::OsStr::new(name));
         let service = OpenServiceW(
             scm,
-            &service_name,
-            SERVICE_STOP | SERVICE_QUERY_STATUS | DELETE.0,
+            service_name.as_ptr(),
+            SERVICE_STOP | SERVICE_QUERY_STATUS | DELETE,
         );
-        let open_error = GetLastError().0;
+        let open_error = GetLastError();
         let _ = CloseServiceHandle(scm);
-        let service = match service {
-            Ok(service) => service,
-            Err(_) if open_error == ERROR_SERVICE_DOES_NOT_EXIST => return Ok(()),
-            Err(_) => return Err(format!("OpenServiceW({name}) failed: {open_error}")),
-        };
+        if service.is_null() {
+            if open_error == ERROR_SERVICE_DOES_NOT_EXIST {
+                return Ok(());
+            }
+            return Err(format!("OpenServiceW({name}) failed: {open_error}"));
+        }
 
         let mut status = SERVICE_STATUS::default();
-        let outcome = ControlService(service, SERVICE_CONTROL_STOP, &mut status)
-            .map_err(|_| GetLastError().0);
+        let outcome = if ControlService(service, SERVICE_CONTROL_STOP, &raw mut status) != 0 {
+            Ok(())
+        } else {
+            Err(GetLastError())
+        };
         let stopped = match stop_request(outcome) {
             StopRequest::WaitForStop { resend } => wait_for_stop(service, STOP_TIMEOUT, resend)
                 .map_err(|error| format!("service {name} {error}")),
@@ -83,26 +88,29 @@ pub fn remove_service(name: &str) -> Result<(), String> {
             return Err(error);
         }
 
-        let deleted = DeleteService(service);
-        let delete_error = GetLastError().0;
+        let deleted = if DeleteService(service) != 0 {
+            Ok(())
+        } else {
+            Err(GetLastError())
+        };
         let _ = CloseServiceHandle(service);
-        deletion_result(deleted.map_err(|_| delete_error))
-            .map_err(|error| format!("{error} for {name}"))
+        deletion_result(deleted).map_err(|error| format!("{error} for {name}"))
     }
 }
 
 fn wait_for_stop(
-    service: windows::Win32::System::Services::SC_HANDLE,
+    service: SC_HANDLE,
     timeout: std::time::Duration,
     resend_stop: bool,
 ) -> Result<(), String> {
     let deadline = std::time::Instant::now() + timeout;
     loop {
         let mut status = SERVICE_STATUS::default();
-        // SAFETY: `service` is an open handle owned by `remove_service`, which outlives this call.
-        if unsafe { QueryServiceStatus(service, &mut status) }.is_err() {
-            // SAFETY: reads the error left by the failed QueryServiceStatus.
-            let code = unsafe { GetLastError().0 };
+        // SAFETY: `service` is an open handle owned by `remove_service`, which outlives this call,
+        // and `status` is the structure `QueryServiceStatus` writes.
+        if unsafe { QueryServiceStatus(service, &raw mut status) } == 0 {
+            // SAFETY: reads the error left by the failed `QueryServiceStatus`.
+            let code = unsafe { GetLastError() };
             return if code == ERROR_SERVICE_DOES_NOT_EXIST {
                 Ok(())
             } else {
@@ -113,14 +121,9 @@ fn wait_for_stop(
             return Ok(());
         }
         if resend_stop && status.dwCurrentState == SERVICE_RUNNING {
-            // SAFETY: `status` is the structure ControlService writes for the same open handle.
-            let _ = unsafe {
-                ControlService(
-                    service,
-                    SERVICE_CONTROL_STOP,
-                    &mut SERVICE_STATUS::default(),
-                )
-            };
+            let mut ignored = SERVICE_STATUS::default();
+            // SAFETY: `service` is live and `ignored` is writable for the duration of the call.
+            let _ = unsafe { ControlService(service, SERVICE_CONTROL_STOP, &raw mut ignored) };
         }
         if std::time::Instant::now() >= deadline {
             return Err("did not stop within 5 seconds".to_string());

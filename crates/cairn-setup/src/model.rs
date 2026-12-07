@@ -163,12 +163,20 @@ pub fn validate_install_path(raw: &str) -> Result<PathBuf, PathProblem> {
 pub fn program_files_root() -> PathBuf {
     #[cfg(windows)]
     {
-        use windows::Win32::UI::Shell::{CSIDL_PROGRAM_FILES, SHGetFolderPathW};
+        use windows_sys::Win32::UI::Shell::{CSIDL_PROGRAM_FILES, SHGetFolderPathW};
 
         let mut buffer = [0u16; 260];
-        // SAFETY: `buffer` is a writable stack buffer of MAX_PATH (260) UTF-16 code units as required by SHGetFolderPathW.
-        if unsafe { SHGetFolderPathW(None, CSIDL_PROGRAM_FILES as i32, None, 0, &mut buffer) }
-            .is_ok()
+        // SAFETY: `buffer` is a writable stack buffer of MAX_PATH (260) UTF-16 code units as
+        // required by `SHGetFolderPathW`; null window and token select the current user.
+        if unsafe {
+            SHGetFolderPathW(
+                std::ptr::null_mut(),
+                CSIDL_PROGRAM_FILES as i32,
+                std::ptr::null_mut(),
+                0,
+                buffer.as_mut_ptr(),
+            )
+        } >= 0
         {
             let length = buffer
                 .iter()

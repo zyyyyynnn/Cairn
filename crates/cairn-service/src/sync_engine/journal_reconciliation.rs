@@ -52,22 +52,22 @@ pub const fn is_live_poll_trackable(state: VolumeState) -> bool {
 /// Whether a Win32 error code from opening a volume or reading its USN journal indicates that the
 /// underlying device was disconnected, ejected, or is not ready (`VolumeState::Offline`).
 pub const fn is_device_offline_win32_error(code: u32) -> bool {
-    use windows::Win32::Foundation::{
+    use windows_sys::Win32::Foundation::{
         ERROR_BAD_COMMAND, ERROR_DEVICE_NOT_CONNECTED, ERROR_FILE_NOT_FOUND, ERROR_GEN_FAILURE,
         ERROR_INVALID_DRIVE, ERROR_IO_DEVICE, ERROR_NO_SUCH_DEVICE, ERROR_NOT_READY,
         ERROR_PATH_NOT_FOUND,
     };
 
     let offline = [
-        ERROR_FILE_NOT_FOUND.0,
-        ERROR_PATH_NOT_FOUND.0,
-        ERROR_INVALID_DRIVE.0,
-        ERROR_NOT_READY.0,
-        ERROR_BAD_COMMAND.0,
-        ERROR_GEN_FAILURE.0,
-        ERROR_NO_SUCH_DEVICE.0,
-        ERROR_IO_DEVICE.0,
-        ERROR_DEVICE_NOT_CONNECTED.0,
+        ERROR_FILE_NOT_FOUND,
+        ERROR_PATH_NOT_FOUND,
+        ERROR_INVALID_DRIVE,
+        ERROR_NOT_READY,
+        ERROR_BAD_COMMAND,
+        ERROR_GEN_FAILURE,
+        ERROR_NO_SUCH_DEVICE,
+        ERROR_IO_DEVICE,
+        ERROR_DEVICE_NOT_CONNECTED,
     ];
     let mut index = 0;
     while index < offline.len() {
