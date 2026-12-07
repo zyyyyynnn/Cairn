@@ -23,15 +23,8 @@ use gpui_kit::component::switch::Switch;
 use gpui_kit::component::{ActiveTheme as _, Sizable as _, WindowExt as _, h_flex, v_flex};
 use gpui_kit::gpui::*;
 
-pub(crate) const fn change_kind_label_key(kind: JournalChangeKind) -> &'static str {
-    match kind {
-        JournalChangeKind::Created => "journal_kind_created",
-        JournalChangeKind::Modified => "journal_kind_modified",
-        JournalChangeKind::Renamed => "journal_kind_renamed",
-        JournalChangeKind::Deleted => "journal_kind_deleted",
-        JournalChangeKind::AttributeChanged => "journal_kind_attribute_changed",
-        JournalChangeKind::OverflowRescan => "journal_kind_overflow_rescan",
-    }
+pub(crate) fn change_kind_label_key(kind: JournalChangeKind) -> String {
+    format!("journal_kind_{}", kind.key())
 }
 
 pub(crate) fn journal_summary_text(
@@ -327,7 +320,7 @@ fn render_journal_row(
     tokens: &ShellTokens,
 ) -> AnyElement {
     let timestamp = format_timestamp(entry.timestamp_ts);
-    let kind_label = i18n.get_text(change_kind_label_key(entry.kind));
+    let kind_label = i18n.get_text(&change_kind_label_key(entry.kind));
     let old_path_line = entry.old_path.as_ref().map(|old| {
         let mut args = FluentArgs::new();
         args.set("path", old.as_str());
@@ -531,7 +524,7 @@ mod tests {
             for locale in ["zh-CN", "en-US"] {
                 let i18n = I18nManager::new(locale);
                 let text = i18n
-                    .try_text(key)
+                    .try_text(&key)
                     .unwrap_or_else(|| panic!("{key} missing in {locale}"));
                 assert!(!text.trim().is_empty());
                 assert!(!text.contains('·'), "mid-dot forbidden in {key}: {text}");

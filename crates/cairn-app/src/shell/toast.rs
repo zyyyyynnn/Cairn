@@ -9,9 +9,10 @@
 //! and a single-line truncated description with a full-text tooltip.
 
 use crate::app::{CairnApp, layout};
-use crate::motion::{TOAST, TOAST_TIMEOUT, toast_enter, toast_exit};
+use crate::motion::TOAST_TIMEOUT;
 use crate::shell::accessibility;
 use crate::shell::theme::{self, ShellTokens};
+use cairn_ui::motion::{TOAST, flow_enter, flow_exit};
 use fluent_bundle::FluentArgs;
 use gpui_kit::assets::IconName as AssetIconName;
 use gpui_kit::base::motion::Presence;
@@ -237,7 +238,11 @@ impl CairnApp {
             ElementId::NamedInteger("cairn-toast-presence".into(), toast_key),
             present,
         )
-        .transition(if present { toast_enter() } else { toast_exit() })
+        .transition(if present {
+            flow_enter(TOAST)
+        } else {
+            flow_exit(TOAST)
+        })
         .sample(window, cx);
         let is_error = toast.kind == ToastKind::Error;
         let control = if is_error {

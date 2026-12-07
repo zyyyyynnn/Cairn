@@ -5,9 +5,6 @@
 use gpui_kit::gpui::Window;
 use std::rc::Rc;
 
-#[cfg(test)]
-use std::cell::Cell;
-
 #[cfg(windows)]
 use windows::Win32::{
     Foundation::HWND,
@@ -16,12 +13,6 @@ use windows::Win32::{
         SW_RESTORE, SW_SHOW, SetForegroundWindow, ShowWindow,
     },
 };
-
-pub(crate) trait WindowActivation {
-    fn hide(&self);
-    fn show(&self);
-    fn is_visible_and_foreground(&self) -> bool;
-}
 
 pub(crate) struct SystemWindowActivation {
     #[cfg(windows)]
@@ -48,15 +39,14 @@ impl SystemWindowActivation {
             Self {}
         }
     }
-}
 
-impl WindowActivation for SystemWindowActivation {
     #[cfg(windows)]
     fn hide(&self) {
         if !self.is_live() {
             return;
         }
         // SAFETY: `hwnd` was captured from this view's `Window` and `IsWindow` reports it live.
+        // ShowWindow reports prior visibility, not success, so its result is unused.
         unsafe {
             let _ = ShowWindow(self.hwnd, SW_HIDE);
         }
@@ -75,8 +65,12 @@ impl WindowActivation for SystemWindowActivation {
             } else if !IsWindowVisible(self.hwnd).as_bool() {
                 let _ = ShowWindow(self.hwnd, SW_SHOW);
             }
-            let _ = BringWindowToTop(self.hwnd);
-            let _ = SetForegroundWindow(self.hwnd);
+            if let Err(err) = BringWindowToTop(self.hwnd) {
+                tracing::debug!("failed to bring the window to the top: {err}");
+            }
+            if !SetForegroundWindow(self.hwnd).as_bool() {
+                tracing::debug!("failed to set the window as foreground");
+            }
         }
     }
 
@@ -109,63 +103,43 @@ impl SystemWindowActivation {
     }
 }
 
-#[cfg(test)]
-#[derive(Default)]
-pub(crate) struct TestWindowActivation {
-    visible: Cell<bool>,
-    foreground: Cell<bool>,
-    hide_count: Cell<usize>,
-    show_count: Cell<usize>,
+pub(crate) enum WindowActivationKind {
+    System(SystemWindowActivation),
+    #[cfg(test)]
+    Test(Rc<crate::app::test_support::TestWindowActivation>),
 }
 
-#[cfg(test)]
-impl TestWindowActivation {
-    pub(crate) fn new() -> Self {
-        Self {
-            visible: Cell::new(true),
-            foreground: Cell::new(true),
-            hide_count: Cell::new(0),
-            show_count: Cell::new(0),
+impl WindowActivationKind {
+    pub(crate) fn hide(&self) {
+        match self {
+            WindowActivationKind::System(activation) => activation.hide(),
+            #[cfg(test)]
+            WindowActivationKind::Test(activation) => activation.hide(),
         }
     }
 
-    pub(crate) fn set_foreground(&self, foreground: bool) {
-        self.foreground.set(foreground);
+    pub(crate) fn show(&self) {
+        match self {
+            WindowActivationKind::System(activation) => activation.show(),
+            #[cfg(test)]
+            WindowActivationKind::Test(activation) => activation.show(),
+        }
     }
 
-    pub(crate) fn hide_count(&self) -> usize {
-        self.hide_count.get()
-    }
-
-    pub(crate) fn show_count(&self) -> usize {
-        self.show_count.get()
-    }
-}
-
-#[cfg(test)]
-impl WindowActivation for TestWindowActivation {
-    fn hide(&self) {
-        self.visible.set(false);
-        self.foreground.set(false);
-        self.hide_count.set(self.hide_count.get() + 1);
-    }
-
-    fn show(&self) {
-        self.visible.set(true);
-        self.foreground.set(true);
-        self.show_count.set(self.show_count.get() + 1);
-    }
-
-    fn is_visible_and_foreground(&self) -> bool {
-        self.visible.get() && self.foreground.get()
+    pub(crate) fn is_visible_and_foreground(&self) -> bool {
+        match self {
+            WindowActivationKind::System(activation) => activation.is_visible_and_foreground(),
+            #[cfg(test)]
+            WindowActivationKind::Test(activation) => activation.is_visible_and_foreground(),
+        }
     }
 }
 
-pub(crate) type SharedWindowActivation = Rc<dyn WindowActivation>;
+pub(crate) type SharedWindowActivation = Rc<WindowActivationKind>;
 
 #[cfg(all(test, windows))]
 mod windows_tests {
-    use super::{SystemWindowActivation, WindowActivation as _};
+    use super::SystemWindowActivation;
     use windows::Win32::Foundation::{HINSTANCE, HWND, LPARAM, LRESULT, WPARAM};
     use windows::Win32::System::LibraryLoader::GetModuleHandleW;
     use windows::Win32::UI::WindowsAndMessaging::{

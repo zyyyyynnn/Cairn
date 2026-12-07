@@ -53,8 +53,7 @@ pub fn warning_ink(theme: &Theme) -> Hsla {
 
 const SURFACE_CONTRAST_FLOOR: f32 = 3.0;
 
-/// Clamp a persisted or requested zoom into [`MIN_ZOOM`]..=[`MAX_ZOOM`].
-pub fn clamp_zoom(zoom: f32) -> f32 {
+pub(crate) fn clamp_zoom(zoom: f32) -> f32 {
     zoom.clamp(MIN_ZOOM, MAX_ZOOM)
 }
 
@@ -71,15 +70,14 @@ fn relative_luminance(color: Hsla) -> f32 {
     0.2126 * into_linear(rgb.r) + 0.7152 * into_linear(rgb.g) + 0.0722 * into_linear(rgb.b)
 }
 
-/// The contrast ratio between two rendered colors, as a value >= 1.
-pub fn contrast_ratio(foreground: Hsla, background: Hsla) -> f32 {
+pub(crate) fn contrast_ratio(foreground: Hsla, background: Hsla) -> f32 {
     let a = relative_luminance(foreground);
     let b = relative_luminance(background);
     (a.max(b) + 0.05) / (a.min(b) + 0.05)
 }
 
 #[cfg(test)]
-pub fn lightness_step(left: Hsla, right: Hsla) -> f32 {
+pub(crate) fn lightness_step(left: Hsla, right: Hsla) -> f32 {
     fn l_star(y: f32) -> f32 {
         if y > 0.008856 {
             116.0 * y.cbrt() - 16.0
@@ -91,7 +89,7 @@ pub fn lightness_step(left: Hsla, right: Hsla) -> f32 {
 }
 
 #[cfg(test)]
-pub fn oklch(color: Hsla) -> (f32, f32, f32) {
+pub(crate) fn oklch(color: Hsla) -> (f32, f32, f32) {
     let rgb = color.to_rgb();
     let (r, g, b) = (into_linear(rgb.r), into_linear(rgb.g), into_linear(rgb.b));
     let l = (0.4122215 * r + 0.5363325 * g + 0.05144385 * b).cbrt();
@@ -110,7 +108,7 @@ pub fn oklch(color: Hsla) -> (f32, f32, f32) {
 }
 
 #[cfg(test)]
-pub fn perceptual_distance(left: Hsla, right: Hsla) -> f32 {
+pub(crate) fn perceptual_distance(left: Hsla, right: Hsla) -> f32 {
     fn coordinates(color: Hsla) -> (f32, f32, f32) {
         let rgb = color.to_rgb();
         let x = into_linear(rgb.r) * 0.4124564
@@ -137,11 +135,11 @@ pub fn perceptual_distance(left: Hsla, right: Hsla) -> f32 {
     ((l1 - l2).powi(2) + (a1 - a2).powi(2) + (b1 - b2).powi(2)).sqrt()
 }
 
-/// Every step of the neutral ramp, light to dark.
-pub const NEUTRAL_RAMP: [Hsla; 16] = gray::ALL;
+#[cfg(test)]
+pub(crate) const NEUTRAL_RAMP: [Hsla; 16] = gray::ALL;
 
 #[cfg(test)]
-pub fn is_neutral_ramp_step(color: Hsla) -> bool {
+pub(crate) fn is_neutral_ramp_step(color: Hsla) -> bool {
     let rgb = color.to_rgb();
     let near = |other: Hsla| {
         let other = other.to_rgb();
@@ -228,52 +226,31 @@ mod gray {
     pub const GRAY_91: Hsla = step(0x1A);
     pub const GRAY_94: Hsla = step(0x14);
 
+    #[cfg(test)]
     pub const ALL: [Hsla; 16] = [
         GRAY_3, GRAY_5, GRAY_7, GRAY_9, GRAY_13, GRAY_17, GRAY_33, GRAY_44, GRAY_53, GRAY_61,
         GRAY_72, GRAY_76, GRAY_81, GRAY_88, GRAY_91, GRAY_94,
     ];
 }
 
-/// The semantic color roles of one appearance. Each field names a job and points at a step of the
-/// neutral ramp. The content, inset and frame steps carry the window hierarchy instead of heavier
-/// borders.
 #[derive(Clone, Copy, Debug, PartialEq)]
-pub struct ModePalette {
-    /// The page: result body, table head, and light dialogs and toasts.
-    pub content: Hsla,
-    /// Sunken surfaces: cards, the unfocused search box, and loading/resize covers.
-    pub inset: Hsla,
-    /// Window chrome: title bar, sidebar, status bar, and dark dialogs and toasts.
-    pub frame: Hsla,
-    /// Hover, pressed and selected-row fill, and the highlight of a ghost control or menu item.
-    /// One step serves both because the component paints this role at half strength over a dark
-    /// ground, and the step is chosen so the halved composite still moves its ground visibly.
-    pub interaction: Hsla,
-    /// Structural hairlines, the outline of an editable control, and the fill of a neutral action:
-    /// one step, because all three are the quiet line-and-fill tier between the frame and the
-    /// interaction fill.
-    pub border: Hsla,
-    /// The outline of an editable control.
-    pub input: Hsla,
-    /// Text selection behind ink.
-    pub selection: Hsla,
-    /// Keyboard focus indicator, 3:1 against every surface.
-    pub ring: Hsla,
-    /// Secondary ink, 4.5:1 against every surface and the interaction fill.
-    pub muted_foreground: Hsla,
-    /// Primary ink.
-    pub foreground: Hsla,
-    /// The theme color: the fill of the one primary action.
-    pub accent: Hsla,
-    /// The fill of a neutral action beside the primary one.
-    pub secondary: Hsla,
-    /// The label on every solid fill: the accent and the danger button.
-    pub solid_label: Hsla,
+pub(crate) struct ModePalette {
+    pub(crate) content: Hsla,
+    pub(crate) inset: Hsla,
+    pub(crate) frame: Hsla,
+    pub(crate) interaction: Hsla,
+    pub(crate) border: Hsla,
+    pub(crate) input: Hsla,
+    pub(crate) selection: Hsla,
+    pub(crate) ring: Hsla,
+    pub(crate) muted_foreground: Hsla,
+    pub(crate) foreground: Hsla,
+    pub(crate) accent: Hsla,
+    pub(crate) secondary: Hsla,
+    pub(crate) solid_label: Hsla,
 }
 
-/// Light mode: three surface steps under a near-white page, then the line tier, the interaction
-/// fill and the selection, each at least three L\* from the one before it.
-pub const LIGHT_PALETTE: ModePalette = ModePalette {
+pub(crate) const LIGHT_PALETTE: ModePalette = ModePalette {
     content: gray::GRAY_3,
     inset: gray::GRAY_5,
     frame: gray::GRAY_7,
@@ -289,11 +266,7 @@ pub const LIGHT_PALETTE: ModePalette = ModePalette {
     solid_label: gray::GRAY_3,
 };
 
-/// Dark mode takes its own steps from the dark end of the ramp instead of mirroring light mode: the
-/// page, inset and frame steps are compressed, and the interaction step is the one the component
-/// halves over a dark ground — `#3A3A3A` composites to `#2A2A2A`, which moves the `#1F1F1F` frame by
-/// 6.5 L\*. Ink stops at the `#E4E4E4` anchor, short of white.
-pub const DARK_PALETTE: ModePalette = ModePalette {
+pub(crate) const DARK_PALETTE: ModePalette = ModePalette {
     content: gray::GRAY_94,
     inset: gray::GRAY_91,
     frame: gray::GRAY_88,
@@ -309,8 +282,7 @@ pub const DARK_PALETTE: ModePalette = ModePalette {
     solid_label: gray::GRAY_94,
 };
 
-/// The palette for one appearance.
-pub const fn mode_palette(dark: bool) -> &'static ModePalette {
+pub(crate) const fn mode_palette(dark: bool) -> &'static ModePalette {
     if dark { &DARK_PALETTE } else { &LIGHT_PALETTE }
 }
 

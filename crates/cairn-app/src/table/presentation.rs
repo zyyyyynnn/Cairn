@@ -24,68 +24,32 @@ pub(crate) struct LocalDateTime {
     pub minute: u8,
 }
 
-pub(crate) trait LocalTimePort {
-    fn to_local(&self, unix_seconds: i64) -> Option<LocalDateTime>;
-}
-
-#[derive(Clone, Copy, Debug, Default)]
-pub(crate) struct UtcLocalTimePort;
-
-impl LocalTimePort for UtcLocalTimePort {
-    fn to_local(&self, unix_seconds: i64) -> Option<LocalDateTime> {
-        let (year, month, day) = civil_from_days(unix_seconds.div_euclid(86_400));
-        let rem_sec = unix_seconds.rem_euclid(86_400);
-        Some(LocalDateTime {
-            year: u16::try_from(year).ok()?,
-            month: month as u8,
-            day: day as u8,
-            hour: (rem_sec / 3_600) as u8,
-            minute: ((rem_sec % 3_600) / 60) as u8,
-        })
-    }
-}
-
-#[derive(Clone, Copy, Debug, Default)]
-pub(crate) struct SystemLocalTimePort;
-
-impl LocalTimePort for SystemLocalTimePort {
-    fn to_local(&self, unix_seconds: i64) -> Option<LocalDateTime> {
-        #[cfg(windows)]
-        if let Some(local) = windows_local_datetime(unix_seconds) {
-            return Some(local);
-        }
-        UtcLocalTimePort.to_local(unix_seconds)
-    }
-}
-
-#[cfg(windows)]
-fn windows_local_datetime(sec: i64) -> Option<LocalDateTime> {
-    use windows::Win32::Foundation::{FILETIME, SYSTEMTIME};
-    use windows::Win32::Storage::FileSystem::FileTimeToLocalFileTime;
-    use windows::Win32::System::Time::FileTimeToSystemTime;
-
-    let ticks = (sec as i128 + 11_644_473_600).checked_mul(10_000_000)?;
-    if !(0..=u64::MAX as i128).contains(&ticks) {
-        return None;
-    }
-    let ticks = ticks as u64;
-    let utc = FILETIME {
-        dwLowDateTime: ticks as u32,
-        dwHighDateTime: (ticks >> 32) as u32,
-    };
-    let mut local = FILETIME::default();
-    // SAFETY: both pointers reference live FILETIME values; the API only writes the output.
-    unsafe { FileTimeToLocalFileTime(&utc, &mut local) }.ok()?;
-    let mut system = SYSTEMTIME::default();
-    // SAFETY: the local FILETIME is initialized and the output points at a live SYSTEMTIME.
-    unsafe { FileTimeToSystemTime(&local, &mut system) }.ok()?;
+fn utc_local_datetime(unix_seconds: i64) -> Option<LocalDateTime> {
+    let (year, month, day) = civil_from_days(unix_seconds.div_euclid(86_400));
+    let rem_sec = unix_seconds.rem_euclid(86_400);
     Some(LocalDateTime {
-        year: system.wYear,
-        month: system.wMonth as u8,
-        day: system.wDay as u8,
-        hour: system.wHour as u8,
-        minute: system.wMinute as u8,
+        year: u16::try_from(year).ok()?,
+        month: month as u8,
+        day: day as u8,
+        hour: (rem_sec / 3_600) as u8,
+        minute: ((rem_sec % 3_600) / 60) as u8,
     })
+}
+
+fn system_local_datetime(unix_seconds: i64) -> Option<LocalDateTime> {
+    #[cfg(windows)]
+    if let Some((year, month, day, hour, minute)) =
+        crate::win32::local_datetime_from_unix_seconds(unix_seconds)
+    {
+        return Some(LocalDateTime {
+            year,
+            month,
+            day,
+            hour,
+            minute,
+        });
+    }
+    utc_local_datetime(unix_seconds)
 }
 
 fn civil_from_days(days_since_1970: i64) -> (i64, u32, u32) {
@@ -110,18 +74,18 @@ fn civil_from_days(days_since_1970: i64) -> (i64, u32, u32) {
     (if month <= 2 { year + 1 } else { year }, month, day)
 }
 
-pub(crate) struct RowPresentationCache<P: LocalTimePort> {
-    port: P,
+pub(crate) struct RowPresentationCache {
+    to_local: fn(i64) -> Option<LocalDateTime>,
     capacity: usize,
     entries: HashMap<i64, SharedString>,
     order: VecDeque<i64>,
 }
 
-impl<P: LocalTimePort> RowPresentationCache<P> {
-    pub fn with_capacity(port: P, capacity: usize) -> Self {
+impl RowPresentationCache {
+    pub fn with_capacity(to_local: fn(i64) -> Option<LocalDateTime>, capacity: usize) -> Self {
         let capacity = capacity.max(1);
         Self {
-            port,
+            to_local,
             capacity,
             entries: HashMap::with_capacity(capacity.min(64)),
             order: VecDeque::with_capacity(capacity.min(64)),
@@ -137,7 +101,7 @@ impl<P: LocalTimePort> RowPresentationCache<P> {
         if let Some(cached) = self.entries.get(&minute_bucket) {
             return cached.clone();
         }
-        let Some(local) = self.port.to_local(unix_seconds) else {
+        let Some(local) = (self.to_local)(unix_seconds) else {
             return SharedString::default();
         };
         let formatted = SharedString::from(format!(
@@ -158,9 +122,9 @@ impl<P: LocalTimePort> RowPresentationCache<P> {
 }
 
 thread_local! {
-    static UI_ROW_PRESENTATION_CACHE: RefCell<RowPresentationCache<SystemLocalTimePort>> =
+    static UI_ROW_PRESENTATION_CACHE: RefCell<RowPresentationCache> =
         RefCell::new(RowPresentationCache::with_capacity(
-            SystemLocalTimePort,
+            system_local_datetime,
             MAX_MINUTE_CACHE_ENTRIES,
         ));
 }
@@ -239,57 +203,51 @@ pub(crate) fn format_optional_cell(row: &FileRowData, col: OptionalColumn) -> Sh
 
 #[cfg(test)]
 mod tests {
-    use std::cell::Cell;
-    use std::rc::Rc;
+    use std::sync::atomic::{AtomicUsize, Ordering};
 
     use super::*;
 
-    struct CountingUtcPort {
-        calls: Rc<Cell<usize>>,
+    static UTC_CALLS: AtomicUsize = AtomicUsize::new(0);
+
+    fn counting_utc_local(unix_seconds: i64) -> Option<LocalDateTime> {
+        UTC_CALLS.fetch_add(1, Ordering::SeqCst);
+        utc_local_datetime(unix_seconds)
     }
 
-    impl LocalTimePort for CountingUtcPort {
-        fn to_local(&self, unix_seconds: i64) -> Option<LocalDateTime> {
-            self.calls.set(self.calls.get() + 1);
-            UtcLocalTimePort.to_local(unix_seconds)
-        }
+    fn utc_calls() -> usize {
+        UTC_CALLS.load(Ordering::SeqCst)
     }
 
     #[test]
     fn minute_bucket_cache_reuses_same_minute_across_frames_and_bounds_entries() {
-        let calls = Rc::new(Cell::new(0));
-        let mut cache = RowPresentationCache::with_capacity(
-            CountingUtcPort {
-                calls: Rc::clone(&calls),
-            },
-            2,
-        );
+        UTC_CALLS.store(0, Ordering::SeqCst);
+        let mut cache = RowPresentationCache::with_capacity(counting_utc_local, 2);
 
         let ts_zero = cache.format_timestamp(0);
         assert_eq!(ts_zero.as_ref(), "");
-        assert_eq!(calls.get(), 0);
+        assert_eq!(utc_calls(), 0);
 
         let base: i64 = 116_444_736_000_000_000;
         let first = cache.format_timestamp(base);
         let second = cache.format_timestamp(base + 59 * 10_000_000);
         assert_eq!(first.as_ref(), "1970.01.01 00:00");
         assert_eq!(second, first);
-        assert_eq!(calls.get(), 1);
+        assert_eq!(utc_calls(), 1);
 
         let next_min = cache.format_timestamp(base + 60 * 10_000_000);
         assert_eq!(next_min.as_ref(), "1970.01.01 00:01");
-        assert_eq!(calls.get(), 2);
+        assert_eq!(utc_calls(), 2);
         let _ = cache.format_timestamp(base + 60 * 10_000_000);
-        assert_eq!(calls.get(), 2);
+        assert_eq!(utc_calls(), 2);
 
         let third_min = cache.format_timestamp(base + 120 * 10_000_000);
         assert_eq!(third_min.as_ref(), "1970.01.01 00:02");
-        assert_eq!(calls.get(), 3);
+        assert_eq!(utc_calls(), 3);
 
         let evicted = cache.format_timestamp(base);
         assert_eq!(evicted.as_ref(), "1970.01.01 00:00");
         assert_eq!(
-            calls.get(),
+            utc_calls(),
             4,
             "a minute older than the two-entry cache must be recomputed"
         );
@@ -297,7 +255,7 @@ mod tests {
 
     #[test]
     fn utc_port_matches_known_filetime_calendar_dates() {
-        let mut cache = RowPresentationCache::with_capacity(UtcLocalTimePort, 16);
+        let mut cache = RowPresentationCache::with_capacity(utc_local_datetime, 16);
         for (filetime, expected) in [
             (116_444_736_000_000_000, "1970.01.01 00:00"),
             (130_103_999_900_000_000, "2013.04.14 07:59"),

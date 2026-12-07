@@ -17,11 +17,9 @@ use gpui_kit::gpui::{
     Styled as _, Subscription, Window, div, px, rems,
 };
 
-/// The focus frame's width. One pixel, flush on the control's visible surface, matching the
-/// product's other focus frames.
-pub const RING_WIDTH: Pixels = px(1.0);
+const RING_WIDTH: Pixels = px(1.0);
 pub const CAPTION_WIDTH: Pixels = px(34.0);
-pub const CAPTION_FOCUS_SIZE: Pixels = px(22.0);
+const CAPTION_FOCUS_SIZE: Pixels = px(22.0);
 
 struct KeyboardNavigation(bool);
 
@@ -51,11 +49,7 @@ pub fn observe_keyboard(cx: &mut App) -> Subscription {
     cx.intercept_keystrokes(|_event, _window, cx| set_keyboard_navigation(true, cx))
 }
 
-/// Whether `focus` is this window's keyboard-driven focus target.
-///
-/// `contains_focused` keeps a composite's frame alive while focus moves into one of its children;
-/// the modality flag is what keeps a pointer click from painting a frame at all.
-pub fn keyboard_focused(
+pub(crate) fn keyboard_focused(
     focus: &FocusHandle,
     keyboard_navigation: bool,
     window: &Window,

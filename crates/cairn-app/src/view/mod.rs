@@ -27,7 +27,6 @@ use crate::shell::assets::RADIO_DOT_ICON_PATH;
 use crate::shell::command_groups::{GroupCommand, MenuGroup, menu_groups};
 use crate::shell::commands::{self, ToggleSidebar, WINDOW_CONTEXT};
 use crate::shell::theme::{self, ShellTokens};
-use crate::shell::window_resize::{SETTLE_POLL, WindowResizeTracker};
 use gpui_kit::assets::IconName as AssetIconName;
 use gpui_kit::base::Disableable;
 use gpui_kit::base::motion::{Presence, transition_with_status};
@@ -95,7 +94,7 @@ pub fn build_menu(
                 PopupMenuItem::element(move |window, cx| {
                     let tokens = ShellTokens::current(cx);
                     let (badge_bg, badge_fg) = if disabled {
-                        (tokens.badge_muted, tokens.badge_muted_foreground)
+                        (tokens.muted, tokens.muted_foreground)
                     } else {
                         (tokens.badge, tokens.badge_foreground)
                     };
@@ -125,7 +124,7 @@ pub fn build_menu(
                         MenuTrailing::None => unreachable!(),
                     };
                     let presence = Presence::new(ElementId::Name(badge_id), true)
-                        .transition(crate::motion::menu_badge_enter(cx))
+                        .transition(cairn_ui::motion::enter(cairn_ui::motion::TOAST, cx))
                         .sample(window, cx);
                     let badge = div()
                         .size(rems(layout::MENU_BADGE_SIZE))
@@ -340,12 +339,12 @@ impl Render for CairnApp {
         let target_sidebar_width = if self.sidebar_collapsed {
             0.0
         } else {
-            f32::from(theme::rem(window) * layout::SIDEBAR_WIDTH)
+            f32::from(cairn_ui::theme::rem(window) * layout::SIDEBAR_WIDTH)
         };
         let sidebar_motion = transition_with_status(
             "cairn-sidebar-width",
             target_sidebar_width,
-            crate::motion::sidebar(),
+            cairn_ui::motion::flow_enter(cairn_ui::motion::SIDEBAR),
             window,
             cx,
         );
@@ -393,13 +392,13 @@ impl Render for CairnApp {
             .on_action(cx.listener(Self::cycle_filter))
             .on_action(cx.listener(Self::show_properties))
             .on_action(cx.listener(Self::restore_all_action))
-            .on_action(cx.listener(Self::open_file_menu))
-            .on_action(cx.listener(Self::open_edit_menu))
-            .on_action(cx.listener(Self::open_view_menu))
-            .on_action(cx.listener(Self::open_search_menu))
-            .on_action(cx.listener(Self::open_index_menu))
-            .on_action(cx.listener(Self::open_settings_menu))
-            .on_action(cx.listener(Self::open_help_menu))
+            .on_action(cx.listener(Self::open_menu::<commands::OpenFileMenu>))
+            .on_action(cx.listener(Self::open_menu::<commands::OpenEditMenu>))
+            .on_action(cx.listener(Self::open_menu::<commands::OpenViewMenu>))
+            .on_action(cx.listener(Self::open_menu::<commands::OpenSearchMenu>))
+            .on_action(cx.listener(Self::open_menu::<commands::OpenIndexMenu>))
+            .on_action(cx.listener(Self::open_menu::<commands::OpenSettingsMenu>))
+            .on_action(cx.listener(Self::open_menu::<commands::OpenHelpMenu>))
             .on_action(cx.listener(|this, _: &commands::NavigateBack, window, cx| {
                 this.go_back(window, cx);
             }))
@@ -415,12 +414,12 @@ impl Render for CairnApp {
             .on_action(cx.listener(Self::zoom_in))
             .on_action(cx.listener(Self::zoom_out))
             .on_action(cx.listener(Self::reset_zoom))
-            .on_action(cx.listener(Self::sort_by_name_action))
-            .on_action(cx.listener(Self::sort_by_location_action))
-            .on_action(cx.listener(Self::sort_by_size_action))
-            .on_action(cx.listener(Self::sort_by_date_modified_action))
-            .on_action(cx.listener(Self::sort_by_date_created_action))
-            .on_action(cx.listener(Self::sort_by_extension_action))
+            .on_action(cx.listener(Self::sort_by_action::<commands::SortByName>))
+            .on_action(cx.listener(Self::sort_by_action::<commands::SortByLocation>))
+            .on_action(cx.listener(Self::sort_by_action::<commands::SortBySize>))
+            .on_action(cx.listener(Self::sort_by_action::<commands::SortByDateModified>))
+            .on_action(cx.listener(Self::sort_by_action::<commands::SortByDateCreated>))
+            .on_action(cx.listener(Self::sort_by_action::<commands::SortByExtension>))
             .on_mouse_down(
                 MouseButton::Left,
                 cx.listener(|this, _: &MouseDownEvent, _, cx| {
@@ -878,40 +877,38 @@ impl CairnApp {
             )
     }
 
-    pub(crate) fn watch_window_resize(&mut self, epoch: u64, cx: &mut Context<'_, Self>) {
-        cx.spawn(async move |this, cx| {
-            for _ in 0..WindowResizeTracker::max_polls() {
-                cx.background_executor().timer(SETTLE_POLL).await;
-                let quiet = this.update(cx, |this, _| {
-                    this.window_resize.active_epoch() == Some(epoch)
-                        && this.window_resize.is_quiet(Instant::now())
-                });
-                if matches!(quiet, Ok(true)) {
+    pub(crate) fn schedule_resize_settle(&mut self, epoch: u64, cx: &mut Context<'_, Self>) {
+        self.resize_settle_task = Some(cx.spawn(async move |this, cx| {
+            loop {
+                let wait = this
+                    .update(cx, |this, cx| {
+                        if this.window_resize.active_epoch() != Some(epoch) {
+                            return None;
+                        }
+                        let now = Instant::now();
+                        if this.window_resize.is_quiet(now) || this.window_resize.past_max_wait(now)
+                        {
+                            if this.window_resize.settle(epoch, cx.reduce_motion()) {
+                                cx.notify();
+                                if this.window_resize.fading_epoch() == Some(epoch) {
+                                    this.schedule_dissolve_cleanup(cx, epoch, |this, epoch| {
+                                        this.window_resize.clear_fade(epoch)
+                                    });
+                                }
+                            }
+                            return None;
+                        }
+                        this.window_resize.settle_remaining(now)
+                    })
+                    .ok()
+                    .flatten();
+                let Some(wait) = wait else {
                     break;
-                }
+                };
+                cx.background_executor().timer(wait).await;
             }
-            let settled = this.update(cx, |this, cx| {
-                if !this.window_resize.settle(epoch, cx.reduce_motion()) {
-                    return false;
-                }
-                cx.notify();
-                this.window_resize.fading_epoch().is_some()
-            });
-            if !matches!(settled, Ok(true)) {
-                return;
-            }
-            cx.background_executor()
-                .timer(crate::motion::MASK_DISSOLVE_CLEANUP)
-                .await;
-            let _ = this.update(cx, |this, cx| {
-                if this.window_resize.clear_fade(epoch) {
-                    cx.notify();
-                }
-            });
-        })
-        .detach();
+        }));
     }
-
     fn render_window_resize_cover(&self, tokens: &ShellTokens) -> Option<AnyElement> {
         let epoch = self.window_resize.fading_epoch();
         if self.window_resize.is_covered() {
@@ -933,7 +930,7 @@ impl CairnApp {
                 .bg(tokens.muted)
                 .with_animation(
                     format!("panel-resize-{epoch}"),
-                    crate::motion::mask_dissolve_animation(),
+                    cairn_ui::motion::mask_dissolve_animation(),
                     |element, delta| element.opacity(1.0 - delta),
                 )
                 .into_any_element(),

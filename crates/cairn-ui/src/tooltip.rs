@@ -32,7 +32,7 @@ impl Render for CairnTooltip {
     }
 }
 
-pub fn wrap(content: AnyView, cx: &mut App) -> AnyView {
+pub(crate) fn wrap(content: AnyView, cx: &mut App) -> AnyView {
     cx.new(|_| CairnTooltip { content }).into()
 }
 

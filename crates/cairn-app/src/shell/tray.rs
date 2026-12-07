@@ -41,7 +41,7 @@ thread_local! {
 static COMMAND_SENDER: OnceLock<UnboundedSender<TrayCommand>> = OnceLock::new();
 static COMMAND_RECEIVER: Mutex<Option<UnboundedReceiver<TrayCommand>>> = Mutex::new(None);
 
-fn send_command(command: TrayCommand) {
+pub(crate) fn send_command(command: TrayCommand) {
     let Some(sender) = COMMAND_SENDER.get() else {
         tracing::warn!(?command, "tray command channel is not initialized");
         return;
@@ -69,10 +69,6 @@ pub(crate) fn take_command_receiver() -> Option<UnboundedReceiver<TrayCommand>> 
 
 pub(crate) fn labels_with_i18n(i18n: &I18nManager) -> [String; 5] {
     MENU_KEYS.map(|key| i18n.get_text(key))
-}
-
-pub(crate) fn request_toggle() {
-    send_command(TrayCommand::Toggle);
 }
 
 pub(crate) fn request_show_command() {
@@ -179,7 +175,8 @@ pub(crate) fn set_language_with_i18n(i18n: &I18nManager) {
 #[cfg(test)]
 mod tests {
     use super::{MENU_ITEMS, MENU_KEYS, TrayCommand, labels_with_i18n, set_update_item_state};
-    use crate::app::{CairnApp, WindowLifecycle, window_activation::TestWindowActivation};
+    use crate::app::test_support::TestWindowActivation;
+    use crate::app::{CairnApp, WindowLifecycle};
     use crate::shell::command_groups::MenuGroup;
     use crate::shell::i18n::I18nManager;
     use crate::shell::settings::{LANGUAGE_EN_US, LANGUAGE_ZH_CN};

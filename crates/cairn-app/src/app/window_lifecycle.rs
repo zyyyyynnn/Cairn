@@ -9,7 +9,7 @@
 //! the retained local listing instead. Exiting stops the installed service before quitting, and
 //! restores the visible window when that stop fails.
 
-use super::{CairnApp, WindowLifecycle};
+use super::{CairnApp, QueryDomain, ResultsDomain, ServiceDomain, WindowLifecycle};
 use crate::shell::settings::CloseAction;
 use gpui_kit::component::WindowExt as _;
 use gpui_kit::gpui::{Context, Window};
@@ -36,6 +36,33 @@ async fn settle_session(
         let _ = cancel_rx.await;
     }
     session.disconnect().await;
+}
+
+impl QueryDomain {
+    pub(crate) fn clear_foreground(&mut self) {
+        self.active_session_id = None;
+        self.rejection = None;
+        self.degraded = None;
+    }
+}
+
+impl ResultsDomain {
+    pub(crate) fn clear_foreground(&mut self) {
+        self.table.set_rows(Vec::new(), 0);
+        self.summary.clear();
+        self.snippet_preview = None;
+        self.has_presented_results = false;
+        self.column_drag = None;
+    }
+}
+
+impl ServiceDomain {
+    pub(crate) fn clear_foreground(&mut self) {
+        self.journal_entries = Default::default();
+        self.invalidate_probe();
+        self.next_sources_generation();
+        self.in_flight_sources_refresh = None;
+    }
 }
 
 impl CairnApp {
@@ -97,21 +124,12 @@ impl CairnApp {
     pub(super) fn release_background_state(&mut self, cx: &mut Context<'_, Self>) {
         self.close_group();
         let cancels = self.take_in_flight_query_cancels().unwrap_or_default();
-        self.query.active_session_id = None;
-        self.query.rejection = None;
-        self.query.degraded = None;
-        self.results.table.set_rows(Vec::new(), 0);
-        self.results.summary.clear();
-        self.results.snippet_preview = None;
-        self.results.has_presented_results = false;
-        self.results.column_drag = None;
-        self.service.journal_entries = Default::default();
+        self.query.clear_foreground();
+        self.results.clear_foreground();
+        self.service.clear_foreground();
         self.toast = crate::shell::toast::ToastState::Hidden;
         self.tooltip_suppression.restore();
         self.result_menu_dismiss.take();
-        self.service.invalidate_probe();
-        self.service.next_sources_generation();
-        self.service.in_flight_sources_refresh = None;
         self.tray_disconnect_generation = self.tray_disconnect_generation.wrapping_add(1);
 
         let (tx, rx) = tokio::sync::oneshot::channel();

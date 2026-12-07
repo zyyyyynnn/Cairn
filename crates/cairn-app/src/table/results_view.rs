@@ -239,7 +239,7 @@ impl CairnApp {
                         .bg(tokens.muted)
                         .with_animation(
                             format!("table-reveal-{reveal_epoch}"),
-                            crate::motion::mask_dissolve_animation(),
+                            cairn_ui::motion::mask_dissolve_animation(),
                             |element, delta| element.opacity(1.0 - delta),
                         ),
                 )
@@ -512,7 +512,7 @@ mod tests {
             cairn_ui::locale::init_layout_direction(cx);
             cairn_ui::brand::init_fonts(cx);
             cairn_ui::brand::init_text_rendering(cx);
-            crate::shell::theme::apply_resolved(false, 1.0, cx);
+            cairn_ui::theme::apply_appearance(false, 1.0, cx);
             cx.set_reduce_motion(false);
 
             let (handle, app) = gpui_kit::open_window(

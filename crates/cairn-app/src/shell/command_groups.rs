@@ -36,6 +36,10 @@ use crate::shell::commands::{
     SortByExtension, SortByLocation, SortByName, SortBySize, ToggleCaseSensitive, ToggleMatchPath,
     ToggleRegex, ToggleWholeWord, UndoQueryText,
 };
+use crate::shell::commands::{
+    OpenEditMenu, OpenFileMenu, OpenHelpMenu, OpenIndexMenu, OpenSearchMenu, OpenSettingsMenu,
+    OpenViewMenu,
+};
 use crate::shell::settings::{
     CloseAction, LANGUAGE_EN_US, LANGUAGE_SYSTEM, LANGUAGE_ZH_CN, THEME_DARK, THEME_LIGHT,
     THEME_SYSTEM,
@@ -78,34 +82,46 @@ impl MenuGroup {
             MenuGroup::Help => "menu_help",
         }
     }
-
-    #[cfg(test)]
-    pub fn open_action(self) -> Box<dyn Action> {
-        use crate::shell::commands::{
-            OpenEditMenu, OpenFileMenu, OpenHelpMenu, OpenIndexMenu, OpenSearchMenu,
-            OpenSettingsMenu, OpenViewMenu,
-        };
-        match self {
-            MenuGroup::File => Box::new(OpenFileMenu),
-            MenuGroup::Edit => Box::new(OpenEditMenu),
-            MenuGroup::View => Box::new(OpenViewMenu),
-            MenuGroup::Search => Box::new(OpenSearchMenu),
-            MenuGroup::Index => Box::new(OpenIndexMenu),
-            MenuGroup::Settings => Box::new(OpenSettingsMenu),
-            MenuGroup::Help => Box::new(OpenHelpMenu),
-        }
-    }
-
-    #[cfg(test)]
-    pub fn keys(self) -> Vec<&'static str> {
-        let action_name = self.open_action().name();
-        crate::shell::commands::key_bindings()
-            .into_iter()
-            .filter(|entry| entry.action == action_name)
-            .map(|entry| entry.shortcut)
-            .collect()
-    }
 }
+
+pub trait OpenMenuAction {
+    const GROUP: MenuGroup;
+}
+
+macro_rules! open_menu_action {
+    ($action:ty, $group:expr) => {
+        impl OpenMenuAction for $action {
+            const GROUP: MenuGroup = $group;
+        }
+    };
+}
+
+open_menu_action!(OpenFileMenu, MenuGroup::File);
+open_menu_action!(OpenEditMenu, MenuGroup::Edit);
+open_menu_action!(OpenViewMenu, MenuGroup::View);
+open_menu_action!(OpenSearchMenu, MenuGroup::Search);
+open_menu_action!(OpenIndexMenu, MenuGroup::Index);
+open_menu_action!(OpenSettingsMenu, MenuGroup::Settings);
+open_menu_action!(OpenHelpMenu, MenuGroup::Help);
+
+pub trait SortByAction {
+    const COLUMN: SortColumn;
+}
+
+macro_rules! sort_by_action {
+    ($action:ty, $column:expr) => {
+        impl SortByAction for $action {
+            const COLUMN: SortColumn = $column;
+        }
+    };
+}
+
+sort_by_action!(SortByName, SortColumn::Name);
+sort_by_action!(SortByLocation, SortColumn::Path);
+sort_by_action!(SortBySize, SortColumn::Size);
+sort_by_action!(SortByDateModified, SortColumn::DateModified);
+sort_by_action!(SortByDateCreated, SortColumn::DateCreated);
+sort_by_action!(SortByExtension, SortColumn::Extension);
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ZoomPreset {
@@ -359,16 +375,6 @@ impl GroupCommand {
         }
     }
 
-    #[cfg(test)]
-    pub fn shortcut(self) -> Option<&'static str> {
-        let action = self.action().or_else(|| self.hint_action())?;
-        let action_name = action.name();
-        crate::shell::commands::key_bindings()
-            .into_iter()
-            .find(|entry| entry.action == action_name)
-            .map(|entry| entry.shortcut)
-    }
-
     pub const fn is_radio_choice(self) -> bool {
         matches!(
             self,
@@ -411,14 +417,24 @@ fn language_label_key(code: &str) -> &'static str {
     }
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum MenuOpenRefresh {
+    None,
+    SourcesIfEmpty,
+}
+
 pub struct MenuGroupSpec {
     pub group: MenuGroup,
+    pub min_width: Option<f32>,
+    pub refresh_on_open: MenuOpenRefresh,
     pub sections: &'static [&'static [GroupCommand]],
 }
 
 pub static DEFAULT_GROUPS: &[MenuGroupSpec] = &[
     MenuGroupSpec {
         group: MenuGroup::File,
+        min_width: None,
+        refresh_on_open: MenuOpenRefresh::None,
         sections: &[
             &[
                 GroupCommand::OpenSelected,
@@ -433,6 +449,8 @@ pub static DEFAULT_GROUPS: &[MenuGroupSpec] = &[
     },
     MenuGroupSpec {
         group: MenuGroup::Edit,
+        min_width: None,
+        refresh_on_open: MenuOpenRefresh::None,
         sections: &[
             &[GroupCommand::UndoQueryText, GroupCommand::RedoQueryText],
             &[
@@ -447,6 +465,8 @@ pub static DEFAULT_GROUPS: &[MenuGroupSpec] = &[
     },
     MenuGroupSpec {
         group: MenuGroup::View,
+        min_width: None,
+        refresh_on_open: MenuOpenRefresh::None,
         sections: &[
             &[GroupCommand::Submenu(
                 "menu_sort",
@@ -497,6 +517,8 @@ pub static DEFAULT_GROUPS: &[MenuGroupSpec] = &[
     },
     MenuGroupSpec {
         group: MenuGroup::Search,
+        min_width: None,
+        refresh_on_open: MenuOpenRefresh::None,
         sections: &[
             &[
                 GroupCommand::ToggleCase,
@@ -518,6 +540,8 @@ pub static DEFAULT_GROUPS: &[MenuGroupSpec] = &[
     },
     MenuGroupSpec {
         group: MenuGroup::Index,
+        min_width: None,
+        refresh_on_open: MenuOpenRefresh::SourcesIfEmpty,
         sections: &[
             &[
                 GroupCommand::OpenIndexJournal,
@@ -532,6 +556,8 @@ pub static DEFAULT_GROUPS: &[MenuGroupSpec] = &[
     },
     MenuGroupSpec {
         group: MenuGroup::Settings,
+        min_width: None,
+        refresh_on_open: MenuOpenRefresh::None,
         sections: &[
             &[
                 GroupCommand::Submenu(
@@ -573,6 +599,8 @@ pub static DEFAULT_GROUPS: &[MenuGroupSpec] = &[
     },
     MenuGroupSpec {
         group: MenuGroup::Help,
+        min_width: Some(crate::app::layout::HELP_MENU_MIN_WIDTH),
+        refresh_on_open: MenuOpenRefresh::None,
         sections: &[&[GroupCommand::CheckForUpdates, GroupCommand::About]],
     },
 ];
@@ -589,30 +617,9 @@ pub fn group_spec(group: MenuGroup) -> &'static MenuGroupSpec {
 }
 
 #[cfg(test)]
-pub fn all_commands() -> Vec<GroupCommand> {
-    fn visit(command: GroupCommand, out: &mut Vec<GroupCommand>) {
-        out.push(command);
-        for section in command.submenu_sections() {
-            for child in *section {
-                visit(*child, out);
-            }
-        }
-    }
-
-    let mut commands = Vec::new();
-    for spec in menu_groups() {
-        for section in spec.sections {
-            for command in *section {
-                visit(*command, &mut commands);
-            }
-        }
-    }
-    commands
-}
-
-#[cfg(test)]
 mod tests {
-    use super::{GroupCommand, MenuGroup, ZoomPreset, all_commands, group_spec, menu_groups};
+    use super::{GroupCommand, MenuGroup, ZoomPreset, group_spec, menu_groups};
+    use crate::app::test_support::{GroupCommandTestExt, MenuGroupTestExt, all_commands};
     use crate::shell::i18n::I18nManager;
     use crate::shell::settings::CloseAction;
     use crate::table::columns::SortColumn;

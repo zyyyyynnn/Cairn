@@ -43,13 +43,11 @@ pub struct Scope {
 
 impl Drop for Scope {
     fn drop(&mut self) {
-        if enabled() {
-            mark(&format!(
-                "{} {:.3}ms",
-                self.label,
-                self.started.elapsed().as_secs_f64() * 1000.0
-            ));
-        }
+        mark(&format!(
+            "{} {:.3}ms",
+            self.label,
+            self.started.elapsed().as_secs_f64() * 1000.0
+        ));
     }
 }
 

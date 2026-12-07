@@ -145,7 +145,7 @@ pub mod layout {
 
     pub fn chrome_height(window: &Window) -> Pixels {
         let bands: f32 = CHROME_BANDS.iter().map(|(_, height)| height).sum();
-        TITLE_BAR_HEIGHT + theme::rem(window) * bands
+        TITLE_BAR_HEIGHT + cairn_ui::theme::rem(window) * bands
     }
 
     pub fn viewport_height(window: &Window) -> Pixels {
@@ -153,7 +153,7 @@ pub mod layout {
     }
 
     pub fn row_height(window: &Window) -> Pixels {
-        theme::rem(window) * ROW_HEIGHT
+        cairn_ui::theme::rem(window) * ROW_HEIGHT
     }
 
     pub const RESULT_PAGE_SIZE: usize = 200;
@@ -422,75 +422,7 @@ pub(crate) struct RenameEditor {
     pub _subscription: Subscription,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum TableRevealPhase {
-    Initial,
-    Waiting,
-    Revealing,
-    Settled,
-}
-
-pub struct TableRevealState {
-    phase: TableRevealPhase,
-    epoch: u64,
-}
-
-impl TableRevealState {
-    pub fn new() -> Self {
-        Self {
-            phase: TableRevealPhase::Initial,
-            epoch: 0,
-        }
-    }
-
-    pub(crate) fn begin_session(&mut self) {
-        self.phase = TableRevealPhase::Waiting;
-    }
-
-    pub(crate) fn start_reveal(&mut self, reduce_motion: bool) -> Option<u64> {
-        if self.phase != TableRevealPhase::Waiting {
-            return None;
-        }
-        self.epoch = self.epoch.wrapping_add(1);
-        if reduce_motion {
-            self.phase = TableRevealPhase::Settled;
-            None
-        } else {
-            self.phase = TableRevealPhase::Revealing;
-            Some(self.epoch)
-        }
-    }
-
-    pub(crate) fn finish_reveal(&mut self, epoch: u64) -> bool {
-        if self.phase == TableRevealPhase::Revealing && self.epoch == epoch {
-            self.phase = TableRevealPhase::Settled;
-            true
-        } else {
-            false
-        }
-    }
-
-    pub(crate) fn is_initial(&self) -> bool {
-        self.phase == TableRevealPhase::Initial
-    }
-
-    pub(crate) fn is_waiting(&self) -> bool {
-        self.phase == TableRevealPhase::Waiting
-    }
-
-    pub(crate) fn is_revealing(&self) -> bool {
-        self.phase == TableRevealPhase::Revealing
-    }
-
-    #[cfg(test)]
-    pub(crate) fn is_settled(&self) -> bool {
-        self.phase == TableRevealPhase::Settled
-    }
-
-    pub(crate) fn epoch(&self) -> u64 {
-        self.epoch
-    }
-}
+pub use crate::motion::TableRevealState;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum WindowLifecycle {
@@ -531,8 +463,8 @@ pub struct CairnApp {
     pub table_reveal: TableRevealState,
     pub(crate) update_state: crate::shell::update::UpdateState,
     pub(crate) window_resize: crate::shell::window_resize::WindowResizeTracker,
+    pub(crate) resize_settle_task: Option<Task<()>>,
     window_resize_subscription: Option<Subscription>,
-    pub(crate) runtime_ports: Arc<dyn crate::startup::AppRuntimePorts>,
     pub(crate) window_activation: SharedWindowActivation,
     pub(crate) lifecycle: WindowLifecycle,
     tray_disconnect: Option<tokio::sync::oneshot::Receiver<()>>,
@@ -540,29 +472,6 @@ pub struct CairnApp {
 }
 
 impl CairnApp {
-    #[cfg(test)]
-    pub fn new(window: &mut Window, cx: &mut Context<'_, Self>) -> Self {
-        let bundle =
-            crate::startup::StartupCoordinator::prepare(&[], &crate::startup::TestBootstrapPorts);
-        Self::new_with_activation(
-            bundle,
-            Rc::new(window_activation::TestWindowActivation::new()),
-            window,
-            cx,
-        )
-    }
-
-    #[cfg(test)]
-    pub fn new_with_test_activation(
-        window: &mut Window,
-        cx: &mut Context<'_, Self>,
-        activation: Rc<window_activation::TestWindowActivation>,
-    ) -> Self {
-        let bundle =
-            crate::startup::StartupCoordinator::prepare(&[], &crate::startup::TestBootstrapPorts);
-        Self::new_with_activation(bundle, activation, window, cx)
-    }
-
     pub(crate) fn new_with_startup(
         startup: crate::startup::StartupBundle,
         window: &mut Window,
@@ -570,13 +479,15 @@ impl CairnApp {
     ) -> Self {
         Self::new_with_activation(
             startup,
-            Rc::new(SystemWindowActivation::from_window(window)),
+            Rc::new(window_activation::WindowActivationKind::System(
+                SystemWindowActivation::from_window(window),
+            )),
             window,
             cx,
         )
     }
 
-    fn new_with_activation(
+    pub(crate) fn new_with_activation(
         startup: crate::startup::StartupBundle,
         window_activation: SharedWindowActivation,
         window: &mut Window,
@@ -589,7 +500,6 @@ impl CairnApp {
             system_dark,
             i18n,
             session,
-            runtime_ports,
         } = startup;
         let start_hidden = plan.start_hidden;
 
@@ -642,7 +552,7 @@ impl CairnApp {
         );
 
         #[cfg(windows)]
-        let (hotkey, hotkey_unavailable) = match runtime_ports.register_hotkey() {
+        let (hotkey, hotkey_unavailable) = match crate::startup::register_global_hotkey() {
             Ok(hotkey) => (hotkey, false),
             Err(err) => {
                 tracing::warn!("global hotkey unavailable: {err}");
@@ -652,7 +562,6 @@ impl CairnApp {
         #[cfg(not(windows))]
         let hotkey_unavailable = false;
 
-        crate::shell::theme::ensure_shell_tokens(cx);
         cairn_ui::locale::init_layout_direction(cx);
 
         let rows_scroll = ScrollHandle::new();
@@ -741,8 +650,8 @@ impl CairnApp {
             table_reveal: TableRevealState::new(),
             update_state: crate::shell::update::UpdateState::Idle,
             window_resize: Default::default(),
+            resize_settle_task: None,
             window_resize_subscription: None,
-            runtime_ports,
             window_activation,
             lifecycle: if start_hidden {
                 WindowLifecycle::Hidden
@@ -762,9 +671,13 @@ impl CairnApp {
                     f32::from(window.bounds().size.width),
                     f32::from(window.bounds().size.height),
                 );
-                if let Observed::Started(epoch) = this.window_resize.observe(size, Instant::now()) {
-                    this.watch_window_resize(epoch, cx);
-                    cx.notify();
+                match this.window_resize.observe(size, Instant::now()) {
+                    Observed::Started(epoch) => {
+                        this.schedule_resize_settle(epoch, cx);
+                        cx.notify();
+                    }
+                    Observed::Continued => {}
+                    Observed::Unchanged => {}
                 }
             }));
         app.schedule_startup_notices(hotkey_unavailable, cx);
@@ -814,23 +727,36 @@ impl CairnApp {
         self.results.summary.clear();
     }
 
+    pub(crate) fn schedule_dissolve_cleanup<F>(
+        &mut self,
+        cx: &mut Context<'_, Self>,
+        epoch: u64,
+        clear: F,
+    ) where
+        F: FnOnce(&mut Self, u64) -> bool + 'static,
+    {
+        cx.spawn(async move |this, cx| {
+            cx.background_executor()
+                .timer(crate::motion::MASK_DISSOLVE_CLEANUP)
+                .await;
+            let _ = this.update(cx, |this, cx| {
+                if clear(this, epoch) {
+                    cx.notify();
+                }
+            });
+        })
+        .detach();
+    }
+
     pub(crate) fn bump_table_reveal(&mut self, cx: &mut Context<'_, Self>) {
         let reduce_motion = cx.reduce_motion();
         let Some(epoch) = self.table_reveal.start_reveal(reduce_motion) else {
             cx.notify();
             return;
         };
-        cx.spawn(async move |this, cx| {
-            cx.background_executor()
-                .timer(crate::motion::MASK_DISSOLVE_CLEANUP)
-                .await;
-            let _ = this.update(cx, |this, cx| {
-                if this.table_reveal.finish_reveal(epoch) {
-                    cx.notify();
-                }
-            });
-        })
-        .detach();
+        self.schedule_dissolve_cleanup(cx, epoch, |this, epoch| {
+            this.table_reveal.finish_reveal(epoch)
+        });
     }
 
     pub(crate) fn note_table_content(&mut self, cx: &mut Context<'_, Self>) {

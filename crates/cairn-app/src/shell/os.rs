@@ -25,7 +25,9 @@
 //! - `delete_to_recycle_bin` runs the native `IFileOperation` pipeline with `FOF_NOCONFIRMATION` after the app's themed confirmation; directories are deleted whole and progress and error UI stay with Windows.
 //! - `rename_path` writes through `IFileOperation::RenameItem` so the rename gets Explorer's undo and error semantics without the index service; name rules are already enforced by `crate::shell::rename`, and an existing neighbour is returned as `TargetExists` before the shell would accept the collision silently.
 
-#[cfg(windows)]
+mod clipboard;
+
+pub use clipboard::{copy_lines, get_clipboard_text, set_clipboard_text};
 use windows::Win32::Foundation::{FILETIME, HWND, PROPERTYKEY};
 #[cfg(windows)]
 use windows::Win32::System::Com::{
@@ -73,11 +75,17 @@ fn owner_hwnd(owner: isize) -> HWND {
     HWND(owner as *mut std::ffi::c_void)
 }
 
+fn log_failed<T, E: std::fmt::Display>(context: &str, result: &Result<T, E>) {
+    if let Err(err) = result {
+        tracing::debug!("{context}: {err}");
+    }
+}
+
 pub fn open_file(path: &str) -> Result<(), Box<dyn std::error::Error>> {
     #[cfg(windows)]
     {
         let wide_path: Vec<u16> = to_wide_path(path);
-        let wide_verb: Vec<u16> = "open\0".encode_utf16().collect();
+        let wide_verb: Vec<u16> = crate::win32::to_wide_literal("open");
 
         let mut exec_info = SHELLEXECUTEINFOW {
             cbSize: size_of::<SHELLEXECUTEINFOW>() as u32,
@@ -151,7 +159,7 @@ pub fn show_properties_dialog(path: &str) -> Result<(), Box<dyn std::error::Erro
     #[cfg(windows)]
     {
         let wide_path: Vec<u16> = to_wide_path(path);
-        let wide_verb: Vec<u16> = "properties\0".encode_utf16().collect();
+        let wide_verb: Vec<u16> = crate::win32::to_wide_literal("properties");
 
         let mut exec_info = SHELLEXECUTEINFOW {
             cbSize: size_of::<SHELLEXECUTEINFOW>() as u32,
@@ -349,7 +357,7 @@ fn operation_was_aborted(operation: &IFileOperation) -> bool {
 
 #[cfg(windows)]
 fn property_key(name: &str) -> Result<PROPERTYKEY, String> {
-    let wide: Vec<u16> = name.encode_utf16().chain(std::iter::once(0)).collect();
+    let wide: Vec<u16> = crate::win32::to_wide_literal(name);
     let mut key = PROPERTYKEY::default();
     // SAFETY: null-terminated canonical name owned for the call's lifetime.
     unsafe { PSGetPropertyKeyFromName(PCWSTR(wide.as_ptr()), &mut key) }
@@ -622,7 +630,9 @@ pub fn restore_from_recycle_bin(
         })?;
         if owner != 0 {
             // SAFETY: the caller supplied the live top-level window for the shell's own UI.
-            let _ = unsafe { operation.SetOwnerWindow(owner_hwnd(owner)) };
+            log_failed("set owner", &unsafe {
+                operation.SetOwnerWindow(owner_hwnd(owner))
+            });
         }
 
         let mut queued_names: Vec<String> = Vec::new();
@@ -779,7 +789,9 @@ pub fn delete_permanently_from_recycle_bin(
         })?;
         if owner != 0 {
             // SAFETY: the caller supplied the live top-level window for the shell's own UI.
-            let _ = unsafe { operation.SetOwnerWindow(owner_hwnd(owner)) };
+            log_failed("set owner", &unsafe {
+                operation.SetOwnerWindow(owner_hwnd(owner))
+            });
         }
 
         let mut queued_names: Vec<String> = Vec::new();
@@ -917,7 +929,9 @@ pub fn delete_to_recycle_bin(paths: &[String], owner: isize) -> Result<(), BinOp
         })?;
         if owner != 0 {
             // SAFETY: the caller supplied the live top-level window for the shell's own UI.
-            let _ = unsafe { operation.SetOwnerWindow(owner_hwnd(owner)) };
+            log_failed("set owner", &unsafe {
+                operation.SetOwnerWindow(owner_hwnd(owner))
+            });
         }
 
         let mut queued_names: Vec<String> = Vec::new();
@@ -1061,117 +1075,12 @@ fn rename_conflicts(code: windows::core::HRESULT) -> bool {
 }
 
 #[cfg(windows)]
-const CF_UNICODETEXT: u32 = 13;
-
-pub fn set_clipboard_text(text: &str) -> Result<(), Box<dyn std::error::Error>> {
-    #[cfg(windows)]
-    {
-        use windows::Win32::System::DataExchange::{
-            CloseClipboard, EmptyClipboard, OpenClipboard, SetClipboardData,
-        };
-        use windows::Win32::System::Memory::{
-            GMEM_MOVEABLE, GlobalAlloc, GlobalLock, GlobalUnlock,
-        };
-
-        let u16_chars: Vec<u16> = text.encode_utf16().chain(std::iter::once(0)).collect();
-        let bytes_len = u16_chars.len() * 2;
-
-        // SAFETY: OpenClipboard opens the clipboard for the current process.
-        unsafe {
-            if OpenClipboard(None).is_err() {
-                return Err("Failed to open clipboard".into());
-            }
-
-            let _ = EmptyClipboard();
-
-            use windows::Win32::Foundation::GlobalFree;
-            let h_mem = GlobalAlloc(GMEM_MOVEABLE, bytes_len);
-            let h_val = match h_mem {
-                Ok(h) => h,
-                Err(err) => {
-                    let _ = CloseClipboard();
-                    return Err(format!("Failed to allocate clipboard memory: {err}").into());
-                }
-            };
-            let ptr = GlobalLock(h_val) as *mut u16;
-            if ptr.is_null() {
-                let _ = GlobalFree(Some(h_val));
-                let _ = CloseClipboard();
-                return Err("Failed to lock clipboard memory".into());
-            }
-            std::ptr::copy_nonoverlapping(u16_chars.as_ptr(), ptr, u16_chars.len());
-            let _ = GlobalUnlock(h_val);
-            if let Err(err) = SetClipboardData(
-                CF_UNICODETEXT,
-                Some(windows::Win32::Foundation::HANDLE(h_val.0)),
-            ) {
-                let _ = GlobalFree(Some(h_val));
-                let _ = CloseClipboard();
-                return Err(format!("Failed to set clipboard data: {err}").into());
-            }
-
-            let _ = CloseClipboard();
-        }
-    }
-    Ok(())
-}
-
-pub fn copy_lines(lines: &[String]) {
-    if lines.is_empty() {
-        return;
-    }
-    let _ = set_clipboard_text(&lines.join("\r\n"));
-}
-
-pub fn get_clipboard_text() -> Option<String> {
-    #[cfg(windows)]
-    {
-        use windows::Win32::System::DataExchange::{
-            CloseClipboard, GetClipboardData, IsClipboardFormatAvailable, OpenClipboard,
-        };
-        use windows::Win32::System::Memory::{GlobalLock, GlobalUnlock};
-
-        // SAFETY: OpenClipboard and GetClipboardData for CF_UNICODETEXT format.
-        unsafe {
-            if IsClipboardFormatAvailable(CF_UNICODETEXT).is_err() {
-                return None;
-            }
-            if OpenClipboard(None).is_err() {
-                return None;
-            }
-            let res = (|| {
-                let handle = GetClipboardData(CF_UNICODETEXT).ok()?;
-                let h_global = windows::Win32::Foundation::HGLOBAL(handle.0);
-                let ptr = GlobalLock(h_global) as *const u16;
-                if ptr.is_null() {
-                    return None;
-                }
-                let mut len = 0;
-                while *ptr.add(len) != 0 {
-                    len += 1;
-                }
-                let slice = std::slice::from_raw_parts(ptr, len);
-                let text = String::from_utf16_lossy(slice);
-                let _ = GlobalUnlock(h_global);
-                Some(text)
-            })();
-            let _ = CloseClipboard();
-            res
-        }
-    }
-    #[cfg(not(windows))]
-    {
-        None
-    }
-}
-
-#[cfg(windows)]
 fn to_wide_path(path: &str) -> Vec<u16> {
     let mut p = path.to_string();
     if p.len() >= 260 && !p.starts_with(r"\\?\") {
         p = format!(r"\\?\{p}");
     }
-    p.encode_utf16().chain(std::iter::once(0)).collect()
+    crate::win32::to_wide_literal(&p)
 }
 
 fn same_file(first: &std::path::Path, second: &std::path::Path) -> bool {
