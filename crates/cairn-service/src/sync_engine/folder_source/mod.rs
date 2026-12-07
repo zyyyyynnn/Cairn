@@ -16,7 +16,7 @@ use cairn_core::DirectorySizeIndex;
 use cairn_core::arena::NamePool;
 use cairn_core::frn_index::{FrnLookup, IndexMemoryFootprint, hashmap_table_bytes};
 use cairn_core::model::FileRecord;
-use cairn_core::path_cache::{DirectoryPathCache, normalize_root};
+use cairn_core::path_cache::{DirectoryPathCache, lexical_normalize_path, normalize_root};
 #[cfg(test)]
 use cairn_core::property_store::PropertySideTables;
 use cairn_core::property_store::SourceId;
@@ -28,6 +28,8 @@ use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, RwLock};
 
+mod content;
+mod events;
 mod scan;
 mod watcher;
 
@@ -87,6 +89,8 @@ pub struct FolderSource {
     last_skipped: u64,
     generation: u64,
     pub(super) property_refresh: super::FolderPropertyRefresh,
+    pending_content_changes: HashSet<u64>,
+    pending_content_deletions: HashSet<u64>,
     live_count: u64,
     volume_id_tag: u16,
 }
@@ -120,6 +124,8 @@ impl FolderSource {
             last_skipped: 0,
             generation: 1,
             property_refresh: super::FolderPropertyRefresh::default(),
+            pending_content_changes: HashSet::new(),
+            pending_content_deletions: HashSet::new(),
             live_count: 0,
             volume_id_tag,
         })
@@ -338,6 +344,7 @@ impl FolderSource {
             ));
         }
 
+        let previous_live = self.live_content_keys();
         self.status.set(VolumeState::Rebuilding);
         let mut records = Vec::new();
         let mut arena = NamePool::default();
@@ -430,6 +437,7 @@ impl FolderSource {
         self.live_count = live_count;
         self.generation = self.generation.wrapping_add(1);
         self.last_skipped = skipped;
+        self.reconcile_content_pending(&previous_live);
         self.status.mark_folder_scanned(self.live_watch_enabled);
         if skipped > 0 {
             self.status.set(VolumeState::SnapshotMode);
@@ -449,6 +457,15 @@ impl FolderSource {
             .map(|n| n.to_string_lossy().into_owned())
             .filter(|n| !n.is_empty())?;
         Some((trimmed.to_ascii_lowercase(), name))
+    }
+
+    fn removal_key(&self, canonical: &Path, raw: &Path) -> Option<(String, String, bool)> {
+        match self.relative_key(canonical) {
+            Some((key, name)) => Some((key, name, false)),
+            None => self
+                .relative_key(&lexical_normalize_path(raw))
+                .map(|(key, name)| (key, name, true)),
+        }
     }
 
     fn parent_idx_for_path(&self, path: &Path) -> Option<u32> {
@@ -594,156 +611,6 @@ impl FolderSource {
         self.presorted.mark_appended(self.records.len(), [idx]);
         Some((key, JournalChangeKind::Created))
     }
-
-    /// Applies a bounded batch of change events. Returns the rescan requirement and the record keys
-    /// touched by the batch so callers can refresh derived indexes for exactly those records.
-    pub fn apply_folder_events(
-        &mut self,
-        events: &[FolderWatchEvent],
-        mut journal: Option<&mut IndexJournal>,
-        now_unix: i64,
-    ) -> FolderApplyOutcome {
-        if self.scan_pending {
-            if events.len() + self.pending_events.len() > FOLDER_CHANGE_BUFFER_CAP
-                || events.iter().any(|event| {
-                    matches!(
-                        event,
-                        FolderWatchEvent::Overflow | FolderWatchEvent::WatchFailed
-                    )
-                })
-            {
-                self.pending_overflow = true;
-                self.pending_events.clear();
-            } else {
-                self.pending_events.extend_from_slice(events);
-            }
-            return FolderApplyOutcome {
-                needs_rescan: false,
-                changed_records: Vec::new(),
-            };
-        }
-        if events.len() > FOLDER_CHANGE_BUFFER_CAP
-            || events.iter().any(|e| {
-                matches!(
-                    e,
-                    FolderWatchEvent::Overflow | FolderWatchEvent::WatchFailed
-                )
-            })
-        {
-            if let Some(j) = journal.as_deref_mut() {
-                j.push(IndexJournalChange {
-                    source_id: self.source_id,
-                    frn: 0,
-                    kind: JournalChangeKind::OverflowRescan,
-                    path: self.display_root().to_string(),
-                    old_path: None,
-                    timestamp_ts: now_unix,
-                });
-            }
-            return FolderApplyOutcome {
-                needs_rescan: true,
-                changed_records: Vec::new(),
-            };
-        }
-        let mut needs_rescan = false;
-        let mut table_changed = false;
-        let mut changed_records = Vec::new();
-
-        for event in events {
-            match event {
-                FolderWatchEvent::Overflow | FolderWatchEvent::WatchFailed => {
-                    return FolderApplyOutcome {
-                        needs_rescan: true,
-                        changed_records,
-                    };
-                }
-                FolderWatchEvent::Added(path) | FolderWatchEvent::Modified(path) => {
-                    if let Some((frn, kind)) = self.upsert_live_path(path, &mut changed_records) {
-                        table_changed = true;
-                        changed_records.push(frn);
-                        if let Some(j) = journal.as_deref_mut() {
-                            j.push(IndexJournalChange {
-                                source_id: self.source_id,
-                                frn,
-                                kind,
-                                path: path.to_string_lossy().into_owned(),
-                                old_path: None,
-                                timestamp_ts: now_unix,
-                            });
-                        }
-                    } else if self.relative_key(path).is_some()
-                        && path.exists()
-                        && !self
-                            .exclusion_rules
-                            .excludes(&ExclusionPath::new(&path.to_string_lossy()))
-                    {
-                        needs_rescan = true;
-                    }
-                }
-                FolderWatchEvent::Removed(path) => {
-                    if let Some((rel_key, _)) = self.relative_key(path) {
-                        let frn = self
-                            .tombstone_subtree(&rel_key, &mut changed_records)
-                            .unwrap_or(0);
-                        table_changed = true;
-                        if let Some(j) = journal.as_deref_mut() {
-                            j.push(IndexJournalChange {
-                                source_id: self.source_id,
-                                frn,
-                                kind: JournalChangeKind::Deleted,
-                                path: path.to_string_lossy().into_owned(),
-                                old_path: None,
-                                timestamp_ts: now_unix,
-                            });
-                        }
-                    }
-                }
-                FolderWatchEvent::Renamed { old_path, new_path } => {
-                    let mut moved_frn = 0;
-                    if let Some((old_key, _)) = self.relative_key(old_path) {
-                        if let Some(&idx) = self.path_to_idx.get(&old_key)
-                            && self.records[idx as usize].is_dir()
-                        {
-                            needs_rescan = true;
-                        }
-                        moved_frn = self
-                            .tombstone_subtree(&old_key, &mut changed_records)
-                            .unwrap_or(0);
-                    }
-                    if let Some((frn, _)) = self.upsert_live_path(new_path, &mut changed_records) {
-                        moved_frn = frn;
-                        changed_records.push(frn);
-                        if self
-                            .frn_to_idx
-                            .first(frn)
-                            .is_some_and(|idx| self.records[idx as usize].is_dir())
-                        {
-                            needs_rescan = true;
-                        }
-                    }
-                    table_changed = true;
-                    if let Some(j) = journal.as_deref_mut() {
-                        j.push(IndexJournalChange {
-                            source_id: self.source_id,
-                            frn: moved_frn,
-                            kind: JournalChangeKind::Renamed,
-                            path: new_path.to_string_lossy().into_owned(),
-                            old_path: Some(old_path.to_string_lossy().into_owned()),
-                            timestamp_ts: now_unix,
-                        });
-                    }
-                }
-            }
-        }
-
-        if table_changed {
-            self.path_cache.clear();
-        }
-        FolderApplyOutcome {
-            needs_rescan,
-            changed_records,
-        }
-    }
 }
 
 struct ScanGuard {
@@ -884,6 +751,11 @@ fn install_scanned_source(
         let Some(old) = folders.get_mut(&source_id) else {
             return false;
         };
+        let previous_live = old.live_content_keys();
+        let carried_changes = std::mem::take(&mut old.pending_content_changes);
+        let carried_deletions = std::mem::take(&mut old.pending_content_deletions);
+        scanned.pending_content_changes = carried_changes;
+        scanned.pending_content_deletions = carried_deletions;
         let (pending, overflow) = old.take_pending_events();
         let live_excluded = old.excluded_paths.clone();
         let exclusions_changed = scanned.excluded_paths != live_excluded;
@@ -947,6 +819,7 @@ fn install_scanned_source(
                 "folder scan skipped unreadable entries; source is snapshot-only"
             );
         }
+        source.reconcile_content_pending(&previous_live);
         let present_keys = source
             .records()
             .iter()
@@ -1250,6 +1123,77 @@ mod tests {
     }
 
     #[test]
+    fn presorted_date_created_and_extension_follow_folder_events() {
+        let dir = tempdir().unwrap();
+        let root = dir.path();
+        fs::write(root.join("beta.log"), "12345678").unwrap();
+        fs::write(root.join("alpha.txt"), "123").unwrap();
+        fs::write(root.join("gamma.TXT"), "12345").unwrap();
+        let mut source = FolderSource::new(SourceId(2401), root).unwrap();
+        source.rescan(&[]).unwrap();
+
+        let live_names = |source: &FolderSource, order: &[u32]| {
+            order
+                .iter()
+                .filter_map(|&idx| {
+                    let record = &source.records()[idx as usize];
+                    (!record.is_tombstone()).then(|| {
+                        source
+                            .arena()
+                            .get_name(record.name_offset, record.name_len)
+                            .to_string()
+                    })
+                })
+                .collect::<Vec<_>>()
+        };
+
+        source.ensure_presorted_column(SortColumn::Extension);
+        assert_eq!(
+            live_names(
+                &source,
+                source.presorted_order(SortColumn::Extension).unwrap()
+            ),
+            ["beta.log", "alpha.txt", "gamma.TXT"]
+        );
+
+        source.ensure_presorted_column(SortColumn::DateCreated);
+        let created_order = source
+            .presorted_order(SortColumn::DateCreated)
+            .unwrap()
+            .to_vec();
+        let reference = {
+            let view = source.view();
+            let disabled = cairn_core::property_store::PropertySideTables::disabled();
+            let ctx = view.sort_context(Some(&disabled));
+            let mut indices: Vec<u32> = (0..view.records.len() as u32).collect();
+            cairn_core::sort::sort_indices_with_spec(
+                &mut indices,
+                &ctx,
+                &cairn_core::sort::SortSpec::single(
+                    SortColumn::DateCreated,
+                    cairn_core::SortDirection::Ascending,
+                ),
+                &cairn_core::engine::CancellationToken::new(),
+            );
+            indices
+        };
+        assert_eq!(created_order, reference);
+
+        fs::write(root.join("aaa.md"), "x").unwrap();
+        let outcome =
+            source.apply_folder_events(&[FolderWatchEvent::Added(root.join("aaa.md"))], None, 1);
+        assert!(!outcome.changed_records.is_empty());
+        assert!(!outcome.needs_rescan);
+        source.ensure_presorted_column(SortColumn::Extension);
+        assert_eq!(
+            live_names(
+                &source,
+                source.presorted_order(SortColumn::Extension).unwrap()
+            ),
+            ["beta.log", "aaa.md", "alpha.txt", "gamma.TXT"]
+        );
+    }
+    #[test]
     fn rescan_aggregates_directory_sizes_like_the_volume_index() {
         let dir = tempdir().unwrap();
         let root = dir.path();
@@ -1265,5 +1209,126 @@ mod tests {
             .find(|record| source.arena().get_name(record.name_offset, record.name_len) == "sub")
             .unwrap();
         assert_eq!(sub.size, 8, "the directory aggregates its descendants");
+    }
+
+    #[test]
+    fn folder_events_with_dot_segments_match_the_canonical_root() {
+        let dir = tempdir().unwrap();
+        let root = dir.path();
+        std::fs::create_dir_all(root.join("sub")).unwrap();
+        std::fs::write(root.join("a.txt"), "x").unwrap();
+        let mut source = FolderSource::new(SourceId(1000), root).unwrap();
+        source.rescan(&[]).unwrap();
+        std::fs::write(root.join("b.txt"), "y").unwrap();
+        let outcome = source.apply_folder_events(
+            &[FolderWatchEvent::Added(root.join("sub/../b.txt"))],
+            None,
+            1,
+        );
+        assert!(!outcome.changed_records.is_empty());
+        assert!(!outcome.needs_rescan);
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn folder_events_keep_leaf_symlinks_under_the_root() {
+        let dir = tempdir().unwrap();
+        let root = dir.path().join("root");
+        std::fs::create_dir_all(&root).unwrap();
+        let outside = dir.path().join("outside.txt");
+        std::fs::write(&outside, "outside").unwrap();
+        std::fs::write(root.join("a.txt"), "x").unwrap();
+        let mut source = FolderSource::new(SourceId(1000), &root).unwrap();
+        source.rescan(&[]).unwrap();
+        let link = root.join("linked.txt");
+        if let Err(error) = std::os::windows::fs::symlink_file(&outside, &link) {
+            let ci = std::env::var("CI")
+                .map(|value| {
+                    let trimmed = value.trim();
+                    !trimmed.is_empty() && trimmed != "false" && trimmed != "0"
+                })
+                .unwrap_or(false);
+            if ci {
+                panic!("symlink creation failed in CI: {error}");
+            }
+            eprintln!("skipping leaf symlink test: {error}");
+            return;
+        }
+        let outcome = source.apply_folder_events(&[FolderWatchEvent::Added(link)], None, 1);
+        assert!(!outcome.changed_records.is_empty());
+        let names: Vec<&str> = source
+            .records()
+            .iter()
+            .filter(|record| !record.is_tombstone())
+            .map(|record| source.arena().get_name(record.name_offset, record.name_len))
+            .collect();
+        assert!(
+            names.contains(&"linked.txt"),
+            "the leaf symlink must be recorded under its own name: {names:?}"
+        );
+        assert!(
+            !names.contains(&"outside.txt"),
+            "the leaf symlink target must not be resolved into the root: {names:?}"
+        );
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn folder_events_retire_records_when_a_parent_becomes_an_outside_junction() {
+        let dir = tempdir().unwrap();
+        let root = dir.path().join("root");
+        let sub = root.join("sub");
+        std::fs::create_dir_all(&sub).unwrap();
+        std::fs::write(sub.join("file.txt"), "x").unwrap();
+        let mut source = FolderSource::new(SourceId(1000), &root).unwrap();
+        source.rescan(&[]).unwrap();
+        let outside_dir = dir.path().join("outside");
+        std::fs::create_dir_all(&outside_dir).unwrap();
+        std::fs::write(outside_dir.join("other.txt"), "outside").unwrap();
+        std::fs::remove_dir_all(&sub).unwrap();
+        if let Err(error) = std::os::windows::fs::symlink_dir(&outside_dir, &sub) {
+            let ci = std::env::var("CI")
+                .map(|value| {
+                    let trimmed = value.trim();
+                    !trimmed.is_empty() && trimmed != "false" && trimmed != "0"
+                })
+                .unwrap_or(false);
+            if ci {
+                panic!("symlink creation failed in CI: {error}");
+            }
+            eprintln!("skipping junction escape test: {error}");
+            return;
+        }
+        let event_sub = source.root_path.join("sub");
+        let outcome = source.apply_folder_events(
+            &[
+                FolderWatchEvent::Removed(event_sub.join("file.txt")),
+                FolderWatchEvent::Added(event_sub.join("other.txt")),
+            ],
+            None,
+            1,
+        );
+        assert!(
+            outcome.needs_rescan,
+            "an escaping parent must converge through a rescan"
+        );
+        assert!(
+            !outcome.changed_records.is_empty(),
+            "the stale record under the replaced parent must be retired"
+        );
+        let live_names: Vec<&str> = source
+            .records()
+            .iter()
+            .filter(|record| !record.is_tombstone())
+            .map(|record| source.arena().get_name(record.name_offset, record.name_len))
+            .collect();
+        assert!(
+            !live_names.contains(&"file.txt"),
+            "the stale record must not stay live: {live_names:?}"
+        );
+        assert!(
+            !live_names.contains(&"other.txt"),
+            "the outside target must not be recorded: {live_names:?}"
+        );
     }
 }

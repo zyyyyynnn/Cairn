@@ -7,6 +7,7 @@
 use crate::arena::NamePool;
 use crate::model::FileRecord;
 use std::collections::HashMap;
+use std::path::{Component, Path, PathBuf};
 use std::sync::{Arc, RwLock};
 
 /// Maximum number of directory paths cached in memory before eviction.
@@ -39,6 +40,86 @@ pub fn drive_letter_prefix(path: &str) -> Option<char> {
     let bytes = path.as_bytes();
     (bytes.len() >= 2 && bytes[0].is_ascii_alphabetic() && bytes[1] == b':')
         .then(|| (bytes[0] as char).to_ascii_uppercase())
+}
+
+pub fn canonical_path(path: &Path) -> PathBuf {
+    if path.is_relative() {
+        return lexical_normalize_path(path);
+    }
+    enum Suffix {
+        Normal(std::ffi::OsString),
+        ParentDir,
+    }
+    let mut suffix: Vec<Suffix> = Vec::new();
+    let mut current = path.to_path_buf();
+    loop {
+        if let Ok(resolved) = std::fs::canonicalize(&current) {
+            let mut out = strip_long_path_prefix(&resolved);
+            for part in suffix.iter().rev() {
+                match part {
+                    Suffix::Normal(name) => out.push(name),
+                    Suffix::ParentDir => {
+                        out.pop();
+                    }
+                }
+            }
+            return out;
+        }
+        match current.components().next_back() {
+            Some(Component::Normal(name)) => {
+                suffix.push(Suffix::Normal(name.to_os_string()));
+            }
+            Some(Component::ParentDir) => suffix.push(Suffix::ParentDir),
+            Some(Component::CurDir) => {}
+            _ => return lexical_normalize_path(path),
+        }
+        if !current.pop() {
+            return lexical_normalize_path(path);
+        }
+    }
+}
+
+pub fn lexical_normalize_path(path: &Path) -> PathBuf {
+    let mut out = PathBuf::new();
+    for component in path.components() {
+        match component {
+            Component::Prefix(prefix) => out.push(prefix.as_os_str()),
+            Component::RootDir => out.push(component.as_os_str()),
+            Component::CurDir => {}
+            Component::ParentDir => match out.components().next_back() {
+                Some(Component::Normal(_)) => {
+                    out.pop();
+                }
+                Some(Component::RootDir) => {}
+                Some(Component::Prefix(_)) => out.push(".."),
+                _ => out.push(".."),
+            },
+            Component::Normal(part) => out.push(part),
+        }
+    }
+    if out.as_os_str().is_empty() {
+        out.push(".");
+    }
+    out
+}
+
+fn strip_long_path_prefix(path: &Path) -> PathBuf {
+    let text = path.to_string_lossy();
+    if let Some(rest) = text.strip_prefix(r"\\?\UNC\") {
+        return PathBuf::from(format!(r"\\{rest}"));
+    }
+    PathBuf::from(strip_device_prefix(&text).to_string())
+}
+
+pub fn canonical_existing_path(path: &Path) -> std::io::Result<PathBuf> {
+    Ok(strip_long_path_prefix(&std::fs::canonicalize(path)?))
+}
+
+pub fn canonical_parent_path(path: &Path) -> PathBuf {
+    match (path.parent(), path.file_name()) {
+        (Some(parent), Some(name)) => canonical_path(parent).join(name),
+        _ => canonical_path(path),
+    }
 }
 
 #[inline]
@@ -435,5 +516,106 @@ mod tests {
         let cached = cache.entry_count();
         assert!(cached > MAX_DIRECTORY_CACHE_ENTRIES * 7 / 10);
         assert!(cached <= MAX_DIRECTORY_CACHE_ENTRIES);
+    }
+
+    #[test]
+    fn canonical_path_resolves_dot_segments_and_missing_leaf() {
+        let base = std::env::temp_dir().join(format!("cairn-canonical-{}", std::process::id()));
+        let leaf_dir = base.join("leaf-dir");
+        std::fs::create_dir_all(&leaf_dir).expect("create leaf dir");
+        let messy = leaf_dir
+            .join("..")
+            .join("leaf-dir")
+            .join(".")
+            .join("leaf.txt");
+        let direct = leaf_dir.join("leaf.txt");
+        assert_eq!(canonical_path(&messy), canonical_path(&direct));
+        assert_eq!(
+            canonical_path(std::path::Path::new("a/./b/../c")),
+            std::path::PathBuf::from("a").join("c")
+        );
+        let _ = std::fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn long_path_prefixes_strip_to_plain_drive_and_unc_forms() {
+        assert_eq!(
+            strip_long_path_prefix(std::path::Path::new(r"\\?\C:\Users\test")),
+            PathBuf::from(r"C:\Users\test")
+        );
+        assert_eq!(
+            strip_long_path_prefix(std::path::Path::new(r"\\?\UNC\server\share\dir")),
+            PathBuf::from(r"\\server\share\dir")
+        );
+        assert_eq!(
+            strip_long_path_prefix(std::path::Path::new(r"C:\Users\test")),
+            PathBuf::from(r"C:\Users\test")
+        );
+    }
+
+    #[test]
+    fn canonical_path_preserves_leading_parent_segments_of_relative_paths() {
+        assert_eq!(
+            canonical_path(std::path::Path::new("../a")),
+            PathBuf::from("..").join("a")
+        );
+        assert_eq!(
+            canonical_path(std::path::Path::new("a/../../b")),
+            PathBuf::from("..").join("b")
+        );
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn canonical_path_keeps_drive_relative_and_root_parent_segments() {
+        assert_eq!(
+            canonical_path(std::path::Path::new(r"C:..\a")),
+            PathBuf::from(r"C:..\a")
+        );
+        assert_eq!(
+            canonical_path(std::path::Path::new(r"C:a\..\..\b")),
+            PathBuf::from(r"C:..\b")
+        );
+        assert_eq!(
+            canonical_path(std::path::Path::new(r"C:\..\a")),
+            PathBuf::from(r"C:\a")
+        );
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn canonical_parent_path_keeps_a_symlink_leaf_name() {
+        let base = std::env::temp_dir().join(format!("cairn-parent-{}", std::process::id()));
+        let real = base.join("real");
+        let dir_link = base.join("link");
+        std::fs::create_dir_all(&real).expect("create real dir");
+        std::fs::write(real.join("target.txt"), "x").expect("write target");
+        let leaf_link = real.join("link.txt");
+        let links_ready = std::os::windows::fs::symlink_dir(&real, &dir_link)
+            .and_then(|()| std::os::windows::fs::symlink_file(real.join("target.txt"), &leaf_link))
+            .is_ok();
+        if !links_ready {
+            let ci = std::env::var("CI")
+                .map(|value| {
+                    let trimmed = value.trim();
+                    !trimmed.is_empty() && trimmed != "false" && trimmed != "0"
+                })
+                .unwrap_or(false);
+            if ci {
+                panic!("symlink creation failed in CI; cannot verify leaf preservation");
+            }
+            eprintln!("skipping leaf symlink test: symlink creation unavailable");
+            let _ = std::fs::remove_dir_all(&base);
+            return;
+        }
+        assert_eq!(
+            canonical_parent_path(&dir_link.join("link.txt")),
+            canonical_path(&real).join("link.txt")
+        );
+        assert_eq!(
+            canonical_path(&dir_link.join("link.txt")),
+            canonical_path(&real.join("target.txt"))
+        );
+        let _ = std::fs::remove_dir_all(&base);
     }
 }

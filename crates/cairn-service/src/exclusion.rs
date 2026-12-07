@@ -10,7 +10,24 @@
 //! disagree about what a rule excludes.
 
 use cairn_core::engine::glob_match;
-use std::path::PathBuf;
+use cairn_core::path_cache::{canonical_path, lexical_normalize_path};
+
+fn fold_path(text: &str) -> String {
+    text.replace('/', "\\")
+        .trim_end_matches('\\')
+        .to_ascii_lowercase()
+}
+use std::path::{Path, PathBuf};
+
+fn folded_forms(path: &Path) -> Vec<String> {
+    let lexical = fold_path(&lexical_normalize_path(path).to_string_lossy());
+    let canonical = fold_path(&canonical_path(path).to_string_lossy());
+    let mut forms = vec![lexical];
+    if canonical != forms[0] {
+        forms.push(canonical);
+    }
+    forms
+}
 
 /// One exclusion rule, read from the configuration.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -22,8 +39,14 @@ pub enum ExclusionRule {
     /// A pattern, e.g. `*.tmp`. Matched case-insensitively against the path as written.
     Glob(String),
     /// A drive-qualified prefix, e.g. `C:\Users`. A path falls under it when it starts with the
-    /// prefix at a segment boundary.
-    AbsolutePrefix(String),
+    /// prefix at a segment boundary. Both the lexical-normalized spelling and the canonical
+    /// spelling are stored at parse time, so a rule matches candidates in either of the rule
+    /// input's own spellings: as written (short-name or junction alias) and canonical. Spellings
+    /// produced by other aliases of the same directory are not enumerated. A junction leaf recorded under a folder root
+    /// keeps its own name instead of its target form, so a rule written with the leaf's target
+    /// path does not exclude that leaf record; a junction subtree is never descended into in any
+    /// case, so this affects only the leaf record's visibility.
+    AbsolutePrefix(Vec<String>),
 }
 
 impl ExclusionRule {
@@ -42,7 +65,9 @@ impl ExclusionRule {
             return None;
         }
         if cleaned.len() >= 2 && cleaned.as_bytes()[1] == b':' {
-            return Some(ExclusionRule::AbsolutePrefix(cleaned.to_ascii_lowercase()));
+            return Some(ExclusionRule::AbsolutePrefix(folded_forms(
+                std::path::Path::new(&cleaned),
+            )));
         }
         let segments: Vec<String> = cleaned
             .split('\\')
@@ -77,12 +102,12 @@ impl ExclusionRule {
                         false,
                     )
             }
-            ExclusionRule::AbsolutePrefix(prefix) => {
+            ExclusionRule::AbsolutePrefix(prefixes) => prefixes.iter().any(|prefix| {
                 path.lower == *prefix
                     || (path.lower.starts_with(prefix.as_str())
                         && (prefix.ends_with('\\')
                             || path.lower.as_bytes().get(prefix.len()) == Some(&b'\\')))
-            }
+            }),
             ExclusionRule::Segments(segments) => path.contains_segments(segments),
         }
     }
@@ -168,28 +193,22 @@ pub struct ExcludedRoots {
 }
 
 impl ExcludedRoots {
-    /// Reads each root with `/` folded into `\` and no trailing separator.
+    /// Reads each root in both its lexical-normalized and canonical spellings, folded.
     pub fn new(roots: &[PathBuf]) -> Self {
-        Self {
-            roots: roots
-                .iter()
-                .map(|root| {
-                    root.to_string_lossy()
-                        .replace('/', "\\")
-                        .trim_end_matches('\\')
-                        .to_ascii_lowercase()
-                })
-                .filter(|root| !root.is_empty())
-                .collect(),
+        let mut folded = Vec::new();
+        for root in roots {
+            for form in folded_forms(root) {
+                if !form.is_empty() && !folded.contains(&form) {
+                    folded.push(form);
+                }
+            }
         }
+        Self { roots: folded }
     }
 
     /// Whether `path` is one of the roots or lies below one of them.
     pub fn excludes(&self, path: &str) -> bool {
-        let path = path
-            .replace('/', "\\")
-            .trim_end_matches('\\')
-            .to_ascii_lowercase();
+        let path = fold_path(path);
         self.roots
             .iter()
             .any(|root| path == *root || is_segment_prefix(&path, root))
@@ -312,5 +331,78 @@ mod tests {
         assert_eq!(single_segment_of(r"target\debug"), None);
         assert_eq!(single_segment_of("*.tmp"), None);
         assert_eq!(single_segment_of(r"C:\Users"), None);
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn excluded_roots_match_through_dot_segments() {
+        let roots = ExcludedRoots::new(&[PathBuf::from(r"C:\Users\test\svc\..\svc\content")]);
+        assert!(roots.excludes(r"C:\Users\test\svc\content\planted.txt"));
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn absolute_rules_match_through_junction_aliases() {
+        use cairn_core::path_cache::canonical_path;
+
+        let dir = tempfile::tempdir().expect("tempdir");
+        let real = dir.path().join("real");
+        std::fs::create_dir_all(&real).expect("create real dir");
+        let alias = dir.path().join("alias");
+        if std::os::windows::fs::symlink_dir(&real, &alias).is_err() {
+            let ci = std::env::var("CI")
+                .map(|value| {
+                    let trimmed = value.trim();
+                    !trimmed.is_empty() && trimmed != "false" && trimmed != "0"
+                })
+                .unwrap_or(false);
+            if ci {
+                panic!("symlink creation failed in CI");
+            }
+            eprintln!("skipping junction alias test: symlink creation unavailable");
+            return;
+        }
+        let rule = ExclusionRule::parse(&alias.to_string_lossy())
+            .expect("alias rule parses as an absolute prefix");
+        let candidate =
+            ExclusionPath::new(&canonical_path(&real.join("file.txt")).to_string_lossy());
+        assert!(
+            rule.excludes_path(&candidate),
+            "an alias rule must match the canonical candidate"
+        );
+        let lexical_candidate = ExclusionPath::new(&alias.join("file.txt").to_string_lossy());
+        assert!(
+            rule.excludes_path(&lexical_candidate),
+            "an alias rule must also match its own lexical spelling"
+        );
+        let roots = ExcludedRoots::new(std::slice::from_ref(&alias));
+        assert!(
+            roots.excludes(&alias.join("file.txt").to_string_lossy()),
+            "an alias root must match its lexical spelling"
+        );
+        assert!(
+            roots.excludes(&canonical_path(&real.join("file.txt")).to_string_lossy()),
+            "an alias root must also match the canonical candidate"
+        );
+        let file_rule = ExclusionRule::parse(&alias.join("file.txt").to_string_lossy())
+            .expect("alias file rule parses as an absolute prefix");
+        assert!(file_rule.excludes_path(&ExclusionPath::new(
+            &alias.join("file.txt").to_string_lossy()
+        )));
+        assert!(file_rule.excludes_path(&ExclusionPath::new(
+            &canonical_path(&real.join("file.txt")).to_string_lossy()
+        )));
+        assert!(!file_rule.excludes_path(&ExclusionPath::new(
+            &alias.join("file.txt.bak").to_string_lossy()
+        )));
+        assert!(!file_rule.excludes_path(&ExclusionPath::new(
+            &canonical_path(&real.join("file.txt.bak")).to_string_lossy()
+        )));
+        assert!(!rule.excludes_path(&ExclusionPath::new(
+            &dir.path().join("alias2").join("file.txt").to_string_lossy()
+        )));
+        assert!(!rule.excludes_path(&ExclusionPath::new(
+            &canonical_path(&dir.path().join("real2").join("file.txt")).to_string_lossy()
+        )));
     }
 }

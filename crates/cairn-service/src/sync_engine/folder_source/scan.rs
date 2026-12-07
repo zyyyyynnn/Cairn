@@ -89,10 +89,9 @@ pub fn normalize_folder_root(path: &Path) -> Result<(PathBuf, String), String> {
         ensure_local_drive(drive)?;
     }
 
-    let canonical = fs::canonicalize(probe)
+    let canonical = cairn_core::path_cache::canonical_existing_path(probe)
         .map_err(|err| format!("folder source {} is unreachable: {err}", probe.display()))?;
     let canonical = canonical.to_string_lossy();
-    let canonical = canonical.strip_prefix(r"\\?\").unwrap_or(&canonical);
     let mut display = canonical.trim_end_matches('\\').to_string();
     if display.len() == 2 {
         display.push('\\');

@@ -764,6 +764,7 @@ fn backfill_marker_for(config: &ServiceConfig) -> BackfillMarker {
         max_bytes: config.content_index_max_bytes,
         excluded_paths: config.excluded_paths.clone(),
         content_excluded_paths: config.content_excluded_paths.clone(),
+        folder_sources: Vec::new(),
         documents: 1,
         completed_ts: unix_now(),
     }
@@ -780,7 +781,7 @@ fn engine_with_completed_backfill(index_dir: &Path, config: &ServiceConfig) -> M
     writer.wait_for_merges().expect("finish content index");
     engine.reopen_content_index_ready();
     assert!(engine.content_index_status().state.is_ready());
-    engine.write_backfill_marker(config);
+    engine.write_backfill_marker(config, engine.folder_source_identities());
     assert!(engine.backfill_marker_path().exists(), "marker was written");
     engine
 }
@@ -808,7 +809,7 @@ fn the_backfill_marker_keeps_the_configuration_the_backfill_ran_with() {
         .push("changed-during-backfill".to_string());
     engine.update_config(changed);
 
-    engine.write_backfill_marker(&snapshot);
+    engine.write_backfill_marker(&snapshot, engine.folder_source_identities());
 
     let marker: BackfillMarker =
         serde_json::from_slice(&std::fs::read(engine.backfill_marker_path()).expect("marker file"))
@@ -994,7 +995,7 @@ fn a_marker_without_a_usable_index_is_discarded() {
     writer.wait_for_merges().expect("finish empty index");
     engine.reopen_content_index_ready();
     assert!(engine.content_index_status().state.is_ready());
-    engine.write_backfill_marker(&config);
+    engine.write_backfill_marker(&config, engine.folder_source_identities());
     assert!(engine.backfill_marker_path().exists());
     assert!(
         !engine.try_resume_content_index(),
