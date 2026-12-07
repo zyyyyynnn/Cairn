@@ -948,6 +948,7 @@ dependencies = [
 name = "cairn-content"
 version = "0.1.2"
 dependencies = [
+ "cairn-core",
  "tantivy",
  "tempfile",
  "thiserror 2.0.21",
@@ -963,6 +964,7 @@ dependencies = [
  "regex",
  "serde",
  "serde_json",
+ "tempfile",
  "thiserror 2.0.21",
 ]
 
@@ -994,6 +996,7 @@ dependencies = [
  "serde",
  "serde_json",
  "thiserror 2.0.21",
+ "tokio",
 ]
 
 [[package]]
@@ -1004,6 +1007,7 @@ dependencies = [
  "cairn-core",
  "cairn-ntfs",
  "cairn-protocol",
+ "cairn-service",
  "clap",
  "crc32fast",
  "memchr",
