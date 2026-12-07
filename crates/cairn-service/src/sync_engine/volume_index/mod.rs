@@ -22,7 +22,7 @@ use cairn_core::property_store::{RecordPropertyData, SourceId};
 use cairn_core::query::SourceView;
 use cairn_core::sort::{PresortedIndices, SortColumn};
 use cairn_ntfs::mft::ExtractedItem;
-use cairn_ntfs::usn::{UsnChange, file_record_flags};
+use cairn_ntfs::usn::UsnChange;
 use cairn_ntfs::volume_identity::VolumeIdentity;
 use cairn_protocol::message::FileRowData;
 use cairn_protocol::status::{
@@ -484,7 +484,6 @@ impl VolumeIndex {
             frn_lookup_bytes: self.frn_to_idx.allocated_bytes(),
             presorted_bytes: self.presorted.allocated_bytes(),
             property_store_bytes: 0,
-            directory_sizes_bytes: 0,
             path_cache_bytes: self.path_cache.allocated_bytes(),
             scratch_bytes: 0,
         }

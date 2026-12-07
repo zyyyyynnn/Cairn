@@ -184,7 +184,7 @@ pub fn lock_verified_installer(
 }
 
 fn installer_parameters(expected_sha256: &str) -> String {
-    format!("/quiet /restart-app /expected-sha256 {expected_sha256}")
+    cairn_protocol::product::silent_install_args(expected_sha256)
 }
 
 #[cfg(windows)]

@@ -10,6 +10,7 @@
 //! Strictly forbids unsafe code and avoids any platform-specific Windows API dependencies.
 
 pub mod arena;
+pub mod atomic_file;
 pub mod dir_size;
 pub mod engine;
 pub mod file_kind;
@@ -19,7 +20,7 @@ pub mod frn_index;
 pub mod index_file;
 pub mod model;
 pub mod path_cache;
-pub mod pinyin;
+pub(crate) mod pinyin;
 mod pinyin_data;
 pub mod property_store;
 pub mod query;
@@ -29,18 +30,21 @@ pub mod text_match;
 pub mod time;
 
 pub use arena::{NamePool, NamePoolPartsError};
+pub use atomic_file::{
+    StagedFile, atomic_replace_file, atomic_write_bytes, atomic_write_bytes_prepared,
+};
 pub use dir_size::DirectorySizeIndex;
 pub use engine::{CancellationToken, glob_match};
 pub use file_kind::FileKind;
 pub use filter::{
     AttribFilter, DateFilter, DateOp, DimensionsFilter, DupeMode, SizeFilter, SizeOp,
 };
-pub use format::format_size_bytes;
+pub use format::{format_count, format_size_bytes};
 pub use frn_index::{FrnLookup, IndexMemoryFootprint};
 pub use model::{
-    FLAG_ARCHIVE, FLAG_COMPRESSED, FLAG_DIRECTORY, FLAG_HIDDEN, FLAG_INDEXED_ATTRIBUTES_MASK,
-    FLAG_READONLY, FLAG_REPARSE_POINT, FLAG_SPARSE, FLAG_SYSTEM, FLAG_TOMBSTONE, FileRecord,
-    WIN32_ATTR_ARCHIVE, WIN32_ATTR_COMPRESSED, WIN32_ATTR_DIRECTORY, WIN32_ATTR_HIDDEN,
+    CONTENT_INDEX_EXTENSIONS, FLAG_ARCHIVE, FLAG_DIRECTORY, FLAG_HIDDEN,
+    FLAG_INDEXED_ATTRIBUTES_MASK, FLAG_READONLY, FLAG_REPARSE_POINT, FLAG_SYSTEM, FLAG_TOMBSTONE,
+    FileRecord, WIN32_ATTR_ARCHIVE, WIN32_ATTR_COMPRESSED, WIN32_ATTR_DIRECTORY, WIN32_ATTR_HIDDEN,
     WIN32_ATTR_READONLY, WIN32_ATTR_REPARSE_POINT, WIN32_ATTR_SPARSE_FILE, WIN32_ATTR_SYSTEM,
     flags_from_win32_attributes,
 };
@@ -54,9 +58,7 @@ pub use sort::{
     PresortedIndices, SortColumn, SortContext, SortDirection, SortKey, SortSpec,
     compare_cross_source_records, sort_indices_with_spec,
 };
-pub use syntax::{
-    QueryDefaults, QueryExpr, SearchTerm, parse_query, parse_query_with, parse_search_term,
-};
+pub use syntax::{QueryDefaults, QueryExpr, SearchTerm, parse_query, parse_query_with};
 
 #[cfg(test)]
 mod proptests {

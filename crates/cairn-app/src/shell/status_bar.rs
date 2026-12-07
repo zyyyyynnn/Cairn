@@ -35,18 +35,6 @@ impl StatusBarModel {
     }
 }
 
-pub(crate) fn format_count(count: usize) -> String {
-    let digits = count.to_string();
-    let mut grouped = String::with_capacity(digits.len() + digits.len() / 3);
-    for (index, digit) in digits.chars().enumerate() {
-        if index > 0 && (digits.len() - index).is_multiple_of(3) {
-            grouped.push(',');
-        }
-        grouped.push(digit);
-    }
-    grouped
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -63,14 +51,6 @@ mod tests {
             indexed_count,
             usn_enabled: true,
         }
-    }
-
-    #[test]
-    fn million_scale_counts_are_grouped() {
-        assert_eq!(format_count(0), "0");
-        assert_eq!(format_count(999), "999");
-        assert_eq!(format_count(1000), "1,000");
-        assert_eq!(format_count(1_437_236), "1,437,236");
     }
 
     #[test]

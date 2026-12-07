@@ -27,14 +27,6 @@ enum Placement {
 }
 
 impl DirectorySizeIndex {
-    pub fn allocated_bytes(&self) -> usize {
-        self.sizes.capacity() * size_of::<u64>()
-            + (self.child_starts.capacity()
-                + self.child_records.capacity()
-                + self.root_children.capacity())
-                * size_of::<u32>()
-    }
-
     pub fn build(records: &[FileRecord], arena: &NamePool) -> Self {
         let n = records.len();
         let root_record = find_root_record(records, arena);
@@ -97,31 +89,23 @@ impl DirectorySizeIndex {
         let mut stack = self.root_children.clone();
         while let Some(idx) = stack.pop() {
             order.push(idx);
-            stack.extend_from_slice(self.children_of(Some(idx)));
+            stack.extend_from_slice(self.children_of(idx));
         }
         for &idx in order.iter().rev() {
             let record = &records[idx as usize];
             let own = if record.is_file() { record.size } else { 0 };
-            let children = self
-                .children_of(Some(idx))
-                .iter()
-                .fold(0u64, |total, &child| {
-                    total.saturating_add(self.sizes[child as usize])
-                });
+            let children = self.children_of(idx).iter().fold(0u64, |total, &child| {
+                total.saturating_add(self.sizes[child as usize])
+            });
             self.sizes[idx as usize] = own.saturating_add(children);
         }
     }
 
-    fn children_of(&self, dir_idx: Option<u32>) -> &[u32] {
-        match dir_idx {
-            None => &self.root_children,
-            Some(idx) => {
-                let idx = idx as usize;
-                match (self.child_starts.get(idx), self.child_starts.get(idx + 1)) {
-                    (Some(&start), Some(&end)) => &self.child_records[start as usize..end as usize],
-                    _ => &[],
-                }
-            }
+    fn children_of(&self, dir_idx: u32) -> &[u32] {
+        let idx = dir_idx as usize;
+        match (self.child_starts.get(idx), self.child_starts.get(idx + 1)) {
+            (Some(&start), Some(&end)) => &self.child_records[start as usize..end as usize],
+            _ => &[],
         }
     }
 

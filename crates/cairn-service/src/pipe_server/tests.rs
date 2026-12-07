@@ -4,8 +4,12 @@
 
 use super::*;
 use crate::config::ServiceConfig;
+use cairn_core::query::QueryDegradedReason;
 use cairn_core::sort::SortColumn;
-use cairn_protocol::message::ERROR_CODE_ADMIN_ONLY_QUERY;
+use cairn_protocol::codec::try_decode_frame;
+use cairn_protocol::codec::{encode_frame_into, encode_frame_with_version, peek_frame_header};
+use cairn_protocol::message::{ERROR_CODE_ADMIN_ONLY_QUERY, FileRowData};
+use tokio::io::{AsyncReadExt, AsyncWriteExt};
 
 struct Harness {
     _dirs: tempfile::TempDir,
@@ -364,7 +368,14 @@ fn rescan_reports_failure_instead_of_claiming_success() {
 #[test]
 fn a_mismatched_peer_receives_a_frame_under_its_own_protocol_version() {
     let peer_protocol_version = PROTOCOL_VERSION + 1;
-    let frame = protocol_mismatch_frame(peer_protocol_version, PROTOCOL_VERSION).expect("encode");
+    let frame = encode_frame_with_version(
+        peer_protocol_version,
+        &Envelope {
+            volumes: Vec::new(),
+            payload: version_mismatch(PROTOCOL_VERSION, u32::from(peer_protocol_version)),
+        },
+    )
+    .expect("encode");
     let header = peek_frame_header(&frame)
         .expect("read header")
         .expect("complete header");
@@ -1139,7 +1150,7 @@ fn frame_read_times_out_for_partial_and_idle_connections() {
                 r"\\.\pipe\cairn-test-timeout-{}",
                 std::process::id() ^ 0xA5A5_u32
             );
-            let mut server = ServerOptions::new()
+            let server = ServerOptions::new()
                 .first_pipe_instance(true)
                 .create(&pipe_name)
                 .unwrap();
@@ -1155,6 +1166,7 @@ fn frame_read_times_out_for_partial_and_idle_connections() {
             });
 
             server.connect().await.unwrap();
+            let mut server = FramedPipeStream::new(server);
             let mut buf = [0u8; 64];
 
             let partial_err = read_frame_chunk_with_timeout(

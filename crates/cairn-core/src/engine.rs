@@ -114,7 +114,7 @@ pub(crate) fn execute_query_with_context(
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum GlobToken {
+enum GlobToken {
     Star,
     DoubleStar,
     Question,
@@ -340,23 +340,7 @@ impl CompiledGlob {
                         return false;
                     }
                     if t_bytes.is_ascii() {
-                        return match folded_bytes {
-                            Some(folded) if !case_sensitive => finder.find(folded).is_some(),
-                            _ if case_sensitive => finder.find(t_bytes).is_some(),
-                            _ => {
-                                if t_bytes.len() <= 256 {
-                                    let mut lower_buf = [0u8; 256];
-                                    for (dst, &src) in lower_buf.iter_mut().zip(t_bytes.iter()) {
-                                        *dst = src.to_ascii_lowercase();
-                                    }
-                                    finder.find(&lower_buf[..t_bytes.len()]).is_some()
-                                } else {
-                                    let lower: Vec<u8> =
-                                        t_bytes.iter().map(u8::to_ascii_lowercase).collect();
-                                    finder.find(&lower).is_some()
-                                }
-                            }
-                        };
+                        return find_ascii_folded(finder, t_bytes, case_sensitive, folded_bytes);
                     }
                 }
             }
@@ -387,22 +371,6 @@ fn evaluate_compiled_expr(
             !evaluate_compiled_expr(rec, idx, ctx, inner, path_matches, path_cache)
         }
     }
-}
-
-#[inline]
-fn has_extra_constraints(term: &SearchTerm) -> bool {
-    term.depth_filter.is_some()
-        || term.child_filter.is_some()
-        || term.child_count_filter.is_some()
-        || term.child_file_count_filter.is_some()
-        || term.child_folder_count_filter.is_some()
-        || term.empty_folder_only
-        || term.dupe_mode.is_some()
-        || term.length_filter.is_some()
-        || term.author_filter.is_some()
-        || term.tags_filter.is_some()
-        || term.dimensions_filter.is_some()
-        || term.framerate_filter.is_some()
 }
 
 fn evaluate_compiled_term(
@@ -492,7 +460,7 @@ fn evaluate_compiled_term(
         return false;
     }
 
-    if let Some(parent_req) = &term.parent_filter {
+    if let Some(parent_req) = &term.hierarchy.parent_filter {
         let actual_parent =
             ctx.path_cache
                 .get_parent_path_with_root(ctx.records, ctx.arena, ctx.root, idx);
@@ -503,7 +471,7 @@ fn evaluate_compiled_term(
         }
     }
 
-    if has_extra_constraints(term) && !crate::query::eval_extra_term(term, rec, idx, ctx) {
+    if term.has_extra_constraints() && !crate::query::eval_extra_term(term, rec, idx, ctx) {
         return false;
     }
 
@@ -520,17 +488,7 @@ fn evaluate_compiled_term(
     } else {
         let name = ctx.arena.get_name(rec.name_offset, rec.name_len);
         let folded_name = ctx.arena.get_folded(rec.name_offset, rec.name_len);
-        if term.is_regex
-            || term.whole_filename
-            || term.case_sensitive
-            || term.whole_words
-            || term.prefix
-            || term.suffix
-            || term.start_with
-            || term.end_with
-            || term.pinyin
-            || plan.text_opts.needs_custom_normalization()
-        {
+        if !term.is_plain_substring() {
             match_compiled_text(name, Some(folded_name), plan)
         } else {
             plan.finder.find(folded_name).is_some()
@@ -666,6 +624,31 @@ fn match_normalized_text(
     norm_target.contains(norm_query)
 }
 
+#[inline]
+fn find_ascii_folded(
+    finder: &Finder<'static>,
+    target: &[u8],
+    case_sensitive: bool,
+    folded: Option<&[u8]>,
+) -> bool {
+    match folded {
+        Some(folded) if !case_sensitive => finder.find(folded).is_some(),
+        _ if case_sensitive => finder.find(target).is_some(),
+        _ => {
+            if target.len() <= 256 {
+                let mut lower_buf = [0u8; 256];
+                for (dst, &src) in lower_buf.iter_mut().zip(target.iter()) {
+                    *dst = src.to_ascii_lowercase();
+                }
+                finder.find(&lower_buf[..target.len()]).is_some()
+            } else {
+                let lower: Vec<u8> = target.iter().map(u8::to_ascii_lowercase).collect();
+                finder.find(&lower).is_some()
+            }
+        }
+    }
+}
+
 fn match_compiled_text(target: &str, folded_bytes: Option<&[u8]>, plan: &CompiledTermPlan) -> bool {
     let term = &plan.term;
     let query = term.text.as_str();
@@ -782,26 +765,13 @@ fn match_compiled_text(target: &str, folded_bytes: Option<&[u8]>, plan: &Compile
     if term.case_sensitive {
         target.contains(query)
     } else if plan.ascii_lower_bytes.is_some() {
-        let t_bytes = target.as_bytes();
-        if t_bytes.len() < query.len() {
-            false
-        } else if t_bytes.len() <= 256 {
-            let mut lower_buf = [0u8; 256];
-            for (dst, &src) in lower_buf.iter_mut().zip(t_bytes.iter()) {
-                *dst = src.to_ascii_lowercase();
-            }
-            plan.finder.find(&lower_buf[..t_bytes.len()]).is_some()
-        } else {
-            let lower: Vec<u8> = t_bytes.iter().map(u8::to_ascii_lowercase).collect();
-            plan.finder.find(&lower).is_some()
-        }
+        find_ascii_folded(&plan.finder, target.as_bytes(), false, None)
     } else {
         target.to_lowercase().contains(&plan.lower)
     }
 }
 
-/// Unicode-aware glob token parsing supporting `*` (no separator), `**` (with separators), and `?` (single char).
-pub fn parse_glob_tokens(pattern: &str, case_sensitive: bool) -> Vec<GlobToken> {
+fn parse_glob_tokens(pattern: &str, case_sensitive: bool) -> Vec<GlobToken> {
     let p_chars: Vec<char> = pattern.chars().collect();
     let mut tokens = Vec::new();
     let mut i = 0;
@@ -833,15 +803,10 @@ pub fn parse_glob_tokens(pattern: &str, case_sensitive: bool) -> Vec<GlobToken> 
     tokens
 }
 
-/// Matches precompiled glob tokens against text without reparsing the pattern.
-pub fn match_glob_tokens(tokens: &[GlobToken], text: &str, case_sensitive: bool) -> bool {
-    match_glob_tokens_nfa(tokens, text, case_sensitive)
-}
-
 /// Unicode-aware glob matching supporting `*` (no separator), `**` (with separators), and `?` (single char).
 pub fn glob_match(pattern: &str, text: &str, case_sensitive: bool) -> bool {
     let tokens = parse_glob_tokens(pattern, case_sensitive);
-    match_glob_tokens(&tokens, text, case_sensitive)
+    match_glob_tokens_nfa(&tokens, text, case_sensitive)
 }
 
 fn match_glob_tokens_nfa(tokens: &[GlobToken], text: &str, case_sensitive: bool) -> bool {
@@ -1293,6 +1258,46 @@ mod tests {
         assert!(
             hits.is_empty(),
             "an invalid pattern must not match: {hits:?}"
+        );
+    }
+
+    #[test]
+    fn invalid_regex_term_composes_with_boolean_operators() {
+        use crate::syntax::parse_query;
+
+        let (pool, records) = records_of(&["report.log", "notes.txt"]);
+        let path_cache = DirectoryPathCache::new();
+        let cancel = CancellationToken::new();
+
+        let or_hits = matching_rows(
+            &records,
+            &pool,
+            &path_cache,
+            &parse_query("regex:[ | report"),
+            &cancel,
+        );
+        assert_eq!(or_hits, vec![0], "the valid OR branch still hits");
+
+        let and_hits = matching_rows(
+            &records,
+            &pool,
+            &path_cache,
+            &parse_query("regex:[ report"),
+            &cancel,
+        );
+        assert!(and_hits.is_empty(), "an invalid AND term matches nothing");
+
+        let not_hits = matching_rows(
+            &records,
+            &pool,
+            &path_cache,
+            &parse_query("!regex:["),
+            &cancel,
+        );
+        assert_eq!(
+            not_hits,
+            vec![0, 1],
+            "a negated invalid term matches everything"
         );
     }
 

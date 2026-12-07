@@ -26,6 +26,26 @@ pub struct SizeFilter {
     pub op: SizeOp,
 }
 
+fn split_cmp_op(s: &str) -> (&'static str, &str) {
+    if let Some(rest) = s.strip_prefix(">=") {
+        (">=", rest)
+    } else if let Some(rest) = s.strip_prefix("<=") {
+        ("<=", rest)
+    } else if let Some(rest) = s.strip_prefix("!=") {
+        ("!=", rest)
+    } else if let Some(rest) = s.strip_prefix("==") {
+        ("==", rest)
+    } else if let Some(rest) = s.strip_prefix('>') {
+        (">", rest)
+    } else if let Some(rest) = s.strip_prefix('<') {
+        ("<", rest)
+    } else if let Some(rest) = s.strip_prefix('=') {
+        ("=", rest)
+    } else {
+        ("", s)
+    }
+}
+
 impl SizeFilter {
     pub fn matches(&self, size: u64) -> bool {
         match self.op {
@@ -67,44 +87,22 @@ impl SizeFilter {
             });
         }
 
-        if let Some(rest) = trimmed.strip_prefix(">=") {
-            Some(Self {
-                op: SizeOp::Gte(parse_val(rest)?),
-            })
-        } else if let Some(rest) = trimmed.strip_prefix('>') {
-            Some(Self {
-                op: SizeOp::Gt(parse_val(rest)?),
-            })
-        } else if let Some(rest) = trimmed.strip_prefix("<=") {
-            Some(Self {
-                op: SizeOp::Lte(parse_val(rest)?),
-            })
-        } else if let Some(rest) = trimmed.strip_prefix('<') {
-            Some(Self {
-                op: SizeOp::Lt(parse_val(rest)?),
-            })
-        } else if let Some(rest) = trimmed.strip_prefix("!=") {
-            Some(Self {
-                op: SizeOp::Neq(parse_val(rest)?),
-            })
-        } else if let Some(rest) = trimmed.strip_prefix("==") {
-            Some(Self {
-                op: SizeOp::Eq(parse_val(rest)?),
-            })
-        } else if let Some(rest) = trimmed.strip_prefix('=') {
-            Some(Self {
-                op: SizeOp::Eq(parse_val(rest)?),
-            })
-        } else {
-            Some(Self {
-                op: SizeOp::Eq(parse_val(trimmed)?),
-            })
-        }
+        let (cmp_op, rest) = split_cmp_op(trimmed);
+        let value = parse_val(rest)?;
+        Some(Self {
+            op: match cmp_op {
+                ">=" => SizeOp::Gte(value),
+                ">" => SizeOp::Gt(value),
+                "<=" => SizeOp::Lte(value),
+                "<" => SizeOp::Lt(value),
+                "!=" => SizeOp::Neq(value),
+                _ => SizeOp::Eq(value),
+            },
+        })
     }
 }
 
-/// Parses an unsigned integer comparison or range filter (`len:`, `depth:`, `childcount:`).
-pub fn parse_u64_filter(s: &str) -> Option<SizeFilter> {
+pub(crate) fn parse_u64_filter(s: &str) -> Option<SizeFilter> {
     SizeFilter::parse_with(s, parse_plain_u64)
 }
 
@@ -112,8 +110,7 @@ fn parse_plain_u64(s: &str) -> Option<u64> {
     s.trim().parse::<u64>().ok()
 }
 
-/// Parses duration values (`length:`, `duration:`) into milliseconds.
-pub fn parse_duration_filter(s: &str) -> Option<SizeFilter> {
+pub(crate) fn parse_duration_filter(s: &str) -> Option<SizeFilter> {
     SizeFilter::parse_with(s, parse_duration_ms)
 }
 
@@ -208,8 +205,7 @@ fn parse_duration_ms(s: &str) -> Option<u64> {
     finite_scaled_u64(bare_secs, 1000.0)
 }
 
-/// Parses framerate filters (`framerate:`, `fps:`) scaled by 1000 (`milli-fps`).
-pub fn parse_framerate_filter(s: &str) -> Option<SizeFilter> {
+pub(crate) fn parse_framerate_filter(s: &str) -> Option<SizeFilter> {
     SizeFilter::parse_with(s, parse_framerate_mfps)
 }
 
@@ -324,23 +320,7 @@ impl DimensionsFilter {
             _ => {}
         }
 
-        let (op_prefix, body) = if let Some(rest) = trimmed.strip_prefix(">=") {
-            (">=", rest)
-        } else if let Some(rest) = trimmed.strip_prefix("<=") {
-            ("<=", rest)
-        } else if let Some(rest) = trimmed.strip_prefix("!=") {
-            ("!=", rest)
-        } else if let Some(rest) = trimmed.strip_prefix("==") {
-            ("==", rest)
-        } else if let Some(rest) = trimmed.strip_prefix('>') {
-            (">", rest)
-        } else if let Some(rest) = trimmed.strip_prefix('<') {
-            ("<", rest)
-        } else if let Some(rest) = trimmed.strip_prefix('=') {
-            ("=", rest)
-        } else {
-            ("", trimmed)
-        };
+        let (op_prefix, body) = split_cmp_op(trimmed);
 
         let sep = ['x', 'X', '*', '×'];
         let (w_raw, h_raw) = body.split_once(sep)?;
@@ -479,49 +459,40 @@ impl DateFilter {
             });
         }
 
-        if let Some(rest) = trimmed.strip_prefix("!=") {
-            let (start, end) = parse_date_span(rest, now_sec)?;
-            Some(Self {
-                op: DateOp::Neq(start, end),
-            })
-        } else if let Some(rest) = trimmed.strip_prefix(">=") {
-            let (val, _) = parse_date_span(rest, now_sec)?;
-            Some(Self {
-                op: DateOp::Gt(val),
-            })
-        } else if let Some(rest) = trimmed.strip_prefix('>') {
-            let (_, val) = parse_date_span(rest, now_sec)?;
-            Some(Self {
-                op: DateOp::Gt(val),
-            })
-        } else if let Some(rest) = trimmed.strip_prefix("<=") {
-            let (_, val) = parse_date_span(rest, now_sec)?;
-            Some(Self {
-                op: DateOp::Lt(val),
-            })
-        } else if let Some(rest) = trimmed.strip_prefix('<') {
-            let (val, _) = parse_date_span(rest, now_sec)?;
-            Some(Self {
-                op: DateOp::Lt(val),
-            })
-        } else if let Some(rest) = trimmed
-            .strip_prefix("==")
-            .or_else(|| trimmed.strip_prefix('='))
-        {
-            let (start, end) = parse_date_span(rest, now_sec)?;
-            Some(Self {
-                op: DateOp::Range(start, end),
-            })
-        } else {
-            let (start, end) = parse_date_span(trimmed, now_sec)?;
-            Some(Self {
-                op: DateOp::Range(start, end),
-            })
-        }
+        let (cmp_op, rest) = split_cmp_op(trimmed);
+        let (start, end) = parse_date_span(rest, now_sec)?;
+        Some(Self {
+            op: match cmp_op {
+                "!=" => DateOp::Neq(start, end),
+                ">=" => DateOp::Gt(start),
+                ">" => DateOp::Gt(end),
+                "<=" => DateOp::Lt(end),
+                "<" => DateOp::Lt(start),
+                _ => DateOp::Range(start, end),
+            },
+        })
     }
 }
 
-pub fn parse_date_span(s: &str, now_sec: i64) -> Option<(i64, i64)> {
+const RELATIVE_TIME_UNITS: &[(&[&str], i64)] = &[
+    (&["years", "year"], 365 * 86400),
+    (&["months", "month"], 30 * 86400),
+    (&["weeks", "week"], 7 * 86400),
+    (&["days", "day"], 86400),
+    (&["hours", "hour"], 3600),
+    (&["minutes", "minute", "mins", "min"], 60),
+    (&["seconds", "second", "secs", "sec"], 1),
+];
+
+fn month_end_timestamp(year: i64, month: i64) -> i64 {
+    if month == 12 {
+        ymd_to_timestamp(year + 1, 1, 1)
+    } else {
+        ymd_to_timestamp(year, month + 1, 1)
+    }
+}
+
+fn parse_date_span(s: &str, now_sec: i64) -> Option<(i64, i64)> {
     let s = s.trim().to_ascii_lowercase();
     let cur_days = now_sec.div_euclid(86400);
     let start_of_today = cur_days * 86400;
@@ -571,12 +542,7 @@ pub fn parse_date_span(s: &str, now_sec: i64) -> Option<(i64, i64)> {
     if let Some(m) = month_idx {
         let (cur_y, _, _) = days_to_ymd(cur_days);
         let start = ymd_to_timestamp(cur_y, m, 1);
-        let end = if m == 12 {
-            ymd_to_timestamp(cur_y + 1, 1, 1)
-        } else {
-            ymd_to_timestamp(cur_y, m + 1, 1)
-        };
-        return Some((start, end));
+        return Some((start, month_end_timestamp(cur_y, m)));
     }
 
     let weekday_idx = match s.as_str() {
@@ -596,52 +562,12 @@ pub fn parse_date_span(s: &str, now_sec: i64) -> Option<(i64, i64)> {
         return Some((start, start + 86400));
     }
 
-    if let Some(n_str) = s.strip_suffix("years").or_else(|| s.strip_suffix("year")) {
-        let n: i64 = n_str.trim().parse().ok()?;
-        let delta = (n >= 0).then(|| n.checked_mul(365 * 86400)).flatten()?;
-        return Some((now_sec.checked_sub(delta)?, now_sec));
-    }
-    if let Some(n_str) = s.strip_suffix("months").or_else(|| s.strip_suffix("month")) {
-        let n: i64 = n_str.trim().parse().ok()?;
-        let delta = (n >= 0).then(|| n.checked_mul(30 * 86400)).flatten()?;
-        return Some((now_sec.checked_sub(delta)?, now_sec));
-    }
-    if let Some(n_str) = s.strip_suffix("weeks").or_else(|| s.strip_suffix("week")) {
-        let n: i64 = n_str.trim().parse().ok()?;
-        let delta = (n >= 0).then(|| n.checked_mul(7 * 86400)).flatten()?;
-        return Some((now_sec.checked_sub(delta)?, now_sec));
-    }
-    if let Some(n_str) = s.strip_suffix("days").or_else(|| s.strip_suffix("day")) {
-        let n: i64 = n_str.trim().parse().ok()?;
-        let delta = (n >= 0).then(|| n.checked_mul(86400)).flatten()?;
-        return Some((now_sec.checked_sub(delta)?, now_sec));
-    }
-    if let Some(n_str) = s.strip_suffix("hours").or_else(|| s.strip_suffix("hour")) {
-        let n: i64 = n_str.trim().parse().ok()?;
-        let delta = (n >= 0).then(|| n.checked_mul(3600)).flatten()?;
-        return Some((now_sec.checked_sub(delta)?, now_sec));
-    }
-    if let Some(n_str) = s
-        .strip_suffix("minutes")
-        .or_else(|| s.strip_suffix("minute"))
-        .or_else(|| s.strip_suffix("mins"))
-        .or_else(|| s.strip_suffix("min"))
-    {
-        let n: i64 = n_str.trim().parse().ok()?;
-        let delta = (n >= 0).then(|| n.checked_mul(60)).flatten()?;
-        return Some((now_sec.checked_sub(delta)?, now_sec));
-    }
-    if let Some(n_str) = s
-        .strip_suffix("seconds")
-        .or_else(|| s.strip_suffix("second"))
-        .or_else(|| s.strip_suffix("secs"))
-        .or_else(|| s.strip_suffix("sec"))
-    {
-        let n: i64 = n_str.trim().parse().ok()?;
-        return (n >= 0)
-            .then(|| now_sec.checked_sub(n))
-            .flatten()
-            .map(|start| (start, now_sec));
+    for (suffixes, secs_per_unit) in RELATIVE_TIME_UNITS.iter().copied() {
+        if let Some(n_str) = suffixes.iter().find_map(|suffix| s.strip_suffix(suffix)) {
+            let n: i64 = n_str.trim().parse().ok()?;
+            let delta = (n >= 0).then(|| n.checked_mul(secs_per_unit)).flatten()?;
+            return Some((now_sec.checked_sub(delta)?, now_sec));
+        }
     }
 
     if let Some((m_str, y_str)) = s.split_once('/')
@@ -650,12 +576,7 @@ pub fn parse_date_span(s: &str, now_sec: i64) -> Option<(i64, i64)> {
         && (1601..=9999).contains(&y)
     {
         let start = ymd_to_timestamp(y, m, 1);
-        let end = if m == 12 {
-            ymd_to_timestamp(y + 1, 1, 1)
-        } else {
-            ymd_to_timestamp(y, m + 1, 1)
-        };
-        return Some((start, end));
+        return Some((start, month_end_timestamp(y, m)));
     }
 
     if s.len() == 10 && s.as_bytes()[4] == b'-' && s.as_bytes()[7] == b'-' {

@@ -5,7 +5,8 @@
 use super::common::{CLI_PAGE_SIZE, CliTransport, TransportError};
 use cairn_core::property_store::RecordPropertyData;
 use cairn_core::query::QueryDegradedReason;
-use cairn_protocol::message::{FileRowData, ResponsePayload};
+use cairn_protocol::message::{ClientRequest, FileRowData, ResponsePayload};
+use cairn_protocol::product::SERVICE_EXE_NAME;
 use std::fs::File;
 use std::io::{BufWriter, Write};
 use std::path::Path;
@@ -26,10 +27,14 @@ pub(super) fn write_transport_error(
 ) -> ExitCode {
     match error {
         TransportError::Connect(e) => {
-            let _ = writeln!(err, "Error: Cannot connect to Cairn Service: {e}");
             let _ = writeln!(
                 err,
-                "Please ensure Cairn Service is running (or start via `CairnService --console`)."
+                "Error: Cannot connect to Cairn Service: {}",
+                sanitize_terminal(&e)
+            );
+            let _ = writeln!(
+                err,
+                "Please ensure Cairn Service is running (or start via `{SERVICE_EXE_NAME} --console`)."
             );
             ExitCode::from(2)
         }
@@ -50,11 +55,17 @@ pub(super) fn write_json_output(
         .map_err(std::io::Error::other)
         .and_then(|()| buf.write_all(b"\n"))
         .and_then(|()| buf.flush());
-    if let Err(error) = result {
-        let _ = writeln!(err, "Failed to write output: {error}");
-        return ExitCode::from(1);
-    }
-    ExitCode::SUCCESS
+    write_io_result(result, err)
+}
+
+pub(super) fn write_json_success_output(
+    value: &serde_json::Value,
+    success: bool,
+    out: &mut impl Write,
+    err: &mut impl Write,
+) -> ExitCode {
+    let code = write_json_output(value, out, err);
+    if success { code } else { ExitCode::from(1) }
 }
 
 pub(super) fn unexpected_response(err: &mut impl Write) -> ExitCode {
@@ -64,7 +75,11 @@ pub(super) fn unexpected_response(err: &mut impl Write) -> ExitCode {
 
 pub(super) fn write_io_result(result: std::io::Result<()>, err: &mut impl Write) -> ExitCode {
     if let Err(error) = result {
-        let _ = writeln!(err, "Failed to write output: {error}");
+        let _ = writeln!(
+            err,
+            "Failed to write output: {}",
+            sanitize_terminal(&error.to_string())
+        );
         return ExitCode::from(1);
     }
     ExitCode::SUCCESS
@@ -73,13 +88,9 @@ pub(super) fn write_io_result(result: std::io::Result<()>, err: &mut impl Write)
 pub(super) fn handle_stream_error(err: &mut impl Write, error: CliStreamError) -> ExitCode {
     match error {
         CliStreamError::Transport { context, error } => write_transport_error(err, context, error),
-        CliStreamError::UnexpectedResponse => {
-            let _ = writeln!(err, "Unexpected service response.");
-            ExitCode::from(1)
-        }
+        CliStreamError::UnexpectedResponse => unexpected_response(err),
         CliStreamError::Io(error) => {
-            let _ = writeln!(err, "{error}");
-            ExitCode::from(1)
+            write_io_result(Err(std::io::Error::other(error.to_string())), err)
         }
     }
 }
@@ -110,14 +121,27 @@ where
     while emitted < target {
         let limit = (target - emitted).min(CLI_PAGE_SIZE);
         let env = transport
-            .get_rows(session_id, offset, limit)
+            .send(ClientRequest::GetRows {
+                session_id,
+                offset,
+                limit,
+            })
             .map_err(|error| CliStreamError::Transport {
                 context: "Query failed",
                 error,
             })?;
+        let requested_offset = offset;
         offset = offset.saturating_add(limit);
         match env.payload {
-            ResponsePayload::RowsResult { rows, .. } => {
+            ResponsePayload::RowsResult {
+                session_id: echoed_session,
+                offset: echoed_offset,
+                rows,
+                ..
+            } => {
+                if echoed_session != session_id || echoed_offset != requested_offset {
+                    return Err(CliStreamError::UnexpectedResponse);
+                }
                 if rows.is_empty() {
                     break;
                 }

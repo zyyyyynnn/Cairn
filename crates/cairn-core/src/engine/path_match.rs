@@ -5,6 +5,7 @@
 use super::{CancellationToken, CompiledTermPlan, EvalContext};
 use crate::model::FileRecord;
 use crate::path_cache::{MAX_PATH_DEPTH, drive_letter_prefix, is_device_path};
+use crate::text_match::ascii_contains;
 use std::borrow::Cow;
 use std::cell::RefCell;
 use std::collections::HashMap;
@@ -588,26 +589,6 @@ fn prefix_tail(container: &str, query: &str, case_sensitive: bool) -> Option<Box
     }
     let rest = &query[container.len()..];
     (!rest.contains('\\')).then(|| Box::from(rest))
-}
-
-fn ascii_contains(haystack: &str, needle: &str, case_sensitive: bool) -> bool {
-    if needle.is_empty() {
-        return true;
-    }
-    if haystack.len() < needle.len() {
-        return false;
-    }
-    let haystack = haystack.as_bytes();
-    let needle = needle.as_bytes();
-    if case_sensitive {
-        haystack
-            .windows(needle.len())
-            .any(|window| window == needle)
-    } else {
-        haystack
-            .windows(needle.len())
-            .any(|window| window.eq_ignore_ascii_case(needle))
-    }
 }
 
 fn ends_with_ascii(haystack: &str, needle: &str, case_sensitive: bool) -> bool {

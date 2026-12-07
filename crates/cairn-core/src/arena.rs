@@ -4,6 +4,7 @@
 
 //! Continuous name storage arena with Unicode case-folding support.
 
+use crate::model::FileRecord;
 use serde::{Deserialize, Serialize};
 use std::fmt;
 use thiserror::Error;
@@ -12,8 +13,8 @@ use thiserror::Error;
 #[derive(Error, Debug, PartialEq, Eq)]
 #[error("name arena and folded arena must stay byte-aligned: {arena_len} vs {folded_len} bytes")]
 pub struct NamePoolPartsError {
-    pub arena_len: usize,
-    pub folded_len: usize,
+    pub(crate) arena_len: usize,
+    pub(crate) folded_len: usize,
 }
 
 /// Continuous byte pool storing UTF-8 file names alongside a case-folded lowercase copy.
@@ -39,7 +40,7 @@ impl TryFrom<RawNamePool> for NamePool {
     }
 }
 
-use crate::text_match::{self, fold_append};
+use crate::text_match::fold_append;
 
 impl NamePool {
     /// Exposes raw internal byte slices for persistence.
@@ -111,15 +112,10 @@ impl NamePool {
 
         let ext_offset = match slice.iter().rposition(|&b| b == b'.') {
             Some(dot_idx) if dot_idx + 1 < slice.len() => (dot_idx + 1) as u16,
-            _ => u16::MAX,
+            _ => FileRecord::NO_EXT,
         };
 
         (offset, len, ext_offset)
-    }
-
-    /// Folds a search query using the identical Unicode folding strategy as `insert`.
-    pub fn fold_query_bytes(query: &str) -> Vec<u8> {
-        text_match::fold_query_bytes(query)
     }
 
     /// Retrieves the original filename as a UTF-8 string slice.
@@ -149,7 +145,7 @@ impl NamePool {
     /// Retrieves the file extension (excluding the leading dot), or empty string if none.
     #[inline(always)]
     pub fn get_ext(&self, offset: u32, len: u16, ext_offset: u16) -> &str {
-        if ext_offset == u16::MAX || (ext_offset as usize) >= (len as usize) {
+        if ext_offset == FileRecord::NO_EXT || (ext_offset as usize) >= (len as usize) {
             ""
         } else {
             let start = offset as usize + ext_offset as usize;

@@ -13,10 +13,9 @@ use crate::arena::NamePool;
 use crate::model::FileRecord;
 use std::collections::HashMap;
 use std::path::{Component, Path, PathBuf};
-use std::sync::{Arc, RwLock};
+use std::sync::{Arc, RwLock, RwLockReadGuard, RwLockWriteGuard};
 
-/// Maximum number of directory paths cached in memory before eviction.
-pub const MAX_DIRECTORY_CACHE_ENTRIES: usize = 16_384;
+const MAX_DIRECTORY_CACHE_ENTRIES: usize = 16_384;
 
 pub(crate) const MAX_PATH_DEPTH: usize = 256;
 
@@ -176,6 +175,36 @@ pub struct DirectoryPathCache {
     cache: RwLock<HashMap<u32, Arc<str>>>,
 }
 
+fn read_cache_recovered(
+    cache: &RwLock<HashMap<u32, Arc<str>>>,
+) -> RwLockReadGuard<'_, HashMap<u32, Arc<str>>> {
+    match cache.read() {
+        Ok(guard) => guard,
+        Err(poison) => {
+            drop(poison);
+            drop(write_cache_recovered(cache));
+            cache
+                .read()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+        }
+    }
+}
+
+fn write_cache_recovered(
+    cache: &RwLock<HashMap<u32, Arc<str>>>,
+) -> RwLockWriteGuard<'_, HashMap<u32, Arc<str>>> {
+    match cache.write() {
+        Ok(guard) => guard,
+        Err(poison) => {
+            let mut guard = poison.into_inner();
+            guard.clear();
+            guard.shrink_to_fit();
+            cache.clear_poison();
+            guard
+        }
+    }
+}
+
 impl DirectoryPathCache {
     pub fn new() -> Self {
         Self {
@@ -183,19 +212,24 @@ impl DirectoryPathCache {
         }
     }
 
+    fn read_guard(&self) -> RwLockReadGuard<'_, HashMap<u32, Arc<str>>> {
+        read_cache_recovered(&self.cache)
+    }
+
+    fn write_guard(&self) -> RwLockWriteGuard<'_, HashMap<u32, Arc<str>>> {
+        write_cache_recovered(&self.cache)
+    }
+
     /// Clears the path cache (e.g. after USN rename or directory moves) and frees memory.
     pub fn clear(&self) {
-        if let Ok(mut lock) = self.cache.write() {
-            lock.clear();
-            lock.shrink_to_fit();
-        }
+        let mut lock = self.write_guard();
+        lock.clear();
+        lock.shrink_to_fit();
     }
 
     /// Returns estimated heap bytes held by the map table and cached `Arc<str>` payloads.
     pub fn allocated_bytes(&self) -> usize {
-        let Ok(lock) = self.cache.read() else {
-            return 0;
-        };
+        let lock = self.read_guard();
         let table = crate::frn_index::hashmap_table_bytes::<u32, Arc<str>>(lock.capacity());
         let strings: usize = lock
             .values()
@@ -206,7 +240,7 @@ impl DirectoryPathCache {
 
     /// Number of directory paths currently retained by the cache eviction policy.
     pub fn entry_count(&self) -> usize {
-        self.cache.read().map_or(0, |lock| lock.len())
+        self.read_guard().len()
     }
 
     /// Reconstructs the parent directory path using a pre-normalized `Arc<str>` root ending in `\`.
@@ -226,16 +260,18 @@ impl DirectoryPathCache {
             return root.clone();
         }
 
-        if let Ok(read_guard) = self.cache.read()
-            && let Some(cached) = read_guard.get(&parent_idx)
         {
-            return cached.clone();
+            let read_guard = self.read_guard();
+            if let Some(cached) = read_guard.get(&parent_idx) {
+                return cached.clone();
+            }
         }
 
         let (computed_path, intermediates) =
             reconstruct_dir_path(records, arena, root, parent_idx, &self.cache);
 
-        if let Ok(mut write_guard) = self.cache.write() {
+        {
+            let mut write_guard = self.write_guard();
             if write_guard.len() >= MAX_DIRECTORY_CACHE_ENTRIES {
                 let to_remove = MAX_DIRECTORY_CACHE_ENTRIES / 4;
                 let keys: Vec<u32> = write_guard.keys().take(to_remove).copied().collect();
@@ -261,18 +297,6 @@ impl DirectoryPathCache {
         record_idx: u32,
     ) -> String {
         let root = root_path_for_drive(drive_letter);
-        self.get_full_path_with_root(records, arena, &root, record_idx)
-    }
-
-    /// Reconstructs the complete path for `record_idx` under an arbitrary root prefix.
-    pub fn get_full_path_for_root(
-        &self,
-        records: &[FileRecord],
-        arena: &NamePool,
-        root_prefix: &str,
-        record_idx: u32,
-    ) -> String {
-        let root = normalize_root(root_prefix);
         self.get_full_path_with_root(records, arena, &root, record_idx)
     }
 
@@ -325,7 +349,7 @@ fn reconstruct_dir_path(
     let mut cached_prefix = None;
 
     {
-        let read_guard = cache.read().ok();
+        let read_guard = Some(read_cache_recovered(cache));
         while curr_idx != FileRecord::ROOT_PARENT && visited < MAX_PATH_DEPTH {
             visited += 1;
             let Some(rec) = records.get(curr_idx as usize) else {
@@ -700,5 +724,29 @@ mod tests {
             canonical_path(&real.join("target.txt"))
         );
         let _ = std::fs::remove_dir_all(&base);
+    }
+    #[test]
+    fn poisoned_cache_recovers_by_clearing() {
+        let cache = Arc::new(DirectoryPathCache::new());
+        cache.write_guard().insert(1, Arc::from("C:\\sentinel\\"));
+        let writer = Arc::clone(&cache);
+        let joined = std::thread::spawn(move || {
+            let _guard = writer.write_guard();
+            panic!("poison the cache lock");
+        })
+        .join();
+        let panic_payload = joined.expect_err("writer thread must have panicked");
+        assert!(
+            panic_payload.downcast_ref::<&str>().is_some()
+                || panic_payload.downcast_ref::<String>().is_some(),
+            "writer thread payload must carry the panic message"
+        );
+        assert_eq!(
+            cache.entry_count(),
+            0,
+            "poison recovery clears stale entries"
+        );
+        cache.write_guard().insert(7, Arc::from("C:\\data\\"));
+        assert_eq!(cache.entry_count(), 1, "cache stays usable after recovery");
     }
 }

@@ -9,8 +9,6 @@ use cairn_core::time::{FILETIME_TICKS_PER_SECOND, FILETIME_UNIX_EPOCH_TICKS};
 use std::io;
 use std::time::{SystemTime, UNIX_EPOCH};
 
-/// Converts a filesystem timestamp to 100 ns intervals since 1601. A clock earlier than the Unix
-/// epoch (or an unavailable timestamp) yields `0`, which the UI renders as an empty cell.
 pub fn system_time_to_filetime(time: io::Result<SystemTime>) -> i64 {
     let Ok(time) = time else {
         return 0;

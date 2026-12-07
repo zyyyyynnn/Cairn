@@ -10,7 +10,7 @@
 //! ## Design notes
 //! - `CJK_SYLLABLE_INDEX` holds a syllable ID into `SYLLABLES`, indexed by `codepoint - 0x4E00` across `U+4E00..=U+9FFF`.
 
-pub const SYLLABLES: [&str; 399] = [
+pub(crate) const SYLLABLES: [&str; 399] = [
     "a", "ai", "an", "ang", "ao", "ba", "bai", "ban", "bang", "bao", "bei", "ben", "beng", "bi",
     "bian", "biao", "bie", "bin", "bing", "bo", "bu", "ca", "cai", "can", "cang", "cao", "ce",
     "cen", "ceng", "cha", "chai", "chan", "chang", "chao", "che", "chen", "cheng", "chi", "chong",
@@ -46,7 +46,7 @@ pub const SYLLABLES: [&str; 399] = [
 ];
 
 #[rustfmt::skip]
-pub static CJK_SYLLABLE_INDEX: [u16; 20992] = [
+pub(crate) static CJK_SYLLABLE_INDEX: [u16; 20992] = [
     353, 67, 143, 244, 283, 335, 288, 327, 375, 274, 283, 335, 125, 20, 359, 193, 89, 39, 39, 386, 249, 234, 288, 288,
     253, 18, 352, 48, 69, 298, 36, 67, 253, 168, 68, 358, 169, 349, 18, 275, 290, 134, 93, 348, 387, 380, 126, 131,
     84, 102, 42, 31, 172, 390, 64, 5, 327, 57, 329, 383, 133, 166, 136, 238, 87, 353, 353, 202, 333, 135, 135, 323,

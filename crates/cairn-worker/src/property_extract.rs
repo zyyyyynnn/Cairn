@@ -623,6 +623,14 @@ fn parse_xing_frames(frame: &[u8]) -> Option<u32> {
 fn parse_zip_office_file<R: Read + Seek>(
     mut reader: R,
 ) -> Result<Option<RecordPropertyData>, PropertyExtractFailure> {
+    let file_len = reader
+        .seek(SeekFrom::End(0))
+        .map_err(|err| read_failure(&err))?;
+    if file_len > MAX_CONTAINER_READ_BYTES as u64 {
+        return Err(corrupt_failure(
+            "corrupt office zip container: file exceeds maximum container size",
+        ));
+    }
     reader
         .seek(SeekFrom::Start(0))
         .map_err(|err| read_failure(&err))?;

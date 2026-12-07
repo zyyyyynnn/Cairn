@@ -5,12 +5,11 @@
 use super::common::{CliCommand, CliTransport, TransportError};
 use super::format::{
     render_sources_response, sanitize_terminal, unexpected_response, write_io_result,
-    write_json_output, write_transport_error,
+    write_json_output, write_json_success_output, write_transport_error,
 };
-use cairn_client::client::{CairnClient, ClientError};
+use cairn_client::client::CairnClient;
 use cairn_core::property_store::SourceId;
-use cairn_core::sort::SortSpec;
-use cairn_protocol::message::{Envelope, QueryDefaults, ResponsePayload};
+use cairn_protocol::message::{ClientRequest, Envelope, ResponsePayload};
 use std::cell::{Ref, RefCell, RefMut};
 use std::io::{BufWriter, Write};
 use std::process::ExitCode;
@@ -44,121 +43,14 @@ impl PipeCliTransport {
         let client = RefMut::map(self.client.borrow_mut(), |opt| opt.as_mut().unwrap());
         Ok((rt, client))
     }
-
-    fn call_pipe<T>(
-        &self,
-        op: impl FnOnce(&tokio::runtime::Runtime, &mut CairnClient) -> Result<T, ClientError>,
-    ) -> Result<T, TransportError> {
-        let (rt, mut client) = self.ensure_ready()?;
-        map_request_result(op(&rt, &mut client))
-    }
-}
-
-pub(super) fn map_request_result<T>(res: Result<T, ClientError>) -> Result<T, TransportError> {
-    res.map_err(|e| TransportError::Request(e.to_string()))
 }
 
 impl CliTransport for PipeCliTransport {
-    fn get_status(&self) -> Result<Envelope<ResponsePayload>, TransportError> {
-        self.call_pipe(|rt, c| rt.block_on(c.get_status()))
+    fn send(&self, req: ClientRequest) -> Result<Envelope<ResponsePayload>, TransportError> {
+        let (rt, mut client) = self.ensure_ready()?;
+        rt.block_on(client.send_request(&req))
+            .map_err(|e| TransportError::Request(e.to_string()))
     }
-
-    fn query(
-        &self,
-        query_id: u64,
-        raw_query: &str,
-        defaults: QueryDefaults,
-        sort_spec: &SortSpec,
-        first_page_limit: usize,
-    ) -> Result<Envelope<ResponsePayload>, TransportError> {
-        self.call_pipe(|rt, c| {
-            rt.block_on(c.query(
-                query_id,
-                raw_query,
-                defaults,
-                sort_spec,
-                first_page_limit,
-                None,
-            ))
-        })
-    }
-
-    fn get_rows(
-        &self,
-        session_id: u64,
-        offset: usize,
-        limit: usize,
-    ) -> Result<Envelope<ResponsePayload>, TransportError> {
-        self.call_pipe(|rt, c| rt.block_on(c.get_rows(session_id, offset, limit)))
-    }
-
-    fn get_sources(&self) -> Result<Envelope<ResponsePayload>, TransportError> {
-        self.call_pipe(|rt, c| rt.block_on(c.get_sources()))
-    }
-
-    fn add_folder_source(&self, path: &str) -> Result<Envelope<ResponsePayload>, TransportError> {
-        self.call_pipe(|rt, c| rt.block_on(c.add_folder_source(path)))
-    }
-
-    fn remove_folder_source(
-        &self,
-        path: &str,
-    ) -> Result<Envelope<ResponsePayload>, TransportError> {
-        self.call_pipe(|rt, c| rt.block_on(c.remove_folder_source(path)))
-    }
-
-    fn rescan(&self, volume_id: Option<u16>) -> Result<Envelope<ResponsePayload>, TransportError> {
-        self.call_pipe(|rt, c| rt.block_on(c.rescan(volume_id)))
-    }
-
-    fn rescan_source(
-        &self,
-        source_id: SourceId,
-    ) -> Result<Envelope<ResponsePayload>, TransportError> {
-        self.call_pipe(|rt, c| rt.block_on(c.rescan_source(source_id)))
-    }
-
-    fn reload_service_config(&self) -> Result<(bool, String), TransportError> {
-        self.call_pipe(|rt, c| rt.block_on(c.reload_service_config()))
-    }
-
-    fn get_property_index_status(&self) -> Result<Envelope<ResponsePayload>, TransportError> {
-        self.call_pipe(|rt, c| rt.block_on(c.get_property_index_status()))
-    }
-
-    fn set_property_index_enabled(
-        &self,
-        enabled: bool,
-    ) -> Result<Envelope<ResponsePayload>, TransportError> {
-        self.call_pipe(|rt, c| rt.block_on(c.set_property_index_enabled(enabled)))
-    }
-
-    fn get_index_journal(
-        &self,
-        after_seq: u64,
-        limit: usize,
-    ) -> Result<Envelope<ResponsePayload>, TransportError> {
-        self.call_pipe(|rt, c| rt.block_on(c.get_index_journal(after_seq, limit)))
-    }
-
-    fn set_index_journal_enabled(
-        &self,
-        enabled: bool,
-    ) -> Result<Envelope<ResponsePayload>, TransportError> {
-        self.call_pipe(|rt, c| rt.block_on(c.set_index_journal_enabled(enabled)))
-    }
-}
-
-pub(super) fn expect_control_payload(
-    res: Result<Envelope<ResponsePayload>, TransportError>,
-    context: &str,
-    err: &mut impl Write,
-) -> Result<Envelope<ResponsePayload>, ExitCode> {
-    let env = match res {
-        Ok(env) => env,
-        Err(error) => return Err(write_transport_error(err, context, error)),
-    };
-    Ok(env)
 }
 
 pub(super) fn execute_subcommand(
@@ -173,40 +65,44 @@ pub(super) fn execute_subcommand(
             super::import_mft::run_import(&image, export_csv.as_deref(), json, out, err)
         }
         CliCommand::Sources | CliCommand::AddFolder { .. } | CliCommand::RemoveFolder { .. } => {
-            let (context, res) = match &command {
-                CliCommand::Sources => ("Error listing sources", transport.get_sources()),
+            let (context, req) = match &command {
+                CliCommand::Sources => ("Error listing sources", ClientRequest::GetSources),
                 CliCommand::AddFolder { path } => (
                     "Error adding folder source",
-                    transport.add_folder_source(path),
+                    ClientRequest::AddFolderSource { path: path.clone() },
                 ),
                 CliCommand::RemoveFolder { path } => (
                     "Error removing folder source",
-                    transport.remove_folder_source(path),
+                    ClientRequest::RemoveFolderSource { path: path.clone() },
                 ),
                 _ => unreachable!(),
             };
-            let env = match expect_control_payload(res, context, err) {
+            let env = match transport.send(req) {
                 Ok(env) => env,
-                Err(code) => return code,
+                Err(error) => return write_transport_error(err, context, error),
             };
             render_sources_response(env.payload, json, out, err)
         }
         CliCommand::Rescan { volume } => {
             let volume_id = volume.map(|letter| (letter as u8 - b'A') as u16);
-            let env = match expect_control_payload(
-                transport.rescan(volume_id),
-                "Error requesting rescan",
-                err,
-            ) {
+            let env = match transport.send(ClientRequest::Rescan { volume_id }) {
                 Ok(env) => env,
-                Err(code) => return code,
+                Err(error) => return write_transport_error(err, "Error requesting rescan", error),
             };
-            let ResponsePayload::RescanAck { volume_id, success } = env.payload else {
+            let ResponsePayload::RescanAck {
+                volume_id: echoed_volume_id,
+                success,
+            } = env.payload
+            else {
                 return unexpected_response(err);
             };
+            if echoed_volume_id != volume_id {
+                return unexpected_response(err);
+            }
             if json {
-                return write_json_output(
+                return write_json_success_output(
                     &serde_json::json!({ "volume_id": volume_id, "success": success }),
+                    success,
                     out,
                     err,
                 );
@@ -221,67 +117,78 @@ pub(super) fn execute_subcommand(
             )
         }
         CliCommand::RescanSource { source_id } => {
-            let env = match expect_control_payload(
-                transport.rescan_source(SourceId(source_id)),
-                "Error requesting source rescan",
-                err,
-            ) {
+            let env = match transport.send(ClientRequest::RescanSource {
+                source_id: SourceId(source_id),
+            }) {
                 Ok(env) => env,
-                Err(code) => return code,
+                Err(error) => {
+                    return write_transport_error(err, "Error requesting source rescan", error);
+                }
             };
-            let ResponsePayload::RescanSourceAck { source_id, success } = env.payload else {
+            let ResponsePayload::RescanSourceAck {
+                source_id: echoed_source_id,
+                success,
+            } = env.payload
+            else {
                 return unexpected_response(err);
             };
+            if echoed_source_id.0 != source_id {
+                return unexpected_response(err);
+            }
             if json {
-                return write_json_output(
-                    &serde_json::json!({ "source_id": source_id.0, "success": success }),
+                return write_json_success_output(
+                    &serde_json::json!({ "source_id": source_id, "success": success }),
+                    success,
                     out,
                     err,
                 );
             }
             if !success {
-                let _ = writeln!(
-                    err,
-                    "Source {} was not found or cannot rescan.",
-                    source_id.0
-                );
+                let _ = writeln!(err, "Source {source_id} was not found or cannot rescan.");
                 return ExitCode::from(1);
             }
             write_io_result(
-                writeln!(out, "Rescan scheduled for source {}.", source_id.0),
+                writeln!(out, "Rescan scheduled for source {source_id}."),
                 err,
             )
         }
         CliCommand::ReloadConfig => {
-            let (success, message) = match transport.reload_service_config() {
-                Ok(pair) => pair,
-                Err(error) => return write_transport_error(err, "Error reloading config", error),
+            let env = match transport.send(ClientRequest::ReloadConfig) {
+                Ok(env) => env,
+                Err(error) => {
+                    return write_transport_error(err, "Error reloading config", error);
+                }
+            };
+            let ResponsePayload::ReloadConfigAck { success, message } = env.payload else {
+                return unexpected_response(err);
             };
             if json {
-                let code = write_json_output(
+                return write_json_success_output(
                     &serde_json::json!({ "success": success, "message": message }),
+                    success,
                     out,
                     err,
                 );
-                return if success { code } else { ExitCode::from(1) };
             }
             if !success {
                 let _ = writeln!(err, "Reload config failed: {}", sanitize_terminal(&message));
                 return ExitCode::from(1);
             }
-            write_io_result(writeln!(out, "{message}"), err)
+            write_io_result(writeln!(out, "{}", sanitize_terminal(&message)), err)
         }
         CliCommand::PropertyIndex { enable, disable } => {
-            let res = if enable {
-                transport.set_property_index_enabled(true)
+            let req = if enable {
+                ClientRequest::SetPropertyIndexEnabled { enabled: true }
             } else if disable {
-                transport.set_property_index_enabled(false)
+                ClientRequest::SetPropertyIndexEnabled { enabled: false }
             } else {
-                transport.get_property_index_status()
+                ClientRequest::GetPropertyIndexStatus
             };
-            let env = match expect_control_payload(res, "Error reading property index", err) {
+            let env = match transport.send(req) {
                 Ok(env) => env,
-                Err(code) => return code,
+                Err(error) => {
+                    return write_transport_error(err, "Error reading property index", error);
+                }
             };
             let ResponsePayload::PropertyIndexStatus { status } = env.payload else {
                 return unexpected_response(err);
@@ -312,13 +219,13 @@ pub(super) fn execute_subcommand(
             export,
         } => {
             if enable || disable {
-                let env = match expect_control_payload(
-                    transport.set_index_journal_enabled(enable),
-                    "Error updating index journal",
-                    err,
-                ) {
+                let env = match transport
+                    .send(ClientRequest::SetIndexJournalEnabled { enabled: enable })
+                {
                     Ok(env) => env,
-                    Err(code) => return code,
+                    Err(error) => {
+                        return write_transport_error(err, "Error updating index journal", error);
+                    }
                 };
                 let ResponsePayload::IndexJournalStatus { status } = env.payload else {
                     return unexpected_response(err);
@@ -344,13 +251,18 @@ pub(super) fn execute_subcommand(
                 let mut cursor = after_seq;
                 let mut all_entries = Vec::new();
                 let status = loop {
-                    let env = match expect_control_payload(
-                        transport.get_index_journal(cursor, page_size),
-                        "Error reading index journal",
-                        err,
-                    ) {
+                    let env = match transport.send(ClientRequest::GetIndexJournal {
+                        after_seq: cursor,
+                        limit: page_size,
+                    }) {
                         Ok(env) => env,
-                        Err(code) => return code,
+                        Err(error) => {
+                            return write_transport_error(
+                                err,
+                                "Error reading index journal",
+                                error,
+                            );
+                        }
                     };
                     let ResponsePayload::IndexJournalResult {
                         status: page_status,
@@ -398,13 +310,11 @@ pub(super) fn execute_subcommand(
                     err,
                 );
             }
-            let env = match expect_control_payload(
-                transport.get_index_journal(after_seq, limit),
-                "Error reading index journal",
-                err,
-            ) {
+            let env = match transport.send(ClientRequest::GetIndexJournal { after_seq, limit }) {
                 Ok(env) => env,
-                Err(code) => return code,
+                Err(error) => {
+                    return write_transport_error(err, "Error reading index journal", error);
+                }
             };
             let ResponsePayload::IndexJournalResult { status, entries } = env.payload else {
                 return unexpected_response(err);

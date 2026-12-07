@@ -17,17 +17,14 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Mutex, RwLock};
 use std::time::{Duration, Instant};
 
-/// Idle sessions older than 5 minutes are evicted when a new session is created.
 pub const DEFAULT_SESSION_TTL: Duration = Duration::from_secs(300);
 
 const MAX_TOTAL_CACHED_ITEMS: usize = 16 * 1024 * 1024;
 
-/// Monotonic time source injected into [`SessionManager`] for lock-free reads and deterministic TTL tests.
 pub trait Clock: Send + Sync {
     fn now_nanos(&self) -> u64;
 }
 
-/// Default process-monotonic clock backed by [`Instant`].
 #[derive(Debug)]
 pub struct SystemClock {
     origin: Instant,
@@ -53,12 +50,9 @@ impl Clock for SystemClock {
     }
 }
 
-/// Why a row page cannot be served from the cached match list.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum RowsError {
-    /// The session was evicted (LRU) or never existed.
     UnknownSession,
-    /// The source's record table was rebuilt since the query, so the cached indices are stale.
     Stale { source_id: SourceId },
 }
 
@@ -86,14 +80,9 @@ impl QuerySession {
     }
 }
 
-/// The client a query belongs to. Query ids are client-local counters, so the
-/// owner is part of the registry key: a stale id from one client cannot reach
-/// another client's query.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Hash)]
 pub struct QueryOwner {
-    /// Process id reported by the pipe provider, never by the client.
     pub client_pid: u32,
-    /// The token user SID the process runs as.
     pub user_sid: String,
 }
 
@@ -114,6 +103,13 @@ impl Default for SessionManager {
     }
 }
 
+#[derive(Clone, Copy)]
+pub(crate) struct SessionPage<'a> {
+    pub sources: &'a SourceTables<'a>,
+    pub offset: usize,
+    pub limit: usize,
+}
+
 impl SessionManager {
     pub fn new(max_sessions: usize, ttl: Duration, clock: impl Clock + 'static) -> Self {
         Self {
@@ -128,16 +124,12 @@ impl SessionManager {
         }
     }
 
-    /// Records one open pipe connection for `owner`.
     pub fn register_client(&self, owner: &QueryOwner) {
         let mut connections = self.connections.lock().unwrap();
         *connections.entry(owner.clone()).or_default() += 1;
         self.connection_generation.fetch_add(1, Ordering::SeqCst);
     }
 
-    /// Drops one open connection. The last connection of a client releases that client's cached
-    /// sessions and cancels its in-flight queries: nothing can page or join them after the process
-    /// leaves. Returns the idle generation when no client connections remain.
     pub fn release_client(&self, owner: &QueryOwner) -> Option<u64> {
         let mut connections = self.connections.lock().unwrap();
         let owner_released = match connections.get_mut(owner) {
@@ -172,15 +164,11 @@ impl SessionManager {
             .then(|| self.connection_generation.load(Ordering::SeqCst))
     }
 
-    /// Returns whether no clients remain and the generation still matches the idle release.
     pub fn is_idle_generation(&self, generation: u64) -> bool {
         let connections = self.connections.lock().unwrap();
         connections.is_empty() && self.connection_generation.load(Ordering::SeqCst) == generation
     }
 
-    /// Registers an in-flight query and preemptively cancels that client's earlier in-flight queries,
-    /// so rapid typing over short-lived pipe connections immediately aborts superseded searches.
-    /// Another client's query is never touched.
     pub fn begin_query(&self, owner: &QueryOwner, query_id: u64) -> CancellationToken {
         let token = CancellationToken::new();
         let mut active = self.active_queries.write().unwrap();
@@ -196,7 +184,6 @@ impl SessionManager {
         token
     }
 
-    /// Removes a completed query from the active-query registry.
     pub fn finish_query(&self, owner: &QueryOwner, query_id: u64) {
         self.active_queries
             .write()
@@ -209,8 +196,6 @@ impl SessionManager {
         self.active_queries.read().unwrap().len()
     }
 
-    /// Cancels one client's in-flight query by `query_id`. An unknown id is a no-op: ids are
-    /// client-local, so a stale id must never cancel another client's query.
     pub fn cancel_query(&self, owner: &QueryOwner, query_id: u64) {
         let active = self.active_queries.read().unwrap();
         if let Some(token) = active.get(&(owner.clone(), query_id)) {
@@ -218,6 +203,7 @@ impl SessionManager {
         }
     }
 
+    #[cfg(test)]
     pub fn create_session(
         &self,
         owner: QueryOwner,
@@ -225,16 +211,61 @@ impl SessionManager {
         highlight_terms: &[String],
         snippets: HashMap<(u32, u64), Vec<String>>,
     ) -> u64 {
-        let session_id = self.next_session_id.fetch_add(1, Ordering::Relaxed);
-        let mut lock = self.sessions.write().unwrap();
-        let now = self.clock.now_nanos();
+        let (session_id, session) = self.build_session(owner, rows, highlight_terms, snippets);
+        self.insert_session(session_id, session);
+        session_id
+    }
 
+    pub fn create_session_with_page(
+        &self,
+        owner: QueryOwner,
+        rows: MatchSet,
+        highlight_terms: &[String],
+        snippets: HashMap<(u32, u64), Vec<String>>,
+        page: SessionPage<'_>,
+    ) -> Result<(u64, Vec<FileRowData>), RowsError> {
+        let (session_id, session) = self.build_session(owner, rows, highlight_terms, snippets);
+        let first_page = page_session(&session, page.offset, page.limit, page.sources)?;
+        self.insert_session(session_id, session);
+        Ok((session_id, first_page))
+    }
+
+    fn build_session(
+        &self,
+        owner: QueryOwner,
+        rows: MatchSet,
+        highlight_terms: &[String],
+        snippets: HashMap<(u32, u64), Vec<String>>,
+    ) -> (u64, QuerySession) {
+        let session_id = self.next_session_id.fetch_add(1, Ordering::Relaxed);
+        let now = self.clock.now_nanos();
+        let pre_folded_terms: Vec<Vec<u8>> = highlight_terms
+            .iter()
+            .map(|t| cairn_core::text_match::fold_query_bytes(t))
+            .filter(|t| !t.is_empty())
+            .collect();
+        (
+            session_id,
+            QuerySession {
+                owner,
+                pre_folded_terms,
+                rows,
+                snippets,
+                created_nanos: now,
+                last_accessed_nanos: AtomicU64::new(now),
+            },
+        )
+    }
+
+    fn insert_session(&self, session_id: u64, session: QuerySession) {
+        let mut lock = self.sessions.write().unwrap();
+        let now = session.created_nanos;
         lock.retain(|_, s| {
             let last_accessed = s.last_accessed_nanos.load(Ordering::Relaxed);
             now.saturating_sub(last_accessed) < self.ttl_nanos
         });
 
-        let new_items = rows.retained_items();
+        let new_items = session.retained_items();
         while !lock.is_empty() && {
             let total_items: usize = lock.values().map(QuerySession::retained_items).sum();
             lock.len() >= self.max_sessions
@@ -254,38 +285,14 @@ impl SessionManager {
             }
         }
 
-        let pre_folded_terms: Vec<Vec<u8>> = highlight_terms
-            .iter()
-            .map(|t| cairn_core::arena::NamePool::fold_query_bytes(t))
-            .filter(|t| !t.is_empty())
-            .collect();
-
-        lock.insert(
-            session_id,
-            QuerySession {
-                owner,
-                pre_folded_terms,
-                rows,
-                snippets,
-                created_nanos: now,
-                last_accessed_nanos: AtomicU64::new(now),
-            },
-        );
-
-        session_id
+        lock.insert(session_id, session);
     }
 
-    /// Drops a session whose cached record indices can no longer be served. Later pages of that
-    /// session answer `ERROR_CODE_SESSION_EXPIRED`, like any unknown session.
     pub fn invalidate(&self, session_id: u64) {
         self.sessions.write().unwrap().remove(&session_id);
     }
 
-    /// Fetches rows across all indexed sources for an active session.
-    ///
-    /// A page is only served while every source it touches still has the generation observed at
-    /// query time. Serving indices from a replaced table would show another file's row or an
-    /// out-of-range index, so the page is refused instead.
+    // See docs/engineering/indexing.md
     pub fn get_rows_multi(
         &self,
         owner: &QueryOwner,

@@ -10,7 +10,7 @@ use crate::model::FileRecord;
 use thiserror::Error;
 
 pub const INDEX_MAGIC: &[u8; 8] = b"CAIRNIDX";
-pub const INDEX_VERSION: u32 = 2;
+const INDEX_VERSION: u32 = 2;
 pub const HEADER_SIZE: usize = 64;
 
 /// Header byte 13 says whether the saved records already carry correct recursive directory sizes.

@@ -6,7 +6,6 @@
 
 use cairn_core::IndexMemoryFootprint;
 use cairn_core::property_store::{FOLDER_SOURCE_ID_BASE, SourceId};
-use cairn_ntfs::volume::enumerate_fixed_drives;
 use cairn_ntfs::volume_identity::{VolumeIdentity, enumerate_volumes};
 use cairn_protocol::status::{
     IndexJournalEntry, IndexJournalStatus, SourceStatusSummary, VolumeState, VolumeStatusSummary,
@@ -14,8 +13,11 @@ use cairn_protocol::status::{
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
-use std::sync::{Arc, Condvar, Mutex, RwLock};
-use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
+use std::sync::{Arc, Mutex, RwLock};
+#[cfg(any(test, feature = "test-support"))]
+use std::time::{Duration, Instant};
+use std::time::{SystemTime, UNIX_EPOCH};
+use tokio::sync::Notify;
 
 use crate::config::ServiceConfig;
 use crate::persistence;
@@ -39,17 +41,20 @@ fn invalidate_cached_volume(vol: &mut VolumeIndex, index_dir: &Path, drive: char
     persistence::remove_volume_index(index_dir, drive);
 }
 
+#[cfg(any(test, feature = "test-support"))]
 #[derive(Default)]
 pub(super) struct FolderStatusState {
     pub generation: u64,
 }
 
+#[cfg(any(test, feature = "test-support"))]
 #[derive(Default)]
 pub(super) struct FolderStatusSync {
     pub changed: Mutex<FolderStatusState>,
-    pub ready: Condvar,
+    pub ready: std::sync::Condvar,
 }
 
+#[cfg(any(test, feature = "test-support"))]
 impl FolderStatusSync {
     pub fn notify(&self) {
         let mut changed = self.changed.lock().unwrap();
@@ -72,6 +77,7 @@ mod property_collector;
 pub mod property_pipeline;
 mod property_refresh;
 mod search;
+pub(crate) mod search_execute;
 mod startup_scan;
 mod volume_index;
 mod volume_status;
@@ -86,6 +92,13 @@ pub use volume_index::{CompactPolicy, CompactionReport, RefreshedRecordMetadata,
 
 #[cfg(test)]
 mod tests;
+
+pub(super) fn fixed_drive_letters() -> Vec<char> {
+    enumerate_volumes()
+        .into_iter()
+        .filter_map(|volume| volume.drive_letter)
+        .collect()
+}
 
 pub(crate) fn unix_now_secs() -> i64 {
     SystemTime::now()
@@ -117,14 +130,15 @@ impl WorkerProvider for AdjacentWorkerProvider {
         let dir = exe
             .parent()
             .ok_or_else(|| "service executable has no parent directory".to_string())?;
-        for name in ["CairnWorker.exe", "CairnWorker"] {
+        for name in [cairn_protocol::worker_cli::WORKER_EXE_NAME, "CairnWorker"] {
             let candidate = dir.join(name);
             if candidate.exists() {
                 return Ok(candidate);
             }
         }
         Err(format!(
-            "CairnWorker executable not found beside {}",
+            "{} executable not found beside {}",
+            cairn_protocol::worker_cli::WORKER_EXE_NAME,
             exe.display()
         ))
     }
@@ -146,7 +160,9 @@ pub struct MultiVolumeEngine {
     folder_sources: Arc<RwLock<HashMap<SourceId, folder_source::FolderSource>>>,
     folder_watchers: Mutex<HashMap<SourceId, folder_source::FolderWatcherHandle>>,
     folder_scanning: Arc<Mutex<HashSet<SourceId>>>,
+    #[cfg(any(test, feature = "test-support"))]
     folder_status_sync: Arc<FolderStatusSync>,
+    config_changed: Arc<Notify>,
     next_folder_source_id: AtomicU32,
     property_pipeline: property_pipeline::PropertyPipeline,
     index_journal: Arc<Mutex<index_journal::IndexJournal>>,
@@ -178,6 +194,15 @@ impl MultiVolumeEngine {
         self
     }
 
+    pub(crate) fn start(self: &Arc<Self>) {
+        self.ensure_content_runtime();
+        self.ensure_property_runtime();
+    }
+
+    pub(crate) fn config_change_notify(&self) -> Arc<Notify> {
+        Arc::clone(&self.config_changed)
+    }
+
     /// Releases query-only caches when the last client connection leaves. The index and journal
     /// remain authoritative; the next query rebuilds the presorted column and path cache.
     pub fn trim_idle_caches_if(&self, should_continue: impl Fn() -> bool) {
@@ -204,7 +229,7 @@ impl MultiVolumeEngine {
             &root.join("index"),
             &root.join("content"),
             &crate::config::service_config_path(),
-            enumerate_fixed_drives(),
+            fixed_drive_letters(),
             config,
         )
         .with_service_data_root(&root)
@@ -220,7 +245,7 @@ impl MultiVolumeEngine {
             &layout.index_dir,
             &layout.content_dir,
             &layout.config_path,
-            enumerate_fixed_drives(),
+            fixed_drive_letters(),
             config,
         )
         .with_service_data_root(&layout.root);
@@ -343,7 +368,7 @@ impl MultiVolumeEngine {
                             }
 
                             #[cfg(windows)]
-                            if enumerate_fixed_drives().contains(&d) {
+                            if fixed_drive_letters().contains(&d) {
                                 match cairn_ntfs::RawVolumeHandle::open(d) {
                                     Ok(handle) => match handle.query_usn_journal() {
                                         Ok(usn_data) => {
@@ -547,7 +572,9 @@ impl MultiVolumeEngine {
             folder_sources: Arc::new(RwLock::new(HashMap::new())),
             folder_watchers: Mutex::new(HashMap::new()),
             folder_scanning: Arc::new(Mutex::new(HashSet::new())),
+            #[cfg(any(test, feature = "test-support"))]
             folder_status_sync: Arc::new(FolderStatusSync::default()),
+            config_changed: Arc::new(Notify::new()),
             next_folder_source_id: AtomicU32::new(FOLDER_SOURCE_ID_BASE),
             property_pipeline: property_pipeline::PropertyPipeline::new(property_enabled),
             index_journal: Arc::new(Mutex::new(index_journal::IndexJournal::new(

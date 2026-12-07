@@ -11,8 +11,8 @@ use crate::shell::commands::*;
 use crate::shell::location::ActiveLocation;
 use crate::shell::os::{copy_lines, open_file, open_folder_and_select, show_properties_dialog};
 use crate::shell::reveal::{MAX_REVEAL_TARGETS, reveal_targets};
-use crate::shell::status_bar::format_count;
 use crate::table::model::SELECT_ALL_LIMIT;
+use cairn_core::format::format_count;
 use fluent_bundle::FluentArgs;
 use gpui_kit::gpui::*;
 

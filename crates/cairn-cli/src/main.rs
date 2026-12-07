@@ -8,7 +8,7 @@
 
 use cairn_core::format_size_bytes;
 use cairn_core::sort::{SortSpec, UnknownSortColumn};
-use cairn_protocol::message::{QueryDefaults, ResponsePayload};
+use cairn_protocol::message::{ClientRequest, QueryDefaults, ResponsePayload};
 use clap::Parser;
 use std::io::{BufWriter, Write};
 use std::path::PathBuf;
@@ -88,7 +88,7 @@ fn execute_cli(
     }
 
     if args.status {
-        let env = match transport.get_status() {
+        let env = match transport.send(ClientRequest::GetStatus) {
             Ok(env) => env,
             Err(error) => return write_transport_error(err, "Error querying status", error),
         };
@@ -127,13 +127,14 @@ fn execute_cli(
         exclude_system: args.exclude_system,
         ..Default::default()
     };
-    let env = match transport.query(
-        1,
-        &args.query,
+    let env = match transport.send(ClientRequest::Query {
+        query_id: 1,
+        raw_query: args.query.clone(),
         defaults,
-        &args.sort,
-        args.max.min(CLI_PAGE_SIZE),
-    ) {
+        sort_spec: args.sort.clone(),
+        first_page_limit: args.max.min(CLI_PAGE_SIZE),
+        source_scope: None,
+    }) {
         Ok(env) => env,
         Err(error) => return write_transport_error(err, "Query failed", error),
     };
@@ -146,6 +147,7 @@ fn execute_cli(
     }
 
     let ResponsePayload::QueryResult {
+        query_id: echoed_query_id,
         session_id,
         total_matches,
         total_bytes,
@@ -156,6 +158,9 @@ fn execute_cli(
     else {
         return handle_stream_error(err, CliStreamError::UnexpectedResponse);
     };
+    if echoed_query_id != 1 {
+        return handle_stream_error(err, CliStreamError::UnexpectedResponse);
+    }
     report_degraded_notice(err, degraded.as_ref());
 
     if args.json {
@@ -254,8 +259,7 @@ fn execute_cli(
         writeln!(buf, "{:<40} {:<60} {:>12}", "Name", "Path", "Size")?;
         writeln!(buf, "{}", "-".repeat(116))
     })() {
-        let _ = writeln!(err, "Failed to write output: {error}");
-        return ExitCode::from(1);
+        return write_io_result(Err(error), err);
     }
 
     match stream_query_rows(

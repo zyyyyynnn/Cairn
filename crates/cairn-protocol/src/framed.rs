@@ -98,6 +98,10 @@ impl<S: AsyncRead + AsyncWrite + Unpin> FramedPipeStream<S> {
         encode_frame_into(&mut self.write_buf, version, payload)
     }
 
+    pub fn discard_staged_frame(&mut self) {
+        self.discard_write_buf();
+    }
+
     pub async fn write_staged_frame(&mut self) -> std::io::Result<()> {
         let write_result = async {
             self.inner.write_all(&self.write_buf).await?;

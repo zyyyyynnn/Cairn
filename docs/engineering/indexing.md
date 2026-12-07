@@ -72,3 +72,8 @@ persist_lock
 - `crates/cairn-service/src/sync_engine/`：USN、索引日志、内容/属性双管线、`worker_runner.rs`、`folder_source.rs` 与 `volume_index/`（`mod.rs`、`presort.rs`、`refresh.rs`）。
 - `crates/cairn-core/src/engine.rs`、`crates/cairn-core/src/query.rs`、`crates/cairn-core/src/syntax.rs`：`SourceView`、`EvalContext`、语法解析与查询过滤。
 - `crates/cairn-core/src/dir_size.rs`、`crates/cairn-core/src/file_kind.rs`：目录后代大小聚合与文件类别判定。
+
+## 排除匹配与会话分页不变式
+
+- 排除段规则在分段边界上匹配连续片段，例如 `node_modules` 命中 `C:\proj\node_modules` 而不命中 `node_modules_cache`。候选路径先折叠 `.` 与 `..` 段，规则应写折叠后的形式。绝对前缀规则在解析期同时存储词法规范化与规范两种拼写，只枚举其自身拼写：按原样书写的拼写（短名或 junction 别名）与规范拼写均可命中；其他别名拼写与混合拼写不枚举，生产候选全程采用单拼写构造。盘符相对拼写（如 `C:..\x`）在解析期拒绝，不排除任何路径。位于文件夹根之下的 junction 叶记录保留自身名称、不改用目标名，按目标路径书写的规则不排除该叶记录；junction 子树本身从不下降。
+- 查询会话的分页只在每个触及来源仍保持查询时刻的表代次时服务。来源表被重建后，缓存索引可能指向另一行或越界，故拒绝该页并返回会话过期；来源已不在表中时跳过缺失行，偏移越过长度时返回空页并成功。查询标识为客户端本地计数，归属是注册表键的一部分，过期标识不能取消其他客户端的查询。

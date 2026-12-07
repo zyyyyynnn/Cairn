@@ -308,7 +308,6 @@ impl FolderSource {
             frn_lookup_bytes: self.frn_to_idx.allocated_bytes(),
             presorted_bytes: self.presorted.allocated_bytes(),
             property_store_bytes: 0,
-            directory_sizes_bytes: 0,
             path_cache_bytes: self.path_cache.allocated_bytes() + path_map_bytes,
             scratch_bytes: 0,
         }
@@ -336,7 +335,7 @@ impl FolderSource {
             ));
         }
         #[cfg(windows)]
-        if metadata_win32_attributes(&root_meta) & 0x400 != 0 {
+        if metadata_win32_attributes(&root_meta) & cairn_core::WIN32_ATTR_REPARSE_POINT != 0 {
             self.status.set(VolumeState::Offline);
             return Err(format!(
                 "folder source {} is a reparse point",
@@ -656,11 +655,13 @@ pub(super) struct FolderScanContext {
     pub property_handles: PropertyRefreshHandles,
     pub scanning: Arc<Mutex<HashSet<SourceId>>>,
     pub journal: Arc<Mutex<IndexJournal>>,
+    #[cfg(any(test, feature = "test-support"))]
     pub status_sync: Arc<super::FolderStatusSync>,
 }
 
 impl FolderScanContext {
     pub(super) fn notify_status_changed(&self) {
+        #[cfg(any(test, feature = "test-support"))]
         self.status_sync.notify();
     }
 

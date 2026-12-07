@@ -10,7 +10,7 @@ publish.workspace = true
 doctest = false
 
 [dependencies]
-cairn-protocol.workspace = true
+cairn-protocol = { workspace = true, features = ["framed"] }
 tokio = { workspace = true, features = ["net", "io-util"] }
 thiserror.workspace = true
 

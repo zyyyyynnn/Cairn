@@ -26,8 +26,8 @@ use sha2::{Digest, Sha256};
 
 pub(crate) const REPOSITORY_URL: &str = "https://github.com/zyyyyynnn/Cairn";
 const RELEASES_API: &str = "https://api.github.com/repos/zyyyyynnn/Cairn/releases/latest";
-const SETUP_ASSET: &str = "CairnSetup.exe";
-const SUMS_ASSET: &str = "SHA256SUMS.txt";
+const SETUP_ASSET: &str = cairn_protocol::product::SETUP_EXE_NAME;
+const SUMS_ASSET: &str = cairn_protocol::product::SHA256SUMS_NAME;
 const CURRENT_VERSION: &str = env!("CARGO_PKG_VERSION");
 
 fn current_version() -> String {
@@ -227,7 +227,7 @@ fn download_and_verify_blocking(release: &ReleaseInfo) -> Result<(PathBuf, Strin
     );
     let setup_path = dir.join(format!("{stem}.exe"));
 
-    let (staged, mut file) = crate::shell::staged_file::StagedFile::create(&dir, &stem)
+    let (staged, mut file) = cairn_core::atomic_file::StagedFile::create(&dir, &stem)
         .map_err(|_| UpdateError::Download)?;
     let mut hasher = Sha256::new();
 

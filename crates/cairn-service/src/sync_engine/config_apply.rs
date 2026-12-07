@@ -144,6 +144,7 @@ impl MultiVolumeEngine {
         self.retain_indexed_volumes(&applied);
         self.sync_folder_sources_from_config(&applied.folder_sources, &applied.excluded_paths);
         self.property_pipeline.wake();
+        self.config_changed.notify_waiters();
         Ok(())
     }
 

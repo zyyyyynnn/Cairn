@@ -6,7 +6,7 @@ use super::{MultiVolumeEngine, VolumeIndex};
 use cairn_core::property_store::SourceId;
 #[cfg(windows)]
 use cairn_ntfs::usn::UsnChange;
-use cairn_ntfs::volume::enumerate_fixed_drives;
+use cairn_ntfs::volume_identity::enumerate_volumes;
 use cairn_protocol::status::VolumeState;
 use std::collections::HashSet;
 
@@ -324,7 +324,10 @@ impl MultiVolumeEngine {
             if buf.len() < USN_READ_BUF_BYTES {
                 buf.resize(USN_READ_BUF_BYTES, 0);
             }
-            let present: HashSet<char> = enumerate_fixed_drives().into_iter().collect();
+            let present: HashSet<char> = enumerate_volumes()
+                .into_iter()
+                .filter_map(|volume| volume.drive_letter)
+                .collect();
             let drives: Vec<char> = {
                 let lock = self.volumes.read().unwrap();
                 let cfg = self.config.read().unwrap();

@@ -127,7 +127,7 @@ pub fn default_service_data_root() -> std::path::PathBuf {
         .map(std::path::PathBuf::from)
         .filter(|path| path.is_absolute())
         .unwrap_or_else(|| std::path::PathBuf::from(r"C:\ProgramData"));
-    program_data.join("Cairn")
+    program_data.join(cairn_protocol::product::PRODUCT_DIR_NAME)
 }
 
 struct RestorePrivilege {
@@ -378,6 +378,7 @@ pub enum DataDirectoryError {
 #[cfg(windows)]
 mod windows_acl {
     use super::{DataDirectoryError, PathTrust, RESTRICTED_SDDL};
+    use crate::win32_descriptor::OwnedDescriptor;
     use std::path::{Path, PathBuf};
     use windows_sys::Win32::Foundation::{
         CloseHandle, ERROR_NOT_ALL_ASSIGNED, ERROR_SUCCESS, GetLastError, HANDLE, LUID, LocalFree,
@@ -427,21 +428,6 @@ mod windows_acl {
         }
     }
 
-    struct OwnedDescriptor(PSECURITY_DESCRIPTOR);
-
-    impl Drop for OwnedDescriptor {
-        fn drop(&mut self) {
-            if !self.0.is_null() {
-                // SAFETY: the block was allocated by `GetNamedSecurityInfoW` or
-                // `ConvertStringSecurityDescriptorToSecurityDescriptorW`; every pointer derived
-                // from it is consumed while the guard is still alive.
-                unsafe {
-                    let _ = LocalFree(self.0);
-                }
-            }
-        }
-    }
-
     struct OwnedToken(HANDLE);
 
     impl Drop for OwnedToken {
@@ -457,11 +443,7 @@ mod windows_acl {
     }
 
     fn to_wide(path: &Path) -> Vec<u16> {
-        use std::os::windows::ffi::OsStrExt;
-        path.as_os_str()
-            .encode_wide()
-            .chain(std::iter::once(0))
-            .collect()
+        crate::win32_wide::to_wide_path_nul(path)
     }
 
     fn describe_win32(code: WIN32_ERROR) -> String {

@@ -3,9 +3,8 @@
 // SPDX-License-Identifier: Apache-2.0
 
 use super::{CompiledGlob, path_match::PathTermPlan};
-use crate::arena::NamePool;
 use crate::syntax::{QueryExpr, SearchTerm};
-use crate::text_match::{TextMatchOptions, normalize_for_match};
+use crate::text_match::{TextMatchOptions, fold_query_bytes, normalize_for_match};
 use memchr::memmem::Finder;
 use regex::{Regex, RegexBuilder};
 use std::collections::HashMap;
@@ -31,11 +30,20 @@ impl CompiledTermPlan {
             .ext_filter
             .iter()
             .any(|pattern| pattern.contains('*') || pattern.contains('?'));
+        let mut owned_term = term.clone();
         let regex = if term.is_regex {
-            RegexBuilder::new(&term.text)
+            match RegexBuilder::new(&term.text)
                 .case_insensitive(!term.case_sensitive)
                 .build()
-                .ok()
+            {
+                Ok(compiled) => Some(compiled),
+                Err(_) => {
+                    if !term.pinyin {
+                        owned_term.match_nothing = true;
+                    }
+                    None
+                }
+            }
         } else {
             None
         };
@@ -63,10 +71,10 @@ impl CompiledTermPlan {
                 .collect()
         });
         let lower = term.text.to_lowercase();
-        let folded = NamePool::fold_query_bytes(&term.text);
+        let folded = fold_query_bytes(&term.text);
         let finder = Finder::new(&folded).into_owned();
         Self {
-            term: term.clone(),
+            term: owned_term,
             ext_has_glob,
             ascii_lower_bytes,
             lower,
@@ -188,5 +196,27 @@ mod tests {
         ]);
         let compiled = CompiledExpr::compile(&query);
         assert_eq!(compiled.path_terms.len(), 2);
+    }
+    #[test]
+    fn invalid_regex_marks_only_non_pinyin_terms_match_nothing() {
+        use crate::syntax::SearchTerm;
+
+        let plain = CompiledTermPlan::compile(&SearchTerm {
+            text: "[".to_string(),
+            is_regex: true,
+            ..Default::default()
+        });
+        assert!(plain.term.match_nothing, "invalid regex matches nothing");
+
+        let pinyin = CompiledTermPlan::compile(&SearchTerm {
+            text: "[".to_string(),
+            is_regex: true,
+            pinyin: true,
+            ..Default::default()
+        });
+        assert!(
+            !pinyin.term.match_nothing,
+            "pinyin terms keep matching when the regex is invalid"
+        );
     }
 }

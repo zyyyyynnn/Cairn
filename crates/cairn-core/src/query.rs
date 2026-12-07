@@ -16,6 +16,7 @@ use crate::path_cache::{
 use crate::property_store::{PropertyKind, PropertySideTables, SourceId};
 use crate::sort::{SortColumn, SortContext, SortDirection, SortSpec, sort_indices_with_spec};
 use crate::syntax::{QueryExpr, SearchTerm};
+use crate::text_match::ascii_contains;
 use serde::{Deserialize, Serialize};
 use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
@@ -233,11 +234,11 @@ pub fn detect_degraded_properties(
 fn definitely_empty_without_properties(expr: &QueryExpr) -> bool {
     match expr {
         QueryExpr::Term(t) => {
-            t.length_filter.is_some()
-                || t.author_filter.is_some()
-                || t.tags_filter.is_some()
-                || t.dimensions_filter.is_some()
-                || t.framerate_filter.is_some()
+            t.properties.length_filter.is_some()
+                || t.properties.author_filter.is_some()
+                || t.properties.tags_filter.is_some()
+                || t.properties.dimensions_filter.is_some()
+                || t.properties.framerate_filter.is_some()
         }
         QueryExpr::And(subs) => subs.iter().any(definitely_empty_without_properties),
         QueryExpr::Or(subs) => {
@@ -253,7 +254,7 @@ pub(crate) fn eval_extra_term(
     idx: u32,
     ctx: &EvalContext<'_>,
 ) -> bool {
-    if let Some(df) = &term.depth_filter {
+    if let Some(df) = &term.hierarchy.depth_filter {
         let Some(h) = ctx.hierarchy else {
             return false;
         };
@@ -264,9 +265,9 @@ pub(crate) fn eval_extra_term(
     }
 
     if term.empty_folder_only
-        || term.child_count_filter.is_some()
-        || term.child_file_count_filter.is_some()
-        || term.child_folder_count_filter.is_some()
+        || term.hierarchy.child_count_filter.is_some()
+        || term.hierarchy.child_file_count_filter.is_some()
+        || term.hierarchy.child_folder_count_filter.is_some()
     {
         if !rec.is_dir() {
             return false;
@@ -279,24 +280,24 @@ pub(crate) fn eval_extra_term(
         if term.empty_folder_only && total != 0 {
             return false;
         }
-        if let Some(f) = &term.child_count_filter
+        if let Some(f) = &term.hierarchy.child_count_filter
             && !f.matches(total)
         {
             return false;
         }
-        if let Some(f) = &term.child_file_count_filter
+        if let Some(f) = &term.hierarchy.child_file_count_filter
             && !f.matches(files as u64)
         {
             return false;
         }
-        if let Some(f) = &term.child_folder_count_filter
+        if let Some(f) = &term.hierarchy.child_folder_count_filter
             && !f.matches(folders as u64)
         {
             return false;
         }
     }
 
-    if let Some(child_pat) = &term.child_filter {
+    if let Some(child_pat) = &term.hierarchy.child_filter {
         if !rec.is_dir() {
             return false;
         }
@@ -323,11 +324,11 @@ pub(crate) fn eval_extra_term(
         }
     }
 
-    if term.length_filter.is_some()
-        || term.author_filter.is_some()
-        || term.tags_filter.is_some()
-        || term.dimensions_filter.is_some()
-        || term.framerate_filter.is_some()
+    if term.properties.length_filter.is_some()
+        || term.properties.author_filter.is_some()
+        || term.properties.tags_filter.is_some()
+        || term.properties.dimensions_filter.is_some()
+        || term.properties.framerate_filter.is_some()
     {
         let Some(properties) = ctx.properties else {
             return false;
@@ -335,27 +336,27 @@ pub(crate) fn eval_extra_term(
         let Some(props) = properties.get(ctx.source_id, rec.frn, rec.modified_ts) else {
             return false;
         };
-        if let Some(lf) = &term.length_filter
+        if let Some(lf) = &term.properties.length_filter
             && !props.length_ms.is_some_and(|ms| lf.matches(ms))
         {
             return false;
         }
-        if let Some(pat) = &term.author_filter
+        if let Some(pat) = &term.properties.author_filter
             && !props.author.is_some_and(|a| matches_property_text(a, pat))
         {
             return false;
         }
-        if let Some(pat) = &term.tags_filter
+        if let Some(pat) = &term.properties.tags_filter
             && !props.tags.is_some_and(|t| matches_property_text(t, pat))
         {
             return false;
         }
-        if let Some(dim_f) = &term.dimensions_filter
+        if let Some(dim_f) = &term.properties.dimensions_filter
             && !props.dimensions.is_some_and(|(w, h)| dim_f.matches(w, h))
         {
             return false;
         }
-        if let Some(fps_f) = &term.framerate_filter
+        if let Some(fps_f) = &term.properties.framerate_filter
             && !props
                 .framerate_mfps
                 .is_some_and(|mfps| fps_f.matches(mfps as u64))
@@ -375,10 +376,7 @@ fn matches_property_text(value: &str, pattern: &str) -> bool {
     if pattern.contains('*') || pattern.contains('?') {
         glob_match(pattern, value, false)
     } else if pattern.is_ascii() && value.is_ascii() {
-        value
-            .as_bytes()
-            .windows(pattern.len())
-            .any(|w| w.eq_ignore_ascii_case(pattern.as_bytes()))
+        ascii_contains(value, pattern, false)
     } else {
         value.to_lowercase().contains(&pattern.to_lowercase())
     }
@@ -483,17 +481,17 @@ fn collect_hierarchy_needs(
 ) {
     match expr {
         QueryExpr::Term(t) => {
-            if t.depth_filter.is_some() {
+            if t.hierarchy.depth_filter.is_some() {
                 *need_depth = true;
             }
             if t.empty_folder_only
-                || t.child_count_filter.is_some()
-                || t.child_file_count_filter.is_some()
-                || t.child_folder_count_filter.is_some()
+                || t.hierarchy.child_count_filter.is_some()
+                || t.hierarchy.child_file_count_filter.is_some()
+                || t.hierarchy.child_folder_count_filter.is_some()
             {
                 *need_counts = true;
             }
-            if let Some(pat) = &t.child_filter {
+            if let Some(pat) = &t.hierarchy.child_filter {
                 child_patterns.push(pat.clone());
             }
         }
@@ -608,106 +606,71 @@ fn build_dupe_bitmap(
     mode: DupeMode,
     cancel: &CancellationToken,
 ) -> Vec<bool> {
+    match mode {
+        DupeMode::Name | DupeMode::UniqueName => build_dupe_bitmap_by_key(
+            records,
+            cancel,
+            |rec| !rec.is_tombstone(),
+            |rec| arena.get_folded(rec.name_offset, rec.name_len),
+            |count| match mode {
+                DupeMode::Name => count >= 2,
+                DupeMode::UniqueName => count == 1,
+                _ => unreachable!(),
+            },
+        ),
+        DupeMode::Size => build_dupe_bitmap_by_key(
+            records,
+            cancel,
+            |rec| !rec.is_tombstone() && !rec.is_dir(),
+            |rec| rec.size,
+            |count| count >= 2,
+        ),
+        DupeMode::NamePart => build_dupe_bitmap_by_key(
+            records,
+            cancel,
+            |rec| !rec.is_tombstone(),
+            |rec| folded_stem(arena, rec),
+            |count| count >= 2,
+        ),
+        DupeMode::NameAndSize => build_dupe_bitmap_by_key(
+            records,
+            cancel,
+            |rec| !rec.is_tombstone() && !rec.is_dir(),
+            |rec| (arena.get_folded(rec.name_offset, rec.name_len), rec.size),
+            |count| count >= 2,
+        ),
+    }
+}
+
+fn build_dupe_bitmap_by_key<K: Eq + std::hash::Hash>(
+    records: &[FileRecord],
+    cancel: &CancellationToken,
+    include: impl Fn(&FileRecord) -> bool,
+    key_of: impl Fn(&FileRecord) -> K,
+    is_duplicate: impl Fn(u32) -> bool,
+) -> Vec<bool> {
     let mut out = vec![false; records.len()];
     if cancel.is_cancelled() {
         return out;
     }
-    match mode {
-        DupeMode::Name | DupeMode::UniqueName => {
-            let mut counts: HashMap<&[u8], u32> = HashMap::new();
-            for (idx, rec) in records.iter().enumerate() {
-                if (idx & 0x3FFF) == 0 && cancel.is_cancelled() {
-                    return Vec::new();
-                }
-                if rec.is_tombstone() {
-                    continue;
-                }
-                let key = arena.get_folded(rec.name_offset, rec.name_len);
-                *counts.entry(key).or_insert(0) += 1;
-            }
-            for (idx, rec) in records.iter().enumerate() {
-                if (idx & 0x3FFF) == 0 && cancel.is_cancelled() {
-                    return Vec::new();
-                }
-                if rec.is_tombstone() {
-                    continue;
-                }
-                let key = arena.get_folded(rec.name_offset, rec.name_len);
-                let count = counts.get(key).copied().unwrap_or(0);
-                out[idx] = match mode {
-                    DupeMode::Name => count >= 2,
-                    DupeMode::UniqueName => count == 1,
-                    _ => unreachable!(),
-                };
-            }
+    let mut counts: HashMap<K, u32> = HashMap::new();
+    for (idx, rec) in records.iter().enumerate() {
+        if (idx & 0x3FFF) == 0 && cancel.is_cancelled() {
+            return Vec::new();
         }
-        DupeMode::Size => {
-            let mut counts: HashMap<u64, u32> = HashMap::new();
-            for (idx, rec) in records.iter().enumerate() {
-                if (idx & 0x3FFF) == 0 && cancel.is_cancelled() {
-                    return Vec::new();
-                }
-                if rec.is_tombstone() || rec.is_dir() {
-                    continue;
-                }
-                *counts.entry(rec.size).or_insert(0) += 1;
-            }
-            for (idx, rec) in records.iter().enumerate() {
-                if (idx & 0x3FFF) == 0 && cancel.is_cancelled() {
-                    return Vec::new();
-                }
-                if rec.is_tombstone() || rec.is_dir() {
-                    continue;
-                }
-                out[idx] = counts.get(&rec.size).copied().unwrap_or(0) >= 2;
-            }
+        if !include(rec) {
+            continue;
         }
-        DupeMode::NamePart => {
-            let mut counts: HashMap<&[u8], u32> = HashMap::new();
-            for (idx, rec) in records.iter().enumerate() {
-                if (idx & 0x3FFF) == 0 && cancel.is_cancelled() {
-                    return Vec::new();
-                }
-                if rec.is_tombstone() {
-                    continue;
-                }
-                let key = folded_stem(arena, rec);
-                *counts.entry(key).or_insert(0) += 1;
-            }
-            for (idx, rec) in records.iter().enumerate() {
-                if (idx & 0x3FFF) == 0 && cancel.is_cancelled() {
-                    return Vec::new();
-                }
-                if rec.is_tombstone() {
-                    continue;
-                }
-                let key = folded_stem(arena, rec);
-                out[idx] = counts.get(key).copied().unwrap_or(0) >= 2;
-            }
+        *counts.entry(key_of(rec)).or_insert(0) += 1;
+    }
+    for (idx, rec) in records.iter().enumerate() {
+        if (idx & 0x3FFF) == 0 && cancel.is_cancelled() {
+            return Vec::new();
         }
-        DupeMode::NameAndSize => {
-            let mut counts: HashMap<(&[u8], u64), u32> = HashMap::new();
-            for (idx, rec) in records.iter().enumerate() {
-                if (idx & 0x3FFF) == 0 && cancel.is_cancelled() {
-                    return Vec::new();
-                }
-                if rec.is_tombstone() || rec.is_dir() {
-                    continue;
-                }
-                let key = (arena.get_folded(rec.name_offset, rec.name_len), rec.size);
-                *counts.entry(key).or_insert(0) += 1;
-            }
-            for (idx, rec) in records.iter().enumerate() {
-                if (idx & 0x3FFF) == 0 && cancel.is_cancelled() {
-                    return Vec::new();
-                }
-                if rec.is_tombstone() || rec.is_dir() {
-                    continue;
-                }
-                let key = (arena.get_folded(rec.name_offset, rec.name_len), rec.size);
-                out[idx] = counts.get(&key).copied().unwrap_or(0) >= 2;
-            }
+        if !include(rec) {
+            continue;
         }
+        out[idx] = is_duplicate(counts.get(&key_of(rec)).copied().unwrap_or(0));
     }
     out
 }

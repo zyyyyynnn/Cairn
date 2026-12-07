@@ -353,9 +353,8 @@ pub fn natural_cmp(a: &str, b: &str) -> Ordering {
     a.len().cmp(&b.len())
 }
 
-/// Compares two strings ASCII case-insensitively without heap allocations.
 #[inline]
-pub fn cmp_ascii_ignore_case(a: &str, b: &str) -> Ordering {
+pub(crate) fn cmp_ascii_ignore_case(a: &str, b: &str) -> Ordering {
     a.bytes()
         .map(|b| b.to_ascii_lowercase())
         .cmp(b.bytes().map(|b| b.to_ascii_lowercase()))

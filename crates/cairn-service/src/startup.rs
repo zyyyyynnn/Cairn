@@ -31,11 +31,10 @@ pub enum StartupError {
     Config { path: PathBuf, reason: String },
 }
 
-/// Everything a running service consists of: index engine, search sessions, pipe server.
+/// Everything a running service consists of: index engine and pipe server.
 pub struct ServiceRuntime {
-    pub engine: Arc<MultiVolumeEngine>,
-    pub sessions: Arc<SessionManager>,
-    pub pipe: PipeServer,
+    engine: Arc<MultiVolumeEngine>,
+    pipe: PipeServer,
 }
 
 impl ServiceRuntime {
@@ -51,7 +50,7 @@ impl ServiceRuntime {
         Self::build_over_layout(&layout)
     }
 
-    fn build_over_layout(layout: &ServiceDataLayout) -> Result<Self, StartupError> {
+    pub fn build_over_layout(layout: &ServiceDataLayout) -> Result<Self, StartupError> {
         let config = load_configuration(layout)?;
         info!(
             "service data rooted at {}, index in {}",
@@ -63,11 +62,7 @@ impl ServiceRuntime {
         let sessions = Arc::new(SessionManager::default());
         let pipe = PipeServer::new(engine.clone(), sessions.clone());
 
-        Ok(Self {
-            engine,
-            sessions,
-            pipe,
-        })
+        Ok(Self { engine, pipe })
     }
 
     /// Serves the pipe until `shutdown` resolves, keeping the index current in the background, and
@@ -77,11 +72,7 @@ impl ServiceRuntime {
         self,
         shutdown: impl Future<Output = ()>,
     ) -> Result<(), Box<dyn std::error::Error>> {
-        let Self {
-            engine,
-            pipe,
-            sessions: _sessions,
-        } = self;
+        let Self { engine, pipe } = self;
 
         let engine_usn = engine.clone();
         let usn_task = tokio::spawn(async move {
@@ -132,10 +123,12 @@ impl ServiceRuntime {
             }
         });
 
+        engine.start();
         engine.ensure_folder_sources_loaded();
         engine.spawn_property_extraction();
 
         let engine_recovery = engine.clone();
+        let recovery_notify = engine.config_change_notify();
         let recovery_task = tokio::spawn(async move {
             const MIN_REBUILD_BACKOFF_SECS: u64 = 15;
             const MAX_REBUILD_BACKOFF_SECS: u64 = 300;
@@ -148,7 +141,14 @@ impl ServiceRuntime {
                 tokio::time::Instant::now() + Duration::from_secs(SNAPSHOT_RESCAN_PERIOD_SECS);
 
             loop {
-                tokio::time::sleep(Duration::from_secs(5)).await;
+                let deadline = next_rebuild_retry.min(next_snapshot_rescan);
+                let notified = recovery_notify.notified();
+                tokio::pin!(notified);
+                notified.as_mut().enable();
+                tokio::select! {
+                    _ = tokio::time::sleep_until(deadline) => {}
+                    _ = &mut notified => {}
+                }
                 let now = tokio::time::Instant::now();
 
                 if now >= next_rebuild_retry {
@@ -194,29 +194,31 @@ impl ServiceRuntime {
         });
 
         let engine_folders = engine.clone();
+        let folder_notify = engine.config_change_notify();
         let folder_rescan_task = tokio::spawn(async move {
             let mut last_rescan = tokio::time::Instant::now();
             loop {
-                tokio::time::sleep(Duration::from_secs(5)).await;
-                let elapsed = last_rescan.elapsed();
+                let notified = folder_notify.notified();
+                tokio::pin!(notified);
+                notified.as_mut().enable();
+                let secs = engine_folders.get_config().folder_rescan_interval_secs;
+                if secs == 0 {
+                    notified.await;
+                    continue;
+                }
+                let deadline = last_rescan + Duration::from_secs(secs);
+                let due = tokio::select! {
+                    _ = tokio::time::sleep_until(deadline) => true,
+                    _ = &mut notified => false,
+                };
+                if !due {
+                    continue;
+                }
                 let engine = engine_folders.clone();
-                match tokio::task::spawn_blocking(move || {
-                    let secs = engine.get_config().folder_rescan_interval_secs;
-                    if secs == 0 {
-                        return Some(false);
-                    }
-                    if elapsed >= Duration::from_secs(secs) {
-                        engine.rescan_folder_sources();
-                        return Some(true);
-                    }
-                    None
-                })
-                .await
-                {
-                    Ok(Some(_reset_timer)) => {
+                match tokio::task::spawn_blocking(move || engine.rescan_folder_sources()).await {
+                    Ok(_) => {
                         last_rescan = tokio::time::Instant::now();
                     }
-                    Ok(None) => {}
                     Err(e) => {
                         error!("Folder rescan task panicked: {}", e);
                     }

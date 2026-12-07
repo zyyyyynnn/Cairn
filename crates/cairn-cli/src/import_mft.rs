@@ -46,8 +46,9 @@ struct ImportStats {
 
 impl OfflineIndex {
     fn full_path_for(&self, index: u32) -> String {
+        let root = cairn_core::normalize_root("\\");
         self.path_cache
-            .get_full_path_for_root(&self.records, &self.arena, "\\", index)
+            .get_full_path_with_root(&self.records, &self.arena, &root, index)
     }
 }
 
