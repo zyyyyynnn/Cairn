@@ -4,6 +4,12 @@ All notable user-facing changes to Cairn are documented in this file.
 
 ## Unreleased
 
+### Improvements
+
+- Index folder-source files in full-text content search, including watcher events, rescan reconciliation, and removal cleanup.
+- Reject stale configuration revisions: `SetConfig` submissions based on an outdated revision now conflict instead of overwriting newer settings; clients re-read the current configuration and retry.
+- Harden worker startup isolation: the extraction worker now launches with a privilege-stripped token inside its kill-on-close Job Object, failing closed with no unisolated fallback.
+
 ## [0.1.2] - 2026-12-05
 
 ### Improvements

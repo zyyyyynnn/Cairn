@@ -32,7 +32,7 @@ persist_lock
 ```
 
 - **次要边**：`volumes -> config | summary_cache`、`folder_sources -> folder_scanning`、`config_apply_lock -> config`。
-- **叶锁**：`volume.exclusion_cache`、`content_pipeline.(commands, cancel_lock, inline_clear_lock)`；`usn_read_buf` 非叶锁，跨越 `volumes`、`config`、`property_pipeline.tables` 与 `index_journal`。
+- **叶锁**：`volume.exclusion_cache`、`content_pipeline.(commands, cancel_lock, inline_clear_lock, folder_documents)`；文件夹文档注册表与种子节流状态（待写变更数与上次写出时刻）同属 `folder_documents` 锁；`usn_read_buf` 非叶锁，跨越 `volumes`、`config`、`property_pipeline.tables` 与 `index_journal`。
 - **文件夹状态同步**：`folder_status_sync` 锁内读写 generation，锁外取源摘要与属性代次后再重查并单独发通知，严禁在 `folder_sources`、`property_pipeline.refresh` 或 `index_journal` 锁内唤醒等待器。
 - **摘要与配置防竞争**：响应封套从 `summary_cache` 读卷状态避免被长查询阻塞；`config_apply_lock` 串行保护配置比较到管线切换。
 - **代次与会话防过期**：卷表 `generation` 随变更递增以拒绝过期分页游标；最后一个客户端断开时持有连接注册锁直到会话清理完成，随后释放预排序与路径缓存（细则见 [performance.md](performance.md)）。
@@ -46,6 +46,8 @@ persist_lock
 
 ## 4. `IndexSource` 与文件夹索引源
 
+现状限定：本节统一接口为目标抽象；当前实现为 NTFS 卷与文件夹源两个具体类型，经 `SourceView` 投影共享查询与排序语义（见 §3），trait 化为后续项。
+
 - **统一抽象**：NTFS 卷保持 `$MFT` / USN 管线，其余来源实现统一 `IndexSource` 接口（稳定身份 ID 而非易复用的盘符、可取消首次扫描、变更监控溢出降级重扫、独立五态状态机、统一排除与结果合计），且完全由 `LocalSystem` 服务独占管理（无用户态回退，仅覆盖服务身份可读路径，映射网络盘/云盘/远程索引不在范围）。
 - **文件夹源不变量**：
   - 路径 canonicalize 后大小写不敏感去重并作为身份；拒绝 UNC、设备路径、相对路径、reparse point 根、不存在目录及与未排除 NTFS 卷重叠的路径。
@@ -56,6 +58,9 @@ persist_lock
 
 - **进程与依赖隔离**：全文与属性提取全部在低优先级隔离进程 `CairnWorker.exe`（纯 Rust 解析器，禁用 Shell / 第三方 handler）执行；`cairn-service` 仅在无活动内容线程时执行显式 `clear_index_inline`。
 - **内容索引生命周期**：默认关闭；关闭先停活动 worker 再清理索引，关闭失败不在活动配置下误删；回填完成标记携带 `CONTENT_BACKFILL_SCHEMA`，版本变更触发重建；启用期间可见进度与错误原因，关闭/清空均不影响文件名索引。
+- **文件夹内容回填计数**：全量回填总计为卷合格文件与各文件夹源合格文件之和，卷批次与文件夹批次共用同一进度计数先后推进；文件夹任务沿用扩展名白名单、单文件大小上限与内容排除规则，键为 `(sid, 源内 frn)`。
+- **文件夹文档种子**：回填完成标记落盘时同时原子写出文件夹文档种子（`folder-documents.bin`）：按 sid 分组、组内与组间均排序的源内 frn 集，带魔数、schema 与校验和。启动恢复时解码校验魔数、校验和、schema 与条目序，并核对 sid 集与标记登记的文件夹源一致；种子缺失（存在文件夹源时）、损坏或 sid 重派后不匹配（源移除后重加按新 sid 派发）即作废并整轮重建。
+- **文件夹增量、删除导出与失败重导出**：增量删除按文档注册表与存活集差分导出，源移除时导出其全部文档删除，源仍在但无存活集（离线快照）时不导出删除，与文件名快照一致。增量批次仅在成功后登记注册表（任务与删除一并登记，删除置于末块），失败批次不登记，下一轮对账按注册表与存活集差集重导出删除。
 - **扩展属性侧表**：按（来源，记录）键存高频属性（时长、作者、标签、尺寸、帧速率），未开启不分配；槽位记录修改时间并在提交与读取时核验版本防过期；单文件崩溃或超时只计入失败数降级，不阻塞文件名查询；在 USN、文件夹变更及来源重扫后按（来源，记录）增量重抽与清理失效槽位。
 
 ## 6. 只读索引日志
