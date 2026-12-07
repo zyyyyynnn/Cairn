@@ -1096,9 +1096,9 @@ fn a_full_path_rule_rename_invalidates_exclusion_verdicts() {
         flags: 0,
         is_reparse_point: false,
     }]);
-    vol.set_full_path_exclusion_rules(
-        crate::exclusion::ExclusionRules::parse(&["*.tmp".to_string()]).uses_full_path_rules(),
-    );
+    vol.set_full_path_exclusion_rules(crate::exclusion::ExclusionRules::uses_full_path(&[
+        "*.tmp".to_string()
+    ]));
     let mut volumes = HashMap::from([('C', vol)]);
     let record = volumes[&'C']
         .first_record_index_for_frn(10)

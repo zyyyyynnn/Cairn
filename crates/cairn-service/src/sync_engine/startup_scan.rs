@@ -256,8 +256,7 @@ impl MultiVolumeEngine {
         if cfg.is_drive_excluded(vol.drive_letter) {
             return;
         }
-        let full_path_rules =
-            crate::exclusion::ExclusionRules::parse(&cfg.excluded_paths).uses_full_path_rules();
+        let full_path_rules = crate::exclusion::ExclusionRules::uses_full_path(&cfg.excluded_paths);
         drop(cfg);
         vol.set_full_path_exclusion_rules(full_path_rules);
         let drive_letter = vol.drive_letter;

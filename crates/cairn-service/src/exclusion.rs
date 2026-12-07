@@ -29,20 +29,38 @@ fn folded_forms(path: &Path) -> Vec<String> {
     forms
 }
 
+fn fold_candidate_spelling(text: String) -> String {
+    let has_dot_segment = text
+        .split('\\')
+        .any(|segment| segment == "." || segment == "..");
+    let has_repeated_separator = text.contains("\\\\");
+    let has_trailing_separator = text.ends_with('\\') && !text.ends_with(":\\");
+    if !has_dot_segment && !has_repeated_separator && !has_trailing_separator {
+        return text;
+    }
+    lexical_normalize_path(Path::new(&text))
+        .to_string_lossy()
+        .replace('/', "\\")
+}
+
 /// One exclusion rule, read from the configuration.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum ExclusionRule {
     /// A sequence of path segments, e.g. `node_modules` or `target\debug`. A path falls under
     /// the rule when it contains that sequence of segments at a segment boundary: `C:\proj\
     /// node_modules` is excluded by `node_modules`, and `C:\proj\node_modules_cache` is not.
+    /// Candidates are dot-segment folded before matching, so write segment rules in folded form.
     Segments(Vec<String>),
-    /// A pattern, e.g. `*.tmp`. Matched case-insensitively against the path as written.
+    /// A pattern, e.g. `*.tmp`. Matched case-insensitively against the dot-folded candidate path.
     Glob(String),
     /// A drive-qualified prefix, e.g. `C:\Users`. A path falls under it when it starts with the
     /// prefix at a segment boundary. Both the lexical-normalized spelling and the canonical
     /// spelling are stored at parse time, so a rule matches candidates in either of the rule
     /// input's own spellings: as written (short-name or junction alias) and canonical. Spellings
-    /// produced by other aliases of the same directory are not enumerated. A junction leaf recorded under a folder root
+    /// produced by other aliases of the same directory are not enumerated, and neither are mixed
+    /// spellings (canonical ancestors with a lexical leaf, or the reverse); production candidates
+    /// are built in a single spelling end to end. Drive-relative spellings (for example `C:..\x`)
+    /// are rejected at parse time and exclude nothing. A junction leaf recorded under a folder root
     /// keeps its own name instead of its target form, so a rule written with the leaf's target
     /// path does not exclude that leaf record; a junction subtree is never descended into in any
     /// case, so this affects only the leaf record's visibility.
@@ -65,6 +83,9 @@ impl ExclusionRule {
             return None;
         }
         if cleaned.len() >= 2 && cleaned.as_bytes()[1] == b':' {
+            if cleaned.len() > 2 && cleaned.as_bytes()[2] != b'\\' {
+                return None;
+            }
             return Some(ExclusionRule::AbsolutePrefix(folded_forms(
                 std::path::Path::new(&cleaned),
             )));
@@ -123,7 +144,7 @@ pub struct ExclusionPath {
 impl ExclusionPath {
     /// Prepares a path for the rules to read.
     pub fn new(path: &str) -> Self {
-        let normalized = path.replace('/', "\\");
+        let normalized = fold_candidate_spelling(path.replace('/', "\\"));
         let lower = normalized.to_ascii_lowercase();
         Self { normalized, lower }
     }
@@ -159,6 +180,36 @@ impl ExclusionRules {
         }
     }
 
+    pub fn uses_full_path(rules: &[String]) -> bool {
+        for rule in rules {
+            let trimmed = rule.trim();
+            if trimmed.is_empty() {
+                continue;
+            }
+            let cleaned = trimmed.trim_end_matches(['\\', '/']);
+            if cleaned.is_empty() {
+                continue;
+            }
+            if trimmed.contains('*') || trimmed.contains('?') {
+                return true;
+            }
+            if cleaned.len() >= 2 && cleaned.as_bytes()[1] == b':' {
+                if cleaned.len() > 2 && !matches!(cleaned.as_bytes()[2], b'\\' | b'/') {
+                    continue;
+                }
+                return true;
+            }
+            let segments = cleaned
+                .split(['\\', '/'])
+                .filter(|segment| !segment.is_empty())
+                .count();
+            if segments != 1 {
+                return true;
+            }
+        }
+        false
+    }
+
     /// Whether the rule set excludes nothing at all.
     pub fn is_empty(&self) -> bool {
         self.rules.is_empty()
@@ -179,10 +230,6 @@ impl ExclusionRules {
             .map(|rule| rule.single_segment().map(str::to_string))
             .collect()
     }
-
-    pub fn uses_full_path_rules(&self) -> bool {
-        !self.is_empty() && self.single_segments().is_none()
-    }
 }
 
 /// The service's own data directories, prepared once so every content and property check folds
@@ -197,6 +244,9 @@ impl ExcludedRoots {
     pub fn new(roots: &[PathBuf]) -> Self {
         let mut folded = Vec::new();
         for root in roots {
+            if root.as_os_str().is_empty() {
+                continue;
+            }
             for form in folded_forms(root) {
                 if !form.is_empty() && !folded.contains(&form) {
                     folded.push(form);
@@ -208,7 +258,7 @@ impl ExcludedRoots {
 
     /// Whether `path` is one of the roots or lies below one of them.
     pub fn excludes(&self, path: &str) -> bool {
-        let path = fold_path(path);
+        let path = fold_candidate_spelling(fold_path(path));
         self.roots
             .iter()
             .any(|root| path == *root || is_segment_prefix(&path, root))
@@ -404,5 +454,90 @@ mod tests {
         assert!(!rule.excludes_path(&ExclusionPath::new(
             &canonical_path(&dir.path().join("real2").join("file.txt")).to_string_lossy()
         )));
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn candidate_dot_segments_match_the_folded_rule() {
+        assert!(excluded(r"C:\data\..\secret", r"C:\data\..\secret"));
+        assert!(excluded(r"C:\other\..\secret", r"C:\data\..\secret"));
+        assert!(!excluded(r"C:\secret2", r"C:\data\..\secret"));
+        assert!(!excluded(r"C:\data\..\secret2", r"C:\data\..\secret"));
+        assert!(excluded(r"C:\kab\\secret", r"C:\kab\secret"));
+        assert!(excluded(r"C:\kab\secret\", r"*\secret"));
+        assert!(excluded(r"C:\x\a\..\secret", r"x\secret"));
+        assert!(excluded(r"C:\x\..\a.tmp", r"C:\*.tmp"));
+        assert_eq!(
+            ExclusionPath::new(r"\\server\share\dir\..\file.txt").normalized,
+            r"\\server\share\file.txt"
+        );
+        assert!(
+            ExcludedRoots::new(&[PathBuf::from(r"\\server\share")])
+                .excludes(r"\\server\share\dir\..\file.txt")
+        );
+        let roots = ExcludedRoots::new(&[PathBuf::from(r"C:\data")]);
+        assert!(roots.excludes(r"C:\data\sub\..\file.txt"));
+        assert!(!roots.excludes(r"C:\data\..\secret"));
+    }
+
+    #[test]
+    fn drive_relative_absolute_rules_are_rejected() {
+        assert!(ExclusionRule::parse(r"C:..\secret").is_none());
+        assert!(ExclusionRule::parse(r"C:secret").is_none());
+        assert!(ExclusionRule::parse(r"C:\secret").is_some());
+        assert!(!ExclusionRules::uses_full_path(&[
+            r"C:..\secret".to_string()
+        ]));
+        assert!(ExclusionRules::uses_full_path(&["*.tmp".to_string()]));
+        assert!(!ExclusionRules::uses_full_path(&[
+            "node_modules".to_string()
+        ]));
+        assert!(ExclusionRules::uses_full_path(&[r"C:\secret".to_string()]));
+        assert!(ExclusionRules::uses_full_path(&[r"a\b".to_string()]));
+    }
+
+    #[test]
+    fn empty_roots_exclude_nothing() {
+        let roots = ExcludedRoots::new(&[PathBuf::new()]);
+        assert!(!roots.excludes("anything"));
+        assert!(!roots.excludes(""));
+        assert!(!roots.excludes("."));
+        assert!(!roots.excludes(r".\file.txt"));
+        let mixed = ExcludedRoots::new(&[PathBuf::new(), PathBuf::from(r"C:\data")]);
+        assert!(mixed.excludes(r"C:\data\file.txt"));
+        assert!(!mixed.excludes("."));
+    }
+
+    #[test]
+    fn uses_full_path_classifier_matches_rule_shapes() {
+        let corpus: Vec<(Vec<&str>, bool)> = vec![
+            (vec![], false),
+            (vec!["", "  "], false),
+            (vec!["/"], false),
+            (vec!["node_modules"], false),
+            (vec![r"a\b"], true),
+            (vec!["*.tmp"], true),
+            (vec![r"C:*.tmp"], true),
+            (vec!["C:"], true),
+            (vec![r"C:\"], true),
+            (vec!["C:/x"], true),
+            (vec![r"C:..\x"], false),
+            (vec![r"C:..\x", "node_modules"], false),
+            (vec![r"C:..\x", "*.tmp"], true),
+            (vec![".", ".."], false),
+            (vec![r"\\server\share"], true),
+            (vec![r"\\server"], false),
+            (vec!["a/"], false),
+            (vec![r"C:\x\\"], true),
+            (vec![r"C:\x", "node_modules"], true),
+        ];
+        for (rules, expected) in corpus {
+            let owned: Vec<String> = rules.iter().map(ToString::to_string).collect();
+            assert_eq!(
+                ExclusionRules::uses_full_path(&owned),
+                expected,
+                "classifier drift for {rules:?}"
+            );
+        }
     }
 }

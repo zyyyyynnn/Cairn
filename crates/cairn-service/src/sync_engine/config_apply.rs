@@ -157,8 +157,7 @@ impl MultiVolumeEngine {
     }
 
     fn retain_indexed_volumes(&self, cfg: &ServiceConfig) {
-        let full_path_rules =
-            crate::exclusion::ExclusionRules::parse(&cfg.excluded_paths).uses_full_path_rules();
+        let full_path_rules = crate::exclusion::ExclusionRules::uses_full_path(&cfg.excluded_paths);
         let mut lock = self.volumes.write().unwrap();
         lock.retain(|&d, _| !cfg.is_drive_excluded(d));
         for vol in lock.values_mut() {
