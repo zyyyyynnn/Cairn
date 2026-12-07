@@ -17,7 +17,11 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 5
     steps:
+      - name: Skip when the title did not change
+        if: github.event.action == 'edited' && github.event.changes.title == null
+        run: echo "Pull request title unchanged; nothing to validate."
       - name: Validate pull request title
+        if: github.event.action != 'edited' || github.event.changes.title != null
         env:
           PR_TITLE: ${{ github.event.pull_request.title }}
         run: |

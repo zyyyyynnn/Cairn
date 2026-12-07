@@ -72,26 +72,54 @@ async function restoreSources(client, { keys, isPr, lockHash, cargoHome }) {
       ]
     : [{ tier: "main", key: keys.sourcesMain }];
 
+  const probed = [];
   for (const cand of candidates) {
     const head = await client.headObject(cand.key);
-    if (!isVerified(head) || head.meta["lock-hash"] !== lockHash) continue;
+    if (isVerified(head)) {
+      probed.push({ ...cand, head });
+    }
+  }
+
+  const exact = probed.find((entry) => entry.head.meta["lock-hash"] === lockHash);
+  if (exact) {
     try {
-      await extractR2Archive(client, cand.key, head.size, cargoHome);
+      await extractR2Archive(client, exact.key, exact.head.size, cargoHome);
       exportEnv("CARGO_NET_OFFLINE", "true");
       const ms = Date.now() - start;
       return {
         hit: true,
-        tier: cand.tier,
-        status: `hit (${cand.tier}, ${formatMiB(head.size)})`,
-        bytes: head.size,
+        exact: true,
+        tier: exact.tier,
+        status: `hit (${exact.tier}, ${formatMiB(exact.head.size)})`,
+        bytes: exact.head.size,
         ms,
       };
     } catch (err) {
-      warn(`R2 cargo sources restore failed for ${cand.key}: ${err.message}`);
-      return { hit: false, status: "error (fallback)", bytes: 0, ms: Date.now() - start };
+      warn(`R2 cargo sources restore failed for ${exact.key}: ${err.message}`);
+      return { hit: false, exact: false, status: "error (fallback)", bytes: 0, ms: Date.now() - start };
     }
   }
-  return { hit: false, status: "miss", bytes: 0, ms: Date.now() - start };
+
+  if (probed.length > 0) {
+    probed.sort((a, b) => Number(b.head.meta["saved-at"] || 0) - Number(a.head.meta["saved-at"] || 0));
+    const latest = probed[0];
+    try {
+      await extractR2Archive(client, latest.key, latest.head.size, cargoHome);
+      const ms = Date.now() - start;
+      return {
+        hit: true,
+        exact: false,
+        tier: latest.tier,
+        status: `hit (${latest.tier}/fallback, ${formatMiB(latest.head.size)})`,
+        bytes: latest.head.size,
+        ms,
+      };
+    } catch (err) {
+      warn(`R2 cargo sources fallback restore failed for ${latest.key}: ${err.message}`);
+      return { hit: false, exact: false, status: "error (fallback)", bytes: 0, ms: Date.now() - start };
+    }
+  }
+  return { hit: false, exact: false, status: "miss", bytes: 0, ms: Date.now() - start };
 }
 
 async function selectBestTargetCandidate(client, slot, { isPr, configHash, lockHash }) {
@@ -225,7 +253,6 @@ async function main() {
   const workspace = process.env.GITHUB_WORKSPACE || process.cwd();
   const sharedKey = getInput("shared-key");
   const fallbackKeysRaw = getInput("fallback-keys");
-  const saveCache = getInput("save-cache", "true") === "true";
   const bucket = getInput("r2-bucket");
   const endpoint = getInput("r2-endpoint");
   const accessKeyId = getInput("r2-access-key-id");
@@ -272,13 +299,23 @@ async function main() {
   }
 
   let prefetchRes = null;
-  if (!srcRes.hit && saveCache) {
+  if (!srcRes.exact) {
     prefetchRes = populateCargoSources(workspace);
-    srcRes = {
-      ...srcRes,
-      ms: srcRes.ms + prefetchRes.ms,
-      status: prefetchRes.ok ? `miss (pre-fetched ${formatSec(prefetchRes.ms)})` : "miss (pre-fetch failed)",
-    };
+    if (prefetchRes.ok) {
+      srcRes = {
+        ...srcRes,
+        ms: srcRes.ms + prefetchRes.ms,
+        status: srcRes.hit
+          ? `${srcRes.status} + pre-fetched`
+          : `miss (pre-fetched ${formatSec(prefetchRes.ms)})`,
+      };
+    } else if (!srcRes.hit) {
+      srcRes = {
+        ...srcRes,
+        ms: srcRes.ms + prefetchRes.ms,
+        status: "miss (pre-fetch failed)",
+      };
+    }
   }
 
   const buildStartMs = Date.now();
@@ -345,6 +382,7 @@ async function main() {
   saveState("build_start_ms", String(buildStartMs));
   saveState("toolchain_hit", String(tcRes.hit));
   saveState("sources_hit", String(srcRes.hit));
+  saveState("sources_exact", String(srcRes.exact === true));
   saveState("target_from_fallback", String(tgtRes.fromFallback));
   saveState("target_restored_tier", tgtRes.tier);
   saveState("target_restored_lock_hash", tgtRes.lockHash);

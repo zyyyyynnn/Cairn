@@ -11,17 +11,24 @@ import {
 } from "./common.mjs";
 import { R2Client } from "./s3.mjs";
 
+const SCCACHE_PREFIX = "sccache/";
+const FREE_TIER_BYTES = 10 * 1024 * 1024 * 1024;
+const SCCACHE_BUDGET_BYTES = 8 * 1024 * 1024 * 1024;
+const SCCACHE_MAX_AGE_MS = 14 * 24 * 60 * 60 * 1000;
+
 const KEEP_ALIVE_PR_SLOTS = new Set([
+  "windows-lint",
+  "windows-test-engine",
+  "windows-test-service-worker",
+  "windows-test-desktop",
   "windows-release-engine-pr",
   "windows-release-app-pr",
   "windows-release-setup-pr",
+  "windows-release-package-test-pr",
   "windows-bench-query-pr",
 ]);
 
-function classifyObject(key, head, { toolchainHash, lockHash, configHash }) {
-  if (!key.startsWith(`${R2_PREFIX}/`)) {
-    return { action: "delete", reason: "legacy prefix" };
-  }
+function classifyObject(key, head, { toolchainHash, lockHash, configHash, mainHashes }) {
   if (!head.exists || head.size <= 0 || head.meta["archive-format"] !== ARCHIVE_FORMAT) {
     return { action: "delete", reason: "unverified format" };
   }
@@ -29,6 +36,9 @@ function classifyObject(key, head, { toolchainHash, lockHash, configHash }) {
   if (key.startsWith(`${R2_PREFIX}/toolchain/`)) {
     if (head.meta["toolchain-hash"] !== toolchainHash) {
       return { action: "delete", reason: "stale toolchain" };
+    }
+    if (!key.startsWith(`${R2_PREFIX}/toolchain/main/`) && mainHashes.toolchain === head.meta["toolchain-hash"]) {
+      return { action: "delete", reason: "duplicate of main toolchain" };
     }
     return key.startsWith(`${R2_PREFIX}/toolchain/main/`)
       ? { action: "refresh", reason: "active main toolchain" }
@@ -38,6 +48,9 @@ function classifyObject(key, head, { toolchainHash, lockHash, configHash }) {
   if (key.startsWith(`${R2_PREFIX}/sources/`)) {
     if (head.meta["lock-hash"] !== lockHash) {
       return { action: "delete", reason: "stale lockfile sources" };
+    }
+    if (!key.startsWith(`${R2_PREFIX}/sources/main/`) && mainHashes.sources === head.meta["lock-hash"]) {
+      return { action: "delete", reason: "duplicate of main sources" };
     }
     return key.startsWith(`${R2_PREFIX}/sources/main/`)
       ? { action: "refresh", reason: "active main sources" }
@@ -76,6 +89,52 @@ async function runPool(items, concurrency, fn) {
   await Promise.all(workers);
 }
 
+function parseLastModifiedMs(value) {
+  const ms = Date.parse(value || "");
+  return Number.isFinite(ms) ? ms : 0;
+}
+
+async function pruneSccache(client, sccacheObjects, ciCacheBytes) {
+  const now = Date.now();
+  const toDelete = [];
+  const survivors = [];
+
+  for (const obj of sccacheObjects) {
+    const modifiedMs = parseLastModifiedMs(obj.lastModified);
+    if (modifiedMs > 0 && now - modifiedMs > SCCACHE_MAX_AGE_MS) {
+      toDelete.push(obj);
+    } else {
+      survivors.push(obj);
+    }
+  }
+
+  let remainingBytes = survivors.reduce((sum, obj) => sum + obj.size, 0);
+  survivors.sort((a, b) => parseLastModifiedMs(a.lastModified) - parseLastModifiedMs(b.lastModified));
+  for (const obj of survivors) {
+    if (ciCacheBytes + remainingBytes <= SCCACHE_BUDGET_BYTES) break;
+    toDelete.push(obj);
+    remainingBytes -= obj.size;
+  }
+
+  let pruned = 0;
+  let prunedBytes = 0;
+  const failures = [];
+  await runPool(toDelete, 8, async (obj) => {
+    try {
+      await client.deleteObject(obj.key);
+      pruned++;
+      prunedBytes += obj.size;
+    } catch (err) {
+      failures.push(`${obj.key}: ${err.message}`);
+    }
+  });
+  if (failures.length > 0) {
+    throw new Error(`sccache prune failures: ${failures.join("; ")}`);
+  }
+
+  return { pruned, prunedBytes, remainingBytes };
+}
+
 async function main() {
   const bucket = (process.env.R2_BUCKET || "").trim();
   const endpoint = (process.env.R2_ENDPOINT || "").trim();
@@ -95,6 +154,11 @@ async function main() {
   try {
     const objects = await client.listObjects("");
     const totalBytesBefore = objects.reduce((sum, obj) => sum + obj.size, 0);
+    const ciCacheObjects = objects.filter((obj) => obj.key.startsWith(`${R2_PREFIX}/`));
+    const sccacheObjects = objects.filter((obj) => obj.key.startsWith(SCCACHE_PREFIX));
+    const legacyObjects = objects.filter(
+      (obj) => !obj.key.startsWith(`${R2_PREFIX}/`) && !obj.key.startsWith(SCCACHE_PREFIX),
+    );
 
     let refreshed = 0;
     let kept = 0;
@@ -102,15 +166,22 @@ async function main() {
     let deletedBytes = 0;
     let remainingBytes = 0;
 
-    await runPool(objects, 8, async (obj) => {
-      if (!obj.key.startsWith(`${R2_PREFIX}/`)) {
-        await client.deleteObject(obj.key);
-        deleted++;
-        deletedBytes += obj.size;
-        return;
-      }
+    for (const obj of legacyObjects) {
+      await client.deleteObject(obj.key);
+      deleted++;
+      deletedBytes += obj.size;
+    }
+
+    const mainToolchainHead = await client.headObject(`${R2_PREFIX}/toolchain/main/windows-x64.tar.zst`);
+    const mainSourcesHead = await client.headObject(`${R2_PREFIX}/sources/main/windows-x64.tar.zst`);
+    const mainHashes = {
+      toolchain: mainToolchainHead.exists ? mainToolchainHead.meta["toolchain-hash"] || null : null,
+      sources: mainSourcesHead.exists ? mainSourcesHead.meta["lock-hash"] || null : null,
+    };
+
+    await runPool(ciCacheObjects, 8, async (obj) => {
       const head = await client.headObject(obj.key);
-      const decision = classifyObject(obj.key, head, { toolchainHash, lockHash, configHash });
+      const decision = classifyObject(obj.key, head, { toolchainHash, lockHash, configHash, mainHashes });
       if (decision.action === "delete") {
         await client.deleteObject(obj.key);
         deleted++;
@@ -126,13 +197,20 @@ async function main() {
       }
     });
 
+    const sccache = await pruneSccache(client, sccacheObjects, remainingBytes);
+    const totalActiveBytes = remainingBytes + sccache.remainingBytes;
+    const quotaPercent = ((totalActiveBytes / FREE_TIER_BYTES) * 100).toFixed(1);
+
     const pluralObj = (n) => `${n} ${n === 1 ? "object" : "objects"}`;
     const rows = [
       ["Scanned", `${pluralObj(objects.length)} (${formatMiB(totalBytesBefore)})`],
       ["Refreshed", `${pluralObj(refreshed)} (TTL keep-alive)`],
       ["Kept", pluralObj(kept)],
       ["Deleted", `${pluralObj(deleted)} (${formatMiB(deletedBytes)} legacy/stale)`],
-      ["Active", formatMiB(remainingBytes)],
+      ["sccache pruned", `${pluralObj(sccache.pruned)} (${formatMiB(sccache.prunedBytes)} LRU)`],
+      ["Active ci-cache", formatMiB(remainingBytes)],
+      ["Active sccache", formatMiB(sccache.remainingBytes)],
+      ["Active total", `${formatMiB(totalActiveBytes)} (${quotaPercent}% of 10 GiB)`],
     ];
 
     console.log(`${formatTitle(mode, "Cloudflare R2 Cache Maintenance")}\n`);
@@ -142,7 +220,7 @@ async function main() {
         footer: {
           tag: "PASS",
           tone: "pass",
-          detail: `Active R2 storage ${formatMiB(remainingBytes)} (${deleted} deleted, ${refreshed} refreshed)`,
+          detail: `Active R2 storage ${formatMiB(totalActiveBytes)} (${quotaPercent}% of free tier, ${deleted} deleted, ${sccache.pruned} sccache pruned)`,
         },
       }),
     );

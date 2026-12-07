@@ -137,6 +137,7 @@ jobs:
         uses: ./.github/actions/cargo-cache # zizmor: ignore[self-repository]
         with:
           shared-key: windows-release-engine-main
+          fallback-keys: windows-release-app-main
           save-cache: "false"
           r2-bucket: ${{ secrets.KACHE_R2_BUCKET }}
           r2-endpoint: ${{ secrets.KACHE_R2_ENDPOINT }}
@@ -155,6 +156,10 @@ jobs:
           if-no-files-found: error
           retention-days: 1
 
+      - name: Report sccache stats
+        if: always()
+        shell: bash
+        run: command -v sccache >/dev/null 2>&1 && sccache --show-stats || true
   release_app:
     name: Release / App
     needs: tag
@@ -190,6 +195,10 @@ jobs:
           if-no-files-found: error
           retention-days: 1
 
+      - name: Report sccache stats
+        if: always()
+        shell: bash
+        run: command -v sccache >/dev/null 2>&1 && sccache --show-stats || true
   release_setup:
     name: Release / Setup & Packager
     needs: tag
@@ -241,6 +250,10 @@ jobs:
           if-no-files-found: error
           retention-days: 1
 
+      - name: Report sccache stats
+        if: always()
+        shell: bash
+        run: command -v sccache >/dev/null 2>&1 && sccache --show-stats || true
   package-and-publish:
     name: Package and Publish Release
     needs: [tag, repo_gates, release_engine, release_app, release_setup]

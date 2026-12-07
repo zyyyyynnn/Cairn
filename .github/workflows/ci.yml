@@ -29,8 +29,10 @@ env:
 # Rust caches exclude root Cargo.toml from shared-key so version bumps keep external dependency caches hot.
 # Windows jobs use streaming Cloudflare R2 fixed-slot caches via cargo-cache (isolated main/pr tiers
 # covering toolchain, pre-unpacked Cargo sources, and target/ with SHA-256 workspace mtime restoration,
-# automatically falling back to Swatinem/rust-cache when R2 secrets are absent) plus setup-windows-rust
-# for Defender exclusions and nextest.
+# restored in parallel; the sources archive falls back to the newest verified snapshot when the lockfile
+# moved), and sccache over R2 shares crate-level compilation results across jobs and lockfiles. Without
+# R2 secrets the jobs fall back to Swatinem/rust-cache and build without sccache. setup-windows-rust
+# provides Defender exclusions and nextest.
 # PR release_* jobs use lto=off and opt-level=1; Benchmark / Query keeps opt-level=3 with lto=off on PRs;
 # merge_group and workflow_dispatch keep ThinLTO and opt-level=3.
 
@@ -200,6 +202,7 @@ jobs:
         uses: ./.github/actions/cargo-cache # zizmor: ignore[self-repository]
         with:
           shared-key: windows-lint
+          fallback-keys: windows-test-desktop
           r2-bucket: ${{ secrets.KACHE_R2_BUCKET }}
           r2-endpoint: ${{ secrets.KACHE_R2_ENDPOINT }}
           r2-access-key-id: ${{ secrets.KACHE_R2_ACCESS_KEY_ID }}
@@ -210,6 +213,10 @@ jobs:
         run: cargo doc --workspace --no-deps
         env:
           RUSTDOCFLAGS: "-D warnings"
+      - name: Report sccache stats
+        if: always()
+        shell: bash
+        run: command -v sccache >/dev/null 2>&1 && sccache --show-stats || true
 
   quality:
     name: Code Quality & Static Analysis
@@ -308,12 +315,17 @@ jobs:
         uses: ./.github/actions/cargo-cache # zizmor: ignore[self-repository]
         with:
           shared-key: windows-test-engine
+          fallback-keys: windows-test-service-worker,windows-lint
           r2-bucket: ${{ secrets.KACHE_R2_BUCKET }}
           r2-endpoint: ${{ secrets.KACHE_R2_ENDPOINT }}
           r2-access-key-id: ${{ secrets.KACHE_R2_ACCESS_KEY_ID }}
           r2-secret-access-key: ${{ secrets.KACHE_R2_SECRET_ACCESS_KEY }}
       - name: Run engine tests
         run: cargo nextest run -p cairn-protocol -p cairn-core -p cairn-ntfs -p cairn-content -p cairn-client -p cairn-worker
+      - name: Report sccache stats
+        if: always()
+        shell: bash
+        run: command -v sccache >/dev/null 2>&1 && sccache --show-stats || true
 
   test-service:
     name: Test / Service & Tooling
@@ -422,6 +434,10 @@ jobs:
           finally {
             Write-Host "::endgroup::"
           }
+      - name: Report sccache stats
+        if: always()
+        shell: bash
+        run: command -v sccache >/dev/null 2>&1 && sccache --show-stats || true
 
   test-desktop:
     name: Test / Desktop & Setup
@@ -449,6 +465,10 @@ jobs:
           r2-secret-access-key: ${{ secrets.KACHE_R2_SECRET_ACCESS_KEY }}
       - name: Run desktop and setup tests
         run: cargo nextest run -p cairn-ui -p cairn-setup -p cairn-app
+      - name: Report sccache stats
+        if: always()
+        shell: bash
+        run: command -v sccache >/dev/null 2>&1 && sccache --show-stats || true
 
   bench_query:
     name: Benchmark / Query
@@ -469,7 +489,7 @@ jobs:
         uses: ./.github/actions/cargo-cache # zizmor: ignore[self-repository]
         with:
           shared-key: windows-bench-query-${{ github.event_name == 'pull_request' && 'pr' || 'main' }}
-          fallback-keys: ${{ github.event_name != 'pull_request' && 'windows-release-engine-main' || '' }}
+          fallback-keys: ${{ github.event_name == 'pull_request' && 'windows-release-engine-pr,windows-release-engine-main' || 'windows-release-engine-main' }}
           r2-bucket: ${{ secrets.KACHE_R2_BUCKET }}
           r2-endpoint: ${{ secrets.KACHE_R2_ENDPOINT }}
           r2-access-key-id: ${{ secrets.KACHE_R2_ACCESS_KEY_ID }}
@@ -482,6 +502,10 @@ jobs:
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           & ".\target\release\CairnXtask.exe" bench-query --check
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+      - name: Report sccache stats
+        if: always()
+        shell: bash
+        run: command -v sccache >/dev/null 2>&1 && sccache --show-stats || true
 
   test:
     name: Domain & System Test Suite
@@ -554,6 +578,7 @@ jobs:
         uses: ./.github/actions/cargo-cache # zizmor: ignore[self-repository]
         with:
           shared-key: windows-release-engine-${{ github.event_name == 'pull_request' && 'pr' || 'main' }}
+          fallback-keys: windows-release-app-${{ github.event_name == 'pull_request' && 'pr' || 'main' }}
           r2-bucket: ${{ secrets.KACHE_R2_BUCKET }}
           r2-endpoint: ${{ secrets.KACHE_R2_ENDPOINT }}
           r2-access-key-id: ${{ secrets.KACHE_R2_ACCESS_KEY_ID }}
@@ -571,6 +596,10 @@ jobs:
             target/release/CairnWorker.exe
           if-no-files-found: error
           retention-days: 1
+      - name: Report sccache stats
+        if: always()
+        shell: bash
+        run: command -v sccache >/dev/null 2>&1 && sccache --show-stats || true
 
   release_app:
     name: Release / App
@@ -606,6 +635,10 @@ jobs:
           path: target/release/Cairn.exe
           if-no-files-found: error
           retention-days: 1
+      - name: Report sccache stats
+        if: always()
+        shell: bash
+        run: command -v sccache >/dev/null 2>&1 && sccache --show-stats || true
 
   release_setup:
     name: Release / Setup & Guard
@@ -632,14 +665,50 @@ jobs:
           r2-endpoint: ${{ secrets.KACHE_R2_ENDPOINT }}
           r2-access-key-id: ${{ secrets.KACHE_R2_ACCESS_KEY_ID }}
           r2-secret-access-key: ${{ secrets.KACHE_R2_SECRET_ACCESS_KEY }}
-      - name: Build setup, guard, and installer test binaries
+      - name: Build setup and guard binaries
+        run: cargo build --release -p cairn-setup-bin -p cairn-install-guard
+      - name: Upload setup and guard binaries
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        with:
+          name: release-bin-setup
+          path: |
+            target/release/CairnSetup.exe
+            target/release/CairnUninstall.exe
+            target/release/CairnInstallGuard.exe
+          if-no-files-found: error
+          retention-days: 1
+      - name: Report sccache stats
+        if: always()
+        shell: bash
+        run: command -v sccache >/dev/null 2>&1 && sccache --show-stats || true
+
+  release_package_test:
+    name: Release / Package Test
+    needs: changes
+    if: needs.changes.outputs.docs_only != 'true' && needs.changes.outputs.run_package == 'true'
+    runs-on: windows-latest
+    timeout-minutes: 20
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+      - name: Setup Windows Rust environment
+        uses: ./.github/actions/setup-windows-rust # zizmor: ignore[self-repository]
+      - name: Setup Cargo cache
+        uses: ./.github/actions/cargo-cache # zizmor: ignore[self-repository]
+        with:
+          shared-key: windows-release-package-test-${{ github.event_name == 'pull_request' && 'pr' || 'main' }}
+          fallback-keys: ${{ github.event_name == 'pull_request' && 'windows-release-package-test-main,windows-test-service-worker' || 'windows-test-service-worker' }}
+          r2-bucket: ${{ secrets.KACHE_R2_BUCKET }}
+          r2-endpoint: ${{ secrets.KACHE_R2_ENDPOINT }}
+          r2-access-key-id: ${{ secrets.KACHE_R2_ACCESS_KEY_ID }}
+          r2-secret-access-key: ${{ secrets.KACHE_R2_SECRET_ACCESS_KEY }}
+      - name: Build installer test binary
         shell: pwsh
         run: |
           $ErrorActionPreference = 'Stop'
-          cargo build --release -p cairn-setup-bin -p cairn-install-guard
-          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-
-          $json = cargo test --release -p xtask --no-default-features --features package --lib --no-run --message-format=json
+          $json = cargo test --profile release-fast -p xtask --no-default-features --features package --lib --no-run --message-format=json
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           $packageTest = $json | ForEach-Object { $_ | ConvertFrom-Json } | Where-Object {
             $_.reason -eq 'compiler-artifact' -and $_.executable -and $_.profile.test -eq $true -and $_.target.name -eq 'xtask'
@@ -651,16 +720,6 @@ jobs:
             throw "The installer test binary does not carry the package test."
           }
           Copy-Item -LiteralPath $packageTest.executable -Destination package-test.exe
-      - name: Upload setup and guard binaries
-        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
-        with:
-          name: release-bin-setup
-          path: |
-            target/release/CairnSetup.exe
-            target/release/CairnUninstall.exe
-            target/release/CairnInstallGuard.exe
-          if-no-files-found: error
-          retention-days: 1
       - name: Upload installer test binary
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         with:
@@ -668,12 +727,16 @@ jobs:
           path: package-test.exe
           if-no-files-found: error
           retention-days: 1
+      - name: Report sccache stats
+        if: always()
+        shell: bash
+        run: command -v sccache >/dev/null 2>&1 && sccache --show-stats || true
 
   package:
     name: Installer Package
-    needs: [changes, release_engine, release_app, release_setup]
+    needs: [changes, release_engine, release_app, release_setup, release_package_test]
     if: always() && !cancelled()
-    runs-on: ${{ (needs.changes.result != 'success' || needs.changes.outputs.docs_only == 'true' || needs.changes.outputs.run_package != 'true' || needs.release_engine.result != 'success' || needs.release_app.result != 'success' || needs.release_setup.result != 'success') && 'ubuntu-latest' || 'windows-latest' }}
+    runs-on: ${{ (needs.changes.result != 'success' || needs.changes.outputs.docs_only == 'true' || needs.changes.outputs.run_package != 'true' || needs.release_engine.result != 'success' || needs.release_app.result != 'success' || needs.release_setup.result != 'success' || needs.release_package_test.result != 'success') && 'ubuntu-latest' || 'windows-latest' }}
     timeout-minutes: 20
     steps:
       - name: Verify upstream prerequisites
@@ -686,6 +749,7 @@ jobs:
           ENGINE_RESULT: ${{ needs.release_engine.result }}
           APP_RESULT: ${{ needs.release_app.result }}
           SETUP_RESULT: ${{ needs.release_setup.result }}
+          PACKAGE_TEST_RESULT: ${{ needs.release_package_test.result }}
         run: |
           set -euo pipefail
           if [[ "$CHANGES_RESULT" != "success" ]]; then
@@ -706,6 +770,10 @@ jobs:
           fi
           if [[ "$ENGINE_RESULT" != "success" || "$APP_RESULT" != "success" || "$SETUP_RESULT" != "success" ]]; then
             echo "At least one release build job did not succeed."
+            exit 1
+          fi
+          if [[ "$PACKAGE_TEST_RESULT" != "success" ]]; then
+            echo "The installer package test build did not succeed."
             exit 1
           fi
       - name: Checkout repository
