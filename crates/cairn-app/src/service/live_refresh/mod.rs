@@ -91,6 +91,14 @@ impl LiveRefreshController {
         self.tracker.note_background_refresh_dispatched(now);
     }
 
+    fn note_background_refresh_failed(&mut self, now: Instant) {
+        self.tracker.note_background_refresh_failed(now);
+    }
+
+    fn note_user_query_dispatched(&mut self) {
+        self.tracker.note_user_query_dispatched();
+    }
+
     fn note_query_applied(&mut self, cursor: IndexCursor) {
         self.timer = None;
         self.tracker.note_query_applied(cursor);
@@ -172,6 +180,16 @@ impl CairnApp {
             .note_background_refresh_dispatched(Instant::now());
     }
 
+    pub(crate) fn note_background_refresh_failed(&mut self) {
+        self.service
+            .live_refresh
+            .note_background_refresh_failed(Instant::now());
+    }
+
+    pub(crate) fn note_user_query_dispatched(&mut self) {
+        self.service.live_refresh.note_user_query_dispatched();
+    }
+
     pub(crate) fn note_query_cursor_applied(&mut self, cursor: IndexCursor) {
         self.service.live_refresh.note_query_applied(cursor);
     }
@@ -232,7 +250,11 @@ impl CairnApp {
 
                 match outcome {
                     Ok(envelope) => {
-                        retry_policy.on_response_ok();
+                        if since == IndexCursor::ZERO {
+                            retry_policy.on_baseline_response();
+                        } else {
+                            retry_policy.on_listener_response();
+                        }
                         let ResponsePayload::IndexRevision { cursor } = envelope.payload else {
                             let _ = tx.send(Some(Arc::new(WatchUpdate::Error(
                                 ClientError::UnexpectedResponse,
@@ -251,15 +273,17 @@ impl CairnApp {
                         }
                     }
                     Err(error) => {
+                        if error.server_protocol_code() == Some(ERROR_CODE_TOO_MANY_WATCHERS) {
+                            tokio::time::sleep(retry_policy.on_throttled()).await;
+                            continue;
+                        }
                         client = None;
                         since = IndexCursor::ZERO;
                         if error.is_protocol_incompatible() || error.is_unauthorized() {
                             let _ = tx.send(Some(Arc::new(WatchUpdate::Error(error))));
                             break;
                         }
-                        if matches!(error, ClientError::Timeout)
-                            || error.server_protocol_code() == Some(ERROR_CODE_TOO_MANY_WATCHERS)
-                        {
+                        if matches!(error, ClientError::Timeout) {
                             tokio::time::sleep(retry_policy.on_throttled()).await;
                             continue;
                         }

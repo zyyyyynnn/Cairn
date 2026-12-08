@@ -15,6 +15,18 @@ use std::time::{Duration, Instant};
 
 pub(super) const LIVE_REFRESH_COALESCE: Duration = Duration::from_millis(100);
 pub(super) const LIVE_REFRESH_MIN_INTERVAL: Duration = Duration::from_millis(300);
+pub(super) const LIVE_REFRESH_MAX_BACKGROUND_FAILURES: u32 = 6;
+pub(super) const LIVE_REFRESH_BACKOFF_MAX: Duration = Duration::from_secs(30);
+
+fn background_backoff(failures: u32) -> Duration {
+    if failures == 0 {
+        return Duration::ZERO;
+    }
+    let shift = (failures - 1).min(6);
+    LIVE_REFRESH_MIN_INTERVAL
+        .saturating_mul(1u32 << shift)
+        .min(LIVE_REFRESH_BACKOFF_MAX)
+}
 pub(super) const WATCH_MAX_CONSECUTIVE_FAILURES: u32 = 3;
 pub(super) const WATCH_MAX_CONNECT_FAILURES: u32 = 40;
 pub(super) const WATCH_RETRY_BASE: Duration = Duration::from_millis(250);
@@ -59,10 +71,20 @@ impl WatchRetryPolicy {
         self.connect_failures = 0;
     }
 
-    pub(super) fn on_response_ok(&mut self) {
+    pub(super) fn on_baseline_response(&mut self) {
+        self.reset_response_counters(false);
+    }
+
+    pub(super) fn on_listener_response(&mut self) {
+        self.reset_response_counters(true);
+    }
+
+    fn reset_response_counters(&mut self, clear_throttled: bool) {
         self.connect_failures = 0;
         self.request_failures = 0;
-        self.throttled = 0;
+        if clear_throttled {
+            self.throttled = 0;
+        }
     }
 
     pub(super) fn on_connect_failure(&mut self) -> WatchRetryDecision {
@@ -116,6 +138,13 @@ pub(crate) enum LiveRefreshAction {
     Schedule(Duration),
 }
 
+#[derive(Clone, Copy, Debug)]
+struct BackgroundFailure {
+    cursor: Option<IndexCursor>,
+    failures: u32,
+    backoff_until: Instant,
+}
+
 #[derive(Clone, Debug, Default)]
 pub(crate) struct LiveIndexTracker {
     observed_cursor: Option<IndexCursor>,
@@ -123,6 +152,7 @@ pub(crate) struct LiveIndexTracker {
     was_loading: bool,
     last_refresh_at: Option<Instant>,
     timer_armed: bool,
+    background_failure: Option<BackgroundFailure>,
 }
 
 impl LiveIndexTracker {
@@ -134,6 +164,34 @@ impl LiveIndexTracker {
         self.observed_cursor = None;
         self.was_loading = currently_loading;
         self.timer_armed = false;
+        self.reset_background_failures();
+    }
+
+    fn reset_background_failures(&mut self) {
+        self.background_failure = None;
+    }
+
+    pub(crate) fn note_user_query_dispatched(&mut self) {
+        self.reset_background_failures();
+    }
+
+    pub(crate) fn note_background_refresh_failed(&mut self, now: Instant) {
+        let failures = match self.background_failure {
+            Some(failure) if failure.cursor == self.observed_cursor => {
+                failure.failures.saturating_add(1)
+            }
+            _ => 1,
+        };
+        self.background_failure = Some(BackgroundFailure {
+            cursor: self.observed_cursor,
+            failures,
+            backoff_until: now + background_backoff(failures),
+        });
+    }
+
+    fn background_circuit_open(&self) -> bool {
+        self.background_failure
+            .is_some_and(|failure| failure.failures >= LIVE_REFRESH_MAX_BACKGROUND_FAILURES)
     }
 
     pub(crate) fn is_stale(&self) -> bool {
@@ -156,6 +214,9 @@ impl LiveIndexTracker {
         self.timer_armed = false;
         if cursor != IndexCursor::ZERO {
             self.synced_cursor = Some(cursor);
+            if self.observed_cursor == Some(cursor) {
+                self.reset_background_failures();
+            }
         }
     }
 
@@ -169,7 +230,11 @@ impl LiveIndexTracker {
         let settled_from_load = self.was_loading && !now_loading;
         self.was_loading = now_loading;
         if cursor != IndexCursor::ZERO {
+            let advanced = self.observed_cursor != Some(cursor);
             self.observed_cursor = Some(cursor);
+            if advanced {
+                self.reset_background_failures();
+            }
         }
         self.plan_if_stale(now_loading, ctx, now, settled_from_load)
     }
@@ -190,6 +255,7 @@ impl LiveIndexTracker {
     ) -> LiveRefreshAction {
         self.timer_armed = false;
         if !self.is_stale()
+            || self.background_circuit_open()
             || now_loading
             || !ctx.table_visible
             || !ctx.can_background_refresh
@@ -208,6 +274,7 @@ impl LiveIndexTracker {
         immediate: bool,
     ) -> LiveRefreshAction {
         if !self.is_stale()
+            || self.background_circuit_open()
             || now_loading
             || !ctx.table_visible
             || !ctx.can_background_refresh
@@ -225,9 +292,12 @@ impl LiveIndexTracker {
             .last_refresh_at
             .map(|at| now.saturating_duration_since(at))
             .unwrap_or(LIVE_REFRESH_MIN_INTERVAL);
-        let delay = LIVE_REFRESH_MIN_INTERVAL
+        let mut delay = LIVE_REFRESH_MIN_INTERVAL
             .saturating_sub(since_last)
             .max(LIVE_REFRESH_COALESCE);
+        if let Some(failure) = self.background_failure {
+            delay = delay.max(failure.backoff_until.saturating_duration_since(now));
+        }
         LiveRefreshAction::Schedule(delay)
     }
 }
@@ -406,7 +476,7 @@ mod tests {
             WatchRetryDecision::Retry(Duration::from_millis(500))
         );
         assert_eq!(policy.on_request_failure(), WatchRetryDecision::Terminal);
-        policy.on_response_ok();
+        policy.on_listener_response();
         assert_eq!(
             policy.on_request_failure(),
             WatchRetryDecision::Retry(Duration::from_millis(250))
@@ -433,6 +503,113 @@ mod tests {
         assert_eq!(policy.on_throttled(), Duration::from_millis(1000));
         assert_eq!(policy.on_throttled(), Duration::from_millis(2000));
         assert_eq!(policy.on_throttled(), Duration::from_millis(2000));
+    }
+
+    #[test]
+    fn watch_retry_throttle_survives_baseline_probes_and_resets_on_progress() {
+        let mut policy = WatchRetryPolicy::default();
+        assert_eq!(policy.on_throttled(), Duration::from_millis(250));
+        assert_eq!(policy.on_throttled(), Duration::from_millis(500));
+
+        policy.on_baseline_response();
+        assert_eq!(
+            policy.on_throttled(),
+            Duration::from_millis(1000),
+            "a baseline probe response (since at zero) must not reset the throttle counter"
+        );
+
+        policy.on_listener_response();
+        assert_eq!(
+            policy.on_throttled(),
+            Duration::from_millis(250),
+            "a real listener success resets the throttle counter"
+        );
+
+        let mut policy = WatchRetryPolicy::default();
+        assert_eq!(
+            policy.on_request_failure(),
+            WatchRetryDecision::Retry(Duration::from_millis(250))
+        );
+        policy.on_baseline_response();
+        assert_eq!(
+            policy.on_request_failure(),
+            WatchRetryDecision::Retry(Duration::from_millis(250)),
+            "connect/request counters keep resetting on any Ok response, probes included"
+        );
+    }
+
+    #[test]
+    fn background_failure_backoff_grows_then_circuit_opens_at_the_ceiling() {
+        let mut tracker = LiveIndexTracker::default();
+        let t0 = Instant::now();
+        tracker.note_query_applied(cursor(1, 1));
+        assert_eq!(
+            tracker.on_cursor_observed(cursor(1, 2), false, ready_ctx(), t0),
+            LiveRefreshAction::Schedule(LIVE_REFRESH_COALESCE)
+        );
+
+        let mut now = t0;
+        for expected in [300u64, 600, 1200, 2400, 4800] {
+            tracker.note_background_refresh_dispatched(now);
+            tracker.note_background_refresh_failed(now);
+            assert_eq!(
+                tracker.plan_pending(false, ready_ctx(), now),
+                LiveRefreshAction::Schedule(Duration::from_millis(expected)),
+                "consecutive failures for the same observed cursor must back off"
+            );
+            now += Duration::from_millis(expected);
+        }
+
+        tracker.note_background_refresh_dispatched(now);
+        tracker.note_background_refresh_failed(now);
+        assert_eq!(
+            tracker.plan_pending(false, ready_ctx(), now),
+            LiveRefreshAction::None,
+            "the circuit-breaker ceiling stops automatic retries for this cursor"
+        );
+        assert_eq!(
+            tracker.on_timer_fired(false, ready_ctx()),
+            LiveRefreshAction::None,
+            "an armed timer must not bypass the open circuit"
+        );
+    }
+
+    #[test]
+    fn background_failure_state_resets_on_cursor_advance_and_user_query() {
+        let mut tracker = LiveIndexTracker::default();
+        let t0 = Instant::now();
+        tracker.note_query_applied(cursor(1, 1));
+        tracker.on_cursor_observed(cursor(1, 2), false, ready_ctx(), t0);
+        tracker.note_background_refresh_dispatched(t0);
+        tracker.note_background_refresh_failed(t0);
+        tracker.note_background_refresh_failed(t0);
+        assert_eq!(
+            tracker.plan_pending(false, ready_ctx(), t0),
+            LiveRefreshAction::Schedule(Duration::from_millis(600))
+        );
+
+        tracker.on_cursor_observed(
+            cursor(1, 3),
+            false,
+            ready_ctx(),
+            t0 + Duration::from_secs(10),
+        );
+        tracker.note_background_refresh_failed(t0 + Duration::from_secs(10));
+        assert_eq!(
+            tracker.plan_pending(false, ready_ctx(), t0 + Duration::from_secs(10)),
+            LiveRefreshAction::Schedule(Duration::from_millis(300)),
+            "an advanced observed cursor starts the backoff from the base delay"
+        );
+
+        tracker.note_background_refresh_failed(t0 + Duration::from_secs(10));
+        tracker.note_user_query_dispatched();
+        tracker.note_background_refresh_failed(t0 + Duration::from_secs(20));
+        assert_eq!(
+            tracker.plan_pending(false, ready_ctx(), t0 + Duration::from_secs(20)),
+            LiveRefreshAction::Schedule(Duration::from_millis(300)),
+            "a user-initiated query dispatch resets the failure streak"
+        );
+        assert!(tracker.is_stale());
     }
 
     #[test]
