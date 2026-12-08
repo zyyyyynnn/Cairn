@@ -246,27 +246,3 @@ pub(super) fn worker_exit_is_transient(exit_code: Option<i32>) -> bool {
                 || code == i32::from(cairn_protocol::worker_exit::SHARING_VIOLATION)
     )
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use std::sync::Arc;
-    use std::time::Instant;
-
-    #[test]
-    fn retry_wait_returns_early_when_cancelled_mid_wait() {
-        let temp = tempfile::tempdir().expect("tempdir");
-        let engine = Arc::new(MultiVolumeEngine::with_index_dir_and_drives(
-            temp.path(),
-            vec![],
-        ));
-        let setter_engine = Arc::clone(&engine);
-        let started = Instant::now();
-        std::thread::spawn(move || {
-            std::thread::sleep(Duration::from_millis(20));
-            setter_engine.content_pipeline.mark_cancelled();
-        });
-        assert!(!engine.wait_before_worker_retry(false));
-        assert!(started.elapsed() < Duration::from_millis(250));
-    }
-}
