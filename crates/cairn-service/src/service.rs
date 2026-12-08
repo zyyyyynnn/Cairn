@@ -28,14 +28,15 @@ const START_CHECKPOINT_INTERVAL: Duration = Duration::from_secs(2);
 
 define_windows_service!(ffi_service_main, cairn_service_main);
 
-static SERVICE_DATA_LAYOUT: OnceLock<ServiceDataLayout> = OnceLock::new();
+static SERVICE_DATA_LAYOUT: OnceLock<Result<ServiceDataLayout, String>> = OnceLock::new();
 
 pub fn run_service_with_layout(
-    layout: Option<ServiceDataLayout>,
+    layout_result: Result<ServiceDataLayout, crate::security::DataDirectoryError>,
 ) -> Result<(), windows_service::Error> {
-    if let Some(layout) = layout {
-        let _ = SERVICE_DATA_LAYOUT.set(layout);
-    }
+    let _ = SERVICE_DATA_LAYOUT.set(match layout_result {
+        Ok(layout) => Ok(layout),
+        Err(error) => Err(error.to_string()),
+    });
     service_dispatcher::start(SERVICE_NAME, ffi_service_main)
 }
 
@@ -86,7 +87,7 @@ pub fn cairn_service_main(_arguments: Vec<std::ffi::OsString>) {
     };
 
     let runtime = match SERVICE_DATA_LAYOUT.get() {
-        Some(layout) => match ServiceRuntime::build_over_layout(layout) {
+        Some(Ok(layout)) => match ServiceRuntime::build_over_layout(layout) {
             Ok(runtime) => runtime,
             Err(err) => {
                 error!("Cairn service did not start: {err}");
@@ -94,6 +95,11 @@ pub fn cairn_service_main(_arguments: Vec<std::ffi::OsString>) {
                 return;
             }
         },
+        Some(Err(reason)) => {
+            error!("Cairn service did not start: service data layout was not prepared: {reason}");
+            report_start_failure(status_handle, stop_reporter, reporter);
+            return;
+        }
         None => {
             error!("Cairn service did not start: service data layout was not prepared");
             report_start_failure(status_handle, stop_reporter, reporter);
