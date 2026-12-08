@@ -51,6 +51,7 @@
 | 416 | `ERROR_CODE_QUERY_TOO_COMPLEX` | 内容检索项超过 `MAX_CONTENT_TERMS`（16），或不同 `child:` 模式超过 `MAX_CHILD_FILTERS`（8），求值前整体拒绝。 |
 | 417 | `ERROR_CODE_INVALID_REQUEST` | 请求参数无效或引用了未知来源。 |
 | 429 | `ERROR_CODE_TOO_MANY_WATCHERS` | `WaitForIndexChange` 等待槽位耗尽时返回；调用方应关闭该长连接并退避，不得立即重连风暴。 |
+| 500 | `ERROR_CODE_INTERNAL_ERROR` | 服务内部错误，请求未完成处理。 |
 
 ## 4. 权限使用
 
