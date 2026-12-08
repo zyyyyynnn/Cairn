@@ -1686,7 +1686,35 @@ fn wait_for_index_change_enforces_auth_and_releases_client_on_disconnect() {
                 .write_frame(
                     PROTOCOL_VERSION,
                     &ClientRequest::WaitForIndexChange {
-                        since: engine.index_cursor(),
+                        since: IndexCursor::ZERO,
+                        timeout_ms: MAX_WAIT_FOR_INDEX_CHANGE_MS,
+                    },
+                )
+                .await
+                .unwrap();
+            let immediate_reply = loop {
+                if let Some(env) = overflow_stream
+                    .try_decode::<Envelope<ResponsePayload>>()
+                    .unwrap()
+                {
+                    break env;
+                }
+                assert!(overflow_stream.read_more(&mut buf).await.unwrap() > 0);
+            };
+            let current_cursor = engine.index_cursor();
+            assert!(
+                matches!(
+                    immediate_reply.payload,
+                    ResponsePayload::IndexRevision { cursor } if cursor == current_cursor
+                ),
+                "zero-cursor immediate request must succeed even when watch pool is saturated"
+            );
+
+            overflow_stream
+                .write_frame(
+                    PROTOCOL_VERSION,
+                    &ClientRequest::WaitForIndexChange {
+                        since: current_cursor,
                         timeout_ms: MAX_WAIT_FOR_INDEX_CHANGE_MS,
                     },
                 )

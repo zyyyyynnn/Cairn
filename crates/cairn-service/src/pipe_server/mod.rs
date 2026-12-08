@@ -353,6 +353,8 @@ async fn handle_client(
                     let mut watch_limit_exceeded = false;
                     if let ClientRequest::WaitForIndexChange { since, timeout_ms } = &req
                         && authorize(&req, caller, engine.admin_only_query()).is_ok()
+                        && *timeout_ms > 0
+                        && engine.index_cursor() == *since
                     {
                         match watch_waiters.clone().try_acquire_owned() {
                             Ok(_watch_permit) => {
@@ -372,7 +374,9 @@ async fn handle_client(
                                 }
                             }
                             Err(_) => {
-                                watch_limit_exceeded = true;
+                                if engine.index_cursor() == *since {
+                                    watch_limit_exceeded = true;
+                                }
                             }
                         }
                     }

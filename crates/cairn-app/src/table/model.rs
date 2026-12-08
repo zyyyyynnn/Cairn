@@ -136,6 +136,7 @@ pub struct TableState {
     total_rows: usize,
     empty_page_offsets: HashSet<usize>,
     fresh_page_end: usize,
+    last_visible_end: usize,
     revalidate: bool,
     revalidate_offset: Option<usize>,
     refresh_generation: u64,
@@ -159,6 +160,7 @@ impl TableState {
         self.empty_page_offsets.clear();
         self.empty_page_offsets.shrink_to_fit();
         self.fresh_page_end = self.rows.len();
+        self.last_visible_end = 0;
         self.revalidate = false;
         self.revalidate_offset = None;
         self.refresh_generation = self.refresh_generation.wrapping_add(1);
@@ -189,6 +191,17 @@ impl TableState {
         } else {
             0
         }
+    }
+
+    pub fn set_last_visible_end(&mut self, visible_end: usize) {
+        self.last_visible_end = visible_end;
+    }
+
+    pub fn top_page_covers_viewport(&self) -> bool {
+        self.rows_offset == 0
+            && self.fresh_page_end > 0
+            && (self.last_visible_end > 0 || self.scroll_top <= 0.0)
+            && self.last_visible_end <= self.fresh_page_end
     }
 
     fn capture_selection(&self, generation: u64) -> Option<SelectionSnapshot> {
@@ -283,13 +296,13 @@ impl TableState {
             if matched_selected {
                 self.selected_indices.insert(ix);
             }
-            if self.focused_idx.is_none() && snapshot.focused.as_ref() == Some(&occ) {
+            if snapshot.focused.as_ref() == Some(&occ) {
                 self.focused_idx = Some(ix);
                 if consume_matched {
                     snapshot.focused = None;
                 }
             }
-            if self.selection_anchor.is_none() && snapshot.anchor.as_ref() == Some(&occ) {
+            if snapshot.anchor.as_ref() == Some(&occ) {
                 self.selection_anchor = Some(ix);
                 if consume_matched {
                     snapshot.anchor = None;

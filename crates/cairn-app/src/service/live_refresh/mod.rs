@@ -66,9 +66,25 @@ impl LiveRefreshController {
         self.watch.is_some()
     }
 
-    fn next_generation(&mut self) -> u64 {
+    fn begin_watch(&mut self, currently_loading: bool) -> u64 {
         self.generation = self.generation.wrapping_add(1);
+        self.tracker.reset_for_watch(currently_loading);
         self.generation
+    }
+
+    fn install_watch(&mut self, watch: LiveIndexWatch) {
+        self.watch = Some(watch);
+    }
+
+    fn clear_watch_if_generation(&mut self, generation: u64) {
+        if self
+            .watch
+            .as_ref()
+            .is_some_and(|watch| watch.generation == generation)
+        {
+            self.watch = None;
+            self.timer = None;
+        }
     }
 
     fn note_background_refresh_dispatched(&mut self, now: Instant) {
@@ -147,6 +163,7 @@ impl CairnApp {
                 || self.rename.in_flight
                 || self.delete_in_flight
                 || self.results.column_drag.is_some()
+                || self.results.rows_scroll.sync.is_dragging()
                 || self.result_menu_dismiss.is_some()
                 || self.open_group_menu.is_some()
                 || self.modal_overlay_open
@@ -176,11 +193,10 @@ impl CairnApp {
         if self.service.live_refresh.is_watching() {
             return;
         }
-        let generation = self.service.live_refresh.next_generation();
-        self.service
+        let generation = self
+            .service
             .live_refresh
-            .tracker
-            .reset_for_watch(self.service.status.is_any_loading());
+            .begin_watch(self.service.status.is_any_loading());
 
         let runtime = crate::service::ipc_tasks::get_tokio_runtime();
         let session = self.service.session.clone();
@@ -190,6 +206,7 @@ impl CairnApp {
             let mut since = IndexCursor::ZERO;
             let mut consecutive_connect_failures = 0u32;
             let mut consecutive_request_failures = 0u32;
+            let mut consecutive_throttled = 0u32;
 
             loop {
                 if client.is_none() {
@@ -228,6 +245,7 @@ impl CairnApp {
                     Ok(envelope) => {
                         consecutive_connect_failures = 0;
                         consecutive_request_failures = 0;
+                        consecutive_throttled = 0;
                         let ResponsePayload::IndexRevision { cursor } = envelope.payload else {
                             let _ = tx.send(Some(Arc::new(WatchUpdate::Error(
                                 ClientError::UnexpectedResponse,
@@ -255,7 +273,8 @@ impl CairnApp {
                         if matches!(error, ClientError::Timeout)
                             || error.server_protocol_code() == Some(ERROR_CODE_TOO_MANY_WATCHERS)
                         {
-                            tokio::time::sleep(backoff_delay(1)).await;
+                            consecutive_throttled = consecutive_throttled.saturating_add(1);
+                            tokio::time::sleep(backoff_delay(consecutive_throttled)).await;
                             continue;
                         }
                         consecutive_request_failures += 1;
@@ -318,20 +337,13 @@ impl CairnApp {
             }
             watch_task.abort();
             let _ = this.update(cx, |this: &mut CairnApp, _| {
-                if this
-                    .service
+                this.service
                     .live_refresh
-                    .watch
-                    .as_ref()
-                    .is_some_and(|watch| watch.generation == generation)
-                {
-                    this.service.live_refresh.watch = None;
-                    this.service.live_refresh.timer = None;
-                }
+                    .clear_watch_if_generation(generation);
             });
         });
 
-        self.service.live_refresh.watch = Some(LiveIndexWatch {
+        self.service.live_refresh.install_watch(LiveIndexWatch {
             generation,
             _ui_task: ui_task,
             tokio_abort,

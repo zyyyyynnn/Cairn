@@ -1022,8 +1022,10 @@ fn mixed_first_page_and_deep_window_selection_survives_refresh_and_revalidation(
         ..Default::default()
     };
     deep_split.set_rows(initial.clone(), 30);
-    deep_split.select_row(1, false);
-    deep_split.toggle_row(7);
+    deep_split.select_row(7, false);
+    deep_split.toggle_row(1);
+    assert_eq!(deep_split.focused_idx, Some(1));
+    assert_eq!(deep_split.selection_anchor, Some(1));
     assert!(
         deep_split.refresh_rows(
             std::iter::once(FileRowData {
@@ -1045,6 +1047,11 @@ fn mixed_first_page_and_deep_window_selection_survives_refresh_and_revalidation(
         std::collections::HashSet::from([8]),
         "deep revalidation page restores its in-range row while keeping off-window items pending"
     );
+    assert_eq!(
+        deep_split.focused_idx,
+        Some(8),
+        "temporary synthetic focus falls back to the loaded selected row while real focus is off-window"
+    );
     deep_split.apply_page(
         0,
         std::iter::once(FileRowData {
@@ -1061,6 +1068,16 @@ fn mixed_first_page_and_deep_window_selection_survives_refresh_and_revalidation(
         deep_split.selected_indices,
         std::collections::HashSet::from([2, 8]),
         "scrolling back to the top page restores the remaining pending selection"
+    );
+    assert_eq!(
+        deep_split.focused_idx,
+        Some(2),
+        "real snapshot focus must replace the temporary synthetic focus once its page loads"
+    );
+    assert_eq!(deep_split.selection_anchor, Some(2));
+    assert!(
+        deep_split.pending_selection.is_none(),
+        "pending_selection must drain to None once all selected, focused, and anchor items are restored"
     );
 }
 

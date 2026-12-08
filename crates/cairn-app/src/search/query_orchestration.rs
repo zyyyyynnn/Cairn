@@ -287,7 +287,9 @@ impl CairnApp {
             self.results.snippet_preview = None;
         }
         self.results.table.scroll_top = clamped;
-        self.visible_rows(metrics.row_height)
+        let visible = self.visible_rows(metrics.row_height);
+        self.results.table.set_last_visible_end(visible.end);
+        visible
     }
 
     pub(crate) fn commit_vertical_scroll(
@@ -740,16 +742,10 @@ impl CairnApp {
         };
         let check_range = if !self.results.table.needs_revalidation() {
             self.results.table.loaded_range()
+        } else if self.results.table.top_page_covers_viewport() {
+            0..self.results.table.fresh_top_end()
         } else {
-            let fresh_top = self.results.table.fresh_top_end();
-            if fresh_top > 0
-                && self.results.table.scroll_top <= 0.0
-                && self.results.table.loaded_range().start == 0
-            {
-                0..fresh_top
-            } else {
-                return;
-            }
+            return;
         };
         let still_present = check_range
             .filter_map(|ix| self.results.table.row(ix))
