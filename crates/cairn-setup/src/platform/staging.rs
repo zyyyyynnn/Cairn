@@ -10,13 +10,13 @@
 //! before deleting, so a junction planted inside the tree cannot redirect deletion outside it.
 
 use super::handles::LocalAllocGuard;
-use crate::fs_cleanup::{OwnedHandle, open_cleanup_handle, remove_opened_tree};
+use crate::fs_cleanup::OwnedHandle;
 use crate::registry::{pwstr_to_string, wide};
 use crate::win32_descriptor::OwnedDescriptor;
 use std::path::Path;
 use std::time::SystemTime;
 use windows_sys::Win32::Foundation::{
-    ERROR_ALREADY_EXISTS, ERROR_SUCCESS, GENERIC_READ, GetLastError, INVALID_HANDLE_VALUE,
+    ERROR_ALREADY_EXISTS, ERROR_SUCCESS, GENERIC_READ, GetLastError,
 };
 use windows_sys::Win32::Security::Authorization::{
     ConvertSidToStringSidW, ConvertStringSecurityDescriptorToSecurityDescriptorW,
@@ -28,8 +28,7 @@ use windows_sys::Win32::Security::{
     SE_DACL_PROTECTED, SECURITY_ATTRIBUTES,
 };
 use windows_sys::Win32::Storage::FileSystem::{
-    CreateDirectoryW, CreateFileW, FILE_ATTRIBUTE_DIRECTORY, FILE_ATTRIBUTE_REPARSE_POINT,
-    FILE_FLAG_BACKUP_SEMANTICS, FILE_FLAG_OPEN_REPARSE_POINT, FILE_SHARE_READ, OPEN_EXISTING,
+    CreateDirectoryW, FILE_ATTRIBUTE_DIRECTORY, FILE_ATTRIBUTE_REPARSE_POINT, FILE_SHARE_READ,
     READ_CONTROL, WRITE_DAC, WRITE_OWNER,
 };
 

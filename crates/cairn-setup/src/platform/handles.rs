@@ -11,14 +11,6 @@
 use std::ffi::OsStr;
 
 use windows_sys::Win32::Foundation::{ERROR_SUCCESS, LocalFree};
-use windows_sys::Win32::Security::Authorization::{SE_FILE_OBJECT, SetSecurityInfo};
-use windows_sys::Win32::Security::{
-    ACL, DACL_SECURITY_INFORMATION, OWNER_SECURITY_INFORMATION,
-    PROTECTED_DACL_SECURITY_INFORMATION, PSID,
-};
-use windows_sys::Win32::Storage::FileSystem::{
-    BY_HANDLE_FILE_INFORMATION, GetFileInformationByHandle,
-};
 use windows_sys::Win32::System::Registry::{HKEY, REG_SAM_FLAGS, RegCloseKey, RegOpenKeyExW};
 use windows_sys::Win32::System::Services::{CloseServiceHandle, SC_HANDLE};
 

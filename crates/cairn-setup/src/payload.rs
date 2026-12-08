@@ -164,9 +164,7 @@ pub(crate) fn msi_for_this_build(
         Ok(())
     })();
 
-    if let Err(error) = prepared {
-        return Err(error);
-    }
+    prepared?;
     cleanup.disarm();
     Ok((msi, payload_dir))
 }
@@ -419,9 +417,7 @@ fn extract_payload_from(file: &mut File, destination: &Path) -> Result<(), Paylo
         Ok(())
     })();
     let parent = destination.parent().unwrap_or_else(|| Path::new("."));
-    if outcome.is_err() {
-        return outcome;
-    }
+    outcome?;
     cleanup.disarm();
     if destination.exists() {
         crate::fs_cleanup::remove_dir_tree_safe(parent, destination)?;

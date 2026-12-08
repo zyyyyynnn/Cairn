@@ -829,10 +829,10 @@ impl SetupApp {
         if !self.is_busy() {
             return;
         }
-        if let Some(dir) = self.payload_dir.take() {
-            if let Err(error) = crate::fs_cleanup::remove_tree(&dir) {
-                tracing::warn!("payload cleanup failed for {}: {error}", dir.display());
-            }
+        if let Some(dir) = self.payload_dir.take()
+            && let Err(error) = crate::fs_cleanup::remove_tree(&dir)
+        {
+            tracing::warn!("payload cleanup failed for {}: {error}", dir.display());
         }
         self.error = Some("error_msi_unknown");
         self.request_screen(Screen::Failed, cx);
@@ -865,10 +865,10 @@ impl SetupApp {
             }
             MsiEvent::Done(result) => {
                 let was_uninstalling = self.is_uninstall();
-                if let Some(dir) = self.payload_dir.take() {
-                    if let Err(error) = crate::fs_cleanup::remove_tree(&dir) {
-                        tracing::warn!("payload cleanup failed for {}: {error}", dir.display());
-                    }
+                if let Some(dir) = self.payload_dir.take()
+                    && let Err(error) = crate::fs_cleanup::remove_tree(&dir)
+                {
+                    tracing::warn!("payload cleanup failed for {}: {error}", dir.display());
                 }
                 match result {
                     Ok(success) => {
