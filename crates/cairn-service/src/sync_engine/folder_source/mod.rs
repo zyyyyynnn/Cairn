@@ -2,7 +2,7 @@
 // Copyright (c) 2026 Cairn Contributors
 // SPDX-License-Identifier: Apache-2.0
 
-//! Directory-backed index source (`IDX-11`) for non-NTFS paths and arbitrary watched folders.
+//! Directory-backed index source for non-NTFS paths and arbitrary watched folders.
 //!
 //! Uses an iterative directory tree scan with symlink/junction loop protection and a bounded
 //! Win32 `ReadDirectoryChangesW` watcher that falls back cleanly to a full rescan on overflow.

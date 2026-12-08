@@ -2,7 +2,7 @@
 // Copyright (c) 2026 Cairn Contributors
 // SPDX-License-Identifier: Apache-2.0
 
-//! Fast atomic index persistence and verification for Cairn (IDX-04, NFR-09). The byte layout
+//! Fast atomic index persistence and verification for Cairn. The byte layout
 //! belongs to `cairn_core::index_file`; this module owns the file IO and the atomic replace.
 
 use cairn_core::arena::NamePool;

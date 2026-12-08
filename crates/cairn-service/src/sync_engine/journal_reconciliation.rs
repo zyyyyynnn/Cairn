@@ -3,7 +3,7 @@
 // SPDX-License-Identifier: Apache-2.0
 
 //! Journal reconciliation: aligns live NTFS change journal with MFT scan snapshots
-//! to prove freshness before declaring an index Synced (SPEC IDX-05, IDX-07).
+//! to prove freshness before declaring an index Synced.
 
 use super::VolumeIndex;
 use super::post_scan::{apply_post_scan_decision, post_scan_decision};
@@ -11,7 +11,7 @@ use cairn_protocol::status::VolumeState;
 use std::path::Path;
 
 /// Upper bound on journal reads performed by one catch-up pass, so loading a cache cannot stall
-/// startup beyond NFR-02 while a very busy volume keeps producing records.
+/// startup while a very busy volume keeps producing records.
 #[cfg(windows)]
 pub const USN_CATCH_UP_MAX_ROUNDS: usize = 64;
 
@@ -19,7 +19,7 @@ pub const USN_CATCH_UP_MAX_ROUNDS: usize = 64;
 ///
 /// Only a volume that reached the journal tail counts as synchronized; everything else is
 /// `CatchingUp` with a percentage derived from journal positions, so a partially replayed index is
-/// never reported as fresh (SPEC IDX-07).
+/// never reported as fresh.
 pub fn catch_up_state(start_usn: i64, applied_usn: i64, tail_usn: i64) -> VolumeState {
     if applied_usn >= tail_usn {
         return VolumeState::Synced;
@@ -167,7 +167,7 @@ pub fn open_journal_at_scan_start(
         Ok(handle) => handle,
         Err(e) => {
             tracing::info!(
-                "Cannot open raw handle for {} ({:?}): nothing to reconcile a scan with (IDX-08)",
+                "Cannot open raw handle for {} ({:?}): nothing to reconcile a scan with",
                 drive,
                 e
             );
@@ -178,7 +178,7 @@ pub fn open_journal_at_scan_start(
         Ok(data) => Some((handle, data)),
         Err(e) => {
             tracing::info!(
-                "USN journal unavailable for {} ({:?}): nothing to reconcile a scan with (IDX-08)",
+                "USN journal unavailable for {} ({:?}): nothing to reconcile a scan with",
                 drive,
                 e
             );

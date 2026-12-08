@@ -3,7 +3,7 @@
 // SPDX-License-Identifier: Apache-2.0
 
 //! Post-scan decision machine: determines the terminal state of a volume that was rebuilt
-//! from a full MFT scan (IDX-05, IDX-07).
+//! from a full MFT scan.
 
 use super::VolumeIndex;
 use cairn_protocol::status::VolumeState;
@@ -12,10 +12,10 @@ use cairn_protocol::status::VolumeState;
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum PostScanDecision {
     /// The snapshot cannot be placed on a trustworthy journal timeline, so it is dropped and the
-    /// volume is rebuilt rather than being served or persisted (IDX-05).
+    /// volume is rebuilt rather than being served or persisted.
     Rebuild,
     /// The snapshot may be served; its freshness is the catch-up between the scan start and the
-    /// journal tail (IDX-07). A missing tail leaves catch-up to the polling loop.
+    /// journal tail. A missing tail leaves catch-up to the polling loop.
     Fresh {
         scan_start_usn: i64,
         applied_usn: i64,
@@ -50,7 +50,7 @@ pub fn post_scan_decision(
 
 /// Writes a [`PostScanDecision`] back into the volume, returning `true` when the rebuilt index may be
 /// kept. This is the only place a full-scan path assigns a terminal state, so a scan can never
-/// hand-pick `Synced` for itself (IDX-07).
+/// hand-pick `Synced` for itself.
 pub fn apply_post_scan_decision(vol: &mut VolumeIndex, decision: PostScanDecision) -> bool {
     match decision {
         PostScanDecision::Rebuild => {

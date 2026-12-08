@@ -2,7 +2,7 @@
 // Copyright (c) 2026 Cairn Contributors
 // SPDX-License-Identifier: Apache-2.0
 
-//! Optional extended property extraction pipeline (`IDX-12`).
+//! Optional extended property extraction pipeline.
 //!
 //! Coordinates `PropertySideTables` lifecycle (strictly zero heap allocation when disabled) and
 //! isolates all parsing inside `CairnWorker.exe` subprocesses with per-batch timeout and automatic
@@ -39,9 +39,7 @@ pub(super) struct PropertyPipeline {
     generation: AtomicU64,
     run_cancel: Mutex<Arc<AtomicBool>>,
     running: AtomicBool,
-    #[cfg(test)]
     run_idle: Mutex<()>,
-    #[cfg(test)]
     run_changed: Condvar,
     worker_active: Mutex<bool>,
     worker_idle: Condvar,
@@ -82,9 +80,7 @@ impl PropertyPipeline {
             generation: AtomicU64::new(0),
             run_cancel: Mutex::new(Arc::new(AtomicBool::new(false))),
             running: AtomicBool::new(false),
-            #[cfg(test)]
             run_idle: Mutex::new(()),
-            #[cfg(test)]
             run_changed: Condvar::new(),
             worker_active: Mutex::new(false),
             worker_idle: Condvar::new(),
@@ -211,20 +207,15 @@ impl PropertyPipeline {
     }
 
     fn reserve_run(&self) -> bool {
-        #[cfg(test)]
         let _idle = self.run_idle.lock().unwrap();
         self.running.swap(true, Ordering::SeqCst)
     }
 
     fn finish_run(&self) {
-        #[cfg(test)]
         let idle = self.run_idle.lock().unwrap();
         self.running.store(false, Ordering::SeqCst);
-        #[cfg(test)]
-        {
-            drop(idle);
-            self.run_changed.notify_all();
-        }
+        drop(idle);
+        self.run_changed.notify_all();
     }
 
     fn update_status_if_current(

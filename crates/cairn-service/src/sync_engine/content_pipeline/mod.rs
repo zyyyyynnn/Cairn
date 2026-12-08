@@ -2,7 +2,7 @@
 // Copyright (c) 2026 Cairn Contributors
 // SPDX-License-Identifier: Apache-2.0
 
-//! Full-text content index pipeline (CNT-01, CNT-04, CNT-05, CNT-06, CNT-07).
+//! Full-text content index pipeline.
 //!
 //! The service owns MFT discovery and decides which files are eligible. Extraction and Tantivy
 //! writes happen in `CairnWorker.exe`; this module builds batches, drives the worker and
