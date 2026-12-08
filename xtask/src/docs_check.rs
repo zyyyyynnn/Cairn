@@ -177,75 +177,6 @@ fn resolve_link(workspace: &Path, source: &Path, target: &str) -> Option<PathBuf
     Some(base.join(target))
 }
 
-#[cfg(test)]
-mod tests {
-    use super::{REQUIRED, check_docs_summary, links_in};
-
-    #[test]
-    fn fenced_code_and_external_links_are_not_targets() {
-        let text = "\
-[ok](docs/SPEC.md)
-```text
-[ignored](missing.md)
-```
-[web](https://example.com)
-[anchor](#section)
-";
-        assert_eq!(links_in(text), vec![(1, "docs/SPEC.md".to_string())]);
-    }
-
-    #[test]
-    fn a_temp_workspace_reports_only_broken_relative_links() {
-        let temp = tempfile::tempdir().expect("temp dir");
-        for required in REQUIRED {
-            let path = temp.path().join(required);
-            if let Some(parent) = path.parent() {
-                std::fs::create_dir_all(parent).expect("parent");
-            }
-            std::fs::write(&path, "# page\n").expect("required page");
-        }
-        std::fs::write(temp.path().join("README.md"), "[spec](docs/SPEC.md)\n").expect("readme");
-        std::fs::write(
-            temp.path().join("docs/engineering/architecture.md"),
-            "[root-spec](/docs/SPEC.md)\n",
-        )
-        .expect("root-relative link");
-        check_docs_summary(temp.path()).expect("valid relative and root-relative links");
-
-        std::fs::write(temp.path().join("README.md"), "[gone](docs/missing.md)\n").expect("readme");
-        let error = check_docs_summary(temp.path()).expect_err("the missing link must fail");
-        assert!(error.contains("docs/missing.md"), "{error}");
-    }
-
-    #[test]
-    fn root_relative_link_checks_from_workspace_root() {
-        let temp = tempfile::tempdir().expect("temp dir");
-        for required in REQUIRED {
-            let path = temp.path().join(required);
-            if let Some(parent) = path.parent() {
-                std::fs::create_dir_all(parent).expect("parent");
-            }
-            std::fs::write(&path, "# page\n").expect("required page");
-        }
-        std::fs::write(
-            temp.path().join("docs/engineering/architecture.md"),
-            "[broken-root](/docs/engineering/not-there.md)\n",
-        )
-        .expect("broken root-relative link");
-        let error =
-            check_docs_summary(temp.path()).expect_err("broken root-relative link must fail");
-        assert!(error.contains("/docs/engineering/not-there.md"), "{error}");
-    }
-
-    #[test]
-    fn a_missing_required_page_fails() {
-        let temp = tempfile::tempdir().expect("temp dir");
-        std::fs::write(temp.path().join("README.md"), "# readme\n").expect("readme");
-        let error = check_docs_summary(temp.path()).expect_err("required pages must exist");
-        assert!(error.contains("docs/SPEC.md"), "{error}");
-    }
-}
-
 fn error_code_parity_violations(workspace: &Path) -> Vec<String> {
     use std::collections::BTreeMap;
 
@@ -318,4 +249,73 @@ fn error_code_parity_violations(workspace: &Path) -> Vec<String> {
         }
     }
     violations
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{REQUIRED, check_docs_summary, links_in};
+
+    #[test]
+    fn fenced_code_and_external_links_are_not_targets() {
+        let text = "\
+[ok](docs/SPEC.md)
+```text
+[ignored](missing.md)
+```
+[web](https://example.com)
+[anchor](#section)
+";
+        assert_eq!(links_in(text), vec![(1, "docs/SPEC.md".to_string())]);
+    }
+
+    #[test]
+    fn a_temp_workspace_reports_only_broken_relative_links() {
+        let temp = tempfile::tempdir().expect("temp dir");
+        for required in REQUIRED {
+            let path = temp.path().join(required);
+            if let Some(parent) = path.parent() {
+                std::fs::create_dir_all(parent).expect("parent");
+            }
+            std::fs::write(&path, "# page\n").expect("required page");
+        }
+        std::fs::write(temp.path().join("README.md"), "[spec](docs/SPEC.md)\n").expect("readme");
+        std::fs::write(
+            temp.path().join("docs/engineering/architecture.md"),
+            "[root-spec](/docs/SPEC.md)\n",
+        )
+        .expect("root-relative link");
+        check_docs_summary(temp.path()).expect("valid relative and root-relative links");
+
+        std::fs::write(temp.path().join("README.md"), "[gone](docs/missing.md)\n").expect("readme");
+        let error = check_docs_summary(temp.path()).expect_err("the missing link must fail");
+        assert!(error.contains("docs/missing.md"), "{error}");
+    }
+
+    #[test]
+    fn root_relative_link_checks_from_workspace_root() {
+        let temp = tempfile::tempdir().expect("temp dir");
+        for required in REQUIRED {
+            let path = temp.path().join(required);
+            if let Some(parent) = path.parent() {
+                std::fs::create_dir_all(parent).expect("parent");
+            }
+            std::fs::write(&path, "# page\n").expect("required page");
+        }
+        std::fs::write(
+            temp.path().join("docs/engineering/architecture.md"),
+            "[broken-root](/docs/engineering/not-there.md)\n",
+        )
+        .expect("broken root-relative link");
+        let error =
+            check_docs_summary(temp.path()).expect_err("broken root-relative link must fail");
+        assert!(error.contains("/docs/engineering/not-there.md"), "{error}");
+    }
+
+    #[test]
+    fn a_missing_required_page_fails() {
+        let temp = tempfile::tempdir().expect("temp dir");
+        std::fs::write(temp.path().join("README.md"), "# readme\n").expect("readme");
+        let error = check_docs_summary(temp.path()).expect_err("required pages must exist");
+        assert!(error.contains("docs/SPEC.md"), "{error}");
+    }
 }

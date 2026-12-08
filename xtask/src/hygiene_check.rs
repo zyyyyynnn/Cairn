@@ -15,15 +15,9 @@ mod ignored_registry;
 #[cfg(test)]
 use ci_scan::{
     CI_WORKFLOW_DOC, MAINTAIN_SCRIPT_DOC, ci_substring_filters, keep_alive_slot_violations,
-    strip_ci_comment, workflow_sparse_violations,
 };
 #[cfg(test)]
-use ignored_registry::{
-    IGNORED_SECTION_HEADER, TESTING_DOC, check_ci_ignored_test_filters,
-    extract_ci_ignored_test_filters, find_fn_keyword, find_next_fn_name, has_ignore_reason,
-    inline_module_name, inline_module_prefix, parse_ignored_table, qualified_test_name,
-    runtime_test_name,
-};
+use ignored_registry::TESTING_DOC;
 mod source_scan;
 
 pub(crate) use source_scan::{

@@ -55,7 +55,7 @@ where
 
 pub(crate) struct WorkspaceInventory {
     rust_files: Vec<PathBuf>,
-    contents: BTreeMap<PathBuf, std::sync::Arc<String>>,
+    contents: BTreeMap<PathBuf, Result<std::sync::Arc<String>, String>>,
 }
 
 impl WorkspaceInventory {
@@ -72,9 +72,9 @@ impl WorkspaceInventory {
             Err(err) => return Err(err),
         };
         let entries = parallel_try_map(&rust_files, |file| {
-            let text = std::fs::read_to_string(file)
-                .map_err(|err| format!("{}: {err}", file.display()))?;
-            Ok((file.clone(), std::sync::Arc::new(text)))
+            let text =
+                std::fs::read_to_string(file).map_err(|err| format!("{}: {err}", file.display()));
+            Ok((file.clone(), text.map(std::sync::Arc::new)))
         })?;
         Ok(Self {
             rust_files,
@@ -82,15 +82,23 @@ impl WorkspaceInventory {
         })
     }
 
+    pub(crate) fn empty() -> Self {
+        Self {
+            rust_files: Vec::new(),
+            contents: BTreeMap::new(),
+        }
+    }
+
     pub(crate) fn rust_files(&self) -> &[PathBuf] {
         &self.rust_files
     }
 
     pub(crate) fn text(&self, path: &Path) -> Result<std::sync::Arc<String>, String> {
-        self.contents
-            .get(path)
-            .cloned()
-            .ok_or_else(|| format!("{}: not in workspace inventory", path.display()))
+        match self.contents.get(path) {
+            Some(Ok(text)) => Ok(text.clone()),
+            Some(Err(error)) => Err(error.clone()),
+            None => Err(format!("{}: not in workspace inventory", path.display())),
+        }
     }
 
     pub(crate) fn files_under(&self, dir: &Path) -> Vec<PathBuf> {
@@ -415,5 +423,72 @@ mod tests {
         })
         .expect_err("error propagates");
         assert_eq!(err, "boom at 37");
+    }
+
+    #[test]
+    fn inventory_collects_sorted_files_contents_and_prefixes() {
+        let temp = tempfile::tempdir().expect("tempdir");
+        std::fs::create_dir_all(temp.path().join("crates/demo/src/sub")).expect("dirs");
+        std::fs::write(
+            temp.path().join("Cargo.toml"),
+            "[workspace]\nmembers = [\"crates/demo\"]\n",
+        )
+        .expect("manifest");
+        std::fs::write(
+            temp.path().join("crates/demo/Cargo.toml"),
+            "[package]\nname = \"demo\"\nversion = \"0.1.0\"\n",
+        )
+        .expect("demo manifest");
+        std::fs::write(
+            temp.path().join("crates/demo/src/lib.rs"),
+            "pub fn a() {}\n",
+        )
+        .expect("lib");
+        std::fs::write(
+            temp.path().join("crates/demo/src/sub/mod.rs"),
+            "pub fn b() {}\n",
+        )
+        .expect("mod");
+        let inventory = WorkspaceInventory::collect(temp.path()).expect("collect");
+        let rels: Vec<String> = inventory
+            .rust_files()
+            .iter()
+            .map(|file| normalize_rel(temp.path(), file))
+            .collect();
+        assert_eq!(
+            rels,
+            vec!["crates/demo/src/lib.rs", "crates/demo/src/sub/mod.rs"]
+        );
+        assert_eq!(
+            &*inventory
+                .text(&temp.path().join("crates/demo/src/lib.rs"))
+                .expect("text"),
+            "pub fn a() {}\n"
+        );
+        assert_eq!(
+            inventory
+                .files_under(&temp.path().join("crates/demo/src/sub"))
+                .len(),
+            1
+        );
+        assert!(
+            inventory
+                .text(&temp.path().join("crates/demo/src/missing.rs"))
+                .is_err()
+        );
+    }
+
+    #[test]
+    fn inventory_falls_back_without_workspace_manifest() {
+        let temp = tempfile::tempdir().expect("tempdir");
+        std::fs::create_dir_all(temp.path().join("src")).expect("dirs");
+        std::fs::write(temp.path().join("src/a.rs"), "pub fn a() {}\n").expect("a");
+        let inventory = WorkspaceInventory::collect(temp.path()).expect("collect");
+        let rels: Vec<String> = inventory
+            .rust_files()
+            .iter()
+            .map(|file| normalize_rel(temp.path(), file))
+            .collect();
+        assert_eq!(rels, vec!["src/a.rs"]);
     }
 }

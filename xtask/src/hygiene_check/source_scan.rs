@@ -430,12 +430,12 @@ pub(crate) fn include_paths_in(text: &str) -> Vec<String> {
     let mut found = Vec::new();
     for line in text.lines() {
         let trimmed = line.trim();
-        if trimmed.starts_with("include!(") && trimmed.contains("shared/") {
-            if let Some(start) = trimmed.find('"') {
-                if let Some(end) = trimmed[start + 1..].find('"') {
-                    found.push(trimmed[start + 1..start + 1 + end].to_string());
-                }
-            }
+        if trimmed.starts_with("include!(")
+            && trimmed.contains("shared/")
+            && let Some(start) = trimmed.find('"')
+            && let Some(end) = trimmed[start + 1..].find('"')
+        {
+            found.push(trimmed[start + 1..start + 1 + end].to_string());
         }
     }
     found
@@ -454,7 +454,7 @@ pub(crate) fn include_inventory_violations(
             "{rel}: uninventoried shared include `{path}`; record the boundary decision in INCLUDE_SITES before adding a site"
         ));
     }
-    for (rel, path) in expected.difference(&actual) {
+    for (rel, path) in expected.difference(actual) {
         violations.push(format!(
             "{rel}: inventoried shared include `{path}` is missing"
         ));
