@@ -241,36 +241,43 @@ impl PresortedCache {
     }
 }
 
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(crate) struct PresortedChange {
+    pub appended: bool,
+    pub names: bool,
+    pub sizes: bool,
+    pub dates: bool,
+    pub path: bool,
+}
+
 impl VolumeIndex {
     pub fn needs_presorted_column(&self, col: SortColumn) -> bool {
         self.presorted.needs_column(self.records.len(), col)
     }
 
-    pub fn mark_presorted_dirty(&mut self) {
+    pub(crate) fn reset_presorted(&mut self) {
         self.presorted.reset(true);
     }
 
-    pub fn mark_presorted_appended(&mut self, indices: impl IntoIterator<Item = u32>) {
-        self.presorted.mark_appended(self.records.len(), indices);
-    }
-
-    pub fn mark_presorted_names_changed(&mut self, indices: impl IntoIterator<Item = u32>) {
-        self.presorted
-            .mark_repositioned(self.records.len(), indices, true, true, true);
-    }
-
-    pub fn mark_presorted_sizes_changed(&mut self, indices: impl IntoIterator<Item = u32>) {
-        self.presorted
-            .mark_repositioned(self.records.len(), indices, false, true, false);
-    }
-
-    pub fn mark_presorted_dates_changed(&mut self, indices: impl IntoIterator<Item = u32>) {
-        self.presorted
-            .mark_repositioned(self.records.len(), indices, false, false, true);
-    }
-
-    pub fn mark_presorted_path_stale(&mut self) {
-        self.presorted.mark_path_stale();
+    pub(crate) fn note_presorted_changed(
+        &mut self,
+        indices: impl IntoIterator<Item = u32>,
+        change: PresortedChange,
+    ) {
+        if change.appended {
+            self.presorted.mark_appended(self.records.len(), indices);
+        } else if change.names || change.sizes || change.dates {
+            self.presorted.mark_repositioned(
+                self.records.len(),
+                indices,
+                change.names,
+                change.sizes,
+                change.dates,
+            );
+        }
+        if change.path {
+            self.presorted.mark_path_stale();
+        }
     }
 
     pub fn presorted_order_snapshot(&self, sort_by: SortColumn) -> Option<&[u32]> {

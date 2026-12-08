@@ -33,11 +33,19 @@ impl VolumeIndex {
                 self.live_file_bytes.saturating_add(update.size)
             };
         }
-        if modified_changed || created_changed {
-            self.mark_presorted_dates_changed(std::iter::once(update.index));
+        if modified_changed || created_changed || kind_changed {
+            self.note_presorted_changed(
+                std::iter::once(update.index),
+                PresortedChange {
+                    appended: false,
+                    names: false,
+                    sizes: kind_changed,
+                    dates: modified_changed || created_changed,
+                    path: false,
+                },
+            );
         }
         if kind_changed {
-            self.mark_presorted_sizes_changed(std::iter::once(update.index));
             self.mark_directory_sizes_dirty();
         } else if !is_dir {
             self.update_file_size(update.index, update.size);
@@ -129,7 +137,13 @@ impl VolumeIndex {
             }
         }
 
-        self.mark_presorted_appended((first_new..self.records.len()).map(|index| index as u32));
+        self.note_presorted_changed(
+            (first_new..self.records.len()).map(|index| index as u32),
+            PresortedChange {
+                appended: true,
+                ..Default::default()
+            },
+        );
     }
 
     pub(crate) fn recompute_directory_sizes(&mut self) {
@@ -142,7 +156,16 @@ impl VolumeIndex {
             .filter(|(_, record)| record.is_dir() && !record.is_tombstone())
             .map(|(index, _)| index as u32)
             .collect();
-        self.mark_presorted_sizes_changed(directories);
+        self.note_presorted_changed(
+            directories,
+            PresortedChange {
+                appended: false,
+                names: false,
+                sizes: true,
+                dates: false,
+                path: false,
+            },
+        );
     }
 
     pub(crate) fn mark_directory_sizes_dirty(&mut self) {
@@ -178,7 +201,16 @@ impl VolumeIndex {
             }
         }
         if !changed.is_empty() {
-            self.mark_presorted_sizes_changed(changed);
+            self.note_presorted_changed(
+                changed,
+                PresortedChange {
+                    appended: false,
+                    names: false,
+                    sizes: true,
+                    dates: false,
+                    path: false,
+                },
+            );
         }
     }
 
@@ -232,7 +264,16 @@ impl VolumeIndex {
             self.live_file_bytes.saturating_sub((-delta) as u64)
         };
         self.adjust_record_ancestors(index, delta);
-        self.mark_presorted_sizes_changed(std::iter::once(index));
+        self.note_presorted_changed(
+            std::iter::once(index),
+            PresortedChange {
+                appended: false,
+                names: false,
+                sizes: true,
+                dates: false,
+                path: false,
+            },
+        );
     }
 
     fn has_live_record_at(&self, frn: u64, parent_frn: u64, name: &str) -> bool {
@@ -390,7 +431,13 @@ impl VolumeIndex {
                 });
                 self.live_count = self.live_count.saturating_add(1);
                 self.frn_to_idx.push(frn, new_idx);
-                self.mark_presorted_appended(std::iter::once(new_idx));
+                self.note_presorted_changed(
+                    std::iter::once(new_idx),
+                    PresortedChange {
+                        appended: true,
+                        ..Default::default()
+                    },
+                );
                 if journal.is_some() {
                     let path = self.path_cache.get_full_path(
                         &self.records,
@@ -510,10 +557,16 @@ impl VolumeIndex {
                             );
                         }
                         self.pending_data_changes.insert(frn);
-                        self.mark_presorted_names_changed(std::iter::once(idx));
-                        if self.records[idx as usize].is_dir() {
-                            self.mark_presorted_path_stale();
-                        }
+                        self.note_presorted_changed(
+                            std::iter::once(idx),
+                            PresortedChange {
+                                appended: false,
+                                names: true,
+                                sizes: true,
+                                dates: true,
+                                path: self.records[idx as usize].is_dir(),
+                            },
+                        );
                         if self.full_path_exclusion_rules
                             || self.rename_changes_exclusion_states(
                                 &old_name, &name, old_parent, parent_idx,
@@ -566,10 +619,16 @@ impl VolumeIndex {
                 if changed && let Some(indices) = self.frn_to_idx.get(frn) {
                     let affected: Vec<u32> = indices.to_vec();
                     let modified_idx = affected.first().copied();
-                    self.mark_presorted_dates_changed(affected.iter().copied());
-                    if kind_changed {
-                        self.mark_presorted_sizes_changed(affected);
-                    }
+                    self.note_presorted_changed(
+                        affected.iter().copied(),
+                        PresortedChange {
+                            appended: false,
+                            names: false,
+                            sizes: kind_changed,
+                            dates: true,
+                            path: false,
+                        },
+                    );
                     if journal.is_some()
                         && let Some(idx) = modified_idx
                     {

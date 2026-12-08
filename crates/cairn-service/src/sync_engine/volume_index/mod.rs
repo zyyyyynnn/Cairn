@@ -5,6 +5,7 @@
 //! Indexed record table of one volume: ingestion, journal changes, folder totals and compaction.
 
 pub(in crate::sync_engine) mod presort;
+pub(in crate::sync_engine) use self::presort::PresortedChange;
 mod refresh;
 
 use self::presort::PresortedCache;
@@ -417,10 +418,6 @@ impl VolumeIndex {
     pub fn trim_idle_caches(&mut self) {
         self.presorted.reset(true);
         self.path_cache.clear();
-    }
-
-    pub fn stamp(&self) -> SourceStamp {
-        self.stamp
     }
 
     pub fn generation(&self) -> u64 {

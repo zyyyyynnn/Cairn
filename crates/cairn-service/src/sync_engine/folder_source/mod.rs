@@ -155,10 +155,6 @@ impl FolderSource {
         &self.path_cache
     }
 
-    pub fn stamp(&self) -> SourceStamp {
-        self.stamp
-    }
-
     pub fn generation(&self) -> u64 {
         self.stamp.generation
     }

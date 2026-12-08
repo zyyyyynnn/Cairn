@@ -148,7 +148,7 @@ fn replay_usn_backlog_with(
 
     if vol.last_usn != start_usn {
         vol.clear_path_cache();
-        vol.mark_presorted_dirty();
+        vol.reset_presorted();
     }
     vol.status.reconcile(start_usn, vol.last_usn, tail_usn);
     Ok(())
