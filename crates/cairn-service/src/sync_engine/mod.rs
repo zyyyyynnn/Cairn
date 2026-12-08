@@ -201,8 +201,8 @@ impl IndexChangeSignal {
                 .try_update(Ordering::SeqCst, Ordering::SeqCst, |current| {
                     Some(next_nonzero_revision(current))
                 }) {
-                Ok(next_rev) => next_rev,
-                Err(_) => self.revision.load(Ordering::SeqCst),
+                Ok(previous) => next_nonzero_revision(previous),
+                Err(current) => current,
             };
         self.notify.notify_waiters();
         IndexCursor {
