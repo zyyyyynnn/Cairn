@@ -33,6 +33,12 @@ impl I18n {
     }
 
     pub fn format(&self, key: &str, args: &[(&str, &str)]) -> String {
+        if args.is_empty() {
+            return self
+                .messages
+                .value(&self.lang, key)
+                .unwrap_or_else(|| key.to_string());
+        }
         let mut fluent_args = FluentArgs::new();
         for (name, value) in args {
             fluent_args.set(*name, *value);
