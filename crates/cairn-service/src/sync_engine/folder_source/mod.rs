@@ -10,7 +10,7 @@
 use super::index_journal::{IndexJournal, IndexJournalChange};
 use super::index_source::SourceStamp;
 use super::property_refresh::PropertyRefreshHandles;
-use super::volume_index::presort::PresortedCache;
+use super::volume_index::presort::{PresortedCache, PresortedChange, apply_presorted_change};
 use super::volume_status::VolumeStatus;
 use crate::exclusion::{ExclusionPath, ExclusionRules};
 use cairn_core::DirectorySizeIndex;
@@ -155,10 +155,6 @@ impl FolderSource {
         &self.path_cache
     }
 
-    pub fn generation(&self) -> u64 {
-        self.stamp.generation
-    }
-
     pub fn live_count(&self) -> u64 {
         self.live_count
     }
@@ -197,6 +193,13 @@ impl FolderSource {
     pub fn presorted_order(&self, col: SortColumn) -> Option<&[u32]> {
         self.presorted.order(col)
     }
+    pub(crate) fn note_presorted_changed(
+        &mut self,
+        indices: impl IntoIterator<Item = u32>,
+        change: PresortedChange,
+    ) {
+        apply_presorted_change(&mut self.presorted, self.records.len(), indices, change);
+    }
 
     pub fn presorted_order_snapshot(&self, col: SortColumn) -> Option<&[u32]> {
         self.presorted.order_snapshot(col)
@@ -209,10 +212,6 @@ impl FolderSource {
     pub fn trim_idle_caches(&mut self) {
         self.presorted.reset(true);
         self.path_cache.clear();
-    }
-
-    pub fn exclusion_epoch(&self) -> u64 {
-        self.stamp.exclusion_epoch
     }
 
     pub(in crate::sync_engine) fn exclusion_rules(&self) -> &ExclusionRules {
@@ -595,12 +594,15 @@ impl FolderSource {
                         let delta = size as i128 - old_size as i128;
                         self.adjust_ancestors(parent_idx, delta);
                     }
-                    self.presorted.mark_repositioned(
-                        self.records.len(),
+                    self.note_presorted_changed(
                         [idx],
-                        name_changed,
-                        size_changed,
-                        dates_changed,
+                        PresortedChange {
+                            appended: false,
+                            names: name_changed,
+                            sizes: size_changed,
+                            dates: dates_changed,
+                            path: false,
+                        },
                     );
                     return Some(LiveUpsertOutcome::Changed {
                         frn,
@@ -632,7 +634,7 @@ impl FolderSource {
         if !is_dir {
             self.adjust_ancestors(parent_idx, size as i128);
         }
-        self.presorted.mark_appended(self.records.len(), [idx]);
+        self.note_presorted_changed([idx], PresortedChange::APPENDED);
         Some(LiveUpsertOutcome::Changed {
             frn: key,
             kind: JournalChangeKind::Created,

@@ -66,7 +66,7 @@ pub mod content_pipeline;
 mod folder_management;
 pub mod folder_source;
 pub mod index_journal;
-pub(in crate::sync_engine) mod index_source;
+pub(crate) mod index_source;
 pub mod journal_reconciliation;
 pub(crate) mod path_exclusions;
 pub mod post_scan;

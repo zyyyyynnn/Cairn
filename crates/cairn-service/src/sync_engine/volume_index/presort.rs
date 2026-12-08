@@ -250,6 +250,55 @@ pub(crate) struct PresortedChange {
     pub path: bool,
 }
 
+impl PresortedChange {
+    pub(crate) const APPENDED: Self = Self {
+        appended: true,
+        names: false,
+        sizes: false,
+        dates: false,
+        path: false,
+    };
+    pub(crate) const SIZES: Self = Self {
+        appended: false,
+        names: false,
+        sizes: true,
+        dates: false,
+        path: false,
+    };
+}
+
+pub(in crate::sync_engine) fn apply_presorted_change(
+    cache: &mut PresortedCache,
+    record_count: usize,
+    indices: impl IntoIterator<Item = u32>,
+    change: PresortedChange,
+) {
+    if change.appended && (change.names || change.sizes || change.dates) {
+        let indices: Vec<u32> = indices.into_iter().collect();
+        cache.mark_appended(record_count, indices.iter().copied());
+        cache.mark_repositioned(
+            record_count,
+            indices,
+            change.names,
+            change.sizes,
+            change.dates,
+        );
+    } else if change.appended {
+        cache.mark_appended(record_count, indices);
+    } else if change.names || change.sizes || change.dates {
+        cache.mark_repositioned(
+            record_count,
+            indices,
+            change.names,
+            change.sizes,
+            change.dates,
+        );
+    }
+    if change.path {
+        cache.mark_path_stale();
+    }
+}
+
 impl VolumeIndex {
     pub fn needs_presorted_column(&self, col: SortColumn) -> bool {
         self.presorted.needs_column(self.records.len(), col)
@@ -264,20 +313,7 @@ impl VolumeIndex {
         indices: impl IntoIterator<Item = u32>,
         change: PresortedChange,
     ) {
-        if change.appended {
-            self.presorted.mark_appended(self.records.len(), indices);
-        } else if change.names || change.sizes || change.dates {
-            self.presorted.mark_repositioned(
-                self.records.len(),
-                indices,
-                change.names,
-                change.sizes,
-                change.dates,
-            );
-        }
-        if change.path {
-            self.presorted.mark_path_stale();
-        }
+        apply_presorted_change(&mut self.presorted, self.records.len(), indices, change);
     }
 
     pub fn presorted_order_snapshot(&self, sort_by: SortColumn) -> Option<&[u32]> {

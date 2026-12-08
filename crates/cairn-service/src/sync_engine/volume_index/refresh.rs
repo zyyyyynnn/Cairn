@@ -139,10 +139,7 @@ impl VolumeIndex {
 
         self.note_presorted_changed(
             (first_new..self.records.len()).map(|index| index as u32),
-            PresortedChange {
-                appended: true,
-                ..Default::default()
-            },
+            PresortedChange::APPENDED,
         );
     }
 
@@ -156,16 +153,7 @@ impl VolumeIndex {
             .filter(|(_, record)| record.is_dir() && !record.is_tombstone())
             .map(|(index, _)| index as u32)
             .collect();
-        self.note_presorted_changed(
-            directories,
-            PresortedChange {
-                appended: false,
-                names: false,
-                sizes: true,
-                dates: false,
-                path: false,
-            },
-        );
+        self.note_presorted_changed(directories, PresortedChange::SIZES);
     }
 
     pub(crate) fn mark_directory_sizes_dirty(&mut self) {
@@ -201,16 +189,7 @@ impl VolumeIndex {
             }
         }
         if !changed.is_empty() {
-            self.note_presorted_changed(
-                changed,
-                PresortedChange {
-                    appended: false,
-                    names: false,
-                    sizes: true,
-                    dates: false,
-                    path: false,
-                },
-            );
+            self.note_presorted_changed(changed, PresortedChange::SIZES);
         }
     }
 
@@ -264,16 +243,7 @@ impl VolumeIndex {
             self.live_file_bytes.saturating_sub((-delta) as u64)
         };
         self.adjust_record_ancestors(index, delta);
-        self.note_presorted_changed(
-            std::iter::once(index),
-            PresortedChange {
-                appended: false,
-                names: false,
-                sizes: true,
-                dates: false,
-                path: false,
-            },
-        );
+        self.note_presorted_changed(std::iter::once(index), PresortedChange::SIZES);
     }
 
     fn has_live_record_at(&self, frn: u64, parent_frn: u64, name: &str) -> bool {
@@ -431,13 +401,7 @@ impl VolumeIndex {
                 });
                 self.live_count = self.live_count.saturating_add(1);
                 self.frn_to_idx.push(frn, new_idx);
-                self.note_presorted_changed(
-                    std::iter::once(new_idx),
-                    PresortedChange {
-                        appended: true,
-                        ..Default::default()
-                    },
-                );
+                self.note_presorted_changed(std::iter::once(new_idx), PresortedChange::APPENDED);
                 if journal.is_some() {
                     let path = self.path_cache.get_full_path(
                         &self.records,

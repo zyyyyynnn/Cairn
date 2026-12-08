@@ -425,6 +425,7 @@ fn rows_for_items(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::sync_engine::index_source::IndexSource;
     use cairn_core::property_store::RecordPropertyData;
     use cairn_ntfs::mft::ExtractedItem;
     use cairn_ntfs::usn::UsnChange;
@@ -813,7 +814,11 @@ mod tests {
         let sessions = SessionManager::default();
         let vol = volume_with("notes.txt");
         let client = owner(7);
-        let session_id = create_items(&sessions, client.clone(), vec![item(vol.generation())]);
+        let session_id = create_items(
+            &sessions,
+            client.clone(),
+            vec![item(vol.stamp().generation)],
+        );
         let volumes = HashMap::from([('C', vol)]);
 
         let rows = get_rows(&sessions, &client, session_id, 0, 10, &volumes)
@@ -827,7 +832,11 @@ mod tests {
         let sessions = SessionManager::default();
         let vol = volume_with("notes.txt");
         let client = owner(7);
-        let session_id = create_items(&sessions, client.clone(), vec![item(vol.generation())]);
+        let session_id = create_items(
+            &sessions,
+            client.clone(),
+            vec![item(vol.stamp().generation)],
+        );
         let mut volumes = HashMap::from([('C', vol)]);
 
         volumes.get_mut(&'C').unwrap().clear();
@@ -889,7 +898,7 @@ mod tests {
             },
         );
         let vol = volume_with("notes.txt");
-        let generation = vol.generation();
+        let generation = vol.stamp().generation;
         let volumes = HashMap::from([('C', vol)]);
 
         let client = owner(7);
@@ -921,7 +930,7 @@ mod tests {
             },
         );
         let vol = volume_with("notes.txt");
-        let generation = vol.generation();
+        let generation = vol.stamp().generation;
         let volumes = HashMap::from([('C', vol)]);
 
         let client = owner(7);
@@ -952,7 +961,7 @@ mod tests {
             },
         ));
         let vol = volume_with("notes.txt");
-        let generation = vol.generation();
+        let generation = vol.stamp().generation;
         let volumes = std::sync::Arc::new(HashMap::from([('C', vol)]));
 
         let client = owner(7);
@@ -1049,7 +1058,7 @@ mod tests {
     fn the_last_connection_release_frees_only_that_clients_sessions() {
         let sessions = SessionManager::default();
         let vol = volume_with("notes.txt");
-        let generation = vol.generation();
+        let generation = vol.stamp().generation;
         let volumes = HashMap::from([('C', vol)]);
         let mine = owner(7);
         let other = owner(8);
@@ -1128,7 +1137,7 @@ mod tests {
                 (name == "report.mp4").then_some((i as u32, rec.frn, rec.modified_ts))
             })
             .expect("indexed report.mp4");
-        let generation = source.generation();
+        let generation = source.stamp().generation;
 
         let mut props = PropertySideTables::new(true);
         let expected_props = RecordPropertyData {

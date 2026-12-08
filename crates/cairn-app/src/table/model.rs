@@ -196,15 +196,19 @@ impl TableState {
             && self.last_visible_end <= self.fresh_page_end
     }
 
-    fn ranked_occurrences(
-        &self,
+    fn for_each_ranked(
+        rows: &VecDeque<FileRowData>,
+        rows_offset: usize,
         range: Range<usize>,
         include: impl Fn(&FileRowData) -> bool,
-    ) -> Vec<(usize, RowOccurrence)> {
+        mut visit: impl FnMut(usize, &FileRowData, RowOccurrence),
+    ) {
         let mut counts: HashMap<RowKey, usize> = HashMap::new();
-        let mut ranked = Vec::new();
         for ix in range {
-            let Some(row) = self.row(ix) else {
+            let Some(local) = ix.checked_sub(rows_offset) else {
+                continue;
+            };
+            let Some(row) = rows.get(local) else {
                 continue;
             };
             if !include(row) {
@@ -215,9 +219,8 @@ impl TableState {
                 .entry(key.clone())
                 .and_modify(|c| *c += 1)
                 .or_insert(0);
-            ranked.push((ix, RowOccurrence { key, rank }));
+            visit(ix, row, RowOccurrence { key, rank });
         }
-        ranked
     }
 
     fn capture_selection(&self, generation: u64) -> Option<SelectionSnapshot> {
@@ -233,31 +236,35 @@ impl TableState {
         let mut focused = None;
         let mut anchor = None;
 
-        let ranked = self.ranked_occurrences(self.loaded_range(), |_| true);
-        for (ix, occ) in ranked {
-            let Some(row) = self.row(ix) else {
-                continue;
-            };
-            let is_selected = self.selected_indices.contains(&ix);
-            let is_focused = self.focused_idx == Some(ix);
-            let is_anchor = self.selection_anchor == Some(ix);
-            if is_selected || is_focused || is_anchor {
-                if row.frn != 0 {
-                    indexed_frns.insert((row.source_id, row.frn));
-                } else {
-                    has_local = true;
+        let range = self.loaded_range();
+        let rows_offset = self.rows_offset;
+        Self::for_each_ranked(
+            &self.rows,
+            rows_offset,
+            range,
+            |_| true,
+            |ix, row, occ| {
+                let is_selected = self.selected_indices.contains(&ix);
+                let is_focused = self.focused_idx == Some(ix);
+                let is_anchor = self.selection_anchor == Some(ix);
+                if is_selected || is_focused || is_anchor {
+                    if row.frn != 0 {
+                        indexed_frns.insert((row.source_id, row.frn));
+                    } else {
+                        has_local = true;
+                    }
+                    if is_selected {
+                        selected.insert(occ.clone());
+                    }
+                    if is_focused {
+                        focused = Some(occ.clone());
+                    }
+                    if is_anchor {
+                        anchor = Some(occ);
+                    }
                 }
-                if is_selected {
-                    selected.insert(occ.clone());
-                }
-                if is_focused {
-                    focused = Some(occ.clone());
-                }
-                if is_anchor {
-                    anchor = Some(occ);
-                }
-            }
-        }
+            },
+        );
         if selected.is_empty() && focused.is_none() && anchor.is_none() {
             return None;
         }
@@ -286,35 +293,41 @@ impl TableState {
 
         let indexed_frns = snapshot.indexed_frns.clone();
         let has_local = snapshot.has_local;
-        let ranked = self.ranked_occurrences(range, |row| {
-            if row.frn != 0 {
-                indexed_frns.contains(&(row.source_id, row.frn))
-            } else {
-                has_local
-            }
-        });
-        for (ix, occ) in ranked {
-            let matched_selected = if consume_matched {
-                snapshot.selected.remove(&occ)
-            } else {
-                snapshot.selected.contains(&occ)
-            };
-            if matched_selected {
-                self.selected_indices.insert(ix);
-            }
-            if snapshot.focused.as_ref() == Some(&occ) {
-                self.focused_idx = Some(ix);
-                if consume_matched {
-                    snapshot.focused = None;
+        let rows_offset = self.rows_offset;
+        Self::for_each_ranked(
+            &self.rows,
+            rows_offset,
+            range,
+            |row| {
+                if row.frn != 0 {
+                    indexed_frns.contains(&(row.source_id, row.frn))
+                } else {
+                    has_local
                 }
-            }
-            if snapshot.anchor.as_ref() == Some(&occ) {
-                self.selection_anchor = Some(ix);
-                if consume_matched {
-                    snapshot.anchor = None;
+            },
+            |ix, _row, occ| {
+                let matched_selected = if consume_matched {
+                    snapshot.selected.remove(&occ)
+                } else {
+                    snapshot.selected.contains(&occ)
+                };
+                if matched_selected {
+                    self.selected_indices.insert(ix);
                 }
-            }
-        }
+                if snapshot.focused.as_ref() == Some(&occ) {
+                    self.focused_idx = Some(ix);
+                    if consume_matched {
+                        snapshot.focused = None;
+                    }
+                }
+                if snapshot.anchor.as_ref() == Some(&occ) {
+                    self.selection_anchor = Some(ix);
+                    if consume_matched {
+                        snapshot.anchor = None;
+                    }
+                }
+            },
+        );
 
         if !self.selected_indices.is_empty() {
             if self.focused_idx.is_none() {

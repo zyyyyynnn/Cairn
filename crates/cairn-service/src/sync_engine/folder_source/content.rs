@@ -161,13 +161,16 @@ impl FolderSource {
         }
         let sizes_changed = kind_changed || size_changed;
         if dates_changed || sizes_changed {
-            self.presorted.mark_repositioned(
-                self.records.len(),
+            self.note_presorted_changed(
                 [update.index],
-                false,
-                sizes_changed,
-                dates_changed,
-            );
+                super::super::volume_index::presort::PresortedChange {
+                    appended: false,
+                    names: false,
+                    sizes: sizes_changed,
+                    dates: dates_changed,
+                    path: false,
+                },
+            )
         }
         true
     }

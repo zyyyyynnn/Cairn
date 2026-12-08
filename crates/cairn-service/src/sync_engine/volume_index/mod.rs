@@ -560,10 +560,6 @@ impl VolumeIndex {
     /// Version of the path-derived exclusion verdicts. It moves when a rename can change a
     /// verdict, on every rename while full-path rules are active, and when the table is
     /// replaced.
-    pub fn exclusion_epoch(&self) -> u64 {
-        self.stamp.exclusion_epoch
-    }
-
     /// Records whether the active rules need the full path, so a rename may change a verdict
     /// without the segment table noticing.
     pub fn set_full_path_exclusion_rules(&mut self, active: bool) {
