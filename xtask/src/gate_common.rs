@@ -62,7 +62,7 @@ impl WorkspaceInventory {
     pub(crate) fn collect(workspace: &Path) -> Result<Self, String> {
         let rust_files = match crate::hygiene_check::collect_rust_files(workspace) {
             Ok(files) => files,
-            Err(err) if !workspace.join("Cargo.toml").is_file() => {
+            Err(_err) if !workspace.join("Cargo.toml").is_file() => {
                 let mut files = Vec::new();
                 crate::hygiene_check::collect_rs_recursive(workspace, &mut files)?;
                 files.sort();

@@ -340,6 +340,145 @@ pub(crate) fn collect_rs_recursive(dir: &Path, files: &mut Vec<PathBuf>) -> Resu
     Ok(())
 }
 
+pub(crate) const INCLUDE_SITES: &[(&str, &str)] = &[
+    (
+        "crates/cairn-app/build.rs",
+        "../../crates/shared/build_winres.rs",
+    ),
+    (
+        "crates/cairn-app/build.rs",
+        "../../crates/shared/identity.rs",
+    ),
+    (
+        "crates/cairn-cli/build.rs",
+        "../../crates/shared/build_winres.rs",
+    ),
+    (
+        "crates/cairn-cli/build.rs",
+        "../../crates/shared/identity.rs",
+    ),
+    (
+        "crates/cairn-core/src/format.rs",
+        "../../shared/format_count.rs",
+    ),
+    (
+        "crates/cairn-install-guard/build.rs",
+        "../../crates/shared/build_winres.rs",
+    ),
+    (
+        "crates/cairn-protocol/src/lib.rs",
+        "../../shared/identity.rs",
+    ),
+    (
+        "crates/cairn-service/build.rs",
+        "../../crates/shared/build_winres.rs",
+    ),
+    (
+        "crates/cairn-service/build.rs",
+        "../../crates/shared/identity.rs",
+    ),
+    (
+        "crates/cairn-service/src/lib.rs",
+        "../../shared/win32_descriptor.rs",
+    ),
+    (
+        "crates/cairn-service/src/lib.rs",
+        "../../shared/win32_wide.rs",
+    ),
+    (
+        "crates/cairn-setup-bin/build.rs",
+        "../../crates/shared/build_winres.rs",
+    ),
+    ("crates/cairn-setup/src/lib.rs", "../../shared/identity.rs"),
+    (
+        "crates/cairn-setup/src/lib.rs",
+        "../../shared/win32_descriptor.rs",
+    ),
+    (
+        "crates/cairn-setup/src/lib.rs",
+        "../../shared/win32_path.rs",
+    ),
+    (
+        "crates/cairn-setup/src/lib.rs",
+        "../../shared/win32_wide.rs",
+    ),
+    (
+        "crates/cairn-worker/build.rs",
+        "../../crates/shared/build_winres.rs",
+    ),
+    (
+        "crates/cairn-worker/build.rs",
+        "../../crates/shared/identity.rs",
+    ),
+    (
+        "crates/cairn-worker/src/lib.rs",
+        "../../shared/win32_path.rs",
+    ),
+    (
+        "crates/cairn-worker/src/lib.rs",
+        "../../shared/win32_wide.rs",
+    ),
+    ("xtask/build.rs", "../crates/shared/build_winres.rs"),
+    ("xtask/build.rs", "../crates/shared/identity.rs"),
+    (
+        "xtask/src/output/mod.rs",
+        "../../../crates/shared/format_count.rs",
+    ),
+];
+
+pub(crate) fn include_paths_in(text: &str) -> Vec<String> {
+    let mut found = Vec::new();
+    for line in text.lines() {
+        let trimmed = line.trim();
+        if trimmed.starts_with("include!(") && trimmed.contains("shared/") {
+            if let Some(start) = trimmed.find('"') {
+                if let Some(end) = trimmed[start + 1..].find('"') {
+                    found.push(trimmed[start + 1..start + 1 + end].to_string());
+                }
+            }
+        }
+    }
+    found
+}
+
+pub(crate) fn include_inventory_violations(
+    actual: &std::collections::BTreeSet<(String, String)>,
+) -> Vec<String> {
+    let expected: std::collections::BTreeSet<(String, String)> = INCLUDE_SITES
+        .iter()
+        .map(|(rel, path)| (rel.to_string(), path.to_string()))
+        .collect();
+    let mut violations = Vec::new();
+    for (rel, path) in actual.difference(&expected) {
+        violations.push(format!(
+            "{rel}: uninventoried shared include `{path}`; record the boundary decision in INCLUDE_SITES before adding a site"
+        ));
+    }
+    for (rel, path) in expected.difference(&actual) {
+        violations.push(format!(
+            "{rel}: inventoried shared include `{path}` is missing"
+        ));
+    }
+    violations
+}
+
+pub(crate) fn has_ignore_reason(attr_line: &str) -> bool {
+    let Some(pos) = attr_line.find("ignore") else {
+        return false;
+    };
+    let rest = &attr_line[pos + "ignore".len()..];
+    let Some((_, rhs)) = rest.split_once('=') else {
+        return false;
+    };
+    let value = rhs
+        .trim()
+        .trim_end_matches([')', ']'])
+        .trim()
+        .trim_matches('"')
+        .trim();
+    !value.is_empty()
+}
+
 #[cfg(test)]
 mod tests {
     use super::scan_rust_source;

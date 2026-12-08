@@ -6,7 +6,7 @@
 
 use crate::security::ServiceDataLayout;
 use crate::startup::ServiceRuntime;
-use cairn_protocol::message::SERVICE_NAME;
+use cairn_protocol::identity::SERVICE_NAME;
 use std::sync::OnceLock;
 use std::sync::mpsc::{self, RecvTimeoutError};
 use std::thread::{self, JoinHandle};

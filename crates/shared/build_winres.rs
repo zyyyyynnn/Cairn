@@ -5,13 +5,22 @@
 use std::path::{Path, PathBuf};
 
 
-pub fn workspace_root(ancestors: usize) -> PathBuf {
+pub fn workspace_root() -> PathBuf {
     let manifest_dir = std::env::var("CARGO_MANIFEST_DIR").unwrap_or_default();
-    let mut root = Path::new(&manifest_dir).to_path_buf();
-    for _ in 0..ancestors {
-        root = root.parent().unwrap().to_path_buf();
+    let mut dir = Path::new(&manifest_dir).to_path_buf();
+    loop {
+        let manifest = dir.join("Cargo.toml");
+        if manifest.is_file()
+            && std::fs::read_to_string(&manifest)
+                .is_ok_and(|text| text.lines().any(|line| line.trim() == "[workspace]"))
+        {
+            return dir;
+        }
+        match dir.parent() {
+            Some(parent) => dir = parent.to_path_buf(),
+            None => return dir,
+        }
     }
-    root
 }
 
 pub fn icon_path(root: &Path) -> PathBuf {

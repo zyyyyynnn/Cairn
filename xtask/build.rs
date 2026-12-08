@@ -3,11 +3,16 @@
 // SPDX-License-Identifier: Apache-2.0
 
 include!("../crates/shared/build_winres.rs");
+include!("../crates/shared/identity.rs");
 
 fn main() {
-    let root = workspace_root(1);
+    let root = workspace_root();
     let icon = icon_path(&root);
     emit_rerun_directives(&icon, &root.join("crates/shared/build_winres.rs"));
+    println!(
+        "cargo:rerun-if-changed={}",
+        root.join("crates/shared/identity.rs").display()
+    );
 
     #[cfg(windows)]
     if should_embed_winres()
@@ -16,7 +21,7 @@ fn main() {
         let res = build_resource(
             &icon,
             "Cairn Engineering Automation Tool",
-            Some("CairnXtask.exe"),
+            Some(XTASK_EXE_NAME),
             None,
         );
         if let Err(e) = res.compile() {

@@ -20,7 +20,7 @@ pub mod identity {
     include!("../../shared/identity.rs");
 }
 
-pub use identity::encode_lower_hex;
+pub use identity::{SERVICE_NAME, encode_lower_hex};
 
 pub use codec::{
     CodecError, encode_frame, encode_frame_into, encode_frame_with_version, peek_frame_header,
@@ -34,7 +34,7 @@ pub use message::{
     ERROR_CODE_PROTOCOL_VERSION_MISMATCH, ERROR_CODE_QUERY_TOO_COMPLEX, ERROR_CODE_SESSION_EXPIRED,
     ERROR_CODE_UNAUTHORIZED, Envelope, FileRowData, MAX_SORT_KEYS, PIPE_NAME, PROTOCOL_VERSION,
     PropertyKind, QueryDefaults, QueryDegradedReason, RecordPropertyData, ResponsePayload,
-    SERVICE_NAME, SortColumn, SortDirection, SortKey, SortSpec, SourceId,
+    SortColumn, SortDirection, SortKey, SortSpec, SourceId,
 };
 pub use status::{
     ContentIndexState, ContentIndexStatus, ContentIndexTask, IndexJournalEntry, IndexJournalStatus,

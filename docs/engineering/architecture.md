@@ -39,6 +39,7 @@ graph TD
     NTFS --> Core
 ```
 - **framed 与 content 边**：protocol 的 `framed` 特性引入 tokio，worker 构建不启用该特性以保持无异步运行时；content 对 core 的依赖仅用于共享常量（如重解析点属性标志）。
+- **共享源边界**：同一身份与格式化原语经文本包含在多 crate 间共享，站点清单由 hygiene 门固化（新增站点须先登记并记录边界决策），以守住 xtask 打包闭包仅 setup 的既定边界；逐 crate 打包能力缺失为已记录取舍。身份常量的规范路径为 protocol 的 identity 模块（setup 的 PRODUCT_* 为其领域别名）。
 
 - **依赖边界**：`cairn-service` 与 `cairn-content` 对 `cairn-worker` 及第三方解析库（`lopdf`、`zip`、`quick-xml`、`chardetng`、`encoding_rs`）保持零直接与零传递依赖，由 `xtask check-hygiene` 校验。
 - **Worker 调度**：`sync_engine/worker_runner.rs` 使用 `BELOW_NORMAL_PRIORITY_CLASS`、Job Object（`JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE`）、超时与 64 KiB 输出截断，`content_pipeline` 与 `property_pipeline` 通过 `WorkerProvider`（生产用 `AdjacentWorkerProvider`）隔离调用 `CairnWorker.exe`；Worker 读文件前校验祖先与末段重解析点并限制 MP4 容器深度。

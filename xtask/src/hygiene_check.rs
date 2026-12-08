@@ -26,6 +26,7 @@ pub(crate) use source_scan::{
 use crate::gate_common::normalize_rel;
 
 const TESTING_DOC: &str = "docs/engineering/testing.md";
+
 const CI_WORKFLOW_DOC: &str = ".github/workflows/ci.yml";
 const MAINTAIN_SCRIPT_DOC: &str = ".github/actions/r2-cache/maintain.mjs";
 const MUTANTS_SLOT: &str = "windows-mutants";
@@ -507,7 +508,7 @@ fn check_sources(
                 continue;
             }
             let raw_line = text.lines().nth(line_no.saturating_sub(1)).unwrap_or("");
-            if !has_ignore_reason(raw_line) {
+            if !source_scan::has_ignore_reason(raw_line) {
                 file_violations.push(format!(
                     "{rel}:{line_no}: #[ignore] must include a non-empty reason (e.g. #[ignore = \"...\"])"
                 ));
@@ -530,11 +531,17 @@ fn check_sources(
                 }
             }
         }
-        Ok((rel, file_violations, found_ignored))
+        let found_includes = source_scan::include_paths_in(&text);
+
+        Ok((rel, file_violations, found_ignored, found_includes))
     })?;
 
     let mut actual: BTreeSet<(String, String)> = BTreeSet::new();
-    for (rel, file_violations, found_ignored) in per_file {
+    let mut actual_includes: BTreeSet<(String, String)> = BTreeSet::new();
+    for (rel, file_violations, found_ignored, found_includes) in per_file {
+        for path in &found_includes {
+            actual_includes.insert((rel.clone(), path.clone()));
+        }
         violations.extend(file_violations);
         for (line_no, crate_name, qualified) in found_ignored {
             if !actual.insert((crate_name.clone(), qualified.clone())) {
@@ -563,6 +570,10 @@ fn check_sources(
     } else {
         violations.push(format!("{TESTING_DOC} is missing"));
     }
+    if workspace.join("crates/shared").is_dir() {
+        violations.extend(source_scan::include_inventory_violations(&actual_includes));
+    }
+
     violations.extend(ci_scan::publish_guard_violations(workspace)?);
     check_ci_ignored_test_filters(workspace, &actual, violations)?;
 
@@ -676,23 +687,6 @@ fn extract_ci_ignored_test_filters(ci_yml: &str) -> Vec<(usize, String)> {
         }
     }
     filters
-}
-
-fn has_ignore_reason(attr_line: &str) -> bool {
-    let Some(pos) = attr_line.find("ignore") else {
-        return false;
-    };
-    let rest = &attr_line[pos + "ignore".len()..];
-    let Some((_, rhs)) = rest.split_once('=') else {
-        return false;
-    };
-    let value = rhs
-        .trim()
-        .trim_end_matches([')', ']'])
-        .trim()
-        .trim_matches('"')
-        .trim();
-    !value.is_empty()
 }
 
 fn find_next_fn_name(lines: &[(usize, String)]) -> Option<String> {

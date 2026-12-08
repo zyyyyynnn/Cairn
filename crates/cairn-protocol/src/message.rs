@@ -45,8 +45,6 @@ impl IndexCursor {
 
 pub const PIPE_NAME: &str = r"\\.\pipe\Cairn.Service";
 
-pub use crate::identity::SERVICE_NAME;
-
 /// Machine-readable `ResponsePayload::Error` codes. Text stays in English and technical:
 /// localizing it is the presentation layer's responsibility (SPEC UI-07).
 pub const ERROR_CODE_PROTOCOL_VERSION_MISMATCH: u32 = 409;

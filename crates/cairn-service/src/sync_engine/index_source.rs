@@ -13,7 +13,6 @@ use cairn_core::property_store::SourceId;
 use cairn_core::query::SourceView;
 use cairn_core::sort::SortColumn;
 
-/// Identity of one indexed source snapshot: its table generation and exclusion epoch.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct SourceStamp {
     pub generation: u64,
