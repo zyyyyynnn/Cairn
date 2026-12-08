@@ -12,7 +12,7 @@
 //! Controls (`Button`, `PopupMenu`, `Spinner`) come from GPUI Component where the component fits
 //! the task, owning their interaction states and keyboard model. The query box lives in
 //! [`crate::search::bar_view`] because the platform IME drives it through
-//! `impl EntityInputHandler for CairnApp` (SPEC SM-3); the result band is drawn in
+//! `impl EntityInputHandler for CairnApp`; the result band is drawn in
 //! [`crate::table`].
 //!
 //! ## Design notes
@@ -22,200 +22,29 @@
 
 use crate::app::{CairnApp, element_id, layout};
 use crate::search::query_orchestration::ViewportMetrics;
-use crate::shell::accessibility::{self, ControlElement, KeyControl};
-use crate::shell::assets::RADIO_DOT_ICON_PATH;
-use crate::shell::command_groups::{GroupCommand, MenuGroup, menu_groups};
+use crate::shell::accessibility;
+use crate::shell::command_groups::{MenuGroup, menu_groups};
 use crate::shell::commands::{self, ToggleSidebar, WINDOW_CONTEXT};
 use crate::shell::theme::{self, ShellTokens};
-use gpui_kit::assets::IconName as AssetIconName;
 use gpui_kit::base::Disableable;
-use gpui_kit::base::motion::{Presence, transition_with_status};
+use gpui_kit::base::motion::transition_with_status;
 use gpui_kit::component::WindowExt as _;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
-use gpui_kit::component::menu::{PopupMenu, PopupMenuItem};
-use gpui_kit::component::spinner::Spinner;
 use gpui_kit::component::{
-    Icon, IconName, InteractiveElementExt as _, Side, Sizable as _, h_flex, v_flex,
+    Icon, IconName, InteractiveElementExt as _, Sizable as _, h_flex, v_flex,
 };
 use gpui_kit::gpui::prelude::FluentBuilder as _;
 use gpui_kit::gpui::*;
 use std::ops::Range;
-use std::rc::Rc;
 use std::time::Instant;
 
+pub(crate) mod menu;
 mod window_controls;
 
+pub(crate) use menu::announce_shortcut;
+pub use menu::{MenuEntry, MenuTrailing, build_menu};
+
 use window_controls::{WindowControl, render_window_control};
-
-pub type MenuSelectHandler = Rc<dyn Fn(&mut CairnApp, &mut Window, &mut Context<'_, CairnApp>)>;
-
-pub struct MenuEntry {
-    pub label: SharedString,
-    pub checked: bool,
-    pub radio: bool,
-    pub disabled: bool,
-    pub action: Option<Box<dyn Action>>,
-    pub command: Option<GroupCommand>,
-    pub on_select: Option<MenuSelectHandler>,
-    pub hint: Option<Box<dyn Action>>,
-    pub submenu: Option<Entity<PopupMenu>>,
-    pub trailing: MenuTrailing,
-    pub separates: bool,
-}
-
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub enum MenuTrailing {
-    #[default]
-    None,
-    Loading,
-    Download,
-    Restart,
-}
-
-pub fn build_menu(
-    menu: PopupMenu,
-    entries: &[MenuEntry],
-    action_context: FocusHandle,
-    view: Entity<CairnApp>,
-) -> PopupMenu {
-    let mut menu = menu.action_context(action_context).check_side(Side::Left);
-    for (ix, entry) in entries.iter().enumerate() {
-        if entry.separates && ix > 0 {
-            menu = menu.separator();
-        }
-        let label = entry.label.clone();
-        menu = if entry.trailing != MenuTrailing::None {
-            let row_label = label.clone();
-            let a11y_label = label.clone();
-            let entity = view.clone();
-            let trailing = entry.trailing;
-            let disabled = entry.disabled;
-            let command = entry.command.expect("a trailing row owns a command");
-            menu.item(
-                PopupMenuItem::element(move |window, cx| {
-                    let tokens = ShellTokens::current(cx);
-                    let (badge_bg, badge_fg) = if disabled {
-                        (tokens.muted, tokens.muted_foreground)
-                    } else {
-                        (tokens.badge, tokens.badge_foreground)
-                    };
-                    let (badge_id, indicator): (SharedString, AnyElement) = match trailing {
-                        MenuTrailing::Loading => (
-                            SharedString::new_static("help-update-badge-loading"),
-                            Spinner::new()
-                                .icon(IconName::LoaderCircle)
-                                .xsmall()
-                                .color(badge_fg)
-                                .into_any_element(),
-                        ),
-                        MenuTrailing::Download => (
-                            SharedString::new_static("help-update-badge-download"),
-                            Icon::new(AssetIconName::Download)
-                                .xsmall()
-                                .text_color(badge_fg)
-                                .into_any_element(),
-                        ),
-                        MenuTrailing::Restart => (
-                            SharedString::new_static("help-update-badge-restart"),
-                            Icon::new(AssetIconName::RotateCcw)
-                                .xsmall()
-                                .text_color(badge_fg)
-                                .into_any_element(),
-                        ),
-                        MenuTrailing::None => unreachable!(),
-                    };
-                    let presence = Presence::new(ElementId::Name(badge_id), true)
-                        .transition(cairn_ui::motion::enter(cairn_ui::motion::TOAST, cx))
-                        .sample(window, cx);
-                    let badge = div()
-                        .size(rems(layout::MENU_BADGE_SIZE))
-                        .rounded_full()
-                        .flex()
-                        .items_center()
-                        .justify_center()
-                        .flex_shrink_0()
-                        .bg(badge_bg)
-                        .opacity(presence.progress)
-                        .child(indicator);
-                    h_flex()
-                        .flex_1()
-                        .min_w(px(0.))
-                        .gap_3()
-                        .items_center()
-                        .justify_between()
-                        .child(
-                            div()
-                                .flex_1()
-                                .min_w(px(0.))
-                                .overflow_hidden()
-                                .whitespace_nowrap()
-                                .text_ellipsis()
-                                .child(row_label.clone()),
-                        )
-                        .child(badge)
-                })
-                .accessibility_label(a11y_label)
-                .disabled(disabled)
-                .on_click(move |_, window, cx| {
-                    entity.update(cx, |this, cx| this.run_group_command(command, window, cx));
-                }),
-            )
-        } else if let Some(submenu) = entry.submenu.clone() {
-            menu.item(PopupMenuItem::submenu(label, submenu).disabled(entry.disabled))
-        } else if let Some(on_select) = entry.on_select.clone() {
-            let entity = view.clone();
-            let mut item = PopupMenuItem::new(label)
-                .checked(entry.checked)
-                .disabled(entry.disabled);
-            if entry.radio && entry.checked {
-                item = item.icon(Icon::default().path(RADIO_DOT_ICON_PATH));
-            }
-            menu.item(item.on_click(move |_, window, cx| {
-                entity.update(cx, |this, cx| on_select(this, window, cx));
-            }))
-        } else {
-            match (&entry.action, entry.command) {
-                (Some(action), _) => {
-                    if entry.radio && entry.checked {
-                        menu.item(
-                            PopupMenuItem::new(label)
-                                .checked(true)
-                                .icon(Icon::default().path(RADIO_DOT_ICON_PATH))
-                                .action(action.boxed_clone()),
-                        )
-                    } else {
-                        menu.menu_with_check(label, entry.checked, action.boxed_clone())
-                    }
-                }
-                (None, Some(command)) => {
-                    let entity = view.clone();
-                    let mut item = PopupMenuItem::new(label)
-                        .checked(entry.checked)
-                        .disabled(entry.disabled);
-                    if entry.radio && entry.checked {
-                        item = item.icon(Icon::default().path(RADIO_DOT_ICON_PATH));
-                    }
-                    if let Some(hint) = entry.hint.as_ref() {
-                        item = item.action(hint.boxed_clone());
-                    }
-                    menu.item(item.on_click(move |_, window, cx| {
-                        entity.update(cx, |this, cx| this.run_group_command(command, window, cx));
-                    }))
-                }
-                (None, None) => menu.label(label),
-            }
-        };
-    }
-    menu
-}
-
-pub(crate) fn announce_shortcut(element: ControlElement, control: &KeyControl) -> ControlElement {
-    let shortcuts = accessibility::shortcuts_for(control.element);
-    if shortcuts.is_empty() {
-        return element;
-    }
-    element.aria_keyshortcuts(shortcuts.join(", "))
-}
 
 fn content_panel(tokens: &ShellTokens, child: impl IntoElement, cover: Option<AnyElement>) -> Div {
     v_flex()
@@ -348,7 +177,7 @@ impl Render for CairnApp {
         let target_sidebar_width = if self.sidebar_collapsed {
             0.0
         } else {
-            f32::from(cairn_ui::theme::rem(window) * layout::SIDEBAR_WIDTH)
+            f32::from(window.rem_size() * layout::SIDEBAR_WIDTH)
         };
         let sidebar_motion = transition_with_status(
             "cairn-sidebar-width",
