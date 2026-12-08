@@ -70,24 +70,6 @@ pub(crate) fn validate_opened_path(
     Ok(())
 }
 
-#[cfg(test)]
-mod test_support {
-    #[cfg(windows)]
-    pub(crate) fn short_path_for_test(path: &std::path::Path) -> std::path::PathBuf {
-        use windows_sys::Win32::Storage::FileSystem::GetShortPathNameW;
-
-        let raw_wide: Vec<u16> = crate::win32_wide::to_wide_path_nul(path);
-        // SAFETY: `raw_wide` is NUL-terminated and the buffer passed to the closure is writable
-        // for its full length.
-        match crate::call_wide_path_api(|buf_ptr, buf_len| unsafe {
-            GetShortPathNameW(raw_wide.as_ptr(), buf_ptr, buf_len)
-        }) {
-            Ok(units) => std::path::PathBuf::from(String::from_utf16_lossy(&units)),
-            Err(_) => path.to_path_buf(),
-        }
-    }
-}
-
 pub(crate) fn enter_background_mode() {
     #[cfg(windows)]
     {
@@ -103,6 +85,24 @@ pub(crate) fn enter_background_mode() {
                 error_code = error.raw_os_error().unwrap_or_default(),
                 "failed to enter background priority mode"
             );
+        }
+    }
+}
+
+#[cfg(test)]
+mod test_support {
+    #[cfg(windows)]
+    pub(crate) fn short_path_for_test(path: &std::path::Path) -> std::path::PathBuf {
+        use windows_sys::Win32::Storage::FileSystem::GetShortPathNameW;
+
+        let raw_wide: Vec<u16> = crate::win32_wide::to_wide_path_nul(path);
+        // SAFETY: `raw_wide` is NUL-terminated and the buffer passed to the closure is writable
+        // for its full length.
+        match crate::call_wide_path_api(|buf_ptr, buf_len| unsafe {
+            GetShortPathNameW(raw_wide.as_ptr(), buf_ptr, buf_len)
+        }) {
+            Ok(units) => std::path::PathBuf::from(String::from_utf16_lossy(&units)),
+            Err(_) => path.to_path_buf(),
         }
     }
 }
