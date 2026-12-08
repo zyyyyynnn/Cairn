@@ -327,13 +327,17 @@ struct SourcePropertyTable {
 
 static NEXT_PROPERTY_TABLE_GENERATION: AtomicU64 = AtomicU64::new(1);
 
+fn next_property_table_generation() -> u64 {
+    NEXT_PROPERTY_TABLE_GENERATION.fetch_add(1, Ordering::Relaxed)
+}
+
 impl Default for SourcePropertyTable {
     fn default() -> Self {
         Self {
             chunks: Vec::new(),
             len: 0,
             overflow: HashMap::new(),
-            generation: NEXT_PROPERTY_TABLE_GENERATION.fetch_add(1, Ordering::Relaxed),
+            generation: next_property_table_generation(),
         }
     }
 }
@@ -456,7 +460,7 @@ impl SourcePropertyTable {
             self.len,
             self.chunks.iter().map(PropertyChunk::len).sum::<usize>()
         );
-        self.generation = self.generation.wrapping_add(1);
+        self.generation = next_property_table_generation();
     }
 
     fn remove(&mut self, key: u64) -> bool {
@@ -474,7 +478,7 @@ impl SourcePropertyTable {
             self.len,
             self.chunks.iter().map(PropertyChunk::len).sum::<usize>()
         );
-        self.generation = self.generation.wrapping_add(1);
+        self.generation = next_property_table_generation();
         true
     }
 
@@ -1079,6 +1083,35 @@ mod tests {
         assert!(original.get(source, 1, 10).is_none());
         assert!(original.get(source, 2, 10).is_some());
         assert!(cloned.get(source, 2, 10).is_none());
+    }
+
+    #[test]
+    fn retained_table_generation_cannot_collide_with_a_stale_lookup_hint() {
+        let source = crate::property_store::SourceId(2);
+        let mut tables = super::PropertySideTables::new(true);
+        for (key, length_ms) in [(10u64, 111u64), (20, 222), (30, 333)] {
+            let data = super::RecordPropertyData {
+                length_ms: Some(length_ms),
+                ..Default::default()
+            };
+            assert!(tables.upsert(source, key, &data, 10));
+        }
+        assert_eq!(tables.get(source, 30, 10).unwrap().length_ms, Some(333));
+
+        let hint_generation = super::PROPERTY_LOOKUP_HINT
+            .with(|hint| hint.borrow().map(|hint| hint.generation))
+            .expect("get seeds the lookup hint");
+        while super::NEXT_PROPERTY_TABLE_GENERATION.load(std::sync::atomic::Ordering::Relaxed)
+            < hint_generation
+        {
+            drop(super::SourcePropertyTable::default());
+        }
+
+        tables.retain_source_keys(source, &std::collections::HashSet::from([30]));
+
+        assert_eq!(tables.get(source, 30, 10).unwrap().length_ms, Some(333));
+        assert!(tables.get(source, 10, 10).is_none());
+        assert!(tables.get(source, 20, 10).is_none());
     }
 
     #[test]
