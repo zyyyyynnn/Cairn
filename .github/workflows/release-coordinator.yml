@@ -249,7 +249,7 @@ jobs:
               f"### Release Notes\n\n"
               f"{stripped}\n\n"
               f"### Merge Instructions\n\n"
-              f"- CI and pull request title checks trigger automatically via the release GitHub App installation token.\n"
+              f"- CI checks trigger automatically via the release GitHub App installation token.\n"
               f"- Once all required checks pass, merge this pull request to create tag `{next_tag}` and publish the Windows installer release.\n"
           )
           body_path.write_text(body, encoding="utf-8")
