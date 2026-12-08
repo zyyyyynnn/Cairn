@@ -18,7 +18,7 @@ fn main() {
     if should_embed_winres()
         && std::env::var("CARGO_CFG_TARGET_OS").unwrap_or_default() == "windows"
     {
-        let out_dir = std::env::var("OUT_DIR").unwrap_or_default();
+        let out_dir = std::env::var("OUT_DIR").expect("OUT_DIR must be set by Cargo");
         let rc_path = Path::new(&out_dir).join("CairnService.rc");
         let res_path = Path::new(&out_dir).join("CairnService.res");
 
@@ -57,19 +57,53 @@ fn main() {
 
 #[cfg(windows)]
 fn find_rc_exe() -> Option<PathBuf> {
-    let roots = [
-        r"C:\Program Files (x86)\Windows Kits\10\bin",
-        r"C:\Program Files\Windows Kits\10\bin",
-    ];
+    if let Ok(rc) = std::env::var("RC")
+        && !rc.is_empty()
+    {
+        return Some(PathBuf::from(rc));
+    }
+    let arch = match std::env::var("CARGO_CFG_TARGET_ARCH").as_deref() {
+        Ok("aarch64") => "arm64",
+        Ok("x86") => "x86",
+        _ => "x64",
+    };
+    let mut roots: Vec<PathBuf> = Vec::new();
+    if let Ok(path) = std::env::var("WindowsSdkVerBinPath")
+        && !path.is_empty()
+    {
+        roots.push(PathBuf::from(path));
+    }
+    if let Ok(path) = std::env::var("WindowsSdkDir")
+        && !path.is_empty()
+    {
+        roots.push(PathBuf::from(path).join("bin"));
+    }
+    roots.push(PathBuf::from(r"C:\Program Files (x86)\Windows Kits\10\bin"));
+    roots.push(PathBuf::from(r"C:\Program Files\Windows Kits\10\bin"));
     for root in &roots {
+        let direct = root.join(arch).join("rc.exe");
+        if direct.exists() {
+            return Some(direct);
+        }
         if let Ok(entries) = std::fs::read_dir(root) {
-            let mut versions: Vec<PathBuf> = entries
-                .filter_map(|e| e.ok().map(|e| e.path()))
-                .filter(|p| p.is_dir() && p.join("x64").join("rc.exe").exists())
+            let mut versions: Vec<(Vec<u64>, PathBuf)> = entries
+                .filter_map(std::result::Result::ok)
+                .map(|entry| entry.path())
+                .filter(|path| path.is_dir() && path.join(arch).join("rc.exe").exists())
+                .filter_map(|path| {
+                    let key = path
+                        .file_name()?
+                        .to_string_lossy()
+                        .split('.')
+                        .map(str::parse::<u64>)
+                        .collect::<Result<Vec<u64>, _>>()
+                        .ok()?;
+                    Some((key, path))
+                })
                 .collect();
-            versions.sort();
-            if let Some(latest) = versions.pop() {
-                return Some(latest.join("x64").join("rc.exe"));
+            versions.sort_by(|a, b| a.0.cmp(&b.0));
+            if let Some((_, latest)) = versions.pop() {
+                return Some(latest.join(arch).join("rc.exe"));
             }
         }
     }
