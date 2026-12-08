@@ -9,8 +9,7 @@ use super::OwnedHandle;
 #[cfg(windows)]
 fn enable_process_privileges(names: [&str; 2]) -> Result<(), String> {
     use windows_sys::Win32::Foundation::{
-        CloseHandle, ERROR_NOT_ALL_ASSIGNED, ERROR_SUCCESS, GetLastError, HANDLE, LUID,
-        SetLastError,
+        ERROR_NOT_ALL_ASSIGNED, ERROR_SUCCESS, GetLastError, HANDLE, LUID, SetLastError,
     };
     use windows_sys::Win32::Security::{
         AdjustTokenPrivileges, LUID_AND_ATTRIBUTES, LookupPrivilegeValueW, SE_PRIVILEGE_ENABLED,
@@ -35,6 +34,7 @@ fn enable_process_privileges(names: [&str; 2]) -> Result<(), String> {
             std::io::Error::from_raw_os_error(code as i32)
         ));
     }
+    let token = OwnedHandle(token);
     let mut failure: Option<String> = None;
     for name in names {
         let wide: Vec<u16> = name.encode_utf16().chain(std::iter::once(0)).collect();
@@ -63,7 +63,7 @@ fn enable_process_privileges(names: [&str; 2]) -> Result<(), String> {
         // SAFETY: token grants adjust rights and privileges describes the single privilege being enabled.
         let adjusted = unsafe {
             AdjustTokenPrivileges(
-                token,
+                token.get(),
                 0,
                 &privileges,
                 0,
@@ -89,10 +89,6 @@ fn enable_process_privileges(names: [&str; 2]) -> Result<(), String> {
             ));
             break;
         }
-    }
-    // SAFETY: token was opened above and is not retained after this call.
-    unsafe {
-        let _ = CloseHandle(token);
     }
     match failure {
         Some(error) => Err(error),
@@ -237,7 +233,7 @@ fn privileges_to_delete(
 #[cfg(windows)]
 pub(super) fn restricted_worker_token() -> Result<OwnedHandle, String> {
     enable_process_privileges(["SeAssignPrimaryTokenPrivilege", "SeIncreaseQuotaPrivilege"])?;
-    use windows_sys::Win32::Foundation::{CloseHandle, GetLastError, HANDLE};
+    use windows_sys::Win32::Foundation::{GetLastError, HANDLE};
     use windows_sys::Win32::Security::{
         CreateRestrictedToken, DuplicateTokenEx, SecurityIdentification, TOKEN_ASSIGN_PRIMARY,
         TOKEN_DUPLICATE, TOKEN_QUERY, TokenPrimary,
@@ -261,21 +257,9 @@ pub(super) fn restricted_worker_token() -> Result<OwnedHandle, String> {
             std::io::Error::from_raw_os_error(code as i32)
         ));
     }
-    let delete_privileges = match privileges_to_delete(source) {
-        Ok(list) => list,
-        Err(error) => {
-            // SAFETY: source was opened above and is not retained after this failure.
-            unsafe {
-                let _ = CloseHandle(source);
-            }
-            return Err(error);
-        }
-    };
+    let source = OwnedHandle(source);
+    let delete_privileges = privileges_to_delete(source.get())?;
     let Ok(delete_count) = u32::try_from(delete_privileges.len()) else {
-        // SAFETY: source was opened above and is not retained after this failure.
-        unsafe {
-            let _ = CloseHandle(source);
-        }
         return Err(
             "service token privilege list is too large to delete for CairnWorker".to_string(),
         );
@@ -290,7 +274,7 @@ pub(super) fn restricted_worker_token() -> Result<OwnedHandle, String> {
     // source privilege except SeChangeNotifyPrivilege, and restricted receives the new handle.
     let created = unsafe {
         CreateRestrictedToken(
-            source,
+            source.get(),
             0,
             0,
             std::ptr::null(),
@@ -304,25 +288,19 @@ pub(super) fn restricted_worker_token() -> Result<OwnedHandle, String> {
     if created == 0 {
         // SAFETY: the failed creation set the thread-local last-error value.
         let code = unsafe { GetLastError() };
-        // SAFETY: source was opened above and is not retained after this failure.
-        unsafe {
-            let _ = CloseHandle(source);
-        }
         return Err(format!(
             "could not create restricted token for CairnWorker: {}",
             std::io::Error::from_raw_os_error(code as i32)
         ));
     }
-    // SAFETY: source was opened above and is not needed after restricted-token creation.
-    unsafe {
-        let _ = CloseHandle(source);
-    }
+    drop(source);
     let mut primary: HANDLE = std::ptr::null_mut();
+    let restricted = OwnedHandle(restricted);
     // SAFETY: restricted received the new token, the security attributes are absent, and
     // primary receives a primary token carrying the access CreateProcessAsUserW requires.
     let duplicated = unsafe {
         DuplicateTokenEx(
-            restricted,
+            restricted.get(),
             TOKEN_QUERY | TOKEN_DUPLICATE | TOKEN_ASSIGN_PRIMARY,
             std::ptr::null(),
             SecurityIdentification,
@@ -333,18 +311,11 @@ pub(super) fn restricted_worker_token() -> Result<OwnedHandle, String> {
     if duplicated == 0 {
         // SAFETY: the failed duplication set the thread-local last-error value.
         let code = unsafe { GetLastError() };
-        // SAFETY: restricted was received above and is not retained after this failure.
-        unsafe {
-            let _ = CloseHandle(restricted);
-        }
         return Err(format!(
             "could not duplicate restricted token for CairnWorker: {}",
             std::io::Error::from_raw_os_error(code as i32)
         ));
     }
-    // SAFETY: restricted was received above and the duplicate now owns the token copy.
-    unsafe {
-        let _ = CloseHandle(restricted);
-    }
+    drop(restricted);
     Ok(OwnedHandle(primary))
 }

@@ -462,7 +462,7 @@ mod tests {
         std::thread::spawn(move || {
             let deadline = Instant::now() + Duration::from_secs(10);
             while !ready_trigger.exists() && Instant::now() < deadline {
-                std::thread::sleep(Duration::from_millis(1));
+                std::thread::yield_now();
             }
             if ready_trigger.exists() {
                 saw_ready_trigger.store(true, Ordering::SeqCst);
