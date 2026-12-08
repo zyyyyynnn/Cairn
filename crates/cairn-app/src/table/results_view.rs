@@ -67,10 +67,7 @@ fn scrollbar_sync_listeners(
                         schedule_scroll_commit(&move_handle, &move_view, window, cx);
                     } else {
                         move_handle.reset_drag();
-                        let flush_view = move_view.clone();
-                        cx.defer(move |cx| {
-                            flush_view.update(cx, CairnApp::maybe_schedule_live_refresh);
-                        });
+                        schedule_scroll_commit(&move_handle, &move_view, window, cx);
                     }
                 }
             });

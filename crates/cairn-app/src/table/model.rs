@@ -346,8 +346,13 @@ impl TableState {
             rows.truncate(MAX_LOADED_ROWS);
         }
         let fresh_page_end = rows.len().min(total_rows);
-        let stale_loaded_end = self.rows.len().min(total_rows);
-        let needs_revalidate = self.rows_offset != 0 || stale_loaded_end > fresh_page_end;
+        let adopting_top_page = self.rows_offset == 0 || self.rows_offset >= total_rows;
+        let stale_loaded_end = if self.rows_offset == 0 {
+            self.rows.len().min(total_rows)
+        } else {
+            0
+        };
+        let needs_revalidate = !adopting_top_page || stale_loaded_end > fresh_page_end;
 
         if !needs_revalidate
             && self.rows_offset == 0
@@ -387,6 +392,10 @@ impl TableState {
                     *slot = fresh;
                 }
             }
+        } else if self.rows_offset >= total_rows {
+            self.rows_offset = 0;
+            rows.truncate(total_rows);
+            self.rows = VecDeque::from(rows);
         }
         // See docs/engineering/performance.md#21-流式与虚拟化.
         let keep = total_rows

@@ -1190,3 +1190,26 @@ fn user_selection_before_revalidation_remaps_by_identity_and_empty_page_clears_s
         "an empty revalidation page must clear selection, focus, and scroll"
     );
 }
+
+#[test]
+fn deep_window_refresh_adopts_new_top_page_when_total_shrinks_below_offset() {
+    let mut table = table(0, 1_000_000);
+    table.apply_page(
+        70_000,
+        (70_000..70_200)
+            .map(|i| row(&format!("old{i}.rs")))
+            .collect(),
+    );
+    table.set_scroll_top(70_000.0 * ROW_HEIGHT, ROW_HEIGHT);
+
+    let fresh: Vec<FileRowData> = (0..50).map(|i| row(&format!("fresh{i}.rs"))).collect();
+    assert!(table.refresh_rows(fresh, 50));
+    assert_eq!(table.total_rows(), 50);
+    assert_eq!(table.loaded_range(), 0..50);
+    assert!(
+        !table.needs_revalidation(),
+        "adopting the shrunk top page leaves no stale tail"
+    );
+    assert_eq!(table.row(0).map(|r| r.name.as_str()), Some("fresh0.rs"));
+    assert_eq!(table.row(49).map(|r| r.name.as_str()), Some("fresh49.rs"));
+}

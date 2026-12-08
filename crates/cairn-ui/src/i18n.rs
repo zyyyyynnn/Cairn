@@ -86,7 +86,7 @@ fn bundle(language: &str, source: &str) -> FluentBundle<FluentResource> {
     let identifier: LanguageIdentifier = language.parse().expect("supported locale identifier");
     let resource = match FluentResource::try_new(source.to_string()) {
         Ok(resource) => resource,
-        Err(errors) => {
+        Err((_, errors)) => {
             tracing::warn!(
                 "failed to parse {language} locale resources: {errors:?}; falling back to an empty bundle"
             );

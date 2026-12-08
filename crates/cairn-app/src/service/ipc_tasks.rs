@@ -501,7 +501,7 @@ impl CairnApp {
                         let _ = this.service.content.finish_action_ok();
                         this.refresh_if_active(cx, Self::refresh_content_status);
                         if this.has_query() {
-                            this.refresh_results(cx);
+                            this.refresh_if_active(cx, Self::refresh_results);
                         }
                     }
                     Err(err) => {
