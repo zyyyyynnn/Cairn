@@ -1,0 +1,425 @@
+// Cairn - High-performance Windows file search engine
+// Copyright (c) 2026 Cairn Contributors
+// SPDX-License-Identifier: Apache-2.0
+
+//! Ignored-test registry parity: source attributes, the registration table, and CI filters.
+
+use std::collections::BTreeSet;
+use std::fs;
+use std::path::{Path, PathBuf};
+
+use crate::gate_common::normalize_rel;
+
+use super::ci_scan::{CI_WORKFLOW_DOC, MAINTAIN_SCRIPT_DOC};
+
+pub(super) const TESTING_DOC: &str = "docs/engineering/testing.md";
+pub(super) const IGNORED_SECTION_HEADER: &str = "## 被忽略的测试";
+
+pub(crate) fn check_sources(
+    workspace: &Path,
+    rust_files: &[PathBuf],
+    inventory: &crate::gate_common::WorkspaceInventory,
+    violations: &mut Vec<String>,
+) -> Result<usize, String> {
+    let per_file = crate::gate_common::parallel_try_map(rust_files, |file| {
+        let text = inventory.text(file)?;
+        let rel = normalize_rel(workspace, file);
+        let crate_name = crate_name_for(&rel);
+        let scanned = super::source_scan::scan_rust_source(&text);
+        let mut file_violations = Vec::new();
+        let mut found_ignored = Vec::new();
+
+        for (idx, (line_no, code)) in scanned.code_lines.iter().enumerate() {
+            let trimmed = code.trim();
+            if let Some(forbidden_lint) = super::unsuppressible_clippy_lints()
+                .find(|lint| trimmed.contains(&format!("clippy::{lint}")))
+            {
+                file_violations.push(format!(
+                    "{rel}:{line_no}: forbidden clippy suppression `{trimmed}` (`clippy::{forbidden_lint}`)"
+                ));
+            }
+            if trimmed.contains(concat!("core::prelude::", "rust_"))
+                || trimmed.contains(concat!("std::prelude::", "rust_"))
+            {
+                file_violations.push(format!(
+                    "{rel}:{line_no}: forbidden edition-tied prelude import `{trimmed}`"
+                ));
+            }
+            if !(trimmed.starts_with("#[") && trimmed.contains("ignore")) {
+                continue;
+            }
+            let raw_line = text.lines().nth(line_no.saturating_sub(1)).unwrap_or("");
+            if !has_ignore_reason(raw_line) {
+                file_violations.push(format!(
+                    "{rel}:{line_no}: #[ignore] must include a non-empty reason (e.g. #[ignore = \"...\"])"
+                ));
+            }
+            match find_next_fn_name(&scanned.code_lines[idx + 1..]) {
+                Some(fn_name) => {
+                    let inline_modules = inline_module_prefix(&scanned.code_lines, idx);
+                    let fn_path = if inline_modules.is_empty() {
+                        fn_name
+                    } else {
+                        format!("{inline_modules}::{fn_name}")
+                    };
+                    let qualified = qualified_test_name(&rel, &fn_path);
+                    found_ignored.push((*line_no, crate_name.clone(), qualified));
+                }
+                None => {
+                    file_violations.push(format!(
+                        "{rel}:{line_no}: #[ignore] attribute has no following `fn`"
+                    ));
+                }
+            }
+        }
+        let found_includes = super::source_scan::include_paths_in(&text);
+
+        Ok((rel, file_violations, found_ignored, found_includes))
+    })?;
+
+    let mut actual: BTreeSet<(String, String)> = BTreeSet::new();
+    let mut actual_includes: BTreeSet<(String, String)> = BTreeSet::new();
+    for (rel, file_violations, found_ignored, found_includes) in per_file {
+        for path in &found_includes {
+            actual_includes.insert((rel.clone(), path.clone()));
+        }
+        violations.extend(file_violations);
+        for (line_no, crate_name, qualified) in found_ignored {
+            if !actual.insert((crate_name.clone(), qualified.clone())) {
+                violations.push(format!(
+                    "{rel}:{line_no}: duplicate #[ignore] test `{crate_name}` `{qualified}`"
+                ));
+            }
+        }
+    }
+
+    let testing_path = workspace.join(TESTING_DOC);
+    if testing_path.is_file() {
+        let testing_doc = fs::read_to_string(&testing_path)
+            .map_err(|err| format!("{}: {err}", testing_path.display()))?;
+        let registered = parse_ignored_table(&testing_doc, violations)?;
+        for (crate_name, fn_name) in actual.difference(&registered) {
+            violations.push(format!(
+                "{TESTING_DOC}: unregistered #[ignore] test `{crate_name}` `{fn_name}`"
+            ));
+        }
+        for (crate_name, fn_name) in registered.difference(&actual) {
+            violations.push(format!(
+                "{TESTING_DOC}: stale ignored-test entry `{crate_name}` `{fn_name}` (no matching #[ignore] test found)"
+            ));
+        }
+    } else {
+        violations.push(format!("{TESTING_DOC} is missing"));
+    }
+    if workspace.join("crates/shared").is_dir() {
+        violations.extend(super::source_scan::include_inventory_violations(
+            &actual_includes,
+        ));
+    }
+
+    violations.extend(super::ci_scan::publish_guard_violations(workspace)?);
+    check_ci_ignored_test_filters(workspace, &actual, violations)?;
+
+    Ok(actual.len())
+}
+
+pub(crate) fn check_ci_ignored_test_filters(
+    workspace: &Path,
+    actual: &BTreeSet<(String, String)>,
+    violations: &mut Vec<String>,
+) -> Result<(), String> {
+    let ci_path = workspace.join(CI_WORKFLOW_DOC);
+    let maintain_path = workspace.join(MAINTAIN_SCRIPT_DOC);
+    if !ci_path.is_file() {
+        violations.push(format!("{CI_WORKFLOW_DOC} is missing"));
+        if !maintain_path.is_file() {
+            violations.push(format!("{MAINTAIN_SCRIPT_DOC} is missing"));
+        }
+        return Ok(());
+    }
+    let ci_text =
+        fs::read_to_string(&ci_path).map_err(|err| format!("{}: {err}", ci_path.display()))?;
+    let valid_filters: BTreeSet<&str> = actual
+        .iter()
+        .map(|(_, name)| runtime_test_name(name))
+        .collect();
+    for (line_no, filter) in extract_ci_ignored_test_filters(&ci_text) {
+        if !valid_filters.contains(filter.as_str()) {
+            violations.push(format!(
+                "{CI_WORKFLOW_DOC}:{line_no}: stale CI ignored-test filter `{filter}` (no matching #[ignore] test found)"
+            ));
+        }
+    }
+    let leaf_names: BTreeSet<&str> = actual
+        .iter()
+        .map(|(_, name)| name.rsplit("::").next().unwrap_or(name))
+        .collect();
+    for (line_no, filter) in super::ci_scan::ci_substring_filters(&ci_text) {
+        let identifier = !filter.is_empty()
+            && filter
+                .chars()
+                .all(|c| c.is_ascii_alphanumeric() || matches!(c, '_' | ':' | '.' | '-'));
+        if filter.is_empty() || filter.starts_with('$') {
+            violations.push(format!(
+                "{CI_WORKFLOW_DOC}:{line_no}: unrecognized CI substring test filter"
+            ));
+        } else if identifier
+            && !leaf_names.contains(filter.as_str())
+            && !actual.iter().any(|(_, n)| n.contains(filter.as_str()))
+        {
+            violations.push(format!(
+                "{CI_WORKFLOW_DOC}:{line_no}: stale CI substring test filter `{filter}` (no matching #[ignore] test found)"
+            ));
+        } else if !identifier {
+            violations.push(format!(
+                "{CI_WORKFLOW_DOC}:{line_no}: unrecognized CI substring test filter"
+            ));
+        }
+    }
+    if maintain_path.is_file() {
+        violations.extend(super::ci_scan::keep_alive_slot_violations(
+            &ci_text,
+            &fs::read_to_string(&maintain_path)
+                .map_err(|err| format!("{}: {err}", maintain_path.display()))?,
+        ));
+    } else {
+        violations.push(format!("{MAINTAIN_SCRIPT_DOC} is missing"));
+    }
+    let workflows_dir = workspace.join(".github/workflows");
+    violations.extend(super::ci_scan::workflow_sparse_violations(&workflows_dir)?);
+    Ok(())
+}
+
+pub(crate) fn runtime_test_name(qualified: &str) -> &str {
+    if let Some(rest) = qualified.strip_prefix("tests::")
+        && let Some((_, inner)) = rest.split_once("::")
+    {
+        return inner;
+    }
+    qualified
+}
+
+pub(crate) fn extract_ci_ignored_test_filters(ci_yml: &str) -> Vec<(usize, String)> {
+    let mut filters = Vec::new();
+    for (line_idx, raw) in ci_yml.lines().enumerate() {
+        let trimmed = super::ci_scan::strip_ci_comment(raw).trim();
+        if trimmed.is_empty() || trimmed.starts_with('#') {
+            continue;
+        }
+        if trimmed.contains("Invoke-IgnoredTest")
+            && let Some((_, after_flag)) = trimmed.split_once("-Filter")
+        {
+            if let Some(tok) = after_flag.split_whitespace().next() {
+                let filter = tok.trim_matches(['\'', '"']);
+                if !filter.is_empty() && !filter.contains('$') {
+                    filters.push((line_idx + 1, filter.to_string()));
+                }
+            }
+            continue;
+        }
+        if trimmed.contains("--ignored") && trimmed.contains("--exact") {
+            let tokens: Vec<&str> = trimmed.split_whitespace().collect();
+            for i in 1..tokens.len() {
+                if tokens[i].trim_matches(['\'', '"', ',']) == "--ignored" {
+                    let filter = tokens[i - 1].trim_matches(['\'', '"', ',', ';', '(', ')']);
+                    if !filter.is_empty() && !filter.starts_with('-') && !filter.contains('$') {
+                        filters.push((line_idx + 1, filter.to_string()));
+                    }
+                }
+            }
+        }
+    }
+    filters
+}
+
+pub(crate) fn find_next_fn_name(lines: &[(usize, String)]) -> Option<String> {
+    for (_, raw) in lines {
+        let line = raw.trim();
+        if line.is_empty() || line.starts_with("#[") {
+            continue;
+        }
+        if let Some(after_fn) = find_fn_keyword(line) {
+            let ident: String = after_fn
+                .chars()
+                .take_while(|ch| ch.is_ascii_alphanumeric() || *ch == '_')
+                .collect();
+            if !ident.is_empty() {
+                return Some(ident);
+            }
+        }
+    }
+    None
+}
+
+pub(crate) fn find_fn_keyword(line: &str) -> Option<&str> {
+    let bytes = line.as_bytes();
+    for (idx, _) in line.match_indices("fn") {
+        let prev_ok = idx == 0 || bytes[idx - 1].is_ascii_whitespace();
+        let after = idx + 2;
+        let next_ok = bytes.get(after).is_some_and(u8::is_ascii_whitespace);
+        if prev_ok && next_ok {
+            return Some(line[after..].trim_start());
+        }
+    }
+    None
+}
+
+pub(crate) fn parse_ignored_table(
+    doc: &str,
+    violations: &mut Vec<String>,
+) -> Result<BTreeSet<(String, String)>, String> {
+    let mut entries = BTreeSet::new();
+    let mut in_section = false;
+    let mut saw_table = false;
+
+    for (line_idx, raw) in doc.lines().enumerate() {
+        let trimmed = raw.trim();
+        if trimmed == IGNORED_SECTION_HEADER {
+            in_section = true;
+            continue;
+        }
+        if !in_section {
+            continue;
+        }
+        if trimmed.starts_with("## ") {
+            break;
+        }
+        if !trimmed.starts_with('|') {
+            continue;
+        }
+        saw_table = true;
+        let cells: Vec<&str> = trimmed
+            .trim_matches('|')
+            .split('|')
+            .map(str::trim)
+            .collect();
+        if cells.len() < 3 {
+            continue;
+        }
+        if cells[0] == "测试" || cells[0].chars().all(|ch| ch == '-' || ch == ':') {
+            continue;
+        }
+        let ticks = super::backtick_tokens(cells[0]);
+        if ticks.len() < 2 {
+            violations.push(format!(
+                "{TESTING_DOC}:{}: ignored-test row column 1 must contain `<crate> <fn_name>` in backticks",
+                line_idx + 1
+            ));
+            continue;
+        }
+        if cells[1].is_empty() || cells[2].is_empty() {
+            violations.push(format!(
+                "{TESTING_DOC}:{}: ignored-test row `{}` `{}` must document both reason and run prerequisites",
+                line_idx + 1,
+                ticks[0],
+                ticks[1]
+            ));
+        }
+        let key = (ticks[0].to_string(), ticks[1].to_string());
+        if !entries.insert(key.clone()) {
+            violations.push(format!(
+                "{TESTING_DOC}:{}: duplicate ignored-test entry `{}` `{}`",
+                line_idx + 1,
+                key.0,
+                key.1
+            ));
+        }
+    }
+
+    if !in_section || !saw_table {
+        violations.push(format!(
+            "{TESTING_DOC}: missing section `{IGNORED_SECTION_HEADER}` with registration table"
+        ));
+    }
+
+    Ok(entries)
+}
+
+pub(crate) fn inline_module_prefix(lines: &[(usize, String)], end: usize) -> String {
+    let mut depth = 0i32;
+    let mut modules: Vec<(String, i32)> = Vec::new();
+    for (_, line) in &lines[..end] {
+        let trimmed = line.trim();
+        if let Some(name) = inline_module_name(trimmed) {
+            modules.push((name, depth));
+        }
+        depth += line.matches('{').count() as i32 - line.matches('}').count() as i32;
+        while modules
+            .last()
+            .is_some_and(|(_, module_depth)| depth <= *module_depth)
+        {
+            modules.pop();
+        }
+    }
+    modules
+        .into_iter()
+        .map(|(name, _)| name)
+        .collect::<Vec<_>>()
+        .join("::")
+}
+
+pub(crate) fn inline_module_name(line: &str) -> Option<String> {
+    let rest = if let Some(rest) = line.strip_prefix("pub(") {
+        let close = rest.find(')')?;
+        rest[close + 1..].trim_start()
+    } else {
+        ["pub "]
+            .iter()
+            .find_map(|prefix| line.strip_prefix(prefix))
+            .unwrap_or(line)
+    };
+    let rest = rest.strip_prefix("mod ")?;
+    if !rest.contains('{') {
+        return None;
+    }
+    let name: String = rest
+        .chars()
+        .take_while(|ch| ch.is_ascii_alphanumeric() || *ch == '_')
+        .collect();
+    (!name.is_empty()).then_some(name)
+}
+
+pub(crate) fn qualified_test_name(rel_path: &str, fn_name: &str) -> String {
+    let rest = rel_path
+        .strip_prefix("crates/")
+        .and_then(|tail| tail.split_once('/').map(|(_, tail)| tail))
+        .or_else(|| rel_path.split_once('/').map(|(_, tail)| tail))
+        .unwrap_or(rel_path);
+    if matches!(rest, "src/lib.rs" | "src/main.rs") {
+        return fn_name.to_string();
+    }
+    let without_src = rest.strip_prefix("src/").unwrap_or(rest);
+    let stem = without_src.strip_suffix(".rs").unwrap_or(without_src);
+    let module_path = stem.strip_suffix("/mod").unwrap_or(stem).replace('/', "::");
+    if module_path.is_empty() {
+        fn_name.to_string()
+    } else {
+        format!("{module_path}::{fn_name}")
+    }
+}
+
+fn crate_name_for(rel_path: &str) -> String {
+    let mut parts = rel_path.split('/');
+    match (parts.next(), parts.next()) {
+        (Some("crates"), Some(crate_dir)) => crate_dir.to_string(),
+        (Some(first), _) => first.to_string(),
+        _ => String::new(),
+    }
+}
+
+pub(crate) fn has_ignore_reason(attr_line: &str) -> bool {
+    let Some(pos) = attr_line.find("ignore") else {
+        return false;
+    };
+    let rest = &attr_line[pos + "ignore".len()..];
+    let Some((_, rhs)) = rest.split_once('=') else {
+        return false;
+    };
+    let value = rhs
+        .trim()
+        .trim_end_matches([')', ']'])
+        .trim()
+        .trim_matches('"')
+        .trim();
+    !value.is_empty()
+}

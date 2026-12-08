@@ -462,23 +462,6 @@ pub(crate) fn include_inventory_violations(
     violations
 }
 
-pub(crate) fn has_ignore_reason(attr_line: &str) -> bool {
-    let Some(pos) = attr_line.find("ignore") else {
-        return false;
-    };
-    let rest = &attr_line[pos + "ignore".len()..];
-    let Some((_, rhs)) = rest.split_once('=') else {
-        return false;
-    };
-    let value = rhs
-        .trim()
-        .trim_end_matches([')', ']'])
-        .trim()
-        .trim_matches('"')
-        .trim();
-    !value.is_empty()
-}
-
 #[cfg(test)]
 mod tests {
     use super::scan_rust_source;

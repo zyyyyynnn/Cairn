@@ -4,7 +4,10 @@
 
 //! CI workflow text scanning: test-filter extraction and cache-slot consistency.
 
-use super::{CI_WORKFLOW_DOC, MAINTAIN_SCRIPT_DOC, MUTANTS_SLOT};
+use super::MUTANTS_SLOT;
+
+pub(super) const CI_WORKFLOW_DOC: &str = ".github/workflows/ci.yml";
+pub(super) const MAINTAIN_SCRIPT_DOC: &str = ".github/actions/r2-cache/maintain.mjs";
 use std::collections::BTreeSet;
 
 pub(super) fn strip_ci_comment(line: &str) -> &str {
