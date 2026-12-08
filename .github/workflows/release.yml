@@ -68,13 +68,20 @@ jobs:
               sys.exit(f"Target tag `{actual_tag}` does not match Cargo.toml `{expected_tag}`")
 
           changelog = Path("CHANGELOG.md").read_text(encoding="utf-8")
+
+          def section_body(text, pattern):
+              match = pattern.search(text)
+              if not match:
+                  return None
+              rest = text[match.end():]
+              nxt = re.search(r"^## ", rest, re.MULTILINE)
+              raw = rest[:nxt.start()] if nxt else rest
+              return re.sub(r"<!--.*?-->", "", raw, flags=re.DOTALL).strip()
+
           sec_pattern = re.compile(rf"^## \[{re.escape(version)}\] - \d{{4}}-\d{{2}}-\d{{2}}\r?$", re.MULTILINE)
-          sec_match = sec_pattern.search(changelog)
-          if not sec_match:
+          sec_body = section_body(changelog, sec_pattern)
+          if sec_body is None:
               sys.exit(f"Missing `## [{version}] - YYYY-MM-DD` section in CHANGELOG.md")
-          sec_rest = changelog[sec_match.end():]
-          sec_next = re.search(r"^## ", sec_rest, re.MULTILINE)
-          sec_body = (sec_rest[:sec_next.start()] if sec_next else sec_rest).strip()
           if not sec_body:
               sys.exit(f"Empty CHANGELOG.md section for `{version}`")
 
@@ -104,11 +111,6 @@ jobs:
           persist-credentials: false
       - name: Install Rust toolchain
         uses: ./.github/actions/setup-ubuntu-rust # zizmor: ignore[self-repository]
-      - name: Resolve Cargo home
-        run: |
-          set -euo pipefail
-          cargo_home="${CARGO_HOME:-$HOME/.cargo}"
-          echo "CARGO_HOME=${cargo_home}" >> "$GITHUB_ENV"
       - name: Setup Cargo cache
         uses: ./.github/actions/cargo-cache # zizmor: ignore[self-repository]
         with:

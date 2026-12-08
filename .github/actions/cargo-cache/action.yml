@@ -46,6 +46,7 @@ runs:
     # SCCACHE_CACHE_SIZE is deliberately unset: the S3 backend ignores the local-disk
     # size knob, and unbounded prefix growth is bounded by the maintain prune budget.
     - name: Configure sccache R2 backend
+      id: sccache-configure
       if: inputs.r2-bucket != '' && inputs.r2-endpoint != '' && inputs.r2-access-key-id != '' && inputs.r2-secret-access-key != ''
       shell: bash
       env:
@@ -61,14 +62,17 @@ runs:
       run: |
         if ! sccache --start-server; then
           echo "::warning::sccache failed to start; continuing without sccache."
+          echo "probe-ok=false" >> "$GITHUB_OUTPUT" # zizmor: ignore[github-env]
         elif ! sccache --show-stats >/dev/null 2>&1; then
           echo "::warning::sccache started but failed its probe; stopping it and continuing without sccache."
           sccache --stop-server >/dev/null 2>&1 || true
+          echo "probe-ok=false" >> "$GITHUB_OUTPUT" # zizmor: ignore[github-env]
         else
           echo "RUSTC_WRAPPER=sccache" >> "$GITHUB_ENV" # zizmor: ignore[github-env]
+          echo "probe-ok=true" >> "$GITHUB_OUTPUT" # zizmor: ignore[github-env]
         fi
     - name: Report sccache stats after job
-      if: inputs.r2-bucket != '' && inputs.r2-endpoint != '' && inputs.r2-access-key-id != '' && inputs.r2-secret-access-key != ''
+      if: steps.sccache-configure.outputs.probe-ok == 'true' && inputs.r2-bucket != '' && inputs.r2-endpoint != '' && inputs.r2-access-key-id != '' && inputs.r2-secret-access-key != ''
       uses: ./.github/actions/sccache-stats # zizmor: ignore[self-repository]
     - name: Cloudflare R2 build cache
       if: inputs.r2-bucket != '' && inputs.r2-endpoint != '' && inputs.r2-access-key-id != '' && inputs.r2-secret-access-key != ''

@@ -28,6 +28,13 @@ runs:
         set -euo pipefail
         channel="$(python3 -c "import tomllib; f=open('rust-toolchain.toml','rb'); print(tomllib.load(f)['toolchain']['channel']); f.close()")"
         printf 'channel=%s\n' "$channel" >> "$GITHUB_OUTPUT"
+    - name: Resolve Cargo home
+      if: inputs.enabled == 'true'
+      shell: bash
+      run: |
+        set -euo pipefail
+        cargo_home="${CARGO_HOME:-${HOME}/.cargo}"
+        echo "CARGO_HOME=${cargo_home}" >> "$GITHUB_ENV" # zizmor: ignore[github-env]
     - name: Install Rust toolchain
       if: inputs.enabled == 'true'
       uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca # rust-toolchain.toml
