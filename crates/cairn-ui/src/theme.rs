@@ -404,32 +404,29 @@ fn apply_danger_button_palette(theme: &mut Theme) {
 /// in a second edit against the palette the mode switch just installed.
 pub fn apply_appearance(dark: bool, zoom: f32, cx: &mut App) {
     crate::brand::init_fonts(cx);
-    switch_mode(dark, cx);
-    Theme::update(cx, |theme| {
-        theme.font_size = px(BASE_FONT_PX * clamp_zoom(zoom));
-        theme.focus_ring = false;
-        theme.radius = RADIUS;
-        theme.radius_lg = RADIUS;
-    });
+    switch_mode(dark, px(BASE_FONT_PX * clamp_zoom(zoom)), cx);
     settle_roles(cx);
 }
 
 /// Switches the light or dark palette and returns the value to persist.
 pub fn set_dark_mode(dark: bool, cx: &mut App) -> bool {
-    switch_mode(dark, cx);
+    let font_size = Theme::global(cx).font_size;
+    switch_mode(dark, font_size, cx);
     settle_roles(cx);
     dark
 }
 
-fn switch_mode(dark: bool, cx: &mut App) {
-    set_mode(dark, cx);
+fn switch_mode(dark: bool, font_size: Pixels, cx: &mut App) {
+    set_mode(dark, font_size, cx);
     settle_overlay(dark, cx);
 }
 
 fn settle_roles(cx: &mut App) {
-    raise_failing_ink(cx);
-    strengthen_ghost_hover(cx);
-    paint_danger_button(cx);
+    Theme::update(cx, |theme| {
+        repair_ink_contrast(theme);
+        apply_unified_interaction_fill(theme);
+        apply_danger_button_palette(theme);
+    });
 }
 
 /// The dialog's raised surface. Light keeps the page white; dark uses the frame step so the modal
@@ -455,29 +452,18 @@ fn settle_overlay(dark: bool, cx: &mut App) {
     });
 }
 
-fn set_mode(dark: bool, cx: &mut App) {
+fn set_mode(dark: bool, font_size: Pixels, cx: &mut App) {
     Theme::update(cx, |theme| {
         theme.mode = if dark {
             ThemeMode::Dark
         } else {
             ThemeMode::Light
         };
+        theme.font_size = font_size;
         theme.focus_ring = false;
         theme.radius = RADIUS;
         theme.radius_lg = RADIUS;
     });
-}
-
-fn raise_failing_ink(cx: &mut App) {
-    Theme::update(cx, repair_ink_contrast);
-}
-
-fn strengthen_ghost_hover(cx: &mut App) {
-    Theme::update(cx, apply_unified_interaction_fill);
-}
-
-fn paint_danger_button(cx: &mut App) {
-    Theme::update(cx, apply_danger_button_palette);
 }
 
 fn apply_unified_interaction_fill(theme: &mut Theme) {
@@ -513,11 +499,6 @@ pub fn set_zoom(zoom: f32, cx: &mut App) -> f32 {
     let zoom = clamp_zoom(zoom);
     Theme::update(cx, |theme| theme.font_size = px(BASE_FONT_PX * zoom));
     zoom
-}
-
-/// The current `rem`, in pixels: the length every product layout helper is a multiple of.
-pub fn rem(window: &gpui_kit::gpui::Window) -> Pixels {
-    window.rem_size()
 }
 
 #[cfg(test)]
