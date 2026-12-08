@@ -133,6 +133,7 @@ impl LiveIndexTracker {
     pub(crate) fn reset_for_watch(&mut self, currently_loading: bool) {
         self.observed_cursor = None;
         self.was_loading = currently_loading;
+        self.timer_armed = false;
     }
 
     pub(crate) fn is_stale(&self) -> bool {

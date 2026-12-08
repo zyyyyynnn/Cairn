@@ -28,6 +28,7 @@ impl MultiVolumeEngine {
         }
     }
 
+    /// Waits until `predicate` accepts a folder-source snapshot or `timeout` elapses.
     pub fn wait_for_folder_source_snapshot(
         &self,
         mut predicate: impl FnMut(&FolderSourceSnapshot) -> bool,
