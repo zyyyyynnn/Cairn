@@ -4,6 +4,8 @@ All notable user-facing changes to Cairn are documented in this file.
 
 ## Unreleased
 
+## [0.1.3] - 2026-12-08
+
 ### Improvements
 
 - Index folder-source files in full-text content search, including watcher events, rescan reconciliation, and removal cleanup.
