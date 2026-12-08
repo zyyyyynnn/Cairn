@@ -119,14 +119,6 @@ impl SelectionSnapshot {
     fn is_empty(&self) -> bool {
         self.selected.is_empty() && self.focused.is_none() && self.anchor.is_none()
     }
-
-    fn may_match_row(&self, row: &FileRowData) -> bool {
-        if row.frn != 0 {
-            self.indexed_frns.contains(&(row.source_id, row.frn))
-        } else {
-            self.has_local
-        }
-    }
 }
 
 #[derive(Debug, Default)]
@@ -204,6 +196,30 @@ impl TableState {
             && self.last_visible_end <= self.fresh_page_end
     }
 
+    fn ranked_occurrences(
+        &self,
+        range: Range<usize>,
+        include: impl Fn(&FileRowData) -> bool,
+    ) -> Vec<(usize, RowOccurrence)> {
+        let mut counts: HashMap<RowKey, usize> = HashMap::new();
+        let mut ranked = Vec::new();
+        for ix in range {
+            let Some(row) = self.row(ix) else {
+                continue;
+            };
+            if !include(row) {
+                continue;
+            }
+            let key = RowKey::of(row);
+            let rank = *counts
+                .entry(key.clone())
+                .and_modify(|c| *c += 1)
+                .or_insert(0);
+            ranked.push((ix, RowOccurrence { key, rank }));
+        }
+        ranked
+    }
+
     fn capture_selection(&self, generation: u64) -> Option<SelectionSnapshot> {
         if self.selected_indices.is_empty()
             && self.focused_idx.is_none()
@@ -211,22 +227,17 @@ impl TableState {
         {
             return None;
         }
-        let mut counts: HashMap<RowKey, usize> = HashMap::new();
         let mut indexed_frns = HashSet::new();
         let mut has_local = false;
         let mut selected = HashSet::new();
         let mut focused = None;
         let mut anchor = None;
 
-        for ix in self.loaded_range() {
+        let ranked = self.ranked_occurrences(self.loaded_range(), |_| true);
+        for (ix, occ) in ranked {
             let Some(row) = self.row(ix) else {
                 continue;
             };
-            let key = RowKey::of(row);
-            let rank = *counts
-                .entry(key.clone())
-                .and_modify(|c| *c += 1)
-                .or_insert(0);
             let is_selected = self.selected_indices.contains(&ix);
             let is_focused = self.focused_idx == Some(ix);
             let is_anchor = self.selection_anchor == Some(ix);
@@ -236,7 +247,6 @@ impl TableState {
                 } else {
                     has_local = true;
                 }
-                let occ = RowOccurrence { key, rank };
                 if is_selected {
                     selected.insert(occ.clone());
                 }
@@ -274,20 +284,16 @@ impl TableState {
             self.selection_anchor = None;
         }
 
-        let mut counts: HashMap<RowKey, usize> = HashMap::new();
-        for ix in range {
-            let Some(row) = self.row(ix) else {
-                continue;
-            };
-            if !snapshot.may_match_row(row) {
-                continue;
+        let indexed_frns = snapshot.indexed_frns.clone();
+        let has_local = snapshot.has_local;
+        let ranked = self.ranked_occurrences(range, |row| {
+            if row.frn != 0 {
+                indexed_frns.contains(&(row.source_id, row.frn))
+            } else {
+                has_local
             }
-            let key = RowKey::of(row);
-            let rank = *counts
-                .entry(key.clone())
-                .and_modify(|c| *c += 1)
-                .or_insert(0);
-            let occ = RowOccurrence { key, rank };
+        });
+        for (ix, occ) in ranked {
             let matched_selected = if consume_matched {
                 snapshot.selected.remove(&occ)
             } else {
