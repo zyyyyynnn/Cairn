@@ -452,10 +452,21 @@ mod tests {
             "timeout must kill hung child promptly"
         );
 
+        let ready_dir = tempfile::tempdir().expect("tempdir");
+        let ready = ready_dir.path().join("worker-ready");
         let cancel_flag = Arc::new(AtomicBool::new(false));
         let cancel_trigger = Arc::clone(&cancel_flag);
+        let saw_ready = Arc::new(AtomicBool::new(false));
+        let saw_ready_trigger = Arc::clone(&saw_ready);
+        let ready_trigger = ready.clone();
         std::thread::spawn(move || {
-            std::thread::sleep(Duration::from_millis(120));
+            let deadline = Instant::now() + Duration::from_secs(10);
+            while !ready_trigger.exists() && Instant::now() < deadline {
+                std::thread::sleep(Duration::from_millis(1));
+            }
+            if ready_trigger.exists() {
+                saw_ready_trigger.store(true, Ordering::SeqCst);
+            }
             cancel_trigger.store(true, Ordering::SeqCst);
         });
         let cancelled = run_bounded_worker(
@@ -463,12 +474,19 @@ mod tests {
             &[
                 OsString::from("-NoProfile"),
                 OsString::from("-Command"),
-                OsString::from("Start-Sleep -Seconds 20"),
+                OsString::from(format!(
+                    "New-Item -ItemType File -Force '{}' | Out-Null; Start-Sleep -Seconds 20",
+                    ready.display().to_string().replace('\'', "''"),
+                )),
             ],
             Duration::from_secs(10),
             Duration::from_millis(25),
             &cancel_flag,
             None,
+        );
+        assert!(
+            saw_ready.load(Ordering::SeqCst),
+            "the hung worker must have created its ready file"
         );
         assert!(
             matches!(cancelled, WorkerProcessOutcome::Cancelled),

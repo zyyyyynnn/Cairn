@@ -297,7 +297,6 @@ impl CairnClient {
         })
     }
 
-    /// Fetches subsequent page of results for an active query session.
     pub async fn get_rows(
         &mut self,
         session_id: u64,
@@ -372,7 +371,6 @@ impl CairnClient {
         })
     }
 
-    /// Clears the entire full-text content index (CNT-07).
     pub async fn clear_content_index(&mut self) -> Result<Envelope<ResponsePayload>, ClientError> {
         let envelope = self.send_request(&ClientRequest::ClearContentIndex).await?;
         Self::expect_variant(envelope, |payload| {
@@ -380,7 +378,6 @@ impl CairnClient {
         })
     }
 
-    /// Triggers an asynchronous rescan of one volume (`Some(volume_id)`) or all indexed sources.
     pub async fn rescan(
         &mut self,
         volume_id: Option<u16>,
@@ -437,7 +434,6 @@ impl CairnClient {
         })
     }
 
-    /// Triggers a targeted rescan of a single indexed source.
     pub async fn rescan_source(
         &mut self,
         source_id: SourceId,
@@ -456,7 +452,6 @@ impl CairnClient {
         }
     }
 
-    /// Reads the current status of the optional extended-property side-table index.
     pub async fn get_property_index_status(
         &mut self,
     ) -> Result<Envelope<ResponsePayload>, ClientError> {
@@ -741,6 +736,7 @@ mod tests {
             message: "send Hello first".to_string(),
         };
         assert!(rejected.is_protocol_incompatible());
+        assert!(!rejected.is_unauthorized());
 
         let admin_only = CairnClient::service_error(
             ERROR_CODE_ADMIN_ONLY_QUERY,
@@ -757,7 +753,6 @@ mod tests {
             ClientError::ConfigRevisionConflict { .. }
         ));
         assert!(conflict.is_config_revision_conflict());
-        assert!(!conflict.is_unauthorized());
         assert_eq!(
             conflict.server_protocol_code(),
             Some(ERROR_CODE_CONFIG_REVISION_CONFLICT)
@@ -1415,18 +1410,22 @@ mod tests {
 
     #[cfg(windows)]
     async fn dropping_an_in_flight_request_poisons_the_connection_body() {
-        let (server, mut client) =
+        let (mut server, mut client) =
             stub_pipe_pair(r"\\.\pipe\cairn.client.stub.cancelled_request").await;
         server.connect().await.expect("stub connect");
         client.set_io_timeout(Duration::from_secs(30));
 
         let payload = "x".repeat(1024 * 1024);
         let mut pending = Box::pin(client.submit_service_config(&payload, 0));
-        if tokio::time::timeout(Duration::from_millis(50), &mut pending)
-            .await
-            .is_ok()
-        {
-            panic!("the stub never answers the request");
+        let mut buf = Vec::new();
+        tokio::select! {
+            _ = pending.as_mut() => panic!("the stub never answers the request"),
+            request = read_stub_request(&mut server, &mut buf) => {
+                assert!(
+                    matches!(request, Some(ClientRequest::SetConfig { .. })),
+                    "the stub must receive the in-flight request before it is dropped"
+                );
+            }
         }
         drop(pending);
 

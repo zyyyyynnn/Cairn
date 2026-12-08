@@ -242,22 +242,26 @@ mod tests {
             write!(handle, "{}", "b".repeat(40)).expect("blocked rotation still appends");
             handle.flush().expect("flush under lock");
         }
-        let backoff_before = {
-            let state = writer.state.lock().expect("lock state");
-            assert!(state.file.is_some());
-            state.rotate_backoff.expect("blocked rotation sets backoff")
-        };
         assert_eq!(
             std::fs::read(&log_path).unwrap(),
             [vec![b'a'; 40], vec![b'b'; 40]].concat()
         );
         assert_eq!(std::fs::read(&prev_path).unwrap(), b"locked-prev");
+        let backoff_before = {
+            let state = writer.state.lock().expect("lock state");
+            assert!(state.file.is_some());
+            state.rotate_backoff.expect("blocked rotation sets backoff")
+        };
 
         {
             let mut handle = writer.make_writer();
             write!(handle, "{}", "c".repeat(8)).expect("throttled append within backoff");
             handle.flush().expect("flush throttled append");
         }
+        assert_eq!(
+            std::fs::read(&log_path).unwrap(),
+            [vec![b'a'; 40], vec![b'b'; 40], vec![b'c'; 8]].concat()
+        );
         {
             let state = writer.state.lock().expect("lock state");
             assert_eq!(
@@ -266,16 +270,13 @@ mod tests {
                 "throttled writes inside backoff must not re-attempt rotation"
             );
         }
-        assert_eq!(
-            std::fs::read(&log_path).unwrap(),
-            [vec![b'a'; 40], vec![b'b'; 40], vec![b'c'; 8]].concat()
-        );
 
         {
             let mut handle = writer.make_writer();
             write!(handle, "{}", "e".repeat(16)).expect("locked threshold retry still appends");
             handle.flush().expect("flush locked threshold retry");
         }
+
         {
             let state = writer.state.lock().expect("lock state");
             let retried = state
@@ -291,11 +292,6 @@ mod tests {
             write!(handle, "{}", "d".repeat(20)).expect("write beyond backoff recovers rotation");
             handle.flush().expect("flush recovered log");
         }
-        {
-            let state = writer.state.lock().expect("lock state");
-            assert!(state.rotate_backoff.is_none());
-            assert_eq!(state.bytes_written, 20);
-        }
         assert_eq!(
             std::fs::read(&prev_path).unwrap(),
             [
@@ -307,5 +303,10 @@ mod tests {
             .concat()
         );
         assert_eq!(std::fs::read(&log_path).unwrap(), vec![b'd'; 20]);
+        {
+            let state = writer.state.lock().expect("lock state");
+            assert!(state.rotate_backoff.is_none());
+            assert_eq!(state.bytes_written, 20);
+        }
     }
 }

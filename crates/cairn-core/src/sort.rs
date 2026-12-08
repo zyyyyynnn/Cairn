@@ -560,7 +560,6 @@ fn cmp_column_between(
     }
 }
 
-/// Compares record `a` from `ctx_a` against record `b` from `ctx_b` using an ordered multi-key [`SortSpec`].
 pub fn compare_cross_source_records(
     ctx_a: &SortContext<'_>,
     a: u32,
@@ -854,7 +853,6 @@ fn sort_single_column(
     });
 }
 
-/// Sorts result indices by an ordered multi-key [`SortSpec`].
 pub fn sort_indices_with_spec(
     indices: &mut [u32],
     ctx: &SortContext<'_>,

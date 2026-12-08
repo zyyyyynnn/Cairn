@@ -20,20 +20,15 @@ const MAX_FAILURE_PREVIEW_WIDTH: usize = 72;
 /// Execution outcome of a tracked step or repository gate.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum StepStatus {
-    /// Completed without errors.
     Pass,
-    /// Returned an error.
     Fail,
 }
 
 /// Recorded telemetry for a completed step or repository gate.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct StepRecord {
-    /// Short stable identifier for the step or gate.
     pub name: String,
-    /// Pass or fail outcome.
     pub status: StepStatus,
-    /// Measured step execution duration.
     pub elapsed: Duration,
     /// Concise single-line outcome detail shown in the summary table.
     pub summary: String,

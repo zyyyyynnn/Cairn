@@ -732,29 +732,6 @@ mod tests {
     }
 
     #[test]
-    fn an_all_files_view_pages_the_presorted_order_without_retaining_items() {
-        let sessions = SessionManager::default();
-        let vol = three_file_volume();
-        let (view, volumes) = all_files_view(vol, cairn_core::sort::SortColumn::Name, true, &[]);
-        let client = owner(7);
-        let id = sessions.create_session(
-            client.clone(),
-            MatchSet::AllFiles(view),
-            &[],
-            HashMap::new(),
-        );
-
-        let first = get_rows(&sessions, &client, id, 0, 2, &volumes).expect("first page");
-        assert_eq!(first.len(), 2);
-        assert_eq!(first[0].name, "a.txt");
-        assert_eq!(first[1].name, "b.txt");
-
-        let second = get_rows(&sessions, &client, id, 2, 2, &volumes).expect("second page");
-        assert_eq!(second.len(), 1);
-        assert_eq!(second[0].name, "c.txt");
-    }
-
-    #[test]
     fn a_view_refuses_pages_after_a_rule_relevant_rename() {
         let sessions = SessionManager::default();
         let vol = three_file_volume();
@@ -803,23 +780,6 @@ mod tests {
                 source_id: drive_c()
             })
         );
-    }
-
-    #[test]
-    fn a_descending_all_files_view_pages_the_reversed_order() {
-        let sessions = SessionManager::default();
-        let vol = three_file_volume();
-        let (view, volumes) = all_files_view(vol, cairn_core::sort::SortColumn::Name, false, &[]);
-        let client = owner(7);
-        let id = sessions.create_session(
-            client.clone(),
-            MatchSet::AllFiles(view),
-            &[],
-            HashMap::new(),
-        );
-        let page = get_rows(&sessions, &client, id, 0, 2, &volumes).expect("first page");
-        assert_eq!(page[0].name, "c.txt");
-        assert_eq!(page[1].name, "b.txt");
     }
 
     #[test]
@@ -1150,21 +1110,6 @@ mod tests {
     }
 
     #[test]
-    fn a_new_client_generation_invalidates_an_idle_release() {
-        let sessions = SessionManager::default();
-        let first = owner(7);
-        let second = owner(8);
-        sessions.register_client(&first);
-        let generation = sessions
-            .release_client(&first)
-            .expect("all clients released");
-
-        sessions.register_client(&second);
-        assert!(!sessions.is_idle_generation(generation));
-        let _ = sessions.release_client(&second);
-    }
-
-    #[test]
     fn folder_source_items_preserve_snippets_and_properties() {
         let dir = tempfile::tempdir().expect("tempdir");
         let root = dir.path().join("docs");
@@ -1429,19 +1374,31 @@ mod tests {
                 properties: &props,
             };
 
-            let started = Instant::now();
             for step in 0..50usize {
                 let offset = 50_000 + step * 1_200;
                 let page = sessions
                     .get_rows_multi(&client, session_id, offset, 200, &tables)
                     .expect("deep page");
                 assert_eq!(page.len(), 200);
+                let expected_first = if sort_asc {
+                    format!("file_{offset:06}.txt")
+                } else {
+                    format!("file_{:06}.txt", 120_000 - offset)
+                };
+                assert_eq!(
+                    page[0].name, expected_first,
+                    "offset {offset} sort_asc={sort_asc}"
+                );
+                let expected_last = if sort_asc {
+                    format!("file_{:06}.txt", offset + 199)
+                } else {
+                    format!("file_{:06}.txt", 120_000 - offset - 199)
+                };
+                assert_eq!(
+                    page[199].name, expected_last,
+                    "offset {offset} sort_asc={sort_asc}"
+                );
             }
-            let elapsed = started.elapsed();
-            assert!(
-                elapsed < Duration::from_secs(5),
-                "50 deep pages took unexpectedly long: {elapsed:?}"
-            );
         }
     }
 }

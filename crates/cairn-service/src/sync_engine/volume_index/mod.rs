@@ -323,7 +323,6 @@ impl VolumeIndex {
         self.excluded_frns.extend(roots);
     }
 
-    /// Flushes and processes pending data changes (debounce batch size/timestamp refresh) (CNT-05).
     pub fn flush_pending_data_changes(&mut self) -> HashSet<u64> {
         std::mem::take(&mut self.pending_data_changes)
     }
@@ -459,10 +458,6 @@ impl VolumeIndex {
 
     pub fn is_excluded_frn(&self, frn: u64) -> bool {
         self.excluded_frns.contains(&frn)
-    }
-
-    pub fn has_pending_data_change(&self, frn: u64) -> bool {
-        self.pending_data_changes.contains(&frn)
     }
 
     pub fn has_pending_rename(&self, frn: u64) -> bool {

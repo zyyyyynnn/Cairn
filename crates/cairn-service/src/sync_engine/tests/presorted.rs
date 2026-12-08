@@ -21,7 +21,7 @@ mod tests {
     }
 
     #[test]
-    fn test_usn_polling_marks_presorted_dirty_and_lazy_builds() {
+    fn test_usn_polling_marks_presorted_column_stale_and_lazy_builds() {
         let temp_dir = tempfile::tempdir().expect("tempdir");
         let engine = MultiVolumeEngine::with_index_dir_and_drives(temp_dir.path(), vec![]);
 
@@ -38,8 +38,7 @@ mod tests {
             is_reparse_point: false,
         }]);
 
-        assert!(!vol.is_presorted_dirty());
-        assert!(!vol.has_presorted_column(SortColumn::Name));
+        assert!(vol.presorted_order(SortColumn::Name).is_none());
 
         vol.apply_usn_changes([UsnChange::Created {
             frn: 11,
@@ -69,8 +68,8 @@ mod tests {
         engine.with_volumes(|volumes| {
             let v = &volumes[&'C'];
             assert!(
-                !v.is_presorted_dirty(),
-                "presorted_dirty must be cleared by the all-files search"
+                !v.needs_presorted_column(SortColumn::Name),
+                "all-files search must leave the name column fresh"
             );
             assert_eq!(
                 v.presorted_order(SortColumn::Name).map(<[u32]>::len),
@@ -78,7 +77,7 @@ mod tests {
                 "requested presorted column must be built"
             );
             assert!(
-                !v.has_presorted_column(SortColumn::Size),
+                v.presorted_order(SortColumn::Size).is_none(),
                 "unrequested presorted columns must stay unbuilt"
             );
         });
@@ -113,7 +112,7 @@ mod tests {
         assert_eq!(outcome.total, 1);
         engine.with_volumes(|volumes| {
             assert!(
-                volumes[&'C'].has_presorted_column(SortColumn::Name),
+                volumes[&'C'].presorted_order(SortColumn::Name).is_some(),
                 "the warm order survives a column without a presorted array"
             );
             assert_eq!(
@@ -154,9 +153,9 @@ mod tests {
         assert!(matches!(outcome.rows, MatchSet::AllFiles(_)));
         assert_eq!(outcome.total, 1);
         engine.with_volumes(|volumes| {
-            assert!(volumes[&'C'].has_presorted_column(SortColumn::Name));
+            assert!(volumes[&'C'].presorted_order(SortColumn::Name).is_some());
             assert!(
-                !volumes[&'D'].has_presorted_column(SortColumn::Name),
+                volumes[&'D'].presorted_order(SortColumn::Name).is_none(),
                 "the unscoped volume's order is not built for a scoped view"
             );
         });
@@ -323,7 +322,7 @@ mod tests {
 
         let cancel = CancellationToken::new();
         let outcome = engine.execute_search_multi(
-            "C: ",
+            "",
             &QueryDefaults::default(),
             &sort(SortColumn::Name, true),
             &cancel,
@@ -332,7 +331,7 @@ mod tests {
         assert_eq!(outcome.total, 1);
         engine.with_volumes(|volumes| {
             assert!(
-                volumes[&'C'].has_presorted_column(SortColumn::Name),
+                volumes[&'C'].presorted_order(SortColumn::Name).is_some(),
                 "the viewed volume's order is built"
             );
         });
@@ -397,95 +396,26 @@ mod tests {
     }
 
     #[test]
-    fn a_drive_scoped_all_files_query_uses_the_presorted_column() {
-        let temp_dir = tempfile::tempdir().expect("tempdir");
-        let engine = MultiVolumeEngine::with_index_dir_and_drives(temp_dir.path(), vec![]);
-
-        let mut vol = VolumeIndex::new('C');
-        vol.ingest_items(
-            ["beta.txt", "alpha.txt"]
-                .into_iter()
-                .enumerate()
-                .map(|(ix, name)| ExtractedItem {
-                    frn: 10 + ix as u64,
-                    parent_frn: 5,
-                    name: name.to_string(),
-                    is_dir: false,
-                    size: 100,
-                    created_ts: 100,
-                    modified_ts: 100,
-                    flags: 0,
-                    is_reparse_point: false,
-                })
-                .collect(),
-        );
-        engine.add_volume(vol);
-
-        let cancel = CancellationToken::new();
-        let outcome = engine.execute_search_multi(
-            "C: ",
-            &QueryDefaults::default(),
-            &sort(SortColumn::Name, true),
-            &cancel,
-        );
-        let results = engine.test_items(outcome.rows);
-        let total = outcome.total;
-        assert_eq!(total, 2);
-        assert_eq!(results.len(), 2);
-
-        engine.with_volumes(|volumes| {
-            let v = &volumes[&'C'];
-            assert!(
-                !v.is_presorted_dirty(),
-                "a drive-scoped all-files query builds the order"
-            );
-            assert_eq!(
-                v.presorted_order(SortColumn::Name).map(<[u32]>::len),
-                Some(2),
-                "the drive-scoped query consumes the requested column"
-            );
-        });
-    }
-
-    #[test]
     fn a_directory_rename_rebuilds_the_path_view() {
         let temp_dir = tempfile::tempdir().expect("tempdir");
         let engine = MultiVolumeEngine::with_index_dir_and_drives(temp_dir.path(), vec![]);
         let mut vol = VolumeIndex::new('C');
+        let item = |frn: u64, parent_frn: u64, name: &str, is_dir: bool, size: u64| ExtractedItem {
+            frn,
+            parent_frn,
+            name: name.to_string(),
+            is_dir,
+            size,
+            created_ts: 0,
+            modified_ts: 0,
+            flags: 0,
+            is_reparse_point: false,
+        };
         vol.ingest_items(vec![
-            ExtractedItem {
-                frn: 1,
-                parent_frn: 0,
-                name: "C:".to_string(),
-                is_dir: true,
-                size: 0,
-                created_ts: 0,
-                modified_ts: 0,
-                flags: 0,
-                is_reparse_point: false,
-            },
-            ExtractedItem {
-                frn: 2,
-                parent_frn: 1,
-                name: "docs".to_string(),
-                is_dir: true,
-                size: 0,
-                created_ts: 0,
-                modified_ts: 0,
-                flags: 0,
-                is_reparse_point: false,
-            },
-            ExtractedItem {
-                frn: 3,
-                parent_frn: 2,
-                name: "a.txt".to_string(),
-                is_dir: false,
-                size: 10,
-                created_ts: 0,
-                modified_ts: 0,
-                flags: 0,
-                is_reparse_point: false,
-            },
+            item(1, 0, "C:", true, 0),
+            item(2, 1, "docs", true, 0),
+            item(3, 2, "a.txt", false, 10),
+            item(4, 1, "m.txt", false, 10),
         ]);
         engine.add_volume(vol);
 
@@ -494,15 +424,28 @@ mod tests {
         let first =
             engine.execute_search_multi("C: ", &defaults, &sort(SortColumn::Path, true), &cancel);
         assert!(matches!(first.rows, MatchSet::AllFiles(_)));
+        engine.with_volumes(|volumes| {
+            assert_eq!(
+                volumes[&'C'].presorted_order(SortColumn::Path),
+                Some([0, 1, 3, 2].as_slice()),
+                "initial path order lists the sibling file before the nested file"
+            );
+        });
 
         engine.update_volume('C', |volume| {
             volume.apply_usn_changes([UsnChange::Renamed {
                 frn: 2,
                 parent_frn: 1,
-                name: "readme".to_string(),
+                name: "zzz".to_string(),
                 is_dir: true,
                 is_new_name: true,
             }]);
+        });
+        engine.with_volumes(|volumes| {
+            assert!(
+                volumes[&'C'].presorted_order(SortColumn::Path).is_none(),
+                "renaming a directory must mark the path order stale"
+            );
         });
 
         let second =
@@ -513,11 +456,9 @@ mod tests {
         );
         engine.with_volumes(|volumes| {
             assert_eq!(
-                volumes[&'C']
-                    .presorted_order(SortColumn::Path)
-                    .map(<[u32]>::len),
-                Some(3),
-                "the rebuilt path order answers the next view"
+                volumes[&'C'].presorted_order(SortColumn::Path),
+                Some([0, 3, 1, 2].as_slice()),
+                "the rebuilt path order moves the renamed subtree after the sibling file"
             );
         });
     }

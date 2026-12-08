@@ -246,7 +246,7 @@ fn a_basic_info_change_to_a_reparse_point_queues_a_deletion() {
         "a file attribute set without DIRECTORY must not make it a directory"
     );
     assert!(
-        volume.has_pending_data_change(frn),
+        volume.flush_pending_data_changes().contains(&frn),
         "the content pipeline must re-evaluate the changed record"
     );
 
@@ -309,7 +309,6 @@ fn compaction_keeps_pending_work_replayed_before_startup() {
         volume.records().iter().all(|record| record.frn != gone),
         "a compacted tombstone must not stay in the table"
     );
-    assert!(volume.has_pending_data_change(keep));
     assert!(volume.has_pending_rename(keep));
     assert!(volume.has_pending_content_deletion(2, gone));
     assert!(
@@ -323,6 +322,7 @@ fn compaction_keeps_pending_work_replayed_before_startup() {
     engine.add_volume(volume);
 
     let changes = engine.drain_pending_data_changes();
+    assert!(changes.get(&'C').is_some_and(|set| set.contains(&keep)));
     let (tasks, ineligible) =
         engine.changed_content_tasks(&changes, &ContentRules::new(&cfg, &engine.self_data_dirs));
     assert_eq!(
@@ -492,7 +492,6 @@ fn test_pending_data_changes_tracking_and_drain() {
     }]);
 
     vol.apply_usn_changes([UsnChange::DataChanged { frn: 42 }]);
-    assert!(vol.has_pending_data_change(42));
 
     let temp_dir = tempfile::tempdir().expect("tempdir");
     let engine = MultiVolumeEngine::with_index_dir_and_drives(temp_dir.path(), vec![]);
@@ -1115,16 +1114,6 @@ fn a_content_command_without_a_receiver_reports_an_error() {
 }
 
 fn content_worker_path() -> PathBuf {
-    let target = std::env::var_os("CARGO_TARGET_DIR").map_or_else(
-        || {
-            Path::new(env!("CARGO_MANIFEST_DIR"))
-                .parent()
-                .and_then(Path::parent)
-                .expect("workspace root")
-                .join("target")
-        },
-        PathBuf::from,
-    );
     let profile = if cfg!(debug_assertions) {
         "debug"
     } else {
@@ -1135,17 +1124,35 @@ fn content_worker_path() -> PathBuf {
     } else {
         "CairnWorker"
     };
-    let worker = target.join(profile).join(name);
-    assert!(
-        worker.is_file(),
-        "build the content worker first: {}",
-        worker.display()
+    let target = std::env::var_os("CARGO_TARGET_DIR").map_or_else(
+        || {
+            Path::new(env!("CARGO_MANIFEST_DIR"))
+                .parent()
+                .and_then(Path::parent)
+                .expect("workspace root")
+                .join("target")
+        },
+        PathBuf::from,
     );
-    worker
+    let candidate = target.join(profile).join(name);
+    if candidate.is_file() {
+        return candidate;
+    }
+    if let Ok(exe) = std::env::current_exe() {
+        for ancestor in exe.ancestors().skip(1) {
+            let fallback = ancestor.join(name);
+            if fallback.is_file() {
+                return fallback;
+            }
+        }
+    }
+    panic!(
+        "CairnWorker executable must exist at {} (build cairn-worker first)",
+        candidate.display()
+    );
 }
 
 #[test]
-#[ignore = "requires target/debug/CairnWorker.exe"]
 fn a_full_backfill_reaches_ready_and_indexes_existing_files() {
     use std::path::Component;
 

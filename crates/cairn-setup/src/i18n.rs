@@ -48,7 +48,7 @@ mod tests {
     use super::I18n;
 
     #[test]
-    fn both_languages_resolve_every_visible_control_name() {
+    fn every_visible_and_failure_key_resolves_in_both_languages() {
         for lang in ["zh-CN", "en-US"] {
             let i18n = I18n::new(lang);
             for key in [
@@ -59,10 +59,18 @@ mod tests {
                 "uninstall_record_remaining",
                 "action_remove_remaining",
                 "error_title",
+                "error_uninstall_msi_cancelled",
+                "error_uninstall_msi_busy",
+                "error_uninstall_msi_platform",
+                "error_uninstall_msi_fatal",
+                "error_uninstall_msi_invalid",
+                "error_uninstall_cleanup_failed",
+                "error_uninstall_not_installed",
             ] {
                 assert_ne!(i18n.get(key), key, "{lang} is missing {key}");
             }
         }
+        assert_eq!(I18n::new("de-DE").get("action_install"), "Install");
     }
 
     #[test]
@@ -125,30 +133,6 @@ mod tests {
             );
             assert!(!text.contains("1603"), "{lang} leaks the installer code");
             assert!(!text.contains("$code"), "{lang} leaks a raw placeholder");
-        }
-    }
-
-    #[test]
-    fn an_unsupported_language_uses_the_english_bundle() {
-        let i18n = I18n::new("de-DE");
-        assert_eq!(i18n.get("action_install"), "Install");
-    }
-
-    #[test]
-    fn the_uninstall_failures_have_their_own_words_in_both_languages() {
-        for lang in ["zh-CN", "en-US"] {
-            let i18n = I18n::new(lang);
-            for key in [
-                "error_uninstall_msi_cancelled",
-                "error_uninstall_msi_busy",
-                "error_uninstall_msi_platform",
-                "error_uninstall_msi_fatal",
-                "error_uninstall_msi_invalid",
-                "error_uninstall_cleanup_failed",
-                "error_uninstall_not_installed",
-            ] {
-                assert_ne!(i18n.get(key), key, "{lang} is missing {key}");
-            }
         }
     }
 

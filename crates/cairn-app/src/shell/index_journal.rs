@@ -461,7 +461,7 @@ fn render_journal_rows(
 mod tests {
     use super::{
         JournalTitleRow, build_journal_header_parts, build_journal_header_row,
-        change_kind_label_key, journal_summary_text, render_journal_row,
+        journal_summary_text, render_journal_row,
     };
     use crate::app::{CairnApp, layout};
     use crate::shell::i18n::I18nManager;
@@ -508,28 +508,6 @@ mod tests {
             LAST_HEADER_ROW_BOUNDS.with(|slot| std::mem::take(&mut *slot.borrow_mut())),
             LAST_HEADER_LEADING_BOUNDS.with(|slot| std::mem::take(&mut *slot.borrow_mut())),
         )
-    }
-
-    #[test]
-    fn change_kind_labels_resolve_without_mid_dots_in_both_locales() {
-        for kind in [
-            JournalChangeKind::Created,
-            JournalChangeKind::Modified,
-            JournalChangeKind::Renamed,
-            JournalChangeKind::Deleted,
-            JournalChangeKind::AttributeChanged,
-            JournalChangeKind::OverflowRescan,
-        ] {
-            let key = change_kind_label_key(kind);
-            for locale in ["zh-CN", "en-US"] {
-                let i18n = I18nManager::new(locale);
-                let text = i18n
-                    .try_text(&key)
-                    .unwrap_or_else(|| panic!("{key} missing in {locale}"));
-                assert!(!text.trim().is_empty());
-                assert!(!text.contains('·'), "mid-dot forbidden in {key}: {text}");
-            }
-        }
     }
 
     #[test]
@@ -824,5 +802,27 @@ mod tests {
                 .expect("header draw succeeds");
             cx.quit();
         });
+    }
+
+    #[test]
+    fn change_kind_labels_resolve_without_mid_dots_in_both_locales() {
+        for kind in [
+            JournalChangeKind::Created,
+            JournalChangeKind::Modified,
+            JournalChangeKind::Renamed,
+            JournalChangeKind::Deleted,
+            JournalChangeKind::AttributeChanged,
+            JournalChangeKind::OverflowRescan,
+        ] {
+            let key = super::change_kind_label_key(kind);
+            for locale in ["zh-CN", "en-US"] {
+                let i18n = I18nManager::new(locale);
+                let text = i18n
+                    .try_text(&key)
+                    .unwrap_or_else(|| panic!("{key} missing in {locale}"));
+                assert!(!text.trim().is_empty());
+                assert!(!text.contains('·'), "mid-dot forbidden in {key}: {text}");
+            }
+        }
     }
 }

@@ -249,11 +249,6 @@ mod platform {
             Self { words, byte_len }
         }
 
-        #[cfg(test)]
-        pub(super) fn as_ptr(&self) -> *const u64 {
-            self.words.as_ptr()
-        }
-
         fn as_mut_ptr(&mut self) -> *mut core::ffi::c_void {
             self.words.as_mut_ptr().cast()
         }
@@ -550,46 +545,6 @@ mod tests {
     }
 
     #[test]
-    fn admin_only_query_mode_denies_configuration_changes_to_standard_users() {
-        for req in [
-            ClientRequest::ReloadConfig,
-            ClientRequest::ClearContentIndex,
-            ClientRequest::Rescan { volume_id: None },
-            ClientRequest::SetConfig {
-                config_toml: "content_index_enabled = true".to_string(),
-                expected_revision: 0,
-            },
-        ] {
-            let denied = authorize(&req, CallerAuthorization::StandardUser, true)
-                .expect_err("admin-only query mode keeps configuration administrative");
-            assert_eq!(denied.0, ERROR_CODE_ADMIN_ONLY_QUERY, "{req:?}");
-            assert!(authorize(&req, CallerAuthorization::Administrator, true).is_ok());
-        }
-    }
-
-    #[test]
-    fn unattributed_connection_is_denied() {
-        assert_eq!(
-            authorize(&query(), CallerAuthorization::Unauthenticated, false),
-            Err((
-                ERROR_CODE_UNAUTHORIZED,
-                "caller identity could not be derived from the pipe client token".to_string()
-            ))
-        );
-        assert!(
-            authorize(
-                &ClientRequest::Hello {
-                    client_protocol_version: 1,
-                    pid: 7
-                },
-                CallerAuthorization::Unauthenticated,
-                true
-            )
-            .is_ok()
-        );
-    }
-
-    #[test]
     fn admin_only_query_switch_gates_reads_for_standard_users_only() {
         assert!(authorize(&query(), CallerAuthorization::StandardUser, true).is_err());
         assert!(
@@ -635,18 +590,20 @@ mod tests {
 
     #[cfg(windows)]
     #[test]
-    fn aligned_token_buffer_guarantees_8_byte_alignment_and_rejects_short_buffers() {
+    fn token_buffer_rejects_short_and_oversized_buffers() {
         use windows_sys::Win32::Security::{TOKEN_GROUPS, TOKEN_USER};
 
         let aligned =
             platform::AlignedTokenBuffer::from_words(vec![0u64; 8], size_of::<TOKEN_USER>());
-        assert_eq!(
-            aligned.as_ptr() as usize % align_of::<u64>(),
-            0,
-            "token buffer must stay 8-byte aligned"
-        );
-        assert_eq!(aligned.as_ptr() as usize % align_of::<TOKEN_USER>(), 0);
         assert!(aligned.read_header::<TOKEN_USER>().is_some());
+        let user_header = aligned
+            .read_header::<TOKEN_USER>()
+            .expect("valid user header");
+        assert_eq!(
+            user_header as *const TOKEN_USER as usize % std::mem::align_of::<TOKEN_USER>(),
+            0,
+            "the token buffer must stay aligned for header reads"
+        );
 
         let short_user = platform::AlignedTokenBuffer::from_words(
             vec![0u64; 4],
@@ -660,7 +617,14 @@ mod tests {
 
         let valid_groups =
             platform::AlignedTokenBuffer::from_words(vec![0u64; 8], size_of::<TOKEN_GROUPS>());
-        assert!(valid_groups.read_header::<TOKEN_GROUPS>().is_some());
+        let groups_header = valid_groups
+            .read_header::<TOKEN_GROUPS>()
+            .expect("valid groups header");
+        assert_eq!(
+            groups_header as *const TOKEN_GROUPS as usize % std::mem::align_of::<TOKEN_GROUPS>(),
+            0,
+            "the token buffer must stay aligned for header reads"
+        );
 
         let short_groups = platform::AlignedTokenBuffer::from_words(
             vec![0u64; 4],

@@ -585,6 +585,15 @@ mod tests {
             MultiVolumeEngine::incomplete_scan_status(VolumeState::Rebuilding, false),
             VolumeState::Rebuilding
         );
+        assert_eq!(
+            MultiVolumeEngine::incomplete_scan_status(VolumeState::Synced, false),
+            VolumeState::Rebuilding,
+            "a synced claim without a baseline must not survive an incomplete rescan"
+        );
+        assert_eq!(
+            MultiVolumeEngine::incomplete_scan_status(VolumeState::Offline, false),
+            VolumeState::Offline
+        );
     }
 
     #[test]

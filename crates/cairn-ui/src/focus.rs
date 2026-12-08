@@ -25,13 +25,11 @@ struct KeyboardNavigation(bool);
 
 impl Global for KeyboardNavigation {}
 
-/// Whether the keyboard is currently driving focus in this process.
 pub fn keyboard_navigation(cx: &App) -> bool {
     cx.try_global::<KeyboardNavigation>()
         .is_some_and(|mode| mode.0)
 }
 
-/// Switches the product between keyboard and pointer focus presentation.
 pub fn set_keyboard_navigation(enabled: bool, cx: &mut App) {
     if keyboard_navigation(cx) == enabled {
         return;

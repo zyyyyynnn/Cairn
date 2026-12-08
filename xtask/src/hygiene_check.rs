@@ -100,17 +100,12 @@ const REQUIRED_CLIPPY_LINTS: &[(&str, &str)] = &[
     ("unnested_or_patterns", "warn"),
     ("manual_let_else", "warn"),
 ];
-const UNSUPPRESSIBLE_CLIPPY_LINTS: &[&str] = &[
-    "allow_attributes_without_reason",
-    "undocumented_unsafe_blocks",
-    "missing_safety_doc",
-    "await_holding_lock",
-    "too_many_arguments",
-    "large_enum_variant",
-    "dbg_macro",
-    "todo",
-    "unimplemented",
-];
+fn unsuppressible_clippy_lints() -> impl Iterator<Item = &'static str> {
+    REQUIRED_CLIPPY_LINTS
+        .iter()
+        .filter(|(lint, level)| *level == "deny" && *lint != "allow_attributes")
+        .map(|(lint, _level)| *lint)
+}
 
 fn check_workspace_lints(workspace: &Path, violations: &mut Vec<String>) -> Result<usize, String> {
     let root_toml = read_rel(workspace, Path::new("Cargo.toml"))?;
@@ -484,8 +479,7 @@ fn check_sources(
 
         for (idx, (line_no, code)) in scanned.code_lines.iter().enumerate() {
             let trimmed = code.trim();
-            if let Some(forbidden_lint) = UNSUPPRESSIBLE_CLIPPY_LINTS
-                .iter()
+            if let Some(forbidden_lint) = unsuppressible_clippy_lints()
                 .find(|lint| trimmed.contains(&format!("clippy::{lint}")))
             {
                 file_violations.push(format!(
@@ -994,18 +988,6 @@ fn read_rel(workspace: &Path, rel: &Path) -> Result<String, String> {
 mod tests {
     use super::*;
 
-    #[test]
-    fn deny_lints_and_unsuppressible_lints_form_a_strict_set() {
-        let expected: BTreeSet<&str> = REQUIRED_CLIPPY_LINTS
-            .iter()
-            .filter(|(lint, level)| *level == "deny" && *lint != "allow_attributes")
-            .map(|(lint, _)| *lint)
-            .collect();
-        let actual: BTreeSet<&str> = UNSUPPRESSIBLE_CLIPPY_LINTS.iter().copied().collect();
-        assert_eq!(actual, expected);
-        assert_eq!(actual.len(), UNSUPPRESSIBLE_CLIPPY_LINTS.len());
-    }
-
     fn seed_valid_workspace(root: &Path) {
         fs::create_dir_all(root.join("crates/demo/src")).expect("crate src");
         fs::create_dir_all(root.join("crates/demo/locales")).expect("locales");
@@ -1430,8 +1412,26 @@ mod tests {
     }
 
     #[test]
-    fn all_deny_clippy_suppressions_and_duplicate_ignores_fail() {
-        for lint in UNSUPPRESSIBLE_CLIPPY_LINTS {
+    fn allow_attributes_exempt_but_unsuppressible_deny_lints_fail() {
+        let expected: std::collections::HashSet<&str> = [
+            "allow_attributes_without_reason",
+            "undocumented_unsafe_blocks",
+            "missing_safety_doc",
+            "await_holding_lock",
+            "too_many_arguments",
+            "large_enum_variant",
+            "dbg_macro",
+            "todo",
+            "unimplemented",
+        ]
+        .into_iter()
+        .collect();
+        assert_eq!(
+            super::unsuppressible_clippy_lints().collect::<std::collections::HashSet<_>>(),
+            expected,
+            "the unsuppressible set must stay pinned to the deny-level clippy lints"
+        );
+        for lint in unsuppressible_clippy_lints() {
             let temp = tempfile::tempdir().expect("tempdir");
             seed_valid_workspace(temp.path());
             let source = format!("#[allow(clippy::{lint})]\nfn helper() {{}}\n");
@@ -1454,39 +1454,20 @@ mod tests {
         .expect("write suppressible lint");
         check_hygiene_summary(suppressible.path())
             .expect("allow_attributes suppression is permitted");
+    }
 
-        let distinct = tempfile::tempdir().expect("tempdir");
-        seed_valid_workspace(distinct.path());
-        fs::create_dir_all(distinct.path().join("crates/demo/src/alpha")).expect("alpha");
-        fs::create_dir_all(distinct.path().join("crates/demo/src/beta")).expect("beta");
-        fs::write(
-            distinct.path().join("crates/demo/src/lib.rs"),
-            "#[cfg(test)]\nmod alpha;\n#[cfg(test)]\nmod beta;\n",
-        )
-        .expect("demo lib");
-        fs::write(
-            distinct.path().join("crates/demo/src/alpha/mod.rs"),
-            "#[test]\n#[ignore = \"alpha\"]\nfn same_name() {}\n",
-        )
-        .expect("alpha mod");
-        fs::write(
-            distinct.path().join("crates/demo/src/beta/mod.rs"),
-            "#[test]\n#[ignore = \"beta\"]\nfn same_name() {}\n",
-        )
-        .expect("beta mod");
-        fs::write(
-            distinct.path().join("docs/engineering/testing.md"),
-            "# Testing\n\n## 被忽略的测试\n\n| 测试 | 忽略理由 | 运行方式与前条件 |\n| --- | --- | --- |\n| `demo` `alpha::same_name` | Alpha | Local |\n| `demo` `beta::same_name` | Beta | Local |\n",
-        )
-        .expect("testing doc");
-        check_hygiene_summary(distinct.path()).expect("distinct module paths must pass");
+    #[test]
+    fn duplicate_ignored_test_registry_entry_fails() {
+        let temp = tempfile::tempdir().expect("tempdir");
+        seed_valid_workspace(temp.path());
+        check_hygiene_summary(temp.path()).expect("seeded registry entry passes");
 
         fs::write(
-            distinct.path().join("docs/engineering/testing.md"),
-            "# Testing\n\n## 被忽略的测试\n\n| 测试 | 忽略理由 | 运行方式与前条件 |\n| --- | --- | --- |\n| `demo` `alpha::same_name` | Alpha | Local |\n| `demo` `alpha::same_name` | Dup | Local |\n| `demo` `beta::same_name` | Beta | Local |\n",
+            temp.path().join("docs/engineering/testing.md"),
+            "# Testing\n\n## 被忽略的测试\n\n| 测试 | 忽略理由 | 运行方式与前条件 |\n| --- | --- | --- |\n| `demo` `hardware_round_trip` | Requires hardware device | Run with `-- --ignored` |\n| `demo` `hardware_round_trip` | Duplicate | Run with `-- --ignored` |\n",
         )
         .expect("dup testing doc");
-        let err = check_hygiene_summary(distinct.path()).expect_err("duplicate doc row must fail");
+        let err = check_hygiene_summary(temp.path()).expect_err("duplicate doc row must fail");
         assert!(err.contains("duplicate ignored-test entry"), "{err}");
     }
 

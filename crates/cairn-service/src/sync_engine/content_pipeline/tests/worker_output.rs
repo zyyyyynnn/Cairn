@@ -95,17 +95,17 @@ fn worker_all_skipped_tasks_complete_with_exact_counts() {
     let temp = tempfile::tempdir().expect("tempdir");
     let worker = fake_worker(
         &temp,
-        "all-skipped.cmd",
+        "all_skipped.cmd",
         "echo {\"processed\":0,\"failed\":2}",
     );
     let engine = engine_around(&worker, &temp);
     let tasks: Vec<_> = (0..2)
         .map(|index| ContentIndexTask {
             volume_id: 2,
-            frn: 100 + index,
+            frn: 200 + index,
             size: 1,
             modified_ts: 1,
-            path: format!(r"C:\docs\locked-{index}.txt"),
+            path: format!(r"C:\docs\skip-{index}.txt"),
         })
         .collect();
 
@@ -117,7 +117,7 @@ fn worker_all_skipped_tasks_complete_with_exact_counts() {
                 failed: 2,
             }
         ),
-        other => panic!("all skipped tasks are a completed batch, got {other:?}"),
+        other => panic!("expected an all-skipped completion, got {other:?}"),
     }
 }
 

@@ -1251,6 +1251,7 @@ mod tests {
         assert!(validate_delete_path("file.txt").is_err());
     }
 
+    #[cfg(windows)]
     #[test]
     #[ignore = "manual: creates and restores a real Recycle Bin item"]
     fn a_deleted_file_lists_and_restores_through_the_shell() {

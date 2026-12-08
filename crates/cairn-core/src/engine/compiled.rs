@@ -159,7 +159,7 @@ impl PathTermCollector {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::syntax::{SearchTerm, parse_query};
+    use crate::syntax::parse_query;
 
     #[test]
     fn duplicate_path_terms_share_one_precomputation() {
@@ -197,6 +197,7 @@ mod tests {
         let compiled = CompiledExpr::compile(&query);
         assert_eq!(compiled.path_terms.len(), 2);
     }
+
     #[test]
     fn invalid_regex_marks_only_non_pinyin_terms_match_nothing() {
         use crate::syntax::SearchTerm;

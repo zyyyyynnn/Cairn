@@ -49,7 +49,7 @@ const BARE_IS_ERR_BASELINE: &[(&str, usize)] = &[
 ];
 
 const TEST_SLEEP_BASELINE: &[(&str, usize)] = &[
-    ("crates/cairn-service/src/pipe_server/tests.rs", 3),
+    ("crates/cairn-service/src/pipe_server/tests.rs", 2),
     ("crates/cairn-service/src/sync_engine/worker_runner.rs", 1),
 ];
 
@@ -57,7 +57,6 @@ const CONDITIONAL_ASSERT_BASELINE: &[(&str, usize)] = &[
     ("crates/cairn-app/src/shell/accessibility.rs", 6),
     ("crates/cairn-core/src/property_store.rs", 1),
     ("crates/cairn-service/src/security.rs", 3),
-    ("crates/cairn-ui/src/theme.rs", 1),
 ];
 
 #[derive(Default)]

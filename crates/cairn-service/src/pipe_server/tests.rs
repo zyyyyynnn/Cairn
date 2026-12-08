@@ -1155,13 +1155,14 @@ fn frame_read_times_out_for_partial_and_idle_connections() {
                 .create(&pipe_name)
                 .unwrap();
 
+            let (release_tx, release_rx) = tokio::sync::oneshot::channel::<()>();
             let client_task = tokio::spawn({
                 let pipe_name = pipe_name.clone();
                 async move {
                     let _client = tokio::net::windows::named_pipe::ClientOptions::new()
                         .open(&pipe_name)
                         .unwrap();
-                    tokio::time::sleep(std::time::Duration::from_millis(120)).await;
+                    let _ = release_rx.await;
                 }
             });
 
@@ -1189,11 +1190,12 @@ fn frame_read_times_out_for_partial_and_idle_connections() {
             .unwrap_err();
             assert_eq!(idle_err.kind(), std::io::ErrorKind::TimedOut);
 
+            let _ = release_tx.send(());
             let idle_eof = read_frame_chunk_with_timeout(
                 &mut server,
                 &mut buf,
                 false,
-                std::time::Duration::from_millis(200),
+                std::time::Duration::from_secs(2),
             )
             .await
             .unwrap();

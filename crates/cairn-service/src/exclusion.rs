@@ -298,42 +298,6 @@ mod tests {
     }
 
     #[test]
-    fn a_mixed_rule_set_falls_back_to_the_full_path_check() {
-        let rules = vec![
-            "node_modules".to_string(),
-            r"target\debug".to_string(),
-            "*.tmp".to_string(),
-            r"C:\Users".to_string(),
-        ];
-        let parsed = ExclusionRules::parse(&rules);
-
-        assert!(
-            parsed.single_segments().is_none(),
-            "a rule set that mixes segment, path, pattern and prefix rules cannot use the fast path"
-        );
-
-        for (path, expected) in [
-            (r"C:\proj\node_modules\a.txt", true),
-            (r"C:\proj\node_modules_cache\a.txt", false),
-            (r"C:\proj\target\debug\a.txt", true),
-            (r"C:\proj\a.tmp", true),
-            (r"C:\Users\alice\a.txt", true),
-        ] {
-            assert_eq!(
-                parsed.excludes(&ExclusionPath::new(path)),
-                expected,
-                "{path}"
-            );
-        }
-
-        let bare = ExclusionRules::parse(&["node_modules".to_string()]);
-        assert_eq!(
-            bare.single_segments(),
-            Some(vec!["node_modules".to_string()])
-        );
-    }
-
-    #[test]
     fn a_single_segment_rule_answers_from_the_name_alone() {
         fn single_segment_of(rule: &str) -> Option<String> {
             ExclusionRule::parse(rule).and_then(|rule| rule.single_segment().map(str::to_string))

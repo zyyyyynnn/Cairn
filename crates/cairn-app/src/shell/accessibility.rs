@@ -744,7 +744,6 @@ pub fn label_carries_mnemonic(text: &str) -> bool {
 mod tests {
     use super::*;
     use crate::app::test_support::{MenuGroupTestExt, all_commands};
-    use crate::search::filters::FilterCategory;
     use crate::service::service_issue::ServiceIssue;
     use crate::shell::command_groups::menu_groups;
     use gpui_kit::gpui::Keystroke;
@@ -873,6 +872,20 @@ mod tests {
     }
 
     #[test]
+    fn each_sidebar_category_registers_its_own_label_key() {
+        for category in crate::search::filters::FilterCategory::menu_order() {
+            let entry = super::control_at(&format!("sidebar-location:{}", category.key()));
+            assert_eq!(
+                entry.messages,
+                [category.label_key()].as_slice(),
+                "the {} entry registers {:?}",
+                category.key(),
+                entry.messages
+            );
+        }
+    }
+
+    #[test]
     fn every_registered_name_resolves_to_text_in_both_locales() {
         let zh = zh();
         let en = en();
@@ -946,30 +959,6 @@ mod tests {
                     );
                 }
             }
-        }
-    }
-
-    #[test]
-    fn each_sidebar_category_speaks_its_own_wording() {
-        let categories = [
-            FilterCategory::All,
-            FilterCategory::Document,
-            FilterCategory::Picture,
-            FilterCategory::Audio,
-            FilterCategory::Video,
-            FilterCategory::Compressed,
-            FilterCategory::Executable,
-            FilterCategory::Folder,
-        ];
-        for category in categories {
-            let entry = control_at(&format!("sidebar-location:{}", category.key()));
-            assert_eq!(
-                entry.messages,
-                [category.label_key()].as_slice(),
-                "the {} entry registers {:?}",
-                category.key(),
-                entry.messages
-            );
         }
     }
 

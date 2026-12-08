@@ -124,6 +124,15 @@ mod tests {
         );
         assert_eq!(
             result_surface(ResultSurfaceInputs {
+                total_rows: 3,
+                query_in_flight: true,
+                ..Default::default()
+            }),
+            ResultSurface::Rows,
+            "rows outrank the in-flight cover"
+        );
+        assert_eq!(
+            result_surface(ResultSurfaceInputs {
                 query_in_flight: true,
                 ..Default::default()
             }),
@@ -155,18 +164,6 @@ mod tests {
             result_surface(ResultSurfaceInputs {
                 location: SurfaceLocation::LocalListing(LocalListingStage::Loading),
                 total_rows: 2,
-                ..Default::default()
-            }),
-            ResultSurface::Rows
-        );
-    }
-
-    #[test]
-    fn rows_outrank_every_cover() {
-        assert_eq!(
-            result_surface(ResultSurfaceInputs {
-                total_rows: 3,
-                query_in_flight: true,
                 ..Default::default()
             }),
             ResultSurface::Rows

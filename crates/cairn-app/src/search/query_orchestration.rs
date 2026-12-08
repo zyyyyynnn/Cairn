@@ -923,39 +923,6 @@ mod tests {
         assert!(!spans[0].is_highlight);
     }
 
-    #[test]
-    fn test_split_name_highlights_single_and_overlapping() {
-        let spans = split_name_highlights("hello world", &[(0, 5)]);
-        assert_eq!(
-            spans,
-            vec![
-                HighlightSpan {
-                    text: "hello",
-                    is_highlight: true,
-                },
-                HighlightSpan {
-                    text: " world",
-                    is_highlight: false,
-                },
-            ]
-        );
-
-        let spans = split_name_highlights("hello world", &[(0, 4), (2, 7)]);
-        assert_eq!(
-            spans,
-            vec![
-                HighlightSpan {
-                    text: "hello w",
-                    is_highlight: true,
-                },
-                HighlightSpan {
-                    text: "orld",
-                    is_highlight: false,
-                },
-            ]
-        );
-    }
-
     const CJK_FILE_NAME: &str = "\u{9879}\u{76EE}\u{67B6}\u{6784}\u{8BBE}\u{8BA1}.pdf";
     const CJK_PREFIX: &str = "\u{9879}\u{76EE}";
     const CJK_MATCH: &str = "\u{67B6}\u{6784}";
@@ -984,6 +951,16 @@ mod tests {
     }
 
     const CJK_BOUNDARY_NAME: &str = "\u{4E2D}\u{6587}\u{6D4B}\u{8BD5}";
+
+    #[test]
+    fn test_split_name_highlights_merges_overlapping_spans() {
+        let spans = split_name_highlights("test.rs", &[(0, 2), (1, 4)]);
+        assert_eq!(spans.len(), 2, "{spans:?}");
+        assert_eq!(spans[0].text, "test");
+        assert!(spans[0].is_highlight);
+        assert_eq!(spans[1].text, ".rs");
+        assert!(!spans[1].is_highlight);
+    }
 
     #[test]
     fn test_split_name_highlights_invalid_boundaries() {
@@ -1025,14 +1002,11 @@ mod tests {
     }
 
     #[test]
-    fn a_page_from_a_superseded_session_is_not_current() {
-        assert!(page_response_is_current(7, 7, 11, Some(11)));
-        assert!(
-            !page_response_is_current(7, 7, 11, Some(12)),
-            "a new query's session owns the table, not the session that was paged before it"
-        );
-        assert!(!page_response_is_current(7, 8, 11, Some(11)));
-        assert!(!page_response_is_current(7, 7, 11, None));
+    fn page_response_requires_current_query_and_session() {
+        assert!(super::page_response_is_current(7, 7, 42, Some(42)));
+        assert!(!super::page_response_is_current(7, 8, 42, Some(42)));
+        assert!(!super::page_response_is_current(7, 7, 42, Some(43)));
+        assert!(!super::page_response_is_current(7, 7, 42, None));
     }
 
     #[test]

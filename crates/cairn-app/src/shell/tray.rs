@@ -174,12 +174,10 @@ pub(crate) fn set_language_with_i18n(i18n: &I18nManager) {
 
 #[cfg(test)]
 mod tests {
-    use super::{MENU_ITEMS, MENU_KEYS, TrayCommand, labels_with_i18n, set_update_item_state};
+    use super::{MENU_ITEMS, TrayCommand, set_update_item_state};
     use crate::app::test_support::TestWindowActivation;
     use crate::app::{CairnApp, WindowLifecycle};
     use crate::shell::command_groups::MenuGroup;
-    use crate::shell::i18n::I18nManager;
-    use crate::shell::settings::{LANGUAGE_EN_US, LANGUAGE_ZH_CN};
     use crate::shell::update::{ReleaseInfo, UpdateState};
     use gpui_kit::component::WindowExt as _;
     use gpui_kit::gpui::{AppContext as _, WindowOptions};
@@ -188,27 +186,21 @@ mod tests {
 
     #[test]
     fn every_tray_row_has_a_message_in_both_locales() {
-        let zh_i18n = I18nManager::new(LANGUAGE_ZH_CN);
-        let en_i18n = I18nManager::new(LANGUAGE_EN_US);
-        let zh = labels_with_i18n(&zh_i18n);
-        let en = labels_with_i18n(&en_i18n);
-        for (index, key) in MENU_KEYS.iter().enumerate() {
+        let zh = super::labels_with_i18n(&crate::shell::i18n::I18nManager::new("zh-CN"));
+        let en = super::labels_with_i18n(&crate::shell::i18n::I18nManager::new("en-US"));
+        for (index, key) in super::MENU_KEYS.iter().enumerate() {
             assert_ne!(zh[index], *key, "{key} falls back to its id in zh-CN");
             assert_ne!(en[index], *key, "{key} falls back to its id in en-US");
             assert!(!zh[index].trim().is_empty(), "{key} is blank in zh-CN");
             assert!(!en[index].trim().is_empty(), "{key} is blank in en-US");
+            for label in [&zh[index], &en[index]] {
+                assert!(
+                    !label.contains('…') && !label.contains("..."),
+                    "tray command uses an ellipsis: {label}"
+                );
+            }
         }
         assert_ne!(zh, en, "the tray would read the same in every language");
-        for label in zh.iter().chain(en.iter()) {
-            assert!(
-                !label.contains('…'),
-                "tray command uses an ellipsis: {label}"
-            );
-            assert!(
-                !label.contains("..."),
-                "tray command uses an ellipsis: {label}"
-            );
-        }
     }
 
     #[test]

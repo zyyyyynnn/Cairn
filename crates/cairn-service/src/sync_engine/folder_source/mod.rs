@@ -952,11 +952,18 @@ mod tests {
         let dir = tempdir().unwrap();
         let id = SourceId(2001);
         let mut old = FolderSource::new(id, dir.path()).unwrap();
-        old.scan_pending = true;
+        old.begin_scan();
         old.apply_folder_events(&[FolderWatchEvent::Overflow], None, 0);
         let sources = Arc::new(RwLock::new(HashMap::from([(id, old)])));
         let property_handles = test_property_handles();
         let journal = Arc::new(Mutex::new(IndexJournal::new(true)));
+        let overflow_entries = |journal: &IndexJournal| {
+            journal
+                .query(0, 100)
+                .iter()
+                .filter(|entry| entry.kind == JournalChangeKind::OverflowRescan)
+                .count()
+        };
 
         let scanned = FolderSource::new(id, dir.path()).unwrap();
         assert!(install_scanned_source(
@@ -967,19 +974,12 @@ mod tests {
             scanned,
             1
         ));
-        assert!(
-            sources
-                .read()
-                .unwrap()
-                .get(&id)
-                .unwrap()
-                .overflow_retry_used
-        );
+        assert_eq!(overflow_entries(&journal.lock().unwrap()), 1);
 
         {
             let mut folders = sources.write().unwrap();
             let source = folders.get_mut(&id).unwrap();
-            source.scan_pending = true;
+            source.begin_scan();
             source.apply_folder_events(&[FolderWatchEvent::Overflow], None, 0);
         }
         let scanned = FolderSource::new(id, dir.path()).unwrap();
@@ -991,14 +991,7 @@ mod tests {
             scanned,
             2
         ));
-        assert!(
-            !sources
-                .read()
-                .unwrap()
-                .get(&id)
-                .unwrap()
-                .overflow_retry_used
-        );
+        assert_eq!(overflow_entries(&journal.lock().unwrap()), 1);
     }
 
     #[test]

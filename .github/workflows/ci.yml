@@ -373,24 +373,6 @@ jobs:
           $servicePackages = @('-p', 'cairn-service', '-p', 'cairn-cli', '-p', 'xtask')
           $xtaskFeatureArgs = @(Get-XtaskFeatureArgs)
 
-          function Invoke-IgnoredTest {
-            param([string]$Package, [string]$TargetExpr, [string]$Filter, [string[]]$PackageArgs, [string[]]$FeatureArgs)
-            $expr = "package($Package) & ($TargetExpr) & test(=$Filter)"
-            $listJson = & cargo nextest list @PackageArgs @FeatureArgs --run-ignored only -E $expr --message-format json
-            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-            $parsed = ($listJson -join "`n") | ConvertFrom-Json
-            $matched = @($parsed.'rust-suites'.PSObject.Properties.Value | ForEach-Object {
-              $_.testcases.PSObject.Properties | Where-Object {
-                $_.Value.ignored -eq $true -and $_.Value.'filter-match'.status -eq 'matches'
-              } | ForEach-Object Name
-            })
-            if ($matched.Count -ne 1) {
-              throw "Expected exactly 1 ignored test matching '$Filter', found $($matched.Count)."
-            }
-            cargo nextest run @PackageArgs @FeatureArgs --run-ignored only --no-tests=fail -E $expr
-            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          }
-
           Write-Host "::group::Build worker binary"
           try {
             cargo build -p cairn-worker --bin CairnWorker
@@ -407,15 +389,6 @@ jobs:
           try {
             cargo nextest run @servicePackages @xtaskFeatureArgs --no-run
             if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          }
-          finally {
-            Write-Host "::endgroup::"
-          }
-
-          Write-Host "::group::Run controlled ignored service tests"
-          try {
-            Invoke-IgnoredTest -Package cairn-service -TargetExpr 'kind(lib)' -Filter 'sync_engine::content_pipeline::tests::backfill::a_full_backfill_reaches_ready_and_indexes_existing_files' -PackageArgs $servicePackages -FeatureArgs $xtaskFeatureArgs
-            Invoke-IgnoredTest -Package cairn-service -TargetExpr 'binary(platform_seam)' -Filter 'property_index_extracts_through_real_worker_and_recovers_from_corrupt_files' -PackageArgs $servicePackages -FeatureArgs $xtaskFeatureArgs
           }
           finally {
             Write-Host "::endgroup::"

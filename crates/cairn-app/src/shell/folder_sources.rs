@@ -420,7 +420,7 @@ impl CairnApp {
 
 #[cfg(test)]
 mod tests {
-    use super::{FolderSourcesDialogView, folder_source_summaries, source_state_key};
+    use super::{FolderSourcesDialogView, folder_source_summaries};
     use crate::app::{CairnApp, layout};
     use crate::shell::i18n::I18nManager;
     use crate::shell::theme::ShellTokens;
@@ -468,30 +468,6 @@ mod tests {
             .map(|source| source.source_id.0)
             .collect();
         assert_eq!(folders, vec![1000]);
-    }
-
-    #[test]
-    fn every_source_state_speaks_in_both_locales() {
-        for locale in ["zh-CN", "en-US"] {
-            let i18n = I18nManager::new(locale);
-            for state in [
-                VolumeState::Synced,
-                VolumeState::CatchingUp(20),
-                VolumeState::Rebuilding,
-                VolumeState::Offline,
-                VolumeState::SnapshotMode,
-            ] {
-                let key = source_state_key(state);
-                assert!(i18n.has_key(&key), "{locale} is missing {key}");
-            }
-            assert!(i18n.has_key("folder_sources_title"));
-            assert!(i18n.has_key("folder_sources_path_placeholder"));
-            assert!(i18n.has_key("folder_sources_add"));
-            assert!(i18n.has_key("folder_sources_remove"));
-            assert!(i18n.has_key("folder_sources_rescan"));
-            assert!(i18n.has_key("folder_sources_empty"));
-            assert!(i18n.has_key("folder_source_row_label"));
-        }
     }
 
     fn with_dialog(
@@ -743,5 +719,33 @@ mod tests {
             });
             assert!(app.read(cx).service.folder_source_action_pending);
         });
+    }
+
+    #[test]
+    fn every_source_state_speaks_in_both_locales() {
+        for locale in ["zh-CN", "en-US"] {
+            let i18n = I18nManager::new(locale);
+            for state in [
+                VolumeState::Synced,
+                VolumeState::CatchingUp(20),
+                VolumeState::Rebuilding,
+                VolumeState::Offline,
+                VolumeState::SnapshotMode,
+            ] {
+                let key = super::source_state_key(state);
+                assert!(i18n.try_text(&key).is_some(), "{locale} is missing {key}");
+            }
+            for key in [
+                "folder_sources_title",
+                "folder_sources_path_placeholder",
+                "folder_sources_add",
+                "folder_sources_remove",
+                "folder_sources_rescan",
+                "folder_sources_empty",
+                "folder_source_row_label",
+            ] {
+                assert!(i18n.try_text(key).is_some(), "{locale} is missing {key}");
+            }
+        }
     }
 }

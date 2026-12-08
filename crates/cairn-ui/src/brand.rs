@@ -81,7 +81,6 @@ pub fn init_text_rendering(cx: &mut App) {
 
 const APP_ICON_PNG: &[u8] = include_bytes!("../../../assets/icons/cairn-32.png");
 
-/// The decoded app mark, built once at first paint.
 pub fn app_icon() -> Arc<Image> {
     static APP_ICON: LazyLock<Arc<Image>> =
         LazyLock::new(|| Arc::new(Image::from_bytes(ImageFormat::Png, APP_ICON_PNG.to_vec())));

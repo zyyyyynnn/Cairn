@@ -238,7 +238,6 @@ impl DirectoryPathCache {
         table + strings
     }
 
-    /// Number of directory paths currently retained by the cache eviction policy.
     pub fn entry_count(&self) -> usize {
         self.read_guard().len()
     }
@@ -313,7 +312,6 @@ impl DirectoryPathCache {
         path
     }
 
-    /// Writes the complete path into a caller-owned buffer.
     pub fn write_full_path_with_root(
         &self,
         records: &[FileRecord],

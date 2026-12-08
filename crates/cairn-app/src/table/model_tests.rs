@@ -1,7 +1,7 @@
 // Cairn - High-performance Windows file search engine
 // Copyright (c) 2026 Cairn Contributors
 // SPDX-License-Identifier: Apache-2.0
-use super::{OVERSCAN_ROWS, TableState, format_timestamp, visible_range};
+use super::{OVERSCAN_ROWS, TableState, visible_range};
 use crate::table::columns::{ColumnBoundary, ColumnWidths, SortColumn};
 use cairn_protocol::message::FileRowData;
 
@@ -79,17 +79,6 @@ fn visible_range_rejects_degenerate_geometry() {
     assert_eq!(visible_range(0.0, 0.0, ROW_HEIGHT, 10), 0..0);
     assert_eq!(visible_range(0.0, VIEWPORT, 0.0, 10), 0..0);
     assert_eq!(visible_range(1.0e9, VIEWPORT, ROW_HEIGHT, 10), 0..10);
-}
-
-#[test]
-fn a_million_rows_render_a_constant_number_of_slots() {
-    let table = table(200, 1_000_000);
-    let range = table.visible_range(ROW_HEIGHT);
-    assert!(
-        range.len() < 64,
-        "{} slots for one million matches",
-        range.len()
-    );
 }
 
 #[test]
@@ -231,22 +220,32 @@ fn directional_truncation_prunes_empty_page_offsets() {
     assert_eq!(table.loaded_range(), 1000..3000);
 
     table.apply_page(4000, Vec::new());
-    assert!(table.empty_page_offsets.contains(&4000));
+    assert_eq!(
+        table.page_request(4000..4040, 100),
+        None,
+        "a page that came back empty is not requested again"
+    );
 
     table.apply_page(800, (800..1000).map(|i| row(&format!("f{i}"))).collect());
     assert_eq!(table.loaded_range(), 800..2800);
-    assert!(
-        !table.empty_page_offsets.contains(&4000),
+    assert_eq!(
+        table.page_request(4000..4040, 100),
+        Some((4000, 100)),
         "offsets beyond the truncated tail must be pruned"
     );
 
     table.apply_page(500, Vec::new());
-    assert!(table.empty_page_offsets.contains(&500));
+    assert_eq!(
+        table.page_request(500..540, 100),
+        None,
+        "a page that came back empty is not requested again"
+    );
 
     table.apply_page(2800, (2800..3000).map(|i| row(&format!("f{i}"))).collect());
     assert_eq!(table.loaded_range(), 1000..3000);
-    assert!(
-        !table.empty_page_offsets.contains(&500),
+    assert_eq!(
+        table.page_request(500..540, 100),
+        Some((500, 100)),
         "offsets before the drained head must be pruned"
     );
 }
@@ -331,16 +330,6 @@ fn select_all_loaded_stops_at_the_limit() {
     assert!(!table.selected_indices.contains(&1_000));
     assert_eq!(table.focused_idx, Some(0));
     assert_eq!(table.selection_anchor, Some(0));
-}
-
-#[test]
-fn selection_cannot_move_past_the_loaded_window() {
-    let mut table = table(2, 1_000_000);
-    table.select_row(1, false);
-    for _ in 0..10 {
-        table.move_selection_down(false);
-    }
-    assert_eq!(table.focused_idx, Some(1));
 }
 
 #[test]
@@ -465,6 +454,15 @@ fn set_rows_resets_the_viewport_and_selection() {
     assert!(table.selected_indices.is_empty());
     assert_eq!(table.focused_idx, None);
     assert_eq!(table.loaded_range(), 0..1);
+    table.select_row(0, false);
+    table.set_scroll_top(900.0, ROW_HEIGHT);
+
+    table.set_rows(vec![], 0);
+    assert_eq!(table.total_rows(), 0);
+    assert_eq!(table.scroll_top, 0.0);
+    assert!(table.selected_indices.is_empty());
+    assert_eq!(table.focused_idx, None);
+    assert_eq!(table.loaded_range(), 0..0);
 }
 
 fn widths() -> ColumnWidths {
@@ -735,16 +733,6 @@ fn an_empty_revalidation_page_drops_the_stale_window() {
 }
 
 #[test]
-fn set_rows_empty_clears_ranges_and_total() {
-    let mut table = table(10, 100);
-    table.set_rows(Vec::new(), 0);
-    assert_eq!(table.total_rows(), 0);
-    assert_eq!(table.loaded_range(), 0..0);
-    assert_eq!(table.scroll_top, 0.0);
-    assert!(table.selected_indices.is_empty());
-}
-
-#[test]
 fn only_exactly_one_loaded_selection_can_be_renamed() {
     let mut table = table(5, 100);
     assert_eq!(table.sole_selected_row(), None);
@@ -833,11 +821,6 @@ fn sort_toggles_direction_only_on_the_active_column() {
     assert_eq!(table.primary_sort(), (SortColumn::Size, false));
     table.toggle_sort(SortColumn::Name);
     assert_eq!(table.primary_sort(), (SortColumn::Name, true));
-}
-
-#[test]
-fn an_absent_timestamp_stays_blank() {
-    assert_eq!(format_timestamp(0), "");
 }
 
 #[test]

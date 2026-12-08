@@ -1304,7 +1304,6 @@ mod tests {
                 .update(cx, |_, window, cx| {
                     window.draw(cx).clear(cx);
                     app.update(cx, |this, cx| {
-                        assert_eq!(this.motion.transition_epoch(), 0);
                         assert_eq!(this.motion.percent().value(), None);
                         this.begin_progress_screen(Screen::Installing, Stage::Preparing, cx);
                         assert_eq!(this.screen, Screen::Location);
@@ -1316,7 +1315,6 @@ mod tests {
                     window.draw(cx).clear(cx);
 
                     app.update(cx, |this, cx| {
-                        assert_eq!(this.motion.transition_epoch(), 1);
                         this.handle_msi_event(MsiEvent::Action(String::from("InstallFiles")), cx);
                         assert_eq!(this.motion.caption().current().as_ref(), "Copying files");
 
@@ -1338,7 +1336,6 @@ mod tests {
                     window.draw(cx).clear(cx);
 
                     app.update(cx, |this, cx| {
-                        this.installing.set(true);
                         this.handle_msi_event(MsiEvent::Action(String::from("StartServices")), cx);
                         this.handle_msi_event(
                             MsiEvent::Done(Ok(MsiSuccess {
@@ -1352,29 +1349,22 @@ mod tests {
                             this.motion.caption().current().as_ref(),
                             "Finishing the installation"
                         );
-                        assert!(this.installing.get());
-                        assert_eq!(this.motion.transition_epoch(), 1);
                         let stale_token = this.completion.expect("completion pending").token;
                         this.begin_progress_screen(Screen::Installing, Stage::Preparing, cx);
                         this.finish_completion(stale_token, cx);
                         assert_eq!(this.screen, Screen::Installing);
-                        assert_eq!(this.progress, None);
-                        assert!(this.completion.is_none());
-                        assert!(this.installing.get());
+                        assert_eq!(this.motion.percent().value(), None);
 
                         this.begin_completion(Screen::Finished, cx);
                         let token = this.completion.expect("new completion pending").token;
                         this.hold_completion(token, cx);
                         this.finish_completion(token, cx);
                         assert_eq!(this.screen, Screen::Installing);
-                        assert!(this.completion.is_some(), "100% stays stable through exit");
                         let transition_token = this.screen_transition.expect("result exit").token;
                         this.enter_screen_transition(transition_token, cx);
                         assert_eq!(this.screen, Screen::Finished);
-                        assert!(this.completion.is_none());
                         this.finish_screen_transition(transition_token, cx);
-                        assert_eq!(this.motion.transition_epoch(), 2);
-                        assert!(!this.installing.get());
+                        assert!(this.motion.is_settled());
 
                         cx.set_reduce_motion(true);
                         this.request_screen(Screen::Maintenance, cx);

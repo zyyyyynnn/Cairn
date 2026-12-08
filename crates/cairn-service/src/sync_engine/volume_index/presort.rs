@@ -251,10 +251,6 @@ impl PresortedCache {
 }
 
 impl VolumeIndex {
-    pub fn is_presorted_dirty(&self) -> bool {
-        !self.presorted.delta.is_empty()
-    }
-
     pub fn needs_presorted_column(&self, col: SortColumn) -> bool {
         self.presorted.needs_column(self.records.len(), col)
     }
@@ -284,10 +280,6 @@ impl VolumeIndex {
 
     pub fn mark_presorted_path_stale(&mut self) {
         self.presorted.mark_path_stale();
-    }
-
-    pub fn has_presorted_column(&self, col: SortColumn) -> bool {
-        self.presorted.column == Some(col) && self.presorted.order(col).is_some()
     }
 
     pub fn presorted_order_snapshot(&self, sort_by: SortColumn) -> Option<&[u32]> {
