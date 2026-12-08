@@ -106,18 +106,35 @@ impl<S: AsyncRead + AsyncWrite + Unpin> FramedPipeStream<S> {
         F: Future<Output = ()>,
         C: Fn(&std::io::Error) -> bool,
     {
+        if temp_buf.is_empty() {
+            return Err(std::io::Error::new(
+                std::io::ErrorKind::InvalidInput,
+                "framed pipe read requires a non-empty temporary buffer",
+            ));
+        }
         let mut ready = std::pin::pin!(ready);
         loop {
-            if self.read_buf.len() >= max_buffered_bytes {
-                ready.await;
-                return Ok(false);
+            let room = max_buffered_bytes.saturating_sub(self.read_buf.len());
+            if room == 0 {
+                let ready_now = std::future::poll_fn(|cx| {
+                    std::task::Poll::Ready(ready.as_mut().poll(cx).is_ready())
+                })
+                .await;
+                if ready_now {
+                    return Ok(false);
+                }
+                return Err(std::io::Error::new(
+                    std::io::ErrorKind::InvalidData,
+                    "framed pipe read buffer is full; disconnect monitoring cannot continue",
+                ));
             }
+            let read_len = room.min(temp_buf.len());
             enum Step {
                 Ready,
                 Read(std::io::Result<usize>),
             }
             let step = {
-                let mut read_fut = std::pin::pin!(self.inner.read(temp_buf));
+                let mut read_fut = std::pin::pin!(self.inner.read(&mut temp_buf[..read_len]));
                 std::future::poll_fn(|cx| {
                     if ready.as_mut().poll(cx).is_ready() {
                         return std::task::Poll::Ready(Step::Ready);
@@ -139,6 +156,34 @@ impl<S: AsyncRead + AsyncWrite + Unpin> FramedPipeStream<S> {
         }
     }
 
+    /// Reads one chunk under a caller-chosen timeout tier: the long idle tier before a frame
+    /// starts, or the short tier while a partial frame is in flight. A closed peer reads as a
+    /// zero-length read, and an elapsed tier fails with `TimedOut`.
+    pub async fn read_timeout_or_disconnect<C>(
+        &mut self,
+        temp_buf: &mut [u8],
+        timeout: Duration,
+        has_partial_frame: bool,
+        is_closed_err: C,
+    ) -> std::io::Result<usize>
+    where
+        C: Fn(&std::io::Error) -> bool,
+    {
+        match tokio::time::timeout(timeout, self.read_more(temp_buf)).await {
+            Ok(Ok(n)) => Ok(n),
+            Ok(Err(err)) if is_closed_err(&err) => Ok(0),
+            Ok(Err(err)) => Err(err),
+            Err(_) => Err(std::io::Error::new(
+                std::io::ErrorKind::TimedOut,
+                if has_partial_frame {
+                    "timed out waiting for complete request frame"
+                } else {
+                    "timed out waiting for request frame"
+                },
+            )),
+        }
+    }
+
     pub fn stage_frame<T: Serialize>(
         &mut self,
         version: u16,
@@ -153,12 +198,30 @@ impl<S: AsyncRead + AsyncWrite + Unpin> FramedPipeStream<S> {
     }
 
     pub async fn write_staged_frame(&mut self) -> std::io::Result<()> {
+        struct WriteBufGuard<'a> {
+            target: &'a mut Vec<u8>,
+            buf: Vec<u8>,
+        }
+        impl Drop for WriteBufGuard<'_> {
+            fn drop(&mut self) {
+                *self.target = std::mem::take(&mut self.buf);
+                self.target.clear();
+                if self.target.capacity() > WRITE_BUF_BASELINE {
+                    self.target.shrink_to(WRITE_BUF_BASELINE);
+                }
+            }
+        }
+        let buf = std::mem::take(&mut self.write_buf);
+        let guard = WriteBufGuard {
+            target: &mut self.write_buf,
+            buf,
+        };
         let write_result = async {
-            self.inner.write_all(&self.write_buf).await?;
+            self.inner.write_all(&guard.buf).await?;
             self.inner.flush().await
         }
         .await;
-        self.discard_write_buf();
+        drop(guard);
         write_result
     }
 

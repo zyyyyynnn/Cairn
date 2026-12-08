@@ -5,7 +5,7 @@
 //! Volume state and worker status definitions.
 //!
 //! These are transport-neutral, machine-readable state models only. Rendering a state into
-//! user-facing text (and choosing its language, SPEC UI-07) is the presentation layer's job,
+//! user-facing text (and choosing its language) is the presentation layer's job,
 //! never the protocol's.
 
 use cairn_core::property_store::{RecordPropertyData, SourceId};
@@ -20,7 +20,7 @@ pub struct VolumeStatusSummary {
     pub usn_enabled: bool,
 }
 
-/// Per-volume state machine (SPEC IDX-07).
+/// Per-volume state machine.
 #[derive(Clone, Copy, Debug, Serialize, Deserialize, PartialEq, Eq)]
 pub enum VolumeState {
     /// Index is consistent with the change journal.
@@ -32,7 +32,7 @@ pub enum VolumeState {
     Rebuilding,
     /// Volume is not available for reading; the retained data is of unknown freshness.
     Offline,
-    /// Change journal unavailable; index served from periodic snapshots (IDX-08).
+    /// Change journal unavailable; index served from periodic snapshots.
     SnapshotMode,
 }
 
@@ -52,7 +52,7 @@ impl VolumeState {
         matches!(self, VolumeState::Synced)
     }
 
-    /// `true` when results from this volume must be annotated as possibly out of date (IDX-07).
+    /// `true` when results from this volume must be annotated as possibly out of date.
     /// Only `Synced` is exempt.
     pub fn is_stale(&self) -> bool {
         !self.is_synced()
@@ -142,7 +142,7 @@ impl WorkerBatchSummary {
     }
 }
 
-/// One file handed to `CairnWorker.exe` for extended property extraction (`IDX-12`).
+/// One file handed to `CairnWorker.exe` for extended property extraction.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct PropertyExtractTask {
     pub source_id: SourceId,
@@ -151,7 +151,7 @@ pub struct PropertyExtractTask {
     pub path: String,
 }
 
-/// Outcome of reading one file for extended properties (`IDX-12`).
+/// Outcome of reading one file for extended properties.
 ///
 /// The internal `outcome` tag and the snake-case variant names belong to the JSON stdio channel
 /// between the service and `CairnWorker.exe`. Postcard frames carry no field or variant names, so
@@ -167,7 +167,7 @@ pub enum PropertyExtraction {
     Failed { error: PropertyExtractFailure },
 }
 
-/// Extracted extended properties returned by `CairnWorker.exe` for one task (`IDX-12`).
+/// Extracted extended properties returned by `CairnWorker.exe` for one task.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct PropertyExtractResult {
     pub source_id: SourceId,
@@ -230,7 +230,7 @@ pub struct SourceStatusSummary {
     pub live_watch_enabled: bool,
 }
 
-/// Status of the optional extended-property side-table index (`IDX-12`).
+/// Status of the optional extended-property side-table index.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct PropertyIndexStatus {
     pub state: ContentIndexState,
@@ -252,7 +252,7 @@ impl Default for PropertyIndexStatus {
     }
 }
 
-/// Event kinds recorded by the bounded read-only index journal (`IDX-13`).
+/// Event kinds recorded by the bounded read-only index journal.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum JournalChangeKind {
     Created,
@@ -415,7 +415,7 @@ mod tests {
         ] {
             assert!(
                 state.is_stale(),
-                "{state:?} must be annotated as possibly stale (IDX-07)"
+                "{state:?} must be annotated as possibly stale"
             );
         }
     }
