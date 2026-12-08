@@ -11,10 +11,10 @@
 
 pub mod arena;
 pub mod atomic_file;
-pub mod dir_size;
+pub(crate) mod dir_size;
 pub mod engine;
-pub mod file_kind;
-pub mod filter;
+pub(crate) mod file_kind;
+pub(crate) mod filter;
 pub mod format;
 pub mod frn_index;
 pub mod index_file;
@@ -45,8 +45,7 @@ pub use model::{
     CONTENT_INDEX_EXTENSIONS, FLAG_ARCHIVE, FLAG_DIRECTORY, FLAG_HIDDEN,
     FLAG_INDEXED_ATTRIBUTES_MASK, FLAG_READONLY, FLAG_REPARSE_POINT, FLAG_SYSTEM, FLAG_TOMBSTONE,
     FileRecord, WIN32_ATTR_ARCHIVE, WIN32_ATTR_COMPRESSED, WIN32_ATTR_DIRECTORY, WIN32_ATTR_HIDDEN,
-    WIN32_ATTR_READONLY, WIN32_ATTR_REPARSE_POINT, WIN32_ATTR_SPARSE_FILE, WIN32_ATTR_SYSTEM,
-    flags_from_win32_attributes,
+    WIN32_ATTR_READONLY, WIN32_ATTR_REPARSE_POINT, WIN32_ATTR_SYSTEM, flags_from_win32_attributes,
 };
 pub use path_cache::{DirectoryPathCache, normalize_root};
 pub use property_store::{

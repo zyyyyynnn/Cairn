@@ -2,7 +2,7 @@
 // Copyright (c) 2026 Cairn Contributors
 // SPDX-License-Identifier: Apache-2.0
 
-//! Sparse optional side tables for high-frequency extended file properties (`IDX-12`).
+//! Sparse optional side tables for high-frequency extended file properties.
 //!
 //! When property indexing is disabled, [`PropertySideTables`] holds zero heap allocations (`0 B`).
 //! Enabled stores group records by source and keep common values in packed column arrays. String
@@ -25,6 +25,7 @@ const PROPERTY_CHUNK_KEYS: usize = 1024;
 const PROPERTY_STRING_CACHE_KEYS: usize = 1 << 16;
 const PROPERTY_STRING_MAX_BYTES: usize = 4096;
 const INITIAL_COMPACT_BYTES: usize = 64 * 1024 * 1024;
+const MAX_STRING_ARENA_BYTES: usize = u32::MAX as usize - 1;
 
 /// Extensions the extended-property pipeline can extract. Kept in one place so eligibility and
 /// the worker parser cannot drift into queueing formats no parser handles.
@@ -216,18 +217,31 @@ impl PropertyChunk {
     }
 
     fn reserve_slot(&mut self) {
-        let missing = PROPERTY_CHUNK_KEYS.saturating_sub(self.len());
-        if missing == 0 {
+        let needed = self.len() + 1;
+        if self.keys.capacity() >= needed
+            && self.lengths.capacity() >= needed
+            && self.dimensions.capacity() >= needed
+            && self.framerates.capacity() >= needed
+            && self.stamps.capacity() >= needed
+            && self.author_refs.capacity() >= needed
+            && self.tags_refs.capacity() >= needed
+            && self.presence.capacity() >= needed
+        {
             return;
         }
-        self.keys.reserve_exact(missing);
-        self.lengths.reserve_exact(missing);
-        self.dimensions.reserve_exact(missing);
-        self.framerates.reserve_exact(missing);
-        self.stamps.reserve_exact(missing);
-        self.author_refs.reserve_exact(missing);
-        self.tags_refs.reserve_exact(missing);
-        self.presence.reserve_exact(missing);
+        let grow_to = needed
+            .saturating_mul(2)
+            .min(PROPERTY_CHUNK_KEYS)
+            .max(needed);
+        let additional = grow_to.saturating_sub(self.len());
+        self.keys.reserve_exact(additional);
+        self.lengths.reserve_exact(additional);
+        self.dimensions.reserve_exact(additional);
+        self.framerates.reserve_exact(additional);
+        self.stamps.reserve_exact(additional);
+        self.author_refs.reserve_exact(additional);
+        self.tags_refs.reserve_exact(additional);
+        self.presence.reserve_exact(additional);
     }
 
     fn push(&mut self, entry: PropertyEntry) {
@@ -538,6 +552,12 @@ fn stamp_u32(timestamp: i64) -> u32 {
     (folded ^ (folded >> 16)) as u32
 }
 
+fn string_arena_offset(len: usize) -> Option<u32> {
+    (len <= MAX_STRING_ARENA_BYTES)
+        .then(|| u32::try_from(len).ok())
+        .flatten()
+}
+
 fn remap_string_ref(old_ref: u32, old_refs: &[u32], new_refs: &[u32]) -> u32 {
     old_refs
         .binary_search(&old_ref)
@@ -679,13 +699,17 @@ impl PropertySideTables {
                 overflow.length_ms = Some(length_ms);
             }
         }
-        if let Some(author) = data.author.as_deref().filter(|value| !value.is_empty()) {
+        if let Some(author) = data.author.as_deref().filter(|value| !value.is_empty())
+            && let Some(offset) = self.intern_str(author)
+        {
             entry.presence |= HAS_AUTHOR;
-            entry.author_ref = self.intern_str(author);
+            entry.author_ref = offset;
         }
-        if let Some(tags) = data.tags.as_deref().filter(|value| !value.is_empty()) {
+        if let Some(tags) = data.tags.as_deref().filter(|value| !value.is_empty())
+            && let Some(offset) = self.intern_str(tags)
+        {
             entry.presence |= HAS_TAGS;
-            entry.tags_ref = self.intern_str(tags);
+            entry.tags_ref = offset;
         }
         if let Some((width, height)) = data.dimensions {
             entry.presence |= HAS_DIMENSIONS;
@@ -768,14 +792,17 @@ impl PropertySideTables {
         }
         old_refs.sort_unstable();
         old_refs.dedup();
-        let live_bytes: usize = old_refs
-            .iter()
-            .map(|&offset| self.string_record_len(offset) + 2)
-            .sum();
+        let Some(live_bytes) = old_refs.iter().try_fold(0usize, |total, &offset| {
+            total.checked_add(self.string_record_len(offset) + 2)
+        }) else {
+            return;
+        };
         let mut compacted = Vec::with_capacity(live_bytes);
         let mut new_refs = Vec::with_capacity(old_refs.len());
         for &old_offset in &old_refs {
-            let new_offset = compacted.len() as u32;
+            let Some(new_offset) = string_arena_offset(compacted.len()) else {
+                return;
+            };
             self.copy_string_record(old_offset, &mut compacted);
             new_refs.push(new_offset);
         }
@@ -873,13 +900,13 @@ impl PropertySideTables {
             + self.string_cache.capacity() * size_of::<u32>()
     }
 
-    fn intern_str(&mut self, value: &str) -> u32 {
+    fn intern_str(&mut self, value: &str) -> Option<u32> {
         let mut valid_len = value.len().min(PROPERTY_STRING_MAX_BYTES);
         while valid_len > 0 && !value.is_char_boundary(valid_len) {
             valid_len -= 1;
         }
         if valid_len == 0 {
-            return 0;
+            return None;
         }
         let bytes = &value.as_bytes()[..valid_len];
         if self.string_cache.is_empty() {
@@ -891,15 +918,29 @@ impl PropertySideTables {
         if cached != 0 {
             let offset = cached - 1;
             if self.read_str(offset) == &value[..valid_len] {
-                return offset;
+                return Some(offset);
             }
         }
-        let offset = self.strings.len() as u32;
+        let record_len = valid_len + 2;
+        let fits = |strings_len: usize| {
+            strings_len
+                .checked_add(record_len)
+                .is_some_and(|end| end <= MAX_STRING_ARENA_BYTES)
+        };
+        if !fits(self.strings.len()) {
+            self.compact_strings();
+            if !fits(self.strings.len()) {
+                return None;
+            }
+        }
+        let offset = string_arena_offset(self.strings.len())?;
         self.strings
             .extend_from_slice(&(valid_len as u16).to_le_bytes());
         self.strings.extend_from_slice(bytes);
-        self.string_cache[cache_index] = offset + 1;
-        offset
+        if let Some(next) = offset.checked_add(1) {
+            self.string_cache[cache_index] = next;
+        }
+        Some(offset)
     }
 
     fn string_record_len(&self, offset: u32) -> usize {
@@ -935,6 +976,37 @@ impl PropertySideTables {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn string_arena_offset_rejects_lengths_beyond_the_guard() {
+        assert_eq!(super::string_arena_offset(0), Some(0));
+        assert_eq!(
+            super::string_arena_offset(super::MAX_STRING_ARENA_BYTES),
+            Some(u32::MAX - 1)
+        );
+        assert_eq!(
+            super::string_arena_offset(super::MAX_STRING_ARENA_BYTES + 1),
+            None
+        );
+        assert_eq!(super::string_arena_offset(usize::MAX), None);
+    }
+
+    #[test]
+    fn chunk_reserve_slot_grows_on_demand_instead_of_to_full_chunk() {
+        let mut chunk = super::PropertyChunk::default();
+        chunk.push(super::PropertyEntry::default());
+        assert_eq!(chunk.len(), 1);
+        assert!(
+            chunk.keys.capacity() < super::PROPERTY_CHUNK_KEYS,
+            "first push must not reserve a whole chunk"
+        );
+        assert!(chunk.keys.capacity() >= 1);
+        for _ in 0..super::PROPERTY_CHUNK_KEYS {
+            chunk.push(super::PropertyEntry::default());
+        }
+        assert_eq!(chunk.len(), super::PROPERTY_CHUNK_KEYS + 1);
+        assert!(chunk.keys.capacity() >= chunk.len());
+    }
+
     #[test]
     fn property_stamps_keep_filetime_ticks_distinct() {
         let first = 133_800_000_000_000_000i64;
