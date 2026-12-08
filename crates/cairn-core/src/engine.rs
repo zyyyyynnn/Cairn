@@ -396,7 +396,7 @@ fn evaluate_compiled_term(
     if term.file_only && rec.is_dir() {
         return false;
     }
-    if (term.folder_only || term.empty_folder_only) && !rec.is_dir() {
+    if (term.folder_only || term.hierarchy.empty_folder_only) && !rec.is_dir() {
         return false;
     }
     if let Some(af) = term.attrib_filter

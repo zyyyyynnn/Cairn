@@ -9,13 +9,14 @@ use serde::{Deserialize, Serialize};
 use super::SearchTerm;
 
 #[derive(Clone, Debug, Default, PartialEq)]
-pub struct HierarchyConstraints {
+pub(crate) struct HierarchyConstraints {
     pub(crate) parent_filter: Option<String>,
     pub(crate) depth_filter: Option<SizeFilter>,
     pub(crate) child_filter: Option<String>,
     pub(crate) child_count_filter: Option<SizeFilter>,
     pub(crate) child_file_count_filter: Option<SizeFilter>,
     pub(crate) child_folder_count_filter: Option<SizeFilter>,
+    pub(crate) empty_folder_only: bool,
 }
 
 impl HierarchyConstraints {
@@ -26,11 +27,23 @@ impl HierarchyConstraints {
             && self.child_count_filter.is_none()
             && self.child_file_count_filter.is_none()
             && self.child_folder_count_filter.is_none()
+            && !self.empty_folder_only
+    }
+
+    pub(crate) fn needs_oracle(&self) -> bool {
+        self.depth_filter.is_some() || self.child_filter.is_some() || self.needs_counts()
+    }
+
+    pub(crate) fn needs_counts(&self) -> bool {
+        self.empty_folder_only
+            || self.child_count_filter.is_some()
+            || self.child_file_count_filter.is_some()
+            || self.child_folder_count_filter.is_some()
     }
 }
 
 #[derive(Clone, Debug, Default, PartialEq)]
-pub struct PropertyConstraints {
+pub(crate) struct PropertyConstraints {
     pub(crate) length_filter: Option<SizeFilter>,
     pub(crate) author_filter: Option<String>,
     pub(crate) tags_filter: Option<String>,

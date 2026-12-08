@@ -9,6 +9,8 @@ use memchr::memmem::Finder;
 use regex::{Regex, RegexBuilder};
 use std::collections::HashMap;
 
+const REGEX_SIZE_LIMIT: usize = 1 << 20;
+
 #[derive(Clone, Debug)]
 pub(super) struct CompiledTermPlan {
     pub(super) term: SearchTerm,
@@ -31,16 +33,16 @@ impl CompiledTermPlan {
             .iter()
             .any(|pattern| pattern.contains('*') || pattern.contains('?'));
         let mut owned_term = term.clone();
-        let regex = if term.is_regex {
+        let regex = if term.is_regex && !term.pinyin && !term.match_nothing && !term.text.is_empty()
+        {
             match RegexBuilder::new(&term.text)
                 .case_insensitive(!term.case_sensitive)
+                .size_limit(REGEX_SIZE_LIMIT)
                 .build()
             {
                 Ok(compiled) => Some(compiled),
                 Err(_) => {
-                    if !term.pinyin {
-                        owned_term.match_nothing = true;
-                    }
+                    owned_term.match_nothing = true;
                     None
                 }
             }
@@ -219,5 +221,27 @@ mod tests {
             !pinyin.term.match_nothing,
             "pinyin terms keep matching when the regex is invalid"
         );
+        assert!(
+            pinyin.regex.is_none(),
+            "pinyin terms skip regex compilation"
+        );
+    }
+
+    #[test]
+    fn regex_compilation_is_skipped_for_empty_and_always_false_terms() {
+        let empty = CompiledTermPlan::compile(&SearchTerm {
+            is_regex: true,
+            ..Default::default()
+        });
+        assert!(empty.regex.is_none());
+
+        let always_false = CompiledTermPlan::compile(&SearchTerm {
+            text: "abc".to_string(),
+            is_regex: true,
+            match_nothing: true,
+            ..Default::default()
+        });
+        assert!(always_false.regex.is_none());
+        assert!(always_false.term.match_nothing);
     }
 }
