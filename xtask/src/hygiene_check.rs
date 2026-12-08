@@ -18,9 +18,9 @@ use ci_scan::{
 };
 
 pub(crate) use source_scan::{
-    ScannedSource, collect_rust_files, is_ident_char, match_quoted_string_prefix,
-    match_raw_string_start, scan_quoted_string, scan_raw_string, scan_rust_source,
-    try_skip_char_literal, try_skip_comment,
+    ScannedSource, collect_rs_recursive, collect_rust_files, is_ident_char,
+    match_quoted_string_prefix, match_raw_string_start, scan_quoted_string, scan_raw_string,
+    scan_rust_source, try_skip_char_literal, try_skip_comment,
 };
 
 use crate::gate_common::normalize_rel;
@@ -51,12 +51,21 @@ const FORBID_UNSAFE_ENTRYPOINTS: &[&str] = &[
     "xtask/src/main.rs",
 ];
 
+#[cfg(test)]
 pub(crate) fn check_hygiene_summary(workspace: &Path) -> Result<String, String> {
+    let inventory = crate::gate_common::WorkspaceInventory::collect(workspace)?;
+    check_hygiene_with_inventory(workspace, &inventory)
+}
+
+pub(crate) fn check_hygiene_with_inventory(
+    workspace: &Path,
+    inventory: &crate::gate_common::WorkspaceInventory,
+) -> Result<String, String> {
     let mut violations = Vec::new();
 
-    let rust_files = collect_rust_files(workspace)?;
+    let rust_files = inventory.rust_files().to_vec();
     let member_count = check_workspace_lints(workspace, &mut violations)?;
-    let ignored_count = check_sources(workspace, &rust_files, &mut violations)?;
+    let ignored_count = check_sources(workspace, &rust_files, inventory, &mut violations)?;
     let copy_count = check_copy_symbols(workspace, &mut violations)?;
 
     if !violations.is_empty() {
@@ -467,10 +476,11 @@ fn inherits_workspace_key(manifest: &toml::Table, path: &[&str]) -> bool {
 fn check_sources(
     workspace: &Path,
     rust_files: &[PathBuf],
+    inventory: &crate::gate_common::WorkspaceInventory,
     violations: &mut Vec<String>,
 ) -> Result<usize, String> {
     let per_file = crate::gate_common::parallel_try_map(rust_files, |file| {
-        let text = fs::read_to_string(file).map_err(|err| format!("{}: {err}", file.display()))?;
+        let text = inventory.text(file)?;
         let rel = normalize_rel(workspace, file);
         let crate_name = crate_name_for(&rel);
         let scanned = scan_rust_source(&text);

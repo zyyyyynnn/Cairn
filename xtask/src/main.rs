@@ -173,56 +173,77 @@ struct Gate {
     name: &'static str,
     docs_only: bool,
     repro: &'static str,
-    run: fn(&Path) -> Result<String, String>,
+    run: fn(&Path, &gate_common::WorkspaceInventory) -> Result<String, String>,
+}
+
+fn docs_gate(
+    workspace: &Path,
+    _inventory: &gate_common::WorkspaceInventory,
+) -> Result<String, String> {
+    docs_check::check_docs_summary(workspace)
+}
+
+fn version_gate(
+    workspace: &Path,
+    _inventory: &gate_common::WorkspaceInventory,
+) -> Result<String, String> {
+    version_check::check_versions_summary(workspace)
+}
+
+fn changelog_gate(
+    workspace: &Path,
+    _inventory: &gate_common::WorkspaceInventory,
+) -> Result<String, String> {
+    changelog_check::check_changelog_summary(workspace)
 }
 
 const GATE_I18N: Gate = Gate {
     name: "i18n",
     docs_only: false,
     repro: "cargo xtask check-i18n",
-    run: i18n_check::check_i18n_summary,
+    run: i18n_check::check_i18n_with_inventory,
 };
 const GATE_SIZE: Gate = Gate {
     name: "size",
     docs_only: false,
     repro: "cargo xtask check-size",
-    run: size_check::check_size_summary,
+    run: size_check::check_size_with_inventory,
 };
 const GATE_TESTS: Gate = Gate {
     name: "tests",
     docs_only: false,
     repro: "cargo xtask check-tests",
-    run: tests_gate::check_tests_summary,
+    run: tests_gate::check_tests_with_inventory,
 };
 const GATE_COMMENTS: Gate = Gate {
     name: "comments",
     docs_only: false,
     repro: "cargo xtask check-comments",
-    run: comment_check::check_comments_summary,
+    run: comment_check::check_comments_with_inventory,
 };
 const GATE_DOCS: Gate = Gate {
     name: "docs",
     docs_only: true,
     repro: "cargo xtask check-docs",
-    run: docs_check::check_docs_summary,
+    run: docs_gate,
 };
 const GATE_HYGIENE: Gate = Gate {
     name: "hygiene",
     docs_only: true,
     repro: "cargo xtask check-hygiene",
-    run: hygiene_check::check_hygiene_summary,
+    run: hygiene_check::check_hygiene_with_inventory,
 };
 const GATE_VERSION: Gate = Gate {
     name: "version",
     docs_only: true,
     repro: "cargo xtask check-hygiene",
-    run: version_check::check_versions_summary,
+    run: version_gate,
 };
 const GATE_CHANGELOG: Gate = Gate {
     name: "changelog",
     docs_only: true,
     repro: "cargo xtask check-changelog",
-    run: changelog_check::check_changelog_summary,
+    run: changelog_gate,
 };
 
 const GATES: &[Gate] = &[
@@ -244,6 +265,17 @@ fn run_gates_parallel(
     workspace: &Path,
     selected: &[Gate],
 ) -> Vec<(Gate, std::time::Duration, Result<String, String>)> {
+    let inventory = match gate_common::WorkspaceInventory::collect(workspace) {
+        Ok(inventory) => std::sync::Arc::new(inventory),
+        Err(error) => {
+            return selected
+                .iter()
+                .copied()
+                .map(|gate| (gate, std::time::Duration::ZERO, Err(error.clone())))
+                .collect();
+        }
+    };
+    let inventory = inventory.as_ref();
     std::thread::scope(|scope| {
         let handles: Vec<_> = selected
             .iter()
@@ -251,7 +283,7 @@ fn run_gates_parallel(
                 let run = gate.run;
                 scope.spawn(move || {
                     let started = Instant::now();
-                    let outcome = run(workspace);
+                    let outcome = run(workspace, inventory);
                     (started.elapsed(), outcome)
                 })
             })
@@ -310,9 +342,23 @@ fn run_check(workspace: &Path, docs_only: bool, fail_fast: bool) -> bool {
         .collect();
     let mut records = Vec::with_capacity(selected.len());
     if fail_fast {
+        let inventory = match gate_common::WorkspaceInventory::collect(workspace) {
+            Ok(inventory) => std::sync::Arc::new(inventory),
+            Err(error) => {
+                if let Some(gate) = selected.first().copied() {
+                    records.push(gate_record(
+                        workspace,
+                        gate,
+                        std::time::Duration::ZERO,
+                        Err(error),
+                    ));
+                }
+                return finish_check_report(mode, &records, started.elapsed(), !fail_fast);
+            }
+        };
         for gate in selected {
             let gate_started = Instant::now();
-            let outcome = (gate.run)(workspace);
+            let outcome = (gate.run)(workspace, &inventory);
             let failed = outcome.is_err();
             records.push(gate_record(
                 workspace,
@@ -594,8 +640,14 @@ fn run_gate_command(
     command: &str,
     selected: &[&Gate],
 ) -> ExitCode {
+    let inventory = match gate_common::WorkspaceInventory::collect(workspace) {
+        Ok(inventory) => inventory,
+        Err(error) => {
+            return finish_standalone(mode, command, Some(workspace), Err(error));
+        }
+    };
     for gate in selected {
-        match (gate.run)(workspace) {
+        match (gate.run)(workspace, &inventory) {
             Ok(summary) => print_gate_pass(mode, gate.name, &summary),
             Err(error) => {
                 return finish_standalone(mode, command, Some(workspace), Err(error));

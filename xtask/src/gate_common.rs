@@ -6,7 +6,7 @@
 //! item attribute access, bidirectional counter ratchets and exemption validation.
 
 use std::collections::{BTreeMap, BTreeSet};
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::thread;
 
 use syn::{Attribute, Item};
@@ -51,6 +51,55 @@ where
         }
         Ok(results)
     })
+}
+
+pub(crate) struct WorkspaceInventory {
+    rust_files: Vec<PathBuf>,
+    contents: BTreeMap<PathBuf, std::sync::Arc<String>>,
+}
+
+impl WorkspaceInventory {
+    pub(crate) fn collect(workspace: &Path) -> Result<Self, String> {
+        let rust_files = match crate::hygiene_check::collect_rust_files(workspace) {
+            Ok(files) => files,
+            Err(err) if !workspace.join("Cargo.toml").is_file() => {
+                let mut files = Vec::new();
+                crate::hygiene_check::collect_rs_recursive(workspace, &mut files)?;
+                files.sort();
+                files.dedup();
+                files
+            }
+            Err(err) => return Err(err),
+        };
+        let entries = parallel_try_map(&rust_files, |file| {
+            let text = std::fs::read_to_string(file)
+                .map_err(|err| format!("{}: {err}", file.display()))?;
+            Ok((file.clone(), std::sync::Arc::new(text)))
+        })?;
+        Ok(Self {
+            rust_files,
+            contents: entries.into_iter().collect(),
+        })
+    }
+
+    pub(crate) fn rust_files(&self) -> &[PathBuf] {
+        &self.rust_files
+    }
+
+    pub(crate) fn text(&self, path: &Path) -> Result<std::sync::Arc<String>, String> {
+        self.contents
+            .get(path)
+            .cloned()
+            .ok_or_else(|| format!("{}: not in workspace inventory", path.display()))
+    }
+
+    pub(crate) fn files_under(&self, dir: &Path) -> Vec<PathBuf> {
+        self.rust_files
+            .iter()
+            .filter(|file| file.starts_with(dir))
+            .cloned()
+            .collect()
+    }
 }
 
 pub(crate) fn normalize_rel(workspace: &Path, path: &Path) -> String {

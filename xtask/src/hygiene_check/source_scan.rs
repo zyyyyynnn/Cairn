@@ -315,7 +315,7 @@ pub(crate) fn collect_rust_files(workspace: &Path) -> Result<Vec<PathBuf>, Strin
     Ok(files)
 }
 
-fn collect_rs_recursive(dir: &Path, files: &mut Vec<PathBuf>) -> Result<(), String> {
+pub(crate) fn collect_rs_recursive(dir: &Path, files: &mut Vec<PathBuf>) -> Result<(), String> {
     let entries = fs::read_dir(dir).map_err(|err| format!("{}: {err}", dir.display()))?;
     for entry in entries {
         let entry = entry.map_err(|err| format!("{}: {err}", dir.display()))?;

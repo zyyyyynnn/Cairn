@@ -6,6 +6,7 @@
 //! stripped) stays under 1000 lines, with an exact ratchet for historical overruns.
 
 use std::collections::BTreeMap;
+#[cfg(test)]
 use std::fs;
 use std::path::Path;
 
@@ -14,7 +15,6 @@ use syn::spanned::Spanned;
 use syn::{Fields, ImplItem, Item, TraitItem};
 
 use crate::gate_common::{capped_ratchet, is_standalone_test_file, item_attrs, normalize_rel};
-use crate::hygiene_check::collect_rust_files;
 use crate::visibility::has_cfg_test;
 
 const MAX_LINES: usize = 2000;
@@ -27,8 +27,11 @@ const PROD_BASELINE: &[(&str, usize)] = &[
     ("crates/cairn-setup/src/view.rs", 1129),
 ];
 
-pub(crate) fn check_size_summary(workspace: &Path) -> Result<String, String> {
-    check_with_baseline_summary(workspace, PROD_BASELINE)
+pub(crate) fn check_size_with_inventory(
+    workspace: &Path,
+    inventory: &crate::gate_common::WorkspaceInventory,
+) -> Result<String, String> {
+    check_with_baseline_inventory(workspace, inventory, PROD_BASELINE)
 }
 
 #[cfg(test)]
@@ -36,17 +39,24 @@ fn check_with_baseline(workspace: &Path, baseline: &[(&str, usize)]) -> Result<(
     check_with_baseline_summary(workspace, baseline).map(|_| ())
 }
 
+#[cfg(test)]
 fn check_with_baseline_summary(
     workspace: &Path,
     baseline: &[(&str, usize)],
 ) -> Result<String, String> {
-    let mut files = collect_rust_files(workspace)?;
-    files.sort();
-    files.dedup();
+    let inventory = crate::gate_common::WorkspaceInventory::collect(workspace)?;
+    check_with_baseline_inventory(workspace, &inventory, baseline)
+}
+
+fn check_with_baseline_inventory(
+    workspace: &Path,
+    inventory: &crate::gate_common::WorkspaceInventory,
+    baseline: &[(&str, usize)],
+) -> Result<String, String> {
+    let files = inventory.rust_files().to_vec();
 
     let stats = crate::gate_common::parallel_try_map(&files, |file| {
-        let text =
-            fs::read_to_string(file).map_err(|error| format!("{}: {error}", file.display()))?;
+        let text = inventory.text(file)?;
         let count = text.lines().count();
         let parsed = syn::parse_file(&text)
             .map_err(|error| format!("{}: unable to parse Rust: {error}", file.display()))?;

@@ -28,7 +28,16 @@ use xtask::versioning::normalize_path;
 
 const LOCALE_NAMES: [&str; 2] = ["zh-CN", "en-US"];
 
+#[cfg(test)]
 pub(crate) fn check_i18n_summary(workspace: &Path) -> Result<String, String> {
+    let inventory = crate::gate_common::WorkspaceInventory::collect(workspace)?;
+    check_i18n_with_inventory(workspace, &inventory)
+}
+
+pub(crate) fn check_i18n_with_inventory(
+    workspace: &Path,
+    inventory: &crate::gate_common::WorkspaceInventory,
+) -> Result<String, String> {
     let mut report = String::new();
     let mut checked = 0usize;
 
@@ -38,7 +47,7 @@ pub(crate) fn check_i18n_summary(workspace: &Path) -> Result<String, String> {
             continue;
         }
         checked += 1;
-        if let Err(problems) = check_crate(&crate_dir, &locales) {
+        if let Err(problems) = check_crate(&crate_dir, &locales, inventory) {
             let _ = writeln!(report, "{problems}");
         }
     }
@@ -75,7 +84,11 @@ fn crate_dirs(workspace: &Path) -> Vec<PathBuf> {
     dirs
 }
 
-fn check_crate(crate_dir: &Path, locales_dir: &Path) -> Result<(), String> {
+fn check_crate(
+    crate_dir: &Path,
+    locales_dir: &Path,
+    inventory: &crate::gate_common::WorkspaceInventory,
+) -> Result<(), String> {
     let crate_name = crate_dir.file_name().map_or_else(
         || crate_dir.to_string_lossy().to_string(),
         |name| name.to_string_lossy().to_string(),
@@ -138,7 +151,7 @@ fn check_crate(crate_dir: &Path, locales_dir: &Path) -> Result<(), String> {
         );
     }
 
-    let literals = collect_literals(&crate_dir.join("src"));
+    let literals = collect_literals(&crate_dir.join("src"), inventory);
     let namespaces = namespaces(&zh);
 
     let undefined: Vec<&String> = literals
@@ -320,13 +333,16 @@ fn composition_prefixes(literals: &BTreeMap<String, Vec<String>>) -> Vec<String>
     prefixes
 }
 
-fn collect_literals(src_dir: &Path) -> BTreeMap<String, Vec<String>> {
+fn collect_literals(
+    src_dir: &Path,
+    inventory: &crate::gate_common::WorkspaceInventory,
+) -> BTreeMap<String, Vec<String>> {
     let mut scanned_files = Vec::new();
     let mut excluded_files = BTreeSet::new();
     let mut excluded_dirs = BTreeSet::new();
 
-    for path in rust_sources(src_dir) {
-        let Ok(text) = fs::read_to_string(&path) else {
+    for path in inventory.files_under(src_dir) {
+        let Ok(text) = inventory.text(&path) else {
             continue;
         };
         let scan = scan_source(&path, &text);
@@ -359,23 +375,6 @@ fn collect_literals(src_dir: &Path) -> BTreeMap<String, Vec<String>> {
         }
     }
     literals
-}
-
-fn rust_sources(dir: &Path) -> Vec<PathBuf> {
-    let mut files = Vec::new();
-    let Ok(entries) = fs::read_dir(dir) else {
-        return files;
-    };
-    for entry in entries.filter_map(Result::ok) {
-        let path = entry.path();
-        if path.is_dir() {
-            files.extend(rust_sources(&path));
-        } else if path.extension().is_some_and(|ext| ext == "rs") {
-            files.push(path);
-        }
-    }
-    files.sort();
-    files
 }
 
 struct ScannedLiterals {

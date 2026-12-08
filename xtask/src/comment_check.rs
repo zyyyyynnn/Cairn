@@ -10,7 +10,7 @@
 //! public contracts.
 
 use crate::gate_common::{normalize_rel, parallel_try_map};
-use crate::hygiene_check::{ScannedSource, collect_rust_files, is_ident_char, scan_rust_source};
+use crate::hygiene_check::{ScannedSource, is_ident_char, scan_rust_source};
 use crate::visibility::{FileVisibility, VisibilityIndex, has_cfg_test};
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
@@ -30,10 +30,19 @@ struct PreScannedCommentFile {
     needs_doc_check: bool,
 }
 
+#[cfg(test)]
 pub(crate) fn check_comments_summary(workspace: &Path) -> Result<String, String> {
-    let files = collect_rust_files(workspace)?;
+    let inventory = crate::gate_common::WorkspaceInventory::collect(workspace)?;
+    check_comments_with_inventory(workspace, &inventory)
+}
+
+pub(crate) fn check_comments_with_inventory(
+    workspace: &Path,
+    inventory: &crate::gate_common::WorkspaceInventory,
+) -> Result<String, String> {
+    let files = inventory.rust_files().to_vec();
     let prescanned = parallel_try_map(&files, |file| {
-        let text = fs::read_to_string(file).map_err(|err| format!("{}: {err}", file.display()))?;
+        let text = inventory.text(file)?.to_string();
         let canonical =
             fs::canonicalize(file).map_err(|err| format!("{}: {err}", file.display()))?;
         let rel = normalize_rel(workspace, file);
