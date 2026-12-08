@@ -127,7 +127,7 @@ enum Commands {
         #[arg(default_value = ".")]
         workspace: PathBuf,
     },
-    /// Package the GPUI setup (CairnSetup.exe), WiX MSI, and SHA256 checksums (REL-01, REL-02, REL-04)
+    /// Package the GPUI setup (CairnSetup.exe), WiX MSI, and SHA256 checksums
     #[cfg(feature = "package")]
     Package {
         #[arg(short, long, default_value = "dist")]
@@ -537,6 +537,20 @@ fn verify_test_args(packages: &[String], use_nextest: bool, verbose: bool) -> Ve
     args
 }
 
+fn service_tests_selected(packages: &[String]) -> bool {
+    packages.is_empty() || packages.iter().any(|package| package == "cairn-service")
+}
+
+fn worker_prebuild_args() -> Vec<String> {
+    vec![
+        "build".to_string(),
+        "-p".to_string(),
+        "cairn-worker".to_string(),
+        "--bin".to_string(),
+        "CairnWorker".to_string(),
+    ]
+}
+
 fn has_cargo_nextest(workspace: &Path) -> bool {
     let cargo = env::var_os("CARGO").unwrap_or_else(|| OsString::from("cargo"));
     Command::new(cargo)
@@ -563,7 +577,8 @@ fn run_verify(
         packages.join(", ")
     };
     print_title(mode, "Cairn Verify", Some(&scope_label));
-    let total = if skip_tests { 3 } else { 4 };
+    let prebuild_worker = !skip_tests && service_tests_selected(&packages);
+    let total = 3 + usize::from(!skip_tests) + usize::from(prebuild_worker);
     let mut runner = StepRunner::new(mode, total);
 
     let fmt_args = vec![
@@ -643,6 +658,20 @@ fn run_verify(
         return runner.finish();
     }
 
+    if prebuild_worker {
+        let prebuild_args = worker_prebuild_args();
+        let prebuild_repro = format!("cargo {}", prebuild_args.join(" "));
+        let prebuild = runner.run_step(
+            "worker-prebuild",
+            "CairnWorker built",
+            Some(prebuild_repro),
+            || run_cargo(&workspace, mode, &prebuild_args),
+        );
+        if prebuild.is_err() && !keep_going {
+            return runner.finish();
+        }
+    }
+
     if !skip_tests {
         let test_args = verify_test_args(&packages, use_nextest, verbose);
         let test_repro = format!("cargo {}", test_args.join(" "));
@@ -676,6 +705,7 @@ fn run_gate_command(
     } else {
         (gate_common::WorkspaceInventory::empty(), None)
     };
+    let mut failures: Vec<String> = Vec::new();
     for gate in selected {
         let outcome = if gate.needs_inventory {
             match &collect_error {
@@ -687,12 +717,14 @@ fn run_gate_command(
         };
         match outcome {
             Ok(summary) => print_gate_pass(mode, gate.name, &summary),
-            Err(error) => {
-                return finish_standalone(mode, command, Some(workspace), Err(error));
-            }
+            Err(error) => failures.push(format!("{}:\n{}", gate.name, error)),
         }
     }
-    ExitCode::SUCCESS
+    if failures.is_empty() {
+        ExitCode::SUCCESS
+    } else {
+        finish_standalone(mode, command, Some(workspace), Err(failures.join("\n\n")))
+    }
 }
 
 fn finish_standalone(
@@ -800,7 +832,22 @@ fn main() -> ExitCode {
 
 #[cfg(test)]
 mod tests {
-    use super::verify_test_args;
+    use super::{service_tests_selected, verify_test_args, worker_prebuild_args};
+
+    #[test]
+    fn worker_prebuild_scopes_to_service_test_selection() {
+        assert!(service_tests_selected(&[]));
+        assert!(service_tests_selected(&["cairn-service".to_string()]));
+        assert!(!service_tests_selected(&["cairn-core".to_string()]));
+        assert!(!service_tests_selected(&[
+            "cairn-core".to_string(),
+            "cairn-ntfs".to_string()
+        ]));
+        let args = worker_prebuild_args();
+        assert_eq!(args.first().map(String::as_str), Some("build"));
+        assert!(args.iter().any(|arg| arg == "cairn-worker"), "{args:?}");
+        assert!(args.iter().any(|arg| arg == "CairnWorker"), "{args:?}");
+    }
 
     #[test]
     fn verify_test_args_selects_nextest_when_available_or_falls_back_to_cargo_test() {
