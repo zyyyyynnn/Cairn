@@ -99,29 +99,12 @@ pub(super) fn secure_staging_root(root: &Path) -> std::io::Result<()> {
 }
 
 pub(super) fn open_staging_directory(path: &Path, write: bool) -> std::io::Result<OwnedHandle> {
-    let wide_path = wide(path.as_os_str());
     let access = if write {
         GENERIC_READ | READ_CONTROL | WRITE_DAC | WRITE_OWNER
     } else {
         GENERIC_READ | READ_CONTROL
     };
-    // SAFETY: `wide_path` is null-terminated and null security attributes select the defaults;
-    // the returned handle is owned by the guard.
-    let handle = unsafe {
-        CreateFileW(
-            wide_path.as_ptr(),
-            access,
-            FILE_SHARE_READ,
-            std::ptr::null(),
-            OPEN_EXISTING,
-            FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_REPARSE_POINT,
-            std::ptr::null_mut(),
-        )
-    };
-    if handle.is_null() || handle == INVALID_HANDLE_VALUE {
-        return Err(std::io::Error::last_os_error());
-    }
-    Ok(OwnedHandle::from_raw(handle))
+    crate::fs_cleanup::open_handle(path, access, FILE_SHARE_READ)
 }
 
 fn secure_existing_staging_root(root: &Path, owner: PSID, dacl: *mut ACL) -> std::io::Result<()> {
@@ -243,8 +226,11 @@ where
         if !is_stale(&name, age, &metadata) {
             continue;
         }
-        if let Ok(handle) = open_cleanup_handle(&entry.path()) {
-            let _ = remove_opened_tree(handle, &entry.path(), true);
+        if let Err(error) = crate::fs_cleanup::remove_tree(&entry.path()) {
+            tracing::warn!(
+                "stale staging cleanup failed for {}: {error}",
+                entry.path().display()
+            );
         }
     }
 }

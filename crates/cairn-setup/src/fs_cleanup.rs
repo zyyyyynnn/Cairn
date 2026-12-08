@@ -5,11 +5,23 @@
 //! Handle-verified deletion shared by the gui platform layer and the always-compiled
 //! payload reader, so both feature builds delete through the same checked path.
 
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
+#[cfg(all(windows, feature = "gui"))]
+use windows_sys::Win32::Foundation::ERROR_SUCCESS;
 #[cfg(windows)]
 use windows_sys::Win32::Foundation::{CloseHandle, HANDLE, INVALID_HANDLE_VALUE};
-#[cfg(windows)]
+#[cfg(all(windows, feature = "gui"))]
+use windows_sys::Win32::Security::Authorization::{SE_FILE_OBJECT, SetSecurityInfo};
+#[cfg(all(windows, feature = "gui"))]
+use windows_sys::Win32::Security::{
+    ACL, DACL_SECURITY_INFORMATION, OWNER_SECURITY_INFORMATION,
+    PROTECTED_DACL_SECURITY_INFORMATION, PSID,
+};
+#[cfg(all(windows, feature = "gui"))]
+use windows_sys::Win32::Storage::FileSystem::{
+    BY_HANDLE_FILE_INFORMATION, GetFileInformationByHandle,
+};
 use windows_sys::Win32::Storage::FileSystem::{
     CreateFileW, DELETE, FILE_ATTRIBUTE_DIRECTORY, FILE_ATTRIBUTE_REPARSE_POINT,
     FILE_ATTRIBUTE_TAG_INFO, FILE_DISPOSITION_FLAG_DELETE,
@@ -113,6 +125,43 @@ impl OwnedHandle {
         Ok(())
     }
 
+    #[cfg(feature = "gui")]
+    pub(crate) fn file_identity(&self) -> std::io::Result<(u32, u32, u32)> {
+        let mut info = BY_HANDLE_FILE_INFORMATION::default();
+        // SAFETY: the handle is open and `info` is the structure the call writes.
+        if unsafe { GetFileInformationByHandle(self.raw(), &raw mut info) } == 0 {
+            return Err(std::io::Error::last_os_error());
+        }
+        Ok((
+            info.dwVolumeSerialNumber,
+            info.nFileIndexHigh,
+            info.nFileIndexLow,
+        ))
+    }
+
+    #[cfg(feature = "gui")]
+    pub(crate) fn set_security(&self, owner: PSID, dacl: *mut ACL) -> std::io::Result<()> {
+        // SAFETY: the handle is open with WRITE_DAC/WRITE_OWNER; `owner` and `dacl` belong to the
+        // live descriptor built by `secure_staging_root`.
+        let error = unsafe {
+            SetSecurityInfo(
+                self.raw(),
+                SE_FILE_OBJECT,
+                OWNER_SECURITY_INFORMATION
+                    | DACL_SECURITY_INFORMATION
+                    | PROTECTED_DACL_SECURITY_INFORMATION,
+                owner,
+                std::ptr::null_mut(),
+                dacl,
+                std::ptr::null_mut(),
+            )
+        };
+        if error != ERROR_SUCCESS {
+            return Err(std::io::Error::from_raw_os_error(error as i32));
+        }
+        Ok(())
+    }
+
     pub(crate) fn staging_attributes(&self) -> std::io::Result<u32> {
         let mut info = FILE_ATTRIBUTE_TAG_INFO::default();
         // SAFETY: the handle is open and `info` is writable storage for the exact structure the class writes.
@@ -142,15 +191,19 @@ impl Drop for OwnedHandle {
     }
 }
 
-pub(crate) fn open_cleanup_handle(path: &Path) -> std::io::Result<OwnedHandle> {
+pub(crate) fn open_handle(
+    path: &Path,
+    access: u32,
+    share_mode: u32,
+) -> std::io::Result<OwnedHandle> {
     let wide_path = crate::win32_wide::to_wide_path_nul(path);
     // SAFETY: `wide_path` is null-terminated and null security attributes select the defaults;
     // the returned handle is owned by the guard.
     let handle = unsafe {
         CreateFileW(
             wide_path.as_ptr(),
-            DELETE | SYNCHRONIZE,
-            FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
+            access,
+            share_mode,
             std::ptr::null(),
             OPEN_EXISTING,
             FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_REPARSE_POINT,
@@ -161,6 +214,14 @@ pub(crate) fn open_cleanup_handle(path: &Path) -> std::io::Result<OwnedHandle> {
         return Err(std::io::Error::last_os_error());
     }
     Ok(OwnedHandle(handle))
+}
+
+pub(crate) fn open_cleanup_handle(path: &Path) -> std::io::Result<OwnedHandle> {
+    open_handle(
+        path,
+        DELETE | SYNCHRONIZE,
+        FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
+    )
 }
 
 pub(crate) fn remove_opened_tree(
@@ -205,24 +266,64 @@ pub(crate) fn remove_dir_tree_safe(expected_root: &Path, target: &Path) -> std::
             ),
         )
     })?;
+    remove_tree_inner(target, false)
+}
+
+pub(crate) fn remove_tree(path: &Path) -> std::io::Result<()> {
+    remove_tree_inner(path, true)
+}
+
+fn remove_tree_inner(path: &Path, allow_reparse: bool) -> std::io::Result<()> {
     #[cfg(windows)]
     {
-        let handle = match open_cleanup_handle(target) {
-            Ok(handle) => handle,
-            Err(err) if err.kind() == std::io::ErrorKind::NotFound => return Ok(()),
-            Err(err) => return Err(err),
-        };
-        remove_opened_tree(handle, target, false)
+        match open_cleanup_handle(path) {
+            Ok(handle) => remove_opened_tree(handle, path, allow_reparse),
+            Err(err) if err.kind() == std::io::ErrorKind::NotFound => Ok(()),
+            Err(err) => Err(err),
+        }
     }
     #[cfg(not(windows))]
     {
-        match std::fs::symlink_metadata(target) {
-            Ok(metadata) if metadata.is_dir() && !metadata.file_type().is_symlink() => {
-                std::fs::remove_dir_all(target)
+        let _ = allow_reparse;
+        remove_tree_nonwindows(path)
+    }
+}
+
+#[cfg(not(windows))]
+fn remove_tree_nonwindows(path: &Path) -> std::io::Result<()> {
+    match std::fs::symlink_metadata(path) {
+        Ok(metadata) if metadata.file_type().is_symlink() || !metadata.is_dir() => {
+            std::fs::remove_file(path)
+        }
+        Ok(_) => {
+            for entry in std::fs::read_dir(path)? {
+                remove_tree_nonwindows(&entry?.path())?;
             }
-            Ok(_) => std::fs::remove_file(target),
-            Err(err) if err.kind() == std::io::ErrorKind::NotFound => Ok(()),
-            Err(err) => Err(err),
+            std::fs::remove_dir(path)
+        }
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => Ok(()),
+        Err(err) => Err(err),
+    }
+}
+
+pub(crate) struct CleanupGuard {
+    path: Option<PathBuf>,
+}
+
+impl CleanupGuard {
+    pub(crate) fn new(path: PathBuf) -> Self {
+        Self { path: Some(path) }
+    }
+
+    pub(crate) fn disarm(&mut self) {
+        self.path = None;
+    }
+}
+
+impl Drop for CleanupGuard {
+    fn drop(&mut self) {
+        if let Some(path) = self.path.take() {
+            let _ = remove_tree(&path);
         }
     }
 }

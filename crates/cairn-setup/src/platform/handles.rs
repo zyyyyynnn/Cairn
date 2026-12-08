@@ -22,43 +22,6 @@ use windows_sys::Win32::Storage::FileSystem::{
 use windows_sys::Win32::System::Registry::{HKEY, REG_SAM_FLAGS, RegCloseKey, RegOpenKeyExW};
 use windows_sys::Win32::System::Services::{CloseServiceHandle, SC_HANDLE};
 
-impl crate::fs_cleanup::OwnedHandle {
-    pub(crate) fn file_identity(&self) -> std::io::Result<(u32, u32, u32)> {
-        let mut info = BY_HANDLE_FILE_INFORMATION::default();
-        // SAFETY: the handle is open and `info` is the structure the call writes.
-        if unsafe { GetFileInformationByHandle(self.raw(), &raw mut info) } == 0 {
-            return Err(std::io::Error::last_os_error());
-        }
-        Ok((
-            info.dwVolumeSerialNumber,
-            info.nFileIndexHigh,
-            info.nFileIndexLow,
-        ))
-    }
-
-    pub(crate) fn set_security(&self, owner: PSID, dacl: *mut ACL) -> std::io::Result<()> {
-        // SAFETY: the handle is open with WRITE_DAC/WRITE_OWNER; `owner` and `dacl` belong to the
-        // live descriptor built by `secure_staging_root`.
-        let error = unsafe {
-            SetSecurityInfo(
-                self.raw(),
-                SE_FILE_OBJECT,
-                OWNER_SECURITY_INFORMATION
-                    | DACL_SECURITY_INFORMATION
-                    | PROTECTED_DACL_SECURITY_INFORMATION,
-                owner,
-                std::ptr::null_mut(),
-                dacl,
-                std::ptr::null_mut(),
-            )
-        };
-        if error != ERROR_SUCCESS {
-            return Err(std::io::Error::from_raw_os_error(error as i32));
-        }
-        Ok(())
-    }
-}
-
 pub(crate) struct OwnedHkey(HKEY);
 
 impl OwnedHkey {
