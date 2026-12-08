@@ -65,44 +65,60 @@ fn check_with_baseline_inventory(
         let prod = (!standalone).then(|| production_lines(&parsed, count));
         let standalone_public = (standalone && rel.split('/').any(|segment| segment == "src"))
             .then(|| {
-                parsed.items.iter().find_map(|item| {
-                    if has_cfg_test(item_attrs(item)) {
-                        return None;
-                    }
-                    match item {
-                        Item::Const(i) if matches!(i.vis, syn::Visibility::Public(_)) => {
-                            Some(format!("pub const {}", i.ident))
+                fn find_public(items: &[Item]) -> Option<String> {
+                    items.iter().find_map(|item| {
+                        if has_cfg_test(item_attrs(item)) {
+                            return None;
                         }
-                        Item::Enum(i) if matches!(i.vis, syn::Visibility::Public(_)) => {
-                            Some(format!("pub enum {}", i.ident))
+                        match item {
+                            Item::Const(i) if matches!(i.vis, syn::Visibility::Public(_)) => {
+                                Some(format!("pub const {}", i.ident))
+                            }
+                            Item::Enum(i) if matches!(i.vis, syn::Visibility::Public(_)) => {
+                                Some(format!("pub enum {}", i.ident))
+                            }
+                            Item::Fn(i) if matches!(i.vis, syn::Visibility::Public(_)) => {
+                                Some(format!("pub fn {}", i.sig.ident))
+                            }
+                            Item::Impl(i) => i.items.iter().find_map(|it| match it {
+                                ImplItem::Fn(f) if matches!(f.vis, syn::Visibility::Public(_)) => {
+                                    Some(format!("pub fn {}", f.sig.ident))
+                                }
+                                _ => None,
+                            }),
+                            Item::Mod(i) => match &i.content {
+                                Some((_, items)) => find_public(items),
+                                None if matches!(i.vis, syn::Visibility::Public(_)) => {
+                                    Some(format!("pub mod {}", i.ident))
+                                }
+                                None => None,
+                            },
+                            Item::Static(i) if matches!(i.vis, syn::Visibility::Public(_)) => {
+                                Some(format!("pub static {}", i.ident))
+                            }
+                            Item::Struct(i) if matches!(i.vis, syn::Visibility::Public(_)) => {
+                                Some(format!("pub struct {}", i.ident))
+                            }
+                            Item::Trait(i) if matches!(i.vis, syn::Visibility::Public(_)) => {
+                                Some(format!("pub trait {}", i.ident))
+                            }
+                            Item::TraitAlias(i) if matches!(i.vis, syn::Visibility::Public(_)) => {
+                                Some(format!("pub trait {}", i.ident))
+                            }
+                            Item::Type(i) if matches!(i.vis, syn::Visibility::Public(_)) => {
+                                Some(format!("pub type {}", i.ident))
+                            }
+                            Item::Union(i) if matches!(i.vis, syn::Visibility::Public(_)) => {
+                                Some(format!("pub union {}", i.ident))
+                            }
+                            Item::Use(i) if matches!(i.vis, syn::Visibility::Public(_)) => {
+                                Some("pub use".to_string())
+                            }
+                            _ => None,
                         }
-                        Item::Fn(i) if matches!(i.vis, syn::Visibility::Public(_)) => {
-                            Some(format!("pub fn {}", i.sig.ident))
-                        }
-                        Item::Mod(i) if matches!(i.vis, syn::Visibility::Public(_)) => {
-                            Some(format!("pub mod {}", i.ident))
-                        }
-                        Item::Static(i) if matches!(i.vis, syn::Visibility::Public(_)) => {
-                            Some(format!("pub static {}", i.ident))
-                        }
-                        Item::Struct(i) if matches!(i.vis, syn::Visibility::Public(_)) => {
-                            Some(format!("pub struct {}", i.ident))
-                        }
-                        Item::Trait(i) if matches!(i.vis, syn::Visibility::Public(_)) => {
-                            Some(format!("pub trait {}", i.ident))
-                        }
-                        Item::TraitAlias(i) if matches!(i.vis, syn::Visibility::Public(_)) => {
-                            Some(format!("pub trait {}", i.ident))
-                        }
-                        Item::Type(i) if matches!(i.vis, syn::Visibility::Public(_)) => {
-                            Some(format!("pub type {}", i.ident))
-                        }
-                        Item::Union(i) if matches!(i.vis, syn::Visibility::Public(_)) => {
-                            Some(format!("pub union {}", i.ident))
-                        }
-                        _ => None,
-                    }
-                })
+                    })
+                }
+                find_public(&parsed.items)
             })
             .flatten();
         Ok((rel, count, prod, standalone_public))
@@ -353,6 +369,21 @@ mod tests {
         assert!(
             err.contains("crates") && err.contains("demo"),
             "the error must name the missing member: {err}"
+        );
+    }
+
+    #[test]
+    fn standalone_test_file_exposing_public_items_fails() {
+        let temp = workspace();
+        std::fs::write(
+            temp.path().join("crates/demo/src/exposed_tests.rs"),
+            "pub fn exposed() {}\n",
+        )
+        .expect("write exposed tests");
+        let err = check_with_baseline(temp.path(), &[]).expect_err("public items must fail");
+        assert!(
+            err.contains("exposes production item pub fn exposed"),
+            "{err}"
         );
     }
 

@@ -22,7 +22,7 @@ use syn::{Fields, ForeignItem, ImplItem, Item, TraitItem, Visibility};
 struct PreScannedCommentFile {
     canonical: PathBuf,
     rel: String,
-    text: String,
+    text: std::sync::Arc<String>,
     visibility: FileVisibility,
     scanned: ScannedSource,
     license_lines: BTreeSet<usize>,
@@ -42,7 +42,7 @@ pub(crate) fn check_comments_with_inventory(
 ) -> Result<String, String> {
     let files = inventory.rust_files().to_vec();
     let prescanned = parallel_try_map(&files, |file| {
-        let text = inventory.text(file)?.to_string();
+        let text = inventory.text(file)?;
         let canonical =
             fs::canonicalize(file).map_err(|err| format!("{}: {err}", file.display()))?;
         let rel = normalize_rel(workspace, file);
