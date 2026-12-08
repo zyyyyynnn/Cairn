@@ -38,7 +38,6 @@ pub enum OutputMode {
 }
 
 impl OutputMode {
-    /// Detects the active output mode from environment variables and stdout TTY state.
     pub fn from_env() -> Self {
         Self::from_values(
             env::var("GITHUB_ACTIONS").ok().as_deref(),
@@ -183,7 +182,6 @@ pub(crate) fn pad_left(text: &str, target_width: usize) -> String {
     out
 }
 
-/// Formats an elapsed duration using compact `ms`, `s`, or `m`/`s`.
 pub fn format_duration(duration: Duration) -> String {
     let total_secs = duration.as_secs_f64();
     if duration < Duration::from_secs(1) {
@@ -198,12 +196,10 @@ pub fn format_duration(duration: Duration) -> String {
     }
 }
 
-/// Formats benchmark latencies with uniform compact millisecond precision (`0.10ms`).
 pub fn format_latency_ms(duration: Duration) -> String {
     format!("{:.2}ms", duration.as_secs_f64() * 1_000.0)
 }
 
-/// Formats byte counts into human-readable binary units.
 pub fn format_bytes(bytes: u64) -> String {
     const KIB: f64 = 1024.0;
     const MIB: f64 = 1024.0 * 1024.0;
@@ -220,7 +216,6 @@ pub fn format_bytes(bytes: u64) -> String {
     }
 }
 
-/// Formats byte counts uniformly in MiB for comparable ledger tables.
 pub fn format_mib(bytes: usize) -> String {
     format!("{:.2} MiB", bytes as f64 / (1024.0 * 1024.0))
 }
@@ -231,12 +226,10 @@ mod format_count_source {
 
 pub use format_count_source::format_count;
 
-/// Selects singular or plural noun form for `count`.
 pub fn plural<'a>(count: usize, singular: &'a str, plural_form: &'a str) -> &'a str {
     if count == 1 { singular } else { plural_form }
 }
 
-/// Normalizes path separators for display on the current host platform.
 pub fn clean_path(path: &Path) -> String {
     let raw = path.display().to_string();
     if cfg!(windows) {
@@ -254,7 +247,6 @@ pub struct Cell {
 }
 
 impl Cell {
-    /// Creates an unstyled cell.
     pub fn plain(text: impl Into<String>) -> Self {
         Self {
             text: text.into(),
@@ -269,12 +261,10 @@ impl Cell {
         }
     }
 
-    /// Creates a green `PASS` status cell.
     pub fn pass() -> Self {
         Self::toned("PASS", Tone::Pass)
     }
 
-    /// Creates a red `FAIL` status cell.
     pub fn fail() -> Self {
         Self::toned("FAIL", Tone::Fail)
     }
@@ -289,7 +279,6 @@ pub struct TableFooter {
 }
 
 impl TableFooter {
-    /// Creates a green `PASS` table footer aligned to the table's first two columns.
     pub fn pass(detail: impl Into<String>) -> Self {
         Self {
             tag: "PASS".to_string(),
@@ -298,7 +287,6 @@ impl TableFooter {
         }
     }
 
-    /// Creates a red `FAIL` table footer aligned to the table's first two columns.
     pub fn fail(detail: impl Into<String>) -> Self {
         Self {
             tag: "FAIL".to_string(),
@@ -316,7 +304,6 @@ pub struct Table {
 }
 
 impl Table {
-    /// Creates a table with the given column headers.
     pub fn new(headers: &[&str]) -> Self {
         Self {
             headers: headers.iter().map(|h| (*h).to_string()).collect(),
@@ -324,17 +311,14 @@ impl Table {
         }
     }
 
-    /// Appends a row of cells matching the table columns.
     pub fn push_row(&mut self, row: Vec<Cell>) {
         self.rows.push(row);
     }
 
-    /// Renders the table without a summary footer.
     pub fn render(&self, mode: OutputMode, indent: usize) -> String {
         self.render_inner(mode, indent, None)
     }
 
-    /// Renders the table with an aligned summary footer under the closing rule.
     pub fn render_with_footer(
         &self,
         mode: OutputMode,
@@ -436,17 +420,14 @@ pub struct KeyValues {
 }
 
 impl KeyValues {
-    /// Creates an empty key-value block.
     pub fn new() -> Self {
         Self::default()
     }
 
-    /// Appends a key-value pair.
     pub fn push(&mut self, key: impl Into<String>, value: impl Into<String>) {
         self.entries.push((key.into(), value.into()));
     }
 
-    /// Renders all pairs with keys left-aligned to the widest key plus 2 spaces.
     pub fn render(&self, mode: OutputMode, indent: usize) -> String {
         if self.entries.is_empty() {
             return String::new();
@@ -471,7 +452,6 @@ impl KeyValues {
     }
 }
 
-/// Prints a top-level command title line followed by a blank line.
 pub fn print_title(mode: OutputMode, title: &str, subtitle: Option<&str>) {
     let head = paint(mode, Tone::Bold, title);
     match subtitle {
@@ -485,12 +465,10 @@ pub fn print_title(mode: OutputMode, title: &str, subtitle: Option<&str>) {
     }
 }
 
-/// Prints a section heading line preceded by a blank line.
 pub fn print_section(mode: OutputMode, title: &str) {
     let _ = writeln!(io::stdout(), "\n{}", paint(mode, Tone::Accent, title));
 }
 
-/// Prints a final `PASS` or `FAIL` verdict line aligned to the 2-space gridline.
 pub fn print_verdict(mode: OutputMode, passed: bool, detail: &str) {
     let tag = if passed {
         paint(mode, Tone::Pass, "PASS")
@@ -500,13 +478,11 @@ pub fn print_verdict(mode: OutputMode, passed: bool, detail: &str) {
     let _ = writeln!(io::stdout(), "\n  {tag}{COL_GAP}{detail}");
 }
 
-/// Prints a yellow warning line aligned to the 2-space gridline on stderr.
 pub fn print_warning(mode: OutputMode, message: &str) {
     let tag = paint(mode, Tone::Warn, "WARN");
     let _ = writeln!(io::stderr(), "  {tag}{COL_GAP}{message}");
 }
 
-/// Prints a single standalone gate pass line for `cargo xtask check-*` subcommands.
 pub fn print_gate_pass(mode: OutputMode, gate: &str, detail: &str) {
     let tag = paint(mode, Tone::Pass, "PASS");
     let label = paint(mode, Tone::Bold, gate);

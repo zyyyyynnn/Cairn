@@ -255,17 +255,12 @@ fn msi_compression_level_accepts_known_levels_and_rejects_unknown() {
 
 #[test]
 fn failing_wix_version_check_returns_error() {
-    let system_root = std::env::var_os("SystemRoot").unwrap_or_else(|| "C:\\Windows".into());
-    let failing_exe = PathBuf::from(system_root)
-        .join("System32")
-        .join("where.exe");
-    if !failing_exe.is_file() {
-        return;
-    }
-
     let temp_dir = tempfile::tempdir().expect("tempdir");
     let bin_dir = temp_dir.path().join("bin");
     write_fake_binaries(&bin_dir);
+    let failing_exe = temp_dir.path().join("fake-wix.cmd");
+    let script = ["@echo off", "exit /b 1", ""].join("\r\n");
+    fs::write(&failing_exe, script).expect("write failing wix");
 
     let err = run_package_with(
         &temp_dir.path().join("dist"),

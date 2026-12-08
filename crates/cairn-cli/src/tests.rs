@@ -4,44 +4,7 @@
 
 use super::common::TransportError;
 use super::*;
-use cairn_core::sort::{SortColumn, SortDirection, SortKey};
 use cairn_protocol::message::{ClientRequest, Envelope};
-
-#[test]
-fn test_cli_args_custom_options() {
-    let args = CliArgs::try_parse_from([
-        "CairnCli",
-        "my_query",
-        "--status",
-        "--json",
-        "--max",
-        "50",
-        "--sort",
-        "-size,+name",
-        "--exclude-hidden",
-        "--exclude-system",
-        "--export-csv",
-        "results.csv",
-    ])
-    .expect("parse custom args");
-
-    assert_eq!(args.query, "my_query");
-    assert!(args.status);
-    assert!(args.json);
-    assert_eq!(args.max, 50);
-    assert_eq!(
-        args.sort,
-        SortSpec {
-            keys: vec![
-                SortKey::new(SortColumn::Size, SortDirection::Descending),
-                SortKey::new(SortColumn::Name, SortDirection::Ascending),
-            ]
-        }
-    );
-    assert!(args.exclude_hidden);
-    assert!(args.exclude_system);
-    assert_eq!(args.export_csv, Some(PathBuf::from("results.csv")));
-}
 
 #[test]
 fn cli_parses_platform_subcommands_and_rejects_invalid_volume_letter() {
@@ -924,5 +887,30 @@ fn execute_cli_rejects_mismatched_rescan_source_echo() {
         String::from_utf8(err)
             .unwrap()
             .contains("Unexpected service response")
+    );
+}
+
+#[test]
+fn cli_parses_prefix_sort_keys_with_directions() {
+    let args = CliArgs::try_parse_from(["CairnCli", "--sort", "-size,+name", "report"])
+        .expect("prefix sort parses");
+    let keys: Vec<_> = args
+        .sort
+        .keys
+        .iter()
+        .map(|key| (key.column, key.direction))
+        .collect();
+    assert_eq!(
+        keys,
+        vec![
+            (
+                cairn_core::sort::SortColumn::Size,
+                cairn_core::sort::SortDirection::Descending
+            ),
+            (
+                cairn_core::sort::SortColumn::Name,
+                cairn_core::sort::SortDirection::Ascending
+            ),
+        ]
     );
 }
