@@ -377,7 +377,10 @@ pub struct ServiceDomain {
     pub(crate) connection: ServiceConnection,
     pub(crate) probe_generation: u64,
     pub(crate) active_probe: Option<u64>,
-    pub(crate) is_refreshing_status: bool,
+    pub(crate) index_watch_generation: u64,
+    pub(crate) index_watch: Option<crate::service::live_refresh::LiveIndexWatch>,
+    pub(crate) live_refresh: crate::service::live_refresh::LiveIndexTracker,
+    pub(crate) live_refresh_timer: Option<Task<()>>,
     pub status: StatusBarModel,
     pub session: cairn_client::ServiceSession,
     pub content: SubsystemState<ContentIndexStatus>,
@@ -394,6 +397,11 @@ impl ServiceDomain {
     pub(crate) fn next_probe_generation(&mut self) -> u64 {
         self.probe_generation = self.probe_generation.wrapping_add(1);
         self.probe_generation
+    }
+
+    pub(crate) fn next_index_watch_generation(&mut self) -> u64 {
+        self.index_watch_generation = self.index_watch_generation.wrapping_add(1);
+        self.index_watch_generation
     }
 
     pub(crate) fn next_sources_generation(&mut self) -> u64 {
@@ -603,7 +611,10 @@ impl CairnApp {
                 connection: ServiceConnection::initial(),
                 probe_generation: 0,
                 active_probe: None,
-                is_refreshing_status: false,
+                index_watch_generation: 0,
+                index_watch: None,
+                live_refresh: Default::default(),
+                live_refresh_timer: None,
                 status: StatusBarModel::default(),
                 session,
                 content: SubsystemState::default(),

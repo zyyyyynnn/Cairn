@@ -58,6 +58,9 @@ impl ResultsDomain {
 
 impl ServiceDomain {
     pub(crate) fn clear_foreground(&mut self) {
+        self.index_watch = None;
+        self.live_refresh_timer = None;
+        self.live_refresh.reset();
         self.journal_entries = Default::default();
         self.invalidate_probe();
         self.next_sources_generation();
@@ -147,6 +150,7 @@ impl CairnApp {
             return;
         }
         self.lifecycle = WindowLifecycle::Exiting;
+        self.stop_index_watch();
         self.close_group();
         let cancels = self.take_in_flight_query_cancels().unwrap_or_default();
         let pending_disconnect = self.tray_disconnect.take();

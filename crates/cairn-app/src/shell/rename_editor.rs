@@ -57,6 +57,7 @@ impl CairnApp {
     pub(crate) fn discard_rename(&mut self, cx: &mut Context<'_, Self>) {
         if self.rename.draft.take().is_some() {
             self.dismiss_rename_error_toast(cx);
+            self.maybe_schedule_live_refresh(cx);
         }
     }
 
@@ -106,6 +107,7 @@ impl CairnApp {
         }
         self.dismiss_rename_error_toast(cx);
         self.results.results_focus.focus(window, cx);
+        self.maybe_schedule_live_refresh(cx);
         cx.notify();
     }
 
@@ -153,6 +155,7 @@ impl CairnApp {
                         if editor_open {
                             this.results.results_focus.focus(window, cx);
                         }
+                        this.maybe_schedule_live_refresh(cx);
                     }
                     Ok(Err(RenameError::Cancelled)) => {
                         if let Some(draft) = this.rename.draft.as_mut() {

@@ -489,6 +489,7 @@ impl Render for CairnApp {
                                 up_view.update(cx, |this, cx| {
                                     if this.results.column_drag.take().is_some() {
                                         this.finish_column_resize(cx);
+                                        this.maybe_schedule_live_refresh(cx);
                                         cx.notify();
                                     }
                                 });

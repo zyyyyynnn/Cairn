@@ -34,62 +34,7 @@ struct FolderSourceErrorCopy {
     stopped: &'static str,
 }
 
-const STATUS_POLL_INTERVAL: Duration = Duration::from_millis(100);
-const STATUS_RETRY_INTERVAL: Duration = Duration::from_millis(250);
 const SUBSYSTEM_BACKFILL_POLL_INTERVAL: Duration = Duration::from_millis(700);
-const STATUS_MAX_CONSECUTIVE_FAILURES: u32 = 3;
-const STATUS_MAX_CONNECT_FAILURES: u32 = 40;
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum StatusFailure {
-    Connect,
-    Request,
-}
-
-fn failure_limit(kind: StatusFailure) -> u32 {
-    match kind {
-        StatusFailure::Connect => STATUS_MAX_CONNECT_FAILURES,
-        StatusFailure::Request => STATUS_MAX_CONSECUTIVE_FAILURES,
-    }
-}
-
-fn failure_is_terminal(kind: StatusFailure, consecutive_failures: u32) -> bool {
-    consecutive_failures >= failure_limit(kind)
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum StatusRefreshDecision {
-    RefreshAndStop,
-    Wait,
-    Stop,
-}
-
-fn status_refresh_decision(
-    now_loading: bool,
-    searching: bool,
-    table_visible: bool,
-) -> StatusRefreshDecision {
-    if searching || now_loading {
-        StatusRefreshDecision::Wait
-    } else if table_visible {
-        StatusRefreshDecision::RefreshAndStop
-    } else {
-        StatusRefreshDecision::Stop
-    }
-}
-
-fn volume_status_visibility_changed(
-    previous: &[VolumeStatusSummary],
-    next: &[VolumeStatusSummary],
-) -> bool {
-    previous.len() != next.len()
-        || previous.iter().zip(next).any(|(old, new)| {
-            old.drive_letter != new.drive_letter
-                || old.volume_guid != new.volume_guid
-                || old.status != new.status
-                || old.usn_enabled != new.usn_enabled
-        })
-}
 
 pub fn get_tokio_runtime() -> &'static tokio::runtime::Runtime {
     static RT: LazyLock<tokio::runtime::Runtime> = LazyLock::new(|| {
@@ -219,121 +164,14 @@ impl CairnApp {
         .detach();
     }
 
-    pub(crate) fn start_status_refresh(&mut self, cx: &mut Context<'_, Self>) {
-        if self.service.is_refreshing_status || !self.service.status.is_any_loading() {
-            return;
-        }
-        self.service.is_refreshing_status = true;
-        let runtime = get_tokio_runtime();
-        let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
-        let status_task = runtime.spawn(async move {
-            let mut client: Option<cairn_client::client::CairnClient> = None;
-            let mut consecutive_failures = 0u32;
-            loop {
-                if client.is_none() {
-                    match cairn_client::client::CairnClient::connect().await {
-                        Ok(connected) => {
-                            client = Some(connected);
-                            consecutive_failures = 0;
-                        }
-                        Err(error) => {
-                            consecutive_failures += 1;
-                            if failure_is_terminal(StatusFailure::Connect, consecutive_failures) {
-                                let _ = tx.send(Err(error));
-                                break;
-                            }
-                            tokio::time::sleep(STATUS_RETRY_INTERVAL).await;
-                            continue;
-                        }
-                    }
-                }
-
-                let outcome = client
-                    .as_mut()
-                    .expect("client was just connected")
-                    .get_status()
-                    .await;
-                match outcome {
-                    Ok(envelope) => {
-                        consecutive_failures = 0;
-                        if tx.send(Ok(envelope)).is_err() {
-                            break;
-                        }
-                        tokio::time::sleep(STATUS_POLL_INTERVAL).await;
-                    }
-                    Err(error) => {
-                        client = None;
-                        consecutive_failures += 1;
-                        if failure_is_terminal(StatusFailure::Request, consecutive_failures) {
-                            let _ = tx.send(Err(error));
-                            break;
-                        }
-                        tokio::time::sleep(STATUS_RETRY_INTERVAL).await;
-                    }
-                }
-            }
-        });
-
-        cx.spawn(async move |this, cx: &mut AsyncApp| {
-            while let Some(outcome) = rx.recv().await {
-                let keep_going = this
-                    .update(cx, |this: &mut CairnApp, cx| {
-                        if !this.service_polling_allowed() {
-                            return false;
-                        }
-                        match outcome {
-                            Ok(envelope) => {
-                                let visible_change = volume_status_visibility_changed(
-                                    &this.service.status.volumes,
-                                    &envelope.volumes,
-                                );
-                                this.apply_volume_statuses(envelope.volumes, cx);
-                                let now_loading = this.service.status.is_any_loading();
-                                let table_visible = !this.location_profile().is_local_listing;
-                                if visible_change {
-                                    cx.notify();
-                                }
-                                match status_refresh_decision(
-                                    now_loading,
-                                    this.query.is_searching(),
-                                    table_visible,
-                                ) {
-                                    StatusRefreshDecision::RefreshAndStop => {
-                                        this.refresh_results(cx);
-                                        false
-                                    }
-                                    StatusRefreshDecision::Wait => true,
-                                    StatusRefreshDecision::Stop => false,
-                                }
-                            }
-                            Err(error) => {
-                                this.service.connection.note_client_error(&error);
-                                cx.notify();
-                                false
-                            }
-                        }
-                    })
-                    .unwrap_or(false);
-                if !keep_going {
-                    break;
-                }
-            }
-            status_task.abort();
-            let _ = this.update(cx, |this: &mut CairnApp, _| {
-                this.service.is_refreshing_status = false;
-            });
-        })
-        .detach();
-    }
-
-    fn apply_service_connected(
+    pub(crate) fn apply_service_connected(
         &mut self,
         volumes: Vec<VolumeStatusSummary>,
         cx: &mut Context<'_, Self>,
     ) {
         self.service.connection.mark_connected();
         self.apply_volume_statuses(volumes, cx);
-        self.start_status_refresh(cx);
+        self.ensure_index_watch(cx);
         if !self.location_profile().is_local_listing {
             self.request_result_set(ResultSetChange::Probe, cx);
         }
@@ -1139,7 +977,7 @@ impl CairnApp {
         cx.notify();
     }
 
-    fn any_folder_source_loading(&self) -> bool {
+    pub(crate) fn any_folder_source_loading(&self) -> bool {
         self.service.sources.iter().any(|source| {
             source.kind == SourceKind::Folder
                 && matches!(
@@ -1172,7 +1010,7 @@ impl CairnApp {
                             let title = this.i18n.get_text("toast_rescan_started_title");
                             let body = this.i18n.get_text("toast_rescan_started_body");
                             this.show_info_toast(title, body, cx);
-                            this.refresh_if_active(cx, Self::start_status_refresh);
+                            this.refresh_if_active(cx, Self::ensure_index_watch);
                             this.refresh_if_active(cx, Self::refresh_sources);
                             None
                         }
@@ -1223,7 +1061,7 @@ impl CairnApp {
                                 .i18n
                                 .get_text_with_args("toast_rescan_source_started_body", &args);
                             this.show_info_toast(title, body, cx);
-                            this.refresh_if_active(cx, Self::start_status_refresh);
+                            this.refresh_if_active(cx, Self::ensure_index_watch);
                             this.refresh_if_active(cx, Self::refresh_sources);
                             None
                         }
@@ -1245,97 +1083,6 @@ impl CairnApp {
                 }
                 this.repaint_shell_and_overlays(cx);
             },
-        );
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::{
-        StatusFailure, StatusRefreshDecision, failure_is_terminal, status_refresh_decision,
-        volume_status_visibility_changed,
-    };
-    use cairn_protocol::status::{VolumeState, VolumeStatusSummary};
-
-    #[test]
-    fn each_status_failure_kind_has_its_own_terminal_window() {
-        assert!(!failure_is_terminal(StatusFailure::Request, 2));
-        assert!(failure_is_terminal(StatusFailure::Request, 3));
-        assert!(!failure_is_terminal(StatusFailure::Connect, 39));
-        assert!(failure_is_terminal(StatusFailure::Connect, 40));
-    }
-
-    fn volume(status: VolumeState, indexed_count: u64) -> VolumeStatusSummary {
-        VolumeStatusSummary {
-            drive_letter: 'C',
-            volume_guid: "guid-c".to_string(),
-            status,
-            indexed_count,
-            usn_enabled: true,
-        }
-    }
-
-    #[test]
-    fn a_growing_count_alone_does_not_repaint_the_window() {
-        let previous = volume(VolumeState::CatchingUp(0), 8_192);
-        let next = volume(VolumeState::CatchingUp(0), 16_384);
-        assert!(
-            !volume_status_visibility_changed(
-                std::slice::from_ref(&previous),
-                std::slice::from_ref(&next)
-            ),
-            "an indexed count that nothing renders must not schedule a frame"
-        );
-
-        let synced = volume(VolumeState::Synced, 16_384);
-        assert!(
-            volume_status_visibility_changed(
-                std::slice::from_ref(&previous),
-                std::slice::from_ref(&synced)
-            ),
-            "the visible volume state changing must repaint"
-        );
-        assert!(
-            volume_status_visibility_changed(&[], std::slice::from_ref(&synced)),
-            "a volume appearing must repaint"
-        );
-    }
-
-    #[test]
-    fn a_growing_index_is_never_queried_for_a_partial_result_set() {
-        assert_eq!(
-            status_refresh_decision(true, false, true),
-            StatusRefreshDecision::Wait,
-            "a growing index has no final total; querying it only burns the indexer's CPU"
-        );
-        assert_eq!(
-            status_refresh_decision(true, false, false),
-            StatusRefreshDecision::Wait,
-            "a hidden table waits without querying, exactly like a visible one"
-        );
-        assert_eq!(
-            status_refresh_decision(true, true, true),
-            StatusRefreshDecision::Wait,
-            "a second query would cancel the answer already coming"
-        );
-    }
-
-    #[test]
-    fn the_result_set_is_taken_once_after_the_index_settles() {
-        assert_eq!(
-            status_refresh_decision(false, false, true),
-            StatusRefreshDecision::RefreshAndStop,
-            "the final batch is only in the index, not in the table"
-        );
-        assert_eq!(
-            status_refresh_decision(false, true, true),
-            StatusRefreshDecision::Wait,
-            "stopping while a query is in flight would leave its answer unapplied"
-        );
-        assert_eq!(
-            status_refresh_decision(false, false, false),
-            StatusRefreshDecision::Stop,
-            "a hidden table has nothing to refresh when loading ends"
         );
     }
 }

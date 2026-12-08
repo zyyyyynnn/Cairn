@@ -493,6 +493,7 @@ impl CairnApp {
                 if let Ok(outcome) = received {
                     if let Err(failure) = &outcome {
                         if failure.is_cancelled() {
+                            this.maybe_schedule_live_refresh(cx);
                             cx.notify();
                             return;
                         }
@@ -517,7 +518,11 @@ impl CairnApp {
                                 }
                             }
                         }
+                    } else {
+                        this.maybe_schedule_live_refresh(cx);
                     }
+                } else {
+                    this.maybe_schedule_live_refresh(cx);
                 }
                 cx.notify();
             });

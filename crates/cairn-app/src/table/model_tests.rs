@@ -888,3 +888,80 @@ fn shift_sort_tracks_precedence_and_hiding_column_prunes_keys() {
     assert!(table.remove_sort_column(SortColumn::Size));
     assert_eq!(table.primary_sort(), (SortColumn::Name, true));
 }
+
+#[test]
+fn a_background_refresh_preserves_selection_across_unchanged_and_shifted_rows() {
+    let mut table = table(5, 5);
+    table.select_range(2, 3, false);
+
+    let identical: Vec<FileRowData> = (0..5).map(|i| row(&format!("file{i}.rs"))).collect();
+    assert!(
+        !table.refresh_rows(identical, 5),
+        "an identical full top page must report no change"
+    );
+    assert_eq!(
+        table.selected_indices,
+        std::collections::HashSet::from([2, 3])
+    );
+    assert_eq!(table.selection_anchor, Some(2));
+    assert_eq!(table.focused_idx, Some(3));
+
+    let mut shifted = vec![row("added.rs")];
+    shifted.extend((0..5).map(|i| row(&format!("file{i}.rs"))));
+    assert!(table.refresh_rows(shifted, 6));
+    assert_eq!(
+        table.selected_indices,
+        std::collections::HashSet::from([3, 4]),
+        "selection must follow surviving rows by identity when an item inserts above them"
+    );
+    assert_eq!(table.selection_anchor, Some(3));
+    assert_eq!(table.focused_idx, Some(4));
+
+    let partial = vec![row("added.rs"), row("file2.rs"), row("file4.rs")];
+    assert!(table.refresh_rows(partial, 3));
+    assert_eq!(
+        table.selected_indices,
+        std::collections::HashSet::from([1]),
+        "only the disappearing row is dropped from selection"
+    );
+    assert_eq!(table.focused_idx, Some(1));
+    assert_eq!(table.selection_anchor, Some(1));
+}
+
+#[test]
+fn a_deep_window_refresh_restores_selection_when_revalidation_page_lands() {
+    let mut table = table(0, 1_000_000);
+    table.apply_page(
+        70_000,
+        (70_000..70_200)
+            .map(|i| row(&format!("old{i}.rs")))
+            .collect(),
+    );
+    table.set_scroll_top(70_000.0 * ROW_HEIGHT, ROW_HEIGHT);
+    table.select_row(70_005, false);
+
+    assert!(table.refresh_rows(
+        (0..200).map(|i| row(&format!("new{i}.rs"))).collect(),
+        1_000_001,
+    ));
+    let visible = table.visible_range(ROW_HEIGHT);
+    let (offset, limit) = table
+        .page_request(visible, PAGE)
+        .expect("revalidation page required");
+    table.note_page_request(offset);
+    let mut page: Vec<FileRowData> = (offset..offset + limit)
+        .map(|i| row(&format!("old{}.rs", i.saturating_sub(1))))
+        .collect();
+    if let Some(slot) = page.get_mut(70_006 - offset) {
+        *slot = row("old70005.rs");
+    }
+    table.apply_page(offset, page);
+
+    assert_eq!(
+        table.selected_indices,
+        std::collections::HashSet::from([70_006]),
+        "deep-window selection must remap onto the shifted surviving row after revalidation"
+    );
+    assert_eq!(table.focused_idx, Some(70_006));
+    assert_eq!(table.selection_anchor, Some(70_006));
+}
