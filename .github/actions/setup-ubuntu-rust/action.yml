@@ -31,10 +31,10 @@ runs:
     - name: Resolve Cargo home
       if: inputs.enabled == 'true'
       shell: bash
-      run: |
+      run: | # zizmor: ignore[github-env]
         set -euo pipefail
         cargo_home="${CARGO_HOME:-${HOME}/.cargo}"
-        echo "CARGO_HOME=${cargo_home}" >> "$GITHUB_ENV" # zizmor: ignore[github-env]
+        echo "CARGO_HOME=${cargo_home}" >> "$GITHUB_ENV"
     - name: Install Rust toolchain
       if: inputs.enabled == 'true'
       uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca # rust-toolchain.toml
