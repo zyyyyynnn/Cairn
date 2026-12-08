@@ -695,7 +695,10 @@ mod tests {
         ));
 
         let truncated = &raw[..raw.len() - 5];
-        assert!(load_volume_index_from(std::io::Cursor::new(truncated)).is_err());
+        assert!(matches!(
+            load_volume_index_from(std::io::Cursor::new(truncated)),
+            Err(PersistenceError::InvalidPayloadLength)
+        ));
     }
 
     #[test]

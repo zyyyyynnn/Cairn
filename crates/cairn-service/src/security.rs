@@ -1319,22 +1319,25 @@ mod tests {
             std::fs::create_dir_all(&dir).expect("probe tree");
         }
 
-        apply_sddl(&probe, RESTRICTED_SDDL).expect("lock the probe root down");
+        apply_sddl(
+            &probe,
+            "D:P(D;;LCFX;;;WD)(A;;GA;;;SY)(A;;GA;;;BA)(A;;GA;;;CO)",
+        )
+        .expect("lock the probe root down");
 
         let cleanup = |probe: &std::path::Path| {
+            let _ = apply_sddl(probe, "D:P(A;;GA;;;SY)(A;;GA;;;BA)(A;;GA;;;CO)");
             for dir in ServiceDataLayout::new(probe).writable_locations() {
                 let _ = apply_sddl(&dir, "D:P(A;;GA;;;SY)(A;;GA;;;BA)(A;;GA;;;CO)");
             }
             let _ = std::fs::remove_dir_all(probe);
         };
 
-        if location_presence(&layout.index_dir) != LocationPresence::NotListable {
-            eprintln!(
-                "this token can still list the locked-down parent; unlistable-tree check not exercised"
-            );
-            cleanup(&probe);
-            return;
-        }
+        assert_eq!(
+            location_presence(&layout.index_dir),
+            LocationPresence::NotListable,
+            "the deny-list ACL must make the probe root unlistable for this token"
+        );
 
         assert_eq!(
             location_presence(&probe.join("never-created")),
@@ -1342,23 +1345,24 @@ mod tests {
             "a missing location stopped being recognised as creatable behind a locked-down parent"
         );
 
-        let outcome = prepare_data_layout(&probe);
-
-        if let Err(error) = &outcome {
-            assert!(
-                !matches!(error, DataDirectoryError::Create { .. }),
-                "an existing tree was reported as un-creatable: {error}"
-            );
-            assert!(
-                matches!(
-                    error,
-                    DataDirectoryError::Ownership { .. }
-                        | DataDirectoryError::Repair { .. }
-                        | DataDirectoryError::NotRemediated { .. }
-                        | DataDirectoryError::Inspect { .. }
-                ),
-                "unexpected failure category: {error}"
-            );
+        match prepare_data_layout(&probe) {
+            Ok(created) => assert_eq!(created.root, probe),
+            Err(error) => {
+                assert!(
+                    !matches!(error, DataDirectoryError::Create { .. }),
+                    "an existing tree was reported as un-creatable: {error}"
+                );
+                assert!(
+                    matches!(
+                        error,
+                        DataDirectoryError::Ownership { .. }
+                            | DataDirectoryError::Repair { .. }
+                            | DataDirectoryError::NotRemediated { .. }
+                            | DataDirectoryError::Inspect { .. }
+                    ),
+                    "unexpected failure category: {error}"
+                );
+            }
         }
 
         let trust = inspect_path_trust(&layout.index_dir)
@@ -1388,16 +1392,6 @@ mod tests {
             .output();
         let made = junction.as_ref().is_ok_and(|out| out.status.success());
 
-        if made {
-            let error = enforce_restricted_acl(&link)
-                .expect_err("a junction must never be followed by a privileged process");
-            assert!(
-                matches!(error, DataDirectoryError::ReparsePoint { .. }),
-                "unexpected: {error}"
-            );
-        }
-        let _ = std::fs::remove_dir(&link);
-        let _ = std::fs::remove_dir_all(&base);
         if !made {
             if is_ci() {
                 let detail = match &junction {
@@ -1413,7 +1407,18 @@ mod tests {
                 );
             }
             eprintln!("junction could not be created; reparse check not exercised");
+            let _ = std::fs::remove_dir(&link);
+            let _ = std::fs::remove_dir_all(&base);
+            return;
         }
+        let error = enforce_restricted_acl(&link)
+            .expect_err("a junction must never be followed by a privileged process");
+        assert!(
+            matches!(error, DataDirectoryError::ReparsePoint { .. }),
+            "unexpected: {error}"
+        );
+        let _ = std::fs::remove_dir(&link);
+        let _ = std::fs::remove_dir_all(&base);
     }
 
     #[cfg(windows)]

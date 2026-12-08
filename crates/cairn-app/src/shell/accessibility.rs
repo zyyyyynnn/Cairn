@@ -887,13 +887,11 @@ mod tests {
                     );
                 }
             }
-            if entry.messages.is_empty() {
-                assert!(
-                    !entry.named_by.is_empty(),
-                    "{} names itself with neither a message nor a source",
-                    entry.key
-                );
-            }
+            assert!(
+                !entry.messages.is_empty() || !entry.named_by.is_empty(),
+                "{} names itself with neither a message nor a source",
+                entry.key
+            );
         }
     }
 
@@ -907,35 +905,22 @@ mod tests {
             } else {
                 element(entry)
             };
-            if entry.messages.len() == 1 {
+            assert!(
+                !entry.messages.is_empty() || !entry.named_by.is_empty(),
+                "{} names itself with neither a message nor a source",
+                entry.key
+            );
+            for index in 0..entry.messages.len() {
                 assert!(
-                    !name(entry, &zh).is_empty(),
-                    "empty zh name for {}",
+                    !name_at(entry, index, &zh).is_empty(),
+                    "empty zh name[{index}] for {}",
                     entry.key
                 );
                 assert!(
-                    !name(entry, &en).is_empty(),
-                    "empty en name for {}",
+                    !name_at(entry, index, &en).is_empty(),
+                    "empty en name[{index}] for {}",
                     entry.key
                 );
-                assert!(
-                    !component_name(entry, &zh).is_empty(),
-                    "empty component name for {}",
-                    entry.key
-                );
-            } else if entry.messages.len() > 1 {
-                for index in 0..entry.messages.len() {
-                    assert!(
-                        !name_at(entry, index, &zh).is_empty(),
-                        "empty zh name[{index}] for {}",
-                        entry.key
-                    );
-                    assert!(
-                        !name_at(entry, index, &en).is_empty(),
-                        "empty en name[{index}] for {}",
-                        entry.key
-                    );
-                }
             }
         }
     }

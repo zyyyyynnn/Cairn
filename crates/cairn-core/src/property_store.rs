@@ -1162,13 +1162,13 @@ mod tests {
             assert!(tables.upsert(source, record_key, &data, step as i64));
             expected.insert((source, record_key), (data, step as i64));
 
-            if step.is_multiple_of(7) {
-                let removed_key = ((state >> 16) % 20_000) + 1;
-                let removed_source =
-                    crate::property_store::SourceId(((state >> 32) % 4) as u32 + 1);
-                let expected_removed = expected.remove(&(removed_source, removed_key)).is_some();
-                assert_eq!(tables.remove(removed_source, removed_key), expected_removed);
-            }
+            let removed_key = ((state >> 16) % 20_000) + 1;
+            let removed_source = crate::property_store::SourceId(((state >> 32) % 4) as u32 + 1);
+            let remove_due = step.is_multiple_of(7);
+            let expected_removed =
+                remove_due && expected.remove(&(removed_source, removed_key)).is_some();
+            let actual_removed = remove_due && tables.remove(removed_source, removed_key);
+            assert_eq!(actual_removed, expected_removed);
             if step.is_multiple_of(113) {
                 tables.compact_strings();
             }

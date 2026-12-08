@@ -26,10 +26,7 @@ use crate::visibility::has_cfg_test;
 
 const THEME_REL: &str = "crates/cairn-ui/src/theme.rs";
 
-const SILENT_SKIP_EXEMPTIONS: &[(&str, &str)] = &[(
-    "crates/cairn-service/src/security.rs",
-    "an_existing_but_unlistable_tree_is_enforced_rather_than_failed_to_create",
-)];
+const SILENT_SKIP_EXEMPTIONS: &[(&str, &str)] = &[];
 
 const BARE_IS_ERR_BASELINE: &[(&str, usize)] = &[
     ("crates/cairn-app/src/shell/bin_commands.rs", 1),
@@ -42,7 +39,7 @@ const BARE_IS_ERR_BASELINE: &[(&str, usize)] = &[
     ("crates/cairn-protocol/src/codec.rs", 1),
     ("crates/cairn-service/src/caller_auth.rs", 3),
     ("crates/cairn-service/src/config.rs", 4),
-    ("crates/cairn-service/src/persistence.rs", 2),
+    ("crates/cairn-service/src/persistence.rs", 1),
     ("crates/cairn-service/src/sync_engine/tests/engine.rs", 1),
     ("crates/cairn-service/tests/platform_seam.rs", 1),
     ("crates/cairn-setup/src/platform.rs", 2),
@@ -53,11 +50,7 @@ const TEST_SLEEP_BASELINE: &[(&str, usize)] = &[
     ("crates/cairn-service/src/sync_engine/worker_runner.rs", 1),
 ];
 
-const CONDITIONAL_ASSERT_BASELINE: &[(&str, usize)] = &[
-    ("crates/cairn-app/src/shell/accessibility.rs", 6),
-    ("crates/cairn-core/src/property_store.rs", 1),
-    ("crates/cairn-service/src/security.rs", 3),
-];
+const CONDITIONAL_ASSERT_BASELINE: &[(&str, usize)] = &[];
 
 #[derive(Default)]
 struct FileScan {
