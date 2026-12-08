@@ -21,7 +21,7 @@ mod tests {
     }
 
     #[test]
-    fn test_usn_polling_marks_presorted_dirty_and_lazy_builds() {
+    fn test_usn_polling_marks_presorted_column_stale_and_lazy_builds() {
         let temp_dir = tempfile::tempdir().expect("tempdir");
         let engine = MultiVolumeEngine::with_index_dir_and_drives(temp_dir.path(), vec![]);
 
@@ -38,8 +38,7 @@ mod tests {
             is_reparse_point: false,
         }]);
 
-        assert!(!vol.is_presorted_dirty());
-        assert!(!vol.presorted_order(SortColumn::Name).is_some());
+        assert!(vol.presorted_order(SortColumn::Name).is_none());
 
         vol.apply_usn_changes([UsnChange::Created {
             frn: 11,
@@ -69,8 +68,8 @@ mod tests {
         engine.with_volumes(|volumes| {
             let v = &volumes[&'C'];
             assert!(
-                !v.is_presorted_dirty(),
-                "presorted_dirty must be cleared by the all-files search"
+                !v.needs_presorted_column(SortColumn::Name),
+                "all-files search must leave the name column fresh"
             );
             assert_eq!(
                 v.presorted_order(SortColumn::Name).map(<[u32]>::len),
@@ -78,7 +77,7 @@ mod tests {
                 "requested presorted column must be built"
             );
             assert!(
-                !v.presorted_order(SortColumn::Size).is_some(),
+                v.presorted_order(SortColumn::Size).is_none(),
                 "unrequested presorted columns must stay unbuilt"
             );
         });
@@ -156,7 +155,7 @@ mod tests {
         engine.with_volumes(|volumes| {
             assert!(volumes[&'C'].presorted_order(SortColumn::Name).is_some());
             assert!(
-                !volumes[&'D'].presorted_order(SortColumn::Name).is_some(),
+                volumes[&'D'].presorted_order(SortColumn::Name).is_none(),
                 "the unscoped volume's order is not built for a scoped view"
             );
         });

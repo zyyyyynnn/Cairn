@@ -423,8 +423,7 @@ fn compact_drops_tombstones_and_excluded_subtrees_and_remaps_parents() {
     assert_eq!(vol.volume_serial, 42);
     assert!(!vol.usn_enabled);
     assert_eq!(vol.status.state(), VolumeState::CatchingUp(50));
-    assert!(!vol.is_presorted_dirty());
-    assert!(!vol.presorted_order(SortColumn::Name).is_some());
+    assert!(vol.presorted_order(SortColumn::Name).is_none());
     vol.ensure_presorted_column(SortColumn::Name);
     assert_eq!(
         vol.presorted_order(SortColumn::Name).map(<[u32]>::len),
@@ -747,7 +746,7 @@ fn switching_the_presorted_column_releases_the_previous_order() {
     vol.ensure_presorted_column(SortColumn::Size);
     assert!(vol.presorted_order(SortColumn::Size).is_some());
     assert!(
-        !vol.presorted_order(SortColumn::Name).is_some(),
+        vol.presorted_order(SortColumn::Name).is_none(),
         "only the requested presorted column may stay resident"
     );
 }
@@ -768,7 +767,7 @@ fn idle_trim_releases_the_presorted_column_and_path_cache() {
 
     vol.trim_idle_caches();
 
-    assert!(!vol.presorted_order(SortColumn::Name).is_some());
+    assert!(vol.presorted_order(SortColumn::Name).is_none());
     assert_eq!(vol.path_cache().allocated_bytes(), 0);
 }
 
@@ -791,7 +790,7 @@ fn idle_trim_aborts_when_its_predicate_stops_matching() {
 
     engine.trim_idle_caches_if(|| true);
     engine.with_volumes(|volumes| {
-        assert!(!volumes[&'C'].presorted_order(SortColumn::Name).is_some());
+        assert!(volumes[&'C'].presorted_order(SortColumn::Name).is_none());
     });
 }
 

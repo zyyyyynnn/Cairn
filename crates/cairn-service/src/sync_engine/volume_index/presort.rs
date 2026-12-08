@@ -251,10 +251,6 @@ impl PresortedCache {
 }
 
 impl VolumeIndex {
-    pub fn is_presorted_dirty(&self) -> bool {
-        !self.presorted.delta.is_empty()
-    }
-
     pub fn needs_presorted_column(&self, col: SortColumn) -> bool {
         self.presorted.needs_column(self.records.len(), col)
     }
