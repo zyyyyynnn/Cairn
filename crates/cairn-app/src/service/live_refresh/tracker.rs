@@ -235,8 +235,7 @@ impl LiveIndexTracker {
 mod tests {
     use super::{
         LIVE_REFRESH_COALESCE, LIVE_REFRESH_MIN_INTERVAL, LiveIndexTracker, LiveRefreshAction,
-        RefreshContext, WatchFailure, WatchRetryDecision, WatchRetryPolicy, failure_is_terminal,
-        volume_status_visibility_changed,
+        RefreshContext, WatchRetryDecision, WatchRetryPolicy, volume_status_visibility_changed,
     };
     use cairn_protocol::message::IndexCursor;
     use cairn_protocol::status::{VolumeState, VolumeStatusSummary};
@@ -382,15 +381,6 @@ mod tests {
     }
 
     #[test]
-    fn failure_thresholds_separate_connect_startup_from_runtime_errors() {
-        assert!(!failure_is_terminal(WatchFailure::Connect, 3));
-        assert!(failure_is_terminal(WatchFailure::Connect, 40));
-        assert!(!failure_is_terminal(WatchFailure::Request, 2));
-        assert!(failure_is_terminal(WatchFailure::Request, 3));
-    }
-
-    #[test]
-    #[test]
     fn watch_retry_policy_separates_connect_and_request_budgets() {
         let mut policy = WatchRetryPolicy::default();
         assert_eq!(
@@ -444,6 +434,7 @@ mod tests {
         assert_eq!(policy.on_throttled(), Duration::from_millis(2000));
     }
 
+    #[test]
     fn volume_status_visibility_ignores_indexed_count_churn() {
         let before = vec![VolumeStatusSummary {
             drive_letter: 'C',

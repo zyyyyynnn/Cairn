@@ -25,7 +25,7 @@ use cairn_protocol::message::{
 use cairn_protocol::status::VolumeStatusSummary;
 use gpui_kit::gpui::{AsyncApp, Context, Task};
 use std::sync::Arc;
-use std::time::{Duration, Instant};
+use std::time::Instant;
 
 struct LiveIndexWatch {
     generation: u64,
