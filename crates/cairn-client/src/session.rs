@@ -44,6 +44,7 @@ fn is_idempotent(req: &ClientRequest) -> bool {
             | ClientRequest::GetSources
             | ClientRequest::GetPropertyIndexStatus
             | ClientRequest::GetIndexJournal { .. }
+            | ClientRequest::WaitForIndexChange { .. }
     )
 }
 
@@ -113,6 +114,12 @@ impl ServiceSession {
                 cancel: Mutex::new(None),
             }),
         }
+    }
+
+    /// Opens an independent handshaken connection to this session's pipe endpoint for long-lived
+    /// streaming or waiting calls that must not block the shared query or control channels.
+    pub async fn connect_dedicated(&self) -> Result<CairnClient, ClientError> {
+        CairnClient::connect_to_with_timeout(&self.inner.pipe_name, self.inner.io_timeout).await
     }
 
     /// Closes every underlying pipe. The next request reconnects lazily.

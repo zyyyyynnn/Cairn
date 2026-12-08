@@ -129,6 +129,12 @@ pub enum ClientRequest {
     SetIndexJournalEnabled {
         enabled: bool,
     },
+    /// Waits until the service's monotonic index revision differs from `since_revision`, or until
+    /// `timeout_ms` elapses, then returns the current revision and volume status summaries.
+    WaitForIndexChange {
+        since_revision: u64,
+        timeout_ms: u32,
+    },
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -226,6 +232,10 @@ pub enum ResponsePayload {
     IndexJournalStatus {
         status: IndexJournalStatus,
     },
+    /// Current monotonic index revision returned by `WaitForIndexChange`.
+    IndexRevision {
+        revision: u64,
+    },
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq, Default)]
@@ -249,7 +259,7 @@ mod tests {
     use super::*;
     use crate::codec::{HEADER_SIZE, encode_frame};
 
-    const PUBLISHED_RESPONSE_SLOTS: [(&str, u8); 19] = [
+    const PUBLISHED_RESPONSE_SLOTS: [(&str, u8); 20] = [
         ("hello_ack", 0),
         ("query_result", 1),
         ("rows_result", 2),
@@ -269,9 +279,10 @@ mod tests {
         ("property_index_status", 16),
         ("index_journal_result", 17),
         ("index_journal_status", 18),
+        ("index_revision", 19),
     ];
 
-    const PUBLISHED_REQUEST_SLOTS: [(&str, u8); 20] = [
+    const PUBLISHED_REQUEST_SLOTS: [(&str, u8); 21] = [
         ("hello", 0),
         ("query", 1),
         ("cancel", 2),
@@ -292,6 +303,7 @@ mod tests {
         ("set_property_index_enabled", 17),
         ("get_index_journal", 18),
         ("set_index_journal_enabled", 19),
+        ("wait_for_index_change", 20),
     ];
 
     fn published_responses() -> Vec<(&'static str, ResponsePayload)> {
@@ -407,6 +419,10 @@ mod tests {
                     status: IndexJournalStatus::default(),
                 },
             ),
+            (
+                "index_revision",
+                ResponsePayload::IndexRevision { revision: 1 },
+            ),
         ]
     }
 
@@ -493,6 +509,13 @@ mod tests {
             (
                 "set_index_journal_enabled",
                 ClientRequest::SetIndexJournalEnabled { enabled: false },
+            ),
+            (
+                "wait_for_index_change",
+                ClientRequest::WaitForIndexChange {
+                    since_revision: 0,
+                    timeout_ms: 0,
+                },
             ),
         ]
     }

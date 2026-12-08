@@ -68,6 +68,10 @@ impl<S> FramedPipeStream<S> {
         }
     }
 
+    pub fn has_buffered_read_bytes(&self) -> bool {
+        !self.read_buf.is_empty()
+    }
+
     fn shrink_read_buf_to_baseline(&mut self) {
         if self.read_buf.capacity() > READ_BUF_BASELINE && self.read_buf.len() <= READ_BUF_BASELINE
         {
