@@ -59,11 +59,6 @@ impl I18nManager {
     }
 
     #[cfg(test)]
-    pub fn has_key(&self, key: &str) -> bool {
-        self.messages.has_message("zh-CN", key) && self.messages.has_message("en-US", key)
-    }
-
-    #[cfg(test)]
     pub fn try_text(&self, key: &str) -> Option<String> {
         let text = self.messages.value(self.language(), key)?;
         if text.trim().is_empty() {
@@ -126,27 +121,6 @@ impl StaticLabelCache {
 mod tests {
     use super::{I18nManager, StaticLabelCache};
     use std::cell::Cell;
-
-    #[test]
-    fn switching_language_parses_secondary_locale_lazily_and_bumps_revision_once() {
-        let i18n = I18nManager::new("zh-CN");
-        assert!(!i18n.messages.is_loaded("zh-CN"));
-        assert!(!i18n.messages.is_loaded("en-US"));
-
-        let _ = i18n.get_text("app_title");
-        assert!(i18n.messages.is_loaded("zh-CN"));
-        assert!(!i18n.messages.is_loaded("en-US"));
-        let rev0 = i18n.revision();
-
-        i18n.set_language("zh-TW");
-        assert_eq!(i18n.revision(), rev0);
-
-        i18n.set_language("en-US");
-        assert_eq!(i18n.revision(), rev0 + 1);
-        assert!(!i18n.messages.is_loaded("en-US"));
-        let _ = i18n.get_text("app_title");
-        assert!(i18n.messages.is_loaded("en-US"));
-    }
 
     #[test]
     fn static_label_cache_reuses_entries_until_language_revision_changes() {

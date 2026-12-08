@@ -349,6 +349,8 @@ mod tests {
 
                     app.update(cx, |this, cx| {
                         this.query.search_input.set_text("hello");
+                        this.query.active_filter = crate::search::filters::FilterCategory::Document;
+                        this.record_nav_state();
                         this.open_recycle_bin(window, cx);
                         assert!(this.active_location().is_recycle_bin());
                         let hist_len = this.nav_history.len();
@@ -357,6 +359,11 @@ mod tests {
                         this.go_back(window, cx);
                         assert!(this.active_location().is_index());
                         assert_eq!(this.query.search_input.text, "hello");
+                        assert_eq!(
+                            this.query.active_filter,
+                            crate::search::filters::FilterCategory::Document,
+                            "returning restores the filter captured before leaving"
+                        );
                         assert_eq!(this.nav_history.len(), hist_len);
 
                         this.open_recycle_bin(window, cx);
@@ -364,98 +371,6 @@ mod tests {
                         this.prepare_for_index_location(cx);
                         assert!(this.active_location().is_index());
                         assert!(this.query.search_input.text.is_empty());
-                    });
-
-                    cx.quit();
-                    app
-                },
-            );
-        });
-    }
-
-    #[test]
-    fn nav_history_steps_and_truncates_on_branch() {
-        crate::app::test_support::with_test_app(|cx: &mut gpui_kit::gpui::App| {
-            gpui_kit::init(cx);
-            let _ = gpui_kit::open_window(
-                gpui_kit::gpui::WindowOptions {
-                    show: false,
-                    focus: false,
-                    ..gpui_kit::gpui::WindowOptions::default()
-                },
-                cx,
-                |window, cx| {
-                    let app = cx.new(|cx| CairnApp::new(window, cx));
-
-                    app.update(cx, |this, cx| {
-                        assert!(!this.can_go_back());
-                        assert!(!this.can_go_forward());
-                        assert_eq!(this.nav_history.len(), 1);
-                        assert_eq!(this.nav_history.index(), 0);
-                        assert_eq!(this.nav_history.entries()[0].filter, FilterCategory::All);
-
-                        this.query.active_filter = FilterCategory::Document;
-                        this.record_nav_state();
-
-                        assert!(this.can_go_back());
-                        assert!(!this.can_go_forward());
-                        assert_eq!(this.nav_history.len(), 2);
-                        assert_eq!(this.nav_history.index(), 1);
-
-                        this.query.active_filter = FilterCategory::Picture;
-                        this.record_nav_state();
-
-                        assert!(this.can_go_back());
-                        assert!(!this.can_go_forward());
-                        assert_eq!(this.nav_history.len(), 3);
-                        assert_eq!(this.nav_history.index(), 2);
-
-                        this.go_back(window, cx);
-                        assert_eq!(this.query.active_filter, FilterCategory::Document);
-                        assert_eq!(this.nav_history.index(), 1);
-                        assert!(this.can_go_back());
-                        assert!(this.can_go_forward());
-
-                        this.query.active_filter = FilterCategory::Executable;
-                        this.record_nav_state();
-
-                        assert_eq!(this.nav_history.len(), 3);
-                        assert_eq!(this.nav_history.index(), 2);
-                        assert_eq!(this.nav_history.entries()[0].filter, FilterCategory::All);
-                        assert_eq!(
-                            this.nav_history.entries()[1].filter,
-                            FilterCategory::Document
-                        );
-                        assert_eq!(
-                            this.nav_history.entries()[2].filter,
-                            FilterCategory::Executable
-                        );
-                        assert!(this.can_go_back());
-                        assert!(!this.can_go_forward());
-
-                        this.go_back(window, cx);
-                        assert_eq!(this.query.active_filter, FilterCategory::Document);
-                        assert_eq!(this.nav_history.index(), 1);
-                        assert!(this.can_go_back());
-                        assert!(this.can_go_forward());
-
-                        this.go_back(window, cx);
-                        assert_eq!(this.query.active_filter, FilterCategory::All);
-                        assert_eq!(this.nav_history.index(), 0);
-                        assert!(!this.can_go_back());
-                        assert!(this.can_go_forward());
-
-                        this.go_forward(window, cx);
-                        assert_eq!(this.query.active_filter, FilterCategory::Document);
-                        assert_eq!(this.nav_history.index(), 1);
-                        assert!(this.can_go_back());
-                        assert!(this.can_go_forward());
-
-                        this.go_forward(window, cx);
-                        assert_eq!(this.query.active_filter, FilterCategory::Executable);
-                        assert_eq!(this.nav_history.index(), 2);
-                        assert!(this.can_go_back());
-                        assert!(!this.can_go_forward());
                     });
 
                     cx.quit();

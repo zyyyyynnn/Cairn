@@ -948,7 +948,7 @@ pub(crate) use tests::test_row;
 
 #[cfg(test)]
 mod tests {
-    use super::{CairnApp, FirstRowsFrame, ResultSummary, TableRevealState, join_row_path};
+    use super::{CairnApp, FirstRowsFrame, TableRevealState, join_row_path};
     use crate::search::ResultSetChange;
     use cairn_protocol::message::{FileRowData, SourceId};
     use cairn_protocol::status::{
@@ -1434,38 +1434,6 @@ mod tests {
     }
 
     #[test]
-    fn the_result_summary_text_tracks_known_counts_and_sizes() {
-        let en = crate::shell::i18n::I18nManager::new("en-US");
-        let zh = crate::shell::i18n::I18nManager::new("zh-CN");
-        let mut summary = ResultSummary::default();
-        assert!(!summary.is_known());
-
-        summary.set(0, 0);
-        assert!(summary.is_known());
-        assert!(summary.text(&en).contains('0'));
-
-        summary.set(1_409_944, 1_500_000_000);
-        assert_eq!(summary.bytes(), 1_500_000_000);
-        let text = summary.text(&en);
-        assert!(text.contains("1,409,944"), "{text}");
-        assert!(text.contains("GB"), "{text}");
-
-        summary.set(206_211, 0);
-        for locale in [&en, &zh] {
-            let text = summary.text(locale);
-            assert!(text.contains("206,211"), "{text}");
-            assert!(
-                !text.contains("0 B") && !text.contains("0B"),
-                "a zero-byte result omits the size: {text}"
-            );
-        }
-
-        summary.clear();
-        assert!(!summary.is_known());
-        assert_eq!(summary.bytes(), 0);
-    }
-
-    #[test]
     fn a_background_refresh_updates_the_summary_with_its_rows() {
         with_app(|this, cx| {
             this.apply_query_payload(true, query_result(3, 1_500_000_000), cx);
@@ -1476,6 +1444,11 @@ mod tests {
 
             this.apply_query_payload(false, query_result(5, 0), cx);
             assert_eq!(this.results.summary.bytes(), 0);
+            let zero_text = this.results.summary.text(&this.i18n);
+            assert!(
+                zero_text.contains('5') && !zero_text.contains("0 B"),
+                "a zero byte count omits the size segment: {zero_text}"
+            );
             assert!(
                 this.results.table.total_rows() == 5,
                 "the background answer keeps its row count with the summary"

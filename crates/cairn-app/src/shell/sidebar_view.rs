@@ -532,4 +532,17 @@ mod tests {
         assert!(svg.contains("stroke-width=\"1.75\""));
         assert!(!svg.contains("stroke-width=\"2\""));
     }
+
+    #[test]
+    fn every_sidebar_category_icon_resolves() {
+        for category in crate::search::filters::FilterCategory::menu_order() {
+            let icon = super::category_icon(*category);
+            let bytes = super::sidebar_icon_svg(icon)
+                .unwrap_or_else(|| panic!("{category:?} icon {icon:?} does not resolve"));
+            assert!(
+                std::str::from_utf8(&bytes).is_ok_and(|text| text.contains("<svg")),
+                "{category:?} icon {icon:?} is not an SVG document"
+            );
+        }
+    }
 }

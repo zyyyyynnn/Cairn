@@ -42,13 +42,9 @@ impl Messages {
         }
     }
 
-    /// Whether the locale bundle has been parsed; the lazy-loading regression tests read it.
-    pub fn is_loaded(&self, language: &str) -> bool {
-        if language.starts_with("zh") {
-            self.zh.get().is_some()
-        } else {
-            self.en.get().is_some()
-        }
+    #[cfg(test)]
+    pub(crate) fn any_loaded(&self) -> bool {
+        self.zh.get().is_some() || self.en.get().is_some()
     }
 
     fn bundle(&self, language: &str) -> &FluentBundle<FluentResource> {
@@ -57,11 +53,6 @@ impl Messages {
         } else {
             self.en.get_or_init(|| bundle("en-US", &self.en_source))
         }
-    }
-
-    /// Whether the language's bundle carries `key` at all.
-    pub fn has_message(&self, language: &str, key: &str) -> bool {
-        self.bundle(language).get_message(key).is_some()
     }
 
     /// The `key` message in `language`, or `None` when the message or its value is absent. An
@@ -127,18 +118,17 @@ mod tests {
             "Hello, Cairn"
         );
     }
-
     #[test]
     fn bundles_parse_lazily_on_first_locale_access() {
-        let messages = Messages::from_static(ZH, EN);
-        assert!(!messages.is_loaded("zh-CN"));
-        assert!(!messages.is_loaded("en-US"));
-
-        assert_eq!(messages.value("zh-CN", "hello").as_deref(), Some("你好"));
-        assert!(messages.is_loaded("zh-CN"));
-        assert!(!messages.is_loaded("en-US"));
-
-        assert_eq!(messages.value("de-DE", "hello").as_deref(), Some("Hello"));
-        assert!(messages.is_loaded("en-US"));
+        let messages = Messages::from_static("greeting = Hello\n", "greeting = Hello\n");
+        assert!(!messages.any_loaded());
+        let _ = messages.format("zh", "greeting", None);
+        assert!(messages.zh.get().is_some(), "zh bundle parses on zh access");
+        assert!(
+            messages.en.get().is_none(),
+            "accessing zh must not parse the en bundle"
+        );
+        let _ = messages.format("en", "greeting", None);
+        assert!(messages.en.get().is_some(), "en bundle parses on en access");
     }
 }

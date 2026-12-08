@@ -761,10 +761,10 @@ fn item_names_summary(i18n: &crate::shell::i18n::I18nManager, names: &[String]) 
 mod tests {
     use super::{
         RecycleBinView, bin_icon_extensions, bin_icon_key, filter_items, item_names_summary,
-        merge_bin_selection_keys, row_for, row_for_filtered, shell_reason_key, sort_items,
+        merge_bin_selection_keys, row_for, row_for_filtered, sort_items,
     };
     use crate::shell::i18n::I18nManager;
-    use crate::shell::os::{BinErrorKind, RecycleBinItem};
+    use crate::shell::os::RecycleBinItem;
     use crate::table::columns::SortColumn;
 
     fn item(name: &str, dir: &str, ts: i64, size: u64) -> RecycleBinItem {
@@ -950,25 +950,6 @@ mod tests {
     }
 
     #[test]
-    fn every_failure_class_has_a_localized_sentence() {
-        let i18n = I18nManager::new("zh-CN");
-        for kind in [
-            BinErrorKind::AccessDenied,
-            BinErrorKind::ReadOnly,
-            BinErrorKind::Conflict,
-            BinErrorKind::PathTooDeep,
-            BinErrorKind::PathTooLong,
-            BinErrorKind::MissingItem,
-            BinErrorKind::OriginalLocation,
-            BinErrorKind::NoItems,
-            BinErrorKind::Generic,
-        ] {
-            let key = shell_reason_key(kind);
-            assert!(i18n.has_key(key), "no zh-CN/en-US message for {key}");
-        }
-    }
-
-    #[test]
     fn a_toast_lists_the_items_and_only_the_hidden_remainder() {
         let i18n = I18nManager::new("zh-CN");
         let names: Vec<String> = ["a.txt", "b.txt", "c.txt", "d.txt", "e.txt"]
@@ -1129,5 +1110,29 @@ mod tests {
         view.begin_load();
         view.fail("access denied".to_string());
         assert!(view.begin_mutation().is_none());
+    }
+
+    #[test]
+    fn every_failure_class_has_a_localized_sentence() {
+        for locale in ["zh-CN", "en-US"] {
+            let i18n = I18nManager::new(locale);
+            for kind in [
+                crate::shell::os::BinErrorKind::AccessDenied,
+                crate::shell::os::BinErrorKind::ReadOnly,
+                crate::shell::os::BinErrorKind::Conflict,
+                crate::shell::os::BinErrorKind::PathTooDeep,
+                crate::shell::os::BinErrorKind::PathTooLong,
+                crate::shell::os::BinErrorKind::MissingItem,
+                crate::shell::os::BinErrorKind::OriginalLocation,
+                crate::shell::os::BinErrorKind::NoItems,
+                crate::shell::os::BinErrorKind::Generic,
+            ] {
+                let key = super::shell_reason_key(kind);
+                let text = i18n
+                    .try_text(key)
+                    .unwrap_or_else(|| panic!("no {locale} message for {key}"));
+                assert!(!text.trim().is_empty(), "{key} is blank in {locale}");
+            }
+        }
     }
 }

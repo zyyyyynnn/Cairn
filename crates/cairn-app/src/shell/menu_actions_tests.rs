@@ -6,67 +6,6 @@ use super::*;
 #[cfg(test)]
 mod confirmation_tests {
     use crate::service::SubsystemState;
-    use crate::shell::i18n::I18nManager;
-    use fluent_bundle::FluentArgs;
-    #[test]
-    fn confirmation_copy_uses_the_action_verb_and_names_the_recovery_path() {
-        for locale in ["zh-CN", "en-US"] {
-            let i18n = I18nManager::new(locale);
-            let action = i18n.get_text("delete_confirm_action");
-            let cancel = i18n.get_text("delete_confirm_cancel");
-            let description = i18n.get_text("delete_confirm_description");
-            let description_many = i18n.get_text("delete_confirm_description_many");
-            let mut name = FluentArgs::new();
-            name.set("name", "report.txt");
-            let title = i18n.get_text_with_args("delete_confirm_title", &name);
-            let mut count = FluentArgs::new();
-            count.set("count", 2i64);
-            let title_many = i18n.get_text_with_args("delete_confirm_title_many", &count);
-
-            if locale.starts_with("zh") {
-                assert_eq!(action, "删除");
-                assert_eq!(cancel, "取消");
-                assert!(title.contains("删除"));
-                assert!(title_many.contains("2"));
-                assert!(description.contains("回收站"));
-                assert!(description_many.contains("这些项目"));
-                assert!(!description.contains("保留"));
-            } else {
-                assert_eq!(action, "Delete");
-                assert_eq!(cancel, "Cancel");
-                assert!(title.contains("Delete"));
-                assert!(title_many.contains("2"));
-                assert!(description.contains("Recycle Bin"));
-                assert!(description_many.contains("These items"));
-            }
-            for key in [
-                "delete_confirm_description",
-                "delete_confirm_description_many",
-                "delete_confirm_action",
-                "delete_confirm_cancel",
-                "recycle_bin_delete_confirm_description",
-                "recycle_bin_delete_confirm_description_many",
-                "recycle_bin_delete_confirm_action",
-                "recycle_bin_empty_confirm_title",
-                "recycle_bin_empty_confirm_description",
-                "recycle_bin_empty_confirm_action",
-                "index_clear",
-                "index_clear_description",
-                "index_clear_confirm_action",
-                "index_clear_cancel",
-            ] {
-                let resolved = i18n
-                    .try_text(key)
-                    .unwrap_or_else(|| panic!("{key} missing in {locale}"));
-                assert_ne!(resolved, key, "{key} fell back to raw key in {locale}");
-                assert!(
-                    !resolved.contains("Are you sure") && !resolved.contains("确定要"),
-                    "{key} in {locale} repeats the title question in the body: {resolved}"
-                );
-            }
-        }
-    }
-
     #[test]
     fn a_content_action_failure_marks_the_menu_failed() {
         let mut state: SubsystemState<()> = SubsystemState::default();
@@ -80,62 +19,6 @@ mod confirmation_tests {
         assert!(state.has_failure());
         state.finish_action_ok();
         assert!(!state.has_failure());
-    }
-
-    #[test]
-    fn delete_and_recycle_bin_actions_have_no_redundant_ellipsis() {
-        for (locale, zh) in [("zh-CN", true), ("en-US", false)] {
-            let i18n = I18nManager::new(locale);
-            let delete = i18n.get_text("ctx_delete");
-            let perm_delete = i18n.get_text("ctx_delete_permanently");
-            let empty_bin = i18n.get_text("ctx_empty_recycle_bin");
-            let restore_all = i18n.get_text("ctx_restore_all");
-            let clear_content = i18n.get_text("menu_content_search_clear");
-
-            for (text, name) in [
-                (&delete, "ctx_delete"),
-                (&perm_delete, "ctx_delete_permanently"),
-                (&empty_bin, "ctx_empty_recycle_bin"),
-                (&restore_all, "ctx_restore_all"),
-                (&clear_content, "menu_content_search_clear"),
-            ] {
-                assert!(
-                    !text.ends_with('…') && !text.ends_with("..."),
-                    "{name} in {locale} should not have ellipsis suffix: {text}"
-                );
-            }
-
-            if zh {
-                assert_eq!(delete, "删除");
-                assert_eq!(perm_delete, "永久删除");
-                assert_eq!(empty_bin, "清空回收站");
-                assert_eq!(restore_all, "还原所有项目");
-                assert_eq!(clear_content, "清空内容索引");
-            } else {
-                assert_eq!(delete, "Delete");
-                assert_eq!(perm_delete, "Delete permanently");
-                assert_eq!(empty_bin, "Empty Recycle Bin");
-                assert_eq!(restore_all, "Restore all items");
-                assert_eq!(clear_content, "Clear the content index");
-            }
-        }
-    }
-
-    #[test]
-    fn restore_all_confirmation_dialog_strings_are_localized() {
-        for locale in ["zh-CN", "en-US"] {
-            let i18n = I18nManager::new(locale);
-            for key in [
-                "recycle_bin_restore_all_confirm_title",
-                "recycle_bin_restore_all_confirm_description",
-                "recycle_bin_restore_all_confirm_action",
-            ] {
-                let resolved = i18n
-                    .try_text(key)
-                    .unwrap_or_else(|| panic!("{key} missing in {locale}"));
-                assert_ne!(resolved, key, "{key} fell back to raw key in {locale}");
-            }
-        }
     }
 }
 
@@ -796,6 +679,97 @@ mod hover_group_tests {
                 decide_group_hover(open_group, hovered, inside_popup, keyboard_nav),
                 expected
             );
+        }
+    }
+}
+#[cfg(test)]
+mod confirmation_i18n_tests {
+    use crate::shell::i18n::I18nManager;
+
+    #[test]
+    fn confirmation_copy_interpolates_and_resolves_in_both_locales() {
+        for locale in ["zh-CN", "en-US"] {
+            let i18n = I18nManager::new(locale);
+            for key in [
+                "delete_confirm_description",
+                "delete_confirm_description_many",
+                "delete_confirm_action",
+                "delete_confirm_cancel",
+                "recycle_bin_delete_confirm_description",
+                "recycle_bin_delete_confirm_description_many",
+                "recycle_bin_delete_confirm_action",
+                "recycle_bin_empty_confirm_title",
+                "recycle_bin_empty_confirm_description",
+                "recycle_bin_empty_confirm_action",
+                "recycle_bin_restore_all_confirm_title",
+                "recycle_bin_restore_all_confirm_description",
+                "recycle_bin_restore_all_confirm_action",
+                "index_clear",
+                "index_clear_description",
+                "index_clear_confirm_action",
+                "index_clear_cancel",
+                "ctx_delete",
+                "ctx_delete_permanently",
+                "ctx_empty_recycle_bin",
+                "ctx_restore_all",
+                "menu_content_search_clear",
+            ] {
+                let resolved = i18n
+                    .try_text(key)
+                    .unwrap_or_else(|| panic!("{key} missing in {locale}"));
+                assert_ne!(resolved, key, "{key} fell back to raw key in {locale}");
+                assert!(
+                    !resolved.ends_with('…') && !resolved.ends_with("..."),
+                    "{key} carries a redundant ellipsis in {locale}: {resolved}"
+                );
+            }
+
+            let mut name = fluent_bundle::FluentArgs::new();
+            name.set("name", "report.txt");
+            let title = i18n.get_text_with_args("delete_confirm_title", &name);
+            let mut count = fluent_bundle::FluentArgs::new();
+            count.set("count", 2i64);
+            let title_many = i18n.get_text_with_args("delete_confirm_title_many", &count);
+            assert!(
+                title.contains("report.txt"),
+                "{locale} title drops the name: {title}"
+            );
+            assert!(
+                title_many.contains('2'),
+                "{locale} title drops the count: {title_many}"
+            );
+            let description = i18n.get_text("delete_confirm_description");
+            let action = i18n.get_text("delete_confirm_action");
+            let cancel = i18n.get_text("delete_confirm_cancel");
+            let description_many = i18n.get_text("delete_confirm_description_many");
+            if locale.starts_with("zh") {
+                assert_eq!(action, "删除");
+                assert_eq!(cancel, "取消");
+                assert!(
+                    description_many.contains("这些项目"),
+                    "zh many description loses the items: {description_many}"
+                );
+            } else {
+                assert_eq!(action, "Delete");
+                assert_eq!(cancel, "Cancel");
+                assert!(
+                    description_many.contains("These items"),
+                    "en many description loses the items: {description_many}"
+                );
+            }
+            if locale.starts_with("zh") {
+                assert!(title.contains("删除"), "zh title loses the verb: {title}");
+                assert!(
+                    description.contains("回收站"),
+                    "zh description loses recovery: {description}"
+                );
+            } else {
+                assert!(title.contains("Delete"), "en title loses the verb: {title}");
+                assert!(
+                    description.contains("Recycle Bin"),
+                    "en description loses recovery: {description}"
+                );
+            }
         }
     }
 }

@@ -626,27 +626,6 @@ mod tests {
     use cairn_ui::theme::{MAX_ZOOM, MIN_ZOOM};
 
     #[test]
-    fn every_group_label_is_a_localized_message() {
-        let i18n = I18nManager::default();
-        assert_eq!(menu_groups().len(), 7, "the title bar owns seven menus");
-        for spec in menu_groups() {
-            let text = i18n.get_text(spec.group.label_key());
-            assert!(
-                !text.trim().is_empty() && text != spec.group.label_key(),
-                "{} would render as raw text on the menu bar",
-                spec.group.label_key()
-            );
-            for section in spec.sections {
-                assert!(
-                    !section.is_empty(),
-                    "{} lists an empty section",
-                    spec.group.key()
-                );
-            }
-        }
-    }
-
-    #[test]
     fn settings_commands_are_consolidated_in_the_settings_group() {
         fn collect(command: GroupCommand, commands: &mut Vec<GroupCommand>) {
             commands.push(command);
@@ -692,21 +671,10 @@ mod tests {
         ] {
             assert!(settings.contains(&command), "{command:?} left Settings");
         }
-
         let view = commands_in(MenuGroup::View);
-        assert!(
-            !view.iter().any(|command| {
-                matches!(
-                    command,
-                    GroupCommand::SetTheme(_)
-                        | GroupCommand::SetZoom(_)
-                        | GroupCommand::SetLanguage(_)
-                        | GroupCommand::ToggleAutostart
-                        | GroupCommand::SetCloseAction(_)
-                )
-            }),
-            "View still owns settings commands"
-        );
+        for command in &settings {
+            assert!(!view.contains(command), "{command:?} also appears in View");
+        }
     }
 
     #[test]
@@ -731,6 +699,26 @@ mod tests {
                 assert!(
                     !crate::shell::accessibility::label_carries_mnemonic(&text),
                     "{key} would show a mnemonic character as visible text: {text}"
+                );
+            }
+        }
+        for spec in menu_groups() {
+            for section in spec.sections {
+                assert!(
+                    !section.is_empty(),
+                    "{} lists an empty section",
+                    spec.group.key()
+                );
+            }
+            for locale in ["zh-CN", "en-US"] {
+                let i18n = I18nManager::new(locale);
+                let key = spec.group.label_key();
+                let text = i18n
+                    .try_text(key)
+                    .unwrap_or_else(|| panic!("{key} ({:?}) has no {locale} message", spec.group));
+                assert!(
+                    !text.trim().is_empty() && text != key,
+                    "{key} would render its raw id in {locale}"
                 );
             }
         }
@@ -769,7 +757,7 @@ mod tests {
     }
 
     #[test]
-    fn action_dispatch_and_radio_choice_contracts_hold() {
+    fn radio_choices_and_action_dispatch_hold() {
         for command in all_commands() {
             let is_action_variant = matches!(
                 command,

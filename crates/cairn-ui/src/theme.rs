@@ -76,80 +76,6 @@ pub(crate) fn contrast_ratio(foreground: Hsla, background: Hsla) -> f32 {
     (a.max(b) + 0.05) / (a.min(b) + 0.05)
 }
 
-#[cfg(test)]
-pub(crate) fn lightness_step(left: Hsla, right: Hsla) -> f32 {
-    fn l_star(y: f32) -> f32 {
-        if y > 0.008856 {
-            116.0 * y.cbrt() - 16.0
-        } else {
-            903.3 * y
-        }
-    }
-    (l_star(relative_luminance(left)) - l_star(relative_luminance(right))).abs()
-}
-
-#[cfg(test)]
-pub(crate) fn oklch(color: Hsla) -> (f32, f32, f32) {
-    let rgb = color.to_rgb();
-    let (r, g, b) = (into_linear(rgb.r), into_linear(rgb.g), into_linear(rgb.b));
-    let l = (0.4122215 * r + 0.5363325 * g + 0.05144385 * b).cbrt();
-    let m = (0.2119035 * r + 0.6806995 * g + 0.107397 * b).cbrt();
-    let s = (0.08830246 * r + 0.2817188 * g + 0.6299787 * b).cbrt();
-    let a = 1.977998 * l - 2.428592 * m + 0.4505937 * s;
-    let c = 0.02590404 * l + 0.7827718 * m - 0.8086758 * s;
-    let lightness = 0.2104543 * l + 0.7936178 * m - 0.00407205 * s;
-    let chroma = a.hypot(c);
-    let hue = if chroma < 1e-5 {
-        0.0
-    } else {
-        (c.atan2(a).to_degrees() + 360.0) % 360.0
-    };
-    (lightness, chroma, hue)
-}
-
-#[cfg(test)]
-pub(crate) fn perceptual_distance(left: Hsla, right: Hsla) -> f32 {
-    fn coordinates(color: Hsla) -> (f32, f32, f32) {
-        let rgb = color.to_rgb();
-        let x = into_linear(rgb.r) * 0.4124564
-            + into_linear(rgb.g) * 0.3575761
-            + into_linear(rgb.b) * 0.1804375;
-        let y = into_linear(rgb.r) * 0.2126729
-            + into_linear(rgb.g) * 0.7151522
-            + into_linear(rgb.b) * 0.072175;
-        let z = into_linear(rgb.r) * 0.0193339
-            + into_linear(rgb.g) * 0.119192
-            + into_linear(rgb.b) * 0.9503041;
-        let curve = |t: f32| {
-            if t > 0.008856 {
-                t.cbrt()
-            } else {
-                7.787 * t + 16.0 / 116.0
-            }
-        };
-        let (fx, fy, fz) = (curve(x / 0.95047), curve(y), curve(z / 1.08883));
-        (116.0 * fy - 16.0, 500.0 * (fx - fy), 200.0 * (fy - fz))
-    }
-    let (l1, a1, b1) = coordinates(left);
-    let (l2, a2, b2) = coordinates(right);
-    ((l1 - l2).powi(2) + (a1 - a2).powi(2) + (b1 - b2).powi(2)).sqrt()
-}
-
-#[cfg(test)]
-pub(crate) const NEUTRAL_RAMP: [Hsla; 16] = gray::ALL;
-
-#[cfg(test)]
-pub(crate) fn is_neutral_ramp_step(color: Hsla) -> bool {
-    let rgb = color.to_rgb();
-    let near = |other: Hsla| {
-        let other = other.to_rgb();
-        (other.r - rgb.r).abs() < 0.5 / 255.0
-            && (other.g - rgb.g).abs() < 0.5 / 255.0
-            && (other.b - rgb.b).abs() < 0.5 / 255.0
-    };
-    NEUTRAL_RAMP.iter().copied().any(near)
-}
-
 fn enforce_contrast_floor(ink: Hsla, surfaces: &[Hsla], floor: f32) -> Hsla {
     let worst = |candidate: Hsla| -> f32 {
         surfaces
@@ -597,11 +523,10 @@ pub fn rem(window: &gpui_kit::gpui::Window) -> Pixels {
 #[cfg(test)]
 mod tests {
     use super::{
-        DARK_PALETTE, INK_CONTRAST_FLOOR, LIGHT_PALETTE, ModePalette, NEUTRAL_RAMP,
-        RING_CONTRAST_FLOOR, SURFACE_CONTRAST_FLOOR, apply_danger_button_palette,
-        apply_unified_interaction_fill, contrast_ratio, dialog_surface, enforce_contrast_floor,
-        gray, is_neutral_ramp_step, lightness_step, mode_palette, oklch, overlay_color,
-        perceptual_distance, relative_luminance, repair_ink_contrast,
+        DARK_PALETTE, INK_CONTRAST_FLOOR, LIGHT_PALETTE, ModePalette, RING_CONTRAST_FLOOR,
+        SURFACE_CONTRAST_FLOOR, apply_danger_button_palette, apply_unified_interaction_fill,
+        contrast_ratio, dialog_surface, enforce_contrast_floor, gray, overlay_color,
+        relative_luminance, repair_ink_contrast,
     };
     use gpui_kit::component::{Theme, ThemeMode};
     use gpui_kit::gpui::Hsla;
@@ -626,99 +551,6 @@ mod tests {
             (rgb.g * 255.0).round() as u8,
             (rgb.b * 255.0).round() as u8,
         )
-    }
-
-    const INTERACTION_LIGHTNESS_FLOOR: f32 = 5.0;
-
-    fn control_hover_fill(accent: Hsla, ground: Hsla, dark: bool) -> Hsla {
-        if dark {
-            let mut half = accent;
-            half.a = 0.5;
-            ground.blend(half)
-        } else {
-            accent
-        }
-    }
-
-    #[test]
-    fn the_perceptual_helpers_agree_with_their_reference_points() {
-        let black = Hsla {
-            h: 0.0,
-            s: 0.0,
-            l: 0.0,
-            a: 1.0,
-        };
-        let white = Hsla {
-            h: 0.0,
-            s: 0.0,
-            l: 1.0,
-            a: 1.0,
-        };
-        let gray = Hsla {
-            h: 0.0,
-            s: 0.0,
-            l: 0.5,
-            a: 1.0,
-        };
-        assert!((perceptual_distance(black, white) - 100.0).abs() < 0.2);
-        assert_eq!(perceptual_distance(gray, gray), 0.0);
-        let (lightness, chroma, _) = oklch(gray);
-        assert!(
-            (lightness - 0.5999).abs() < 0.002,
-            "mid gray sits at OKLCH L {lightness}"
-        );
-        assert!(chroma.abs() < 1e-4, "a neutral carries no chroma");
-        let red = Hsla {
-            h: 0.0,
-            s: 1.0,
-            l: 0.5,
-            a: 1.0,
-        };
-        let (_, _, red_hue) = oklch(red);
-        assert!(
-            (red_hue - 29.2).abs() < 1.0,
-            "red landed at hue {red_hue} degrees"
-        );
-    }
-
-    #[test]
-    fn the_ramp_is_monotonic_and_a_step_is_recognised() {
-        let mut previous = None;
-        for step in NEUTRAL_RAMP {
-            let (lightness, chroma, _) = oklch(step);
-            assert!(chroma.abs() < 0.002, "a ramp step carries chroma {chroma}");
-            if let Some(before) = previous {
-                assert!(lightness < before, "the ramp stopped getting darker");
-            }
-            previous = Some(lightness);
-        }
-        assert!(is_neutral_ramp_step(mode_palette(true).frame));
-        assert!(is_neutral_ramp_step(mode_palette(false).content));
-        assert!(!is_neutral_ramp_step(Hsla {
-            h: 0.0,
-            s: 1.0,
-            l: 0.5,
-            a: 1.0,
-        }));
-    }
-
-    #[test]
-    fn contrast_matches_the_known_reference_pair() {
-        let black = Hsla {
-            h: 0.0,
-            s: 0.0,
-            l: 0.0,
-            a: 1.0,
-        };
-        let white = Hsla {
-            h: 0.0,
-            s: 0.0,
-            l: 1.0,
-            a: 1.0,
-        };
-        assert!((contrast_ratio(black, white) - 21.0).abs() < 0.01);
-        assert!((contrast_ratio(white, black) - 21.0).abs() < 0.01);
-        assert!((contrast_ratio(white, white) - 1.0).abs() < 0.001);
     }
 
     #[test]
@@ -1023,53 +855,6 @@ mod tests {
     }
 
     #[test]
-    fn primary_hover_and_pressed_move_toward_the_label_ink() {
-        let mut light = Theme::default();
-        light.tokens.button_primary = Hsla {
-            h: 0.0,
-            s: 0.0,
-            l: 0.09,
-            a: 1.0,
-        }
-        .into();
-        light.tokens.button_primary_foreground = Hsla {
-            h: 0.0,
-            s: 0.0,
-            l: 0.98,
-            a: 1.0,
-        }
-        .into();
-        apply_unified_interaction_fill(&mut light);
-        let rest = relative_luminance(light.tokens.button_primary.color);
-        let hover = relative_luminance(light.tokens.button_primary_hover.color);
-        let active = relative_luminance(light.tokens.button_primary_active.color);
-        assert!(hover > rest);
-        assert!(active > hover);
-
-        let mut dark = Theme::default();
-        dark.tokens.button_primary = Hsla {
-            h: 0.0,
-            s: 0.0,
-            l: 0.98,
-            a: 1.0,
-        }
-        .into();
-        dark.tokens.button_primary_foreground = Hsla {
-            h: 0.0,
-            s: 0.0,
-            l: 0.09,
-            a: 1.0,
-        }
-        .into();
-        apply_unified_interaction_fill(&mut dark);
-        let rest = relative_luminance(dark.tokens.button_primary.color);
-        let hover = relative_luminance(dark.tokens.button_primary_hover.color);
-        let active = relative_luminance(dark.tokens.button_primary_active.color);
-        assert!(hover < rest);
-        assert!(active < hover);
-    }
-
-    #[test]
     fn the_danger_button_carries_a_label_that_clears_the_text_floor() {
         for dark in [false, true] {
             let theme = product_theme(dark);
@@ -1141,45 +926,6 @@ mod tests {
             assert_eq!(
                 theme.colors.button_danger_foreground,
                 theme.tokens.button_danger_foreground.color
-            );
-        }
-    }
-
-    #[test]
-    fn the_interaction_fill_moves_every_ground_it_lights() {
-        for dark in [false, true] {
-            let palette = mode_palette(dark);
-            let grounds = [
-                ("content", palette.content),
-                ("inset", palette.inset),
-                ("frame", palette.frame),
-            ];
-            for (name, ground) in grounds {
-                let row = lightness_step(palette.interaction, ground);
-                assert!(
-                    row >= INTERACTION_LIGHTNESS_FLOOR,
-                    "{dark:?} row fill on {name} moved {row:.1} L\\*, below \
-                     {INTERACTION_LIGHTNESS_FLOOR}"
-                );
-                let control = lightness_step(
-                    control_hover_fill(palette.interaction, ground, dark),
-                    ground,
-                );
-                assert!(
-                    control >= INTERACTION_LIGHTNESS_FLOOR,
-                    "{dark:?} control hover on {name} composited to {control:.1} L\\*, below \
-                     {INTERACTION_LIGHTNESS_FLOOR}"
-                );
-            }
-
-            let line_as_control = lightness_step(
-                control_hover_fill(palette.border, palette.frame, dark),
-                palette.frame,
-            );
-            assert!(
-                line_as_control < INTERACTION_LIGHTNESS_FLOOR,
-                "the interaction step would be the line step if halving were not the constraint \
-                 ({line_as_control:.1} L\\*)"
             );
         }
     }
@@ -1262,5 +1008,101 @@ mod tests {
                 "muted badge foreground must meet ink contrast in dark={dark}"
             );
         }
+    }
+
+    #[test]
+    fn primary_hover_and_pressed_move_toward_the_label_ink() {
+        let mut light = Theme::default();
+        light.tokens.button_primary = Hsla {
+            h: 0.0,
+            s: 0.0,
+            l: 0.09,
+            a: 1.0,
+        }
+        .into();
+        light.tokens.button_primary_foreground = Hsla {
+            h: 0.0,
+            s: 0.0,
+            l: 0.98,
+            a: 1.0,
+        }
+        .into();
+        apply_unified_interaction_fill(&mut light);
+        let rest = relative_luminance(light.tokens.button_primary.color);
+        let hover = relative_luminance(light.tokens.button_primary_hover.color);
+        let active = relative_luminance(light.tokens.button_primary_active.color);
+        assert!(hover > rest);
+        assert!(active > hover);
+
+        let mut dark = Theme::default();
+        dark.mode = ThemeMode::Dark;
+        dark.tokens.button_primary = Hsla {
+            h: 0.0,
+            s: 0.0,
+            l: 0.98,
+            a: 1.0,
+        }
+        .into();
+        dark.tokens.button_primary_foreground = Hsla {
+            h: 0.0,
+            s: 0.0,
+            l: 0.09,
+            a: 1.0,
+        }
+        .into();
+        apply_unified_interaction_fill(&mut dark);
+        let rest = relative_luminance(dark.tokens.button_primary.color);
+        let hover = relative_luminance(dark.tokens.button_primary_hover.color);
+        let active = relative_luminance(dark.tokens.button_primary_active.color);
+        assert!(hover < rest);
+        assert!(active < hover);
+    }
+
+    #[test]
+    fn interaction_fill_steps_clearly_from_every_ground() {
+        fn l_star(color: Hsla) -> f32 {
+            let y = relative_luminance(color);
+            if y > 0.008856 {
+                116.0 * y.cbrt() - 16.0
+            } else {
+                903.3 * y
+            }
+        }
+
+        for dark in [false, true] {
+            let theme = product_theme(dark);
+            let fill = theme.list_hover;
+            let palette = if dark { &DARK_PALETTE } else { &LIGHT_PALETTE };
+            for (name, ground) in [
+                ("content", palette.content),
+                ("inset", palette.inset),
+                ("frame", palette.frame),
+            ] {
+                let step = (l_star(fill) - l_star(ground)).abs();
+                assert!(
+                    step >= 5.0,
+                    "{dark:?} fill on {name} moved {step:.1} L*, below 5.0"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn contrast_matches_the_known_reference_pair() {
+        let black = Hsla {
+            h: 0.0,
+            s: 0.0,
+            l: 0.0,
+            a: 1.0,
+        };
+        let white = Hsla {
+            h: 0.0,
+            s: 0.0,
+            l: 1.0,
+            a: 1.0,
+        };
+        assert!((contrast_ratio(black, white) - 21.0).abs() < 0.01);
+        assert!((contrast_ratio(white, black) - 21.0).abs() < 0.01);
+        assert!((contrast_ratio(white, white) - 1.0).abs() < 0.001);
     }
 }

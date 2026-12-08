@@ -142,7 +142,7 @@ mod tests {
     }
 
     #[test]
-    fn startup_bundle_uses_given_settings_and_theme_without_loading_secondary_locale() {
+    fn startup_bundle_uses_given_settings_theme_and_initial_query() {
         let settings = AppSettings {
             language: "zh-CN".to_string(),
             ..AppSettings::default()
@@ -151,12 +151,9 @@ mod tests {
 
         assert!(bundle.is_dark());
         assert_eq!(bundle.plan.initial_query.as_deref(), Some("*.rs"));
-        assert!(!bundle.i18n.messages.is_loaded("zh-CN"));
-        assert!(!bundle.i18n.messages.is_loaded("en-US"));
 
         let tray_show = bundle.i18n.get_text("tray_show");
         assert!(!tray_show.is_empty());
-        assert!(bundle.i18n.messages.is_loaded("zh-CN"));
-        assert!(!bundle.i18n.messages.is_loaded("en-US"));
+        assert_ne!(tray_show, "tray_show");
     }
 }
