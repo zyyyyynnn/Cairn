@@ -44,7 +44,8 @@ wildcards = "deny"
 allow-wildcard-paths = true
 
 [sources]
-unknown-registry = "warn"
-unknown-git = "warn"
+unknown-registry = "deny"
+unknown-git = "deny"
+required-git-spec = "rev"
 allow-registry = ["https://github.com/rust-lang/crates.io-index"]
-allow-git = ["git+https://github.com/zyyyyynnn/Cairn.git?rev=69730ac43b555b517f8a216556baaf4da3fcaf5b"]
+allow-git = ["https://github.com/zyyyyynnn/Cairn.git"]
