@@ -537,16 +537,21 @@ impl VolumeIndex {
                 }
                 let mapped = flags_from_win32_attributes(attributes);
                 let mut kind_changed = false;
-                let mut matched = false;
+                let mut changed = false;
                 if let Some(indices) = self.frn_to_idx.get(frn) {
-                    matched = !indices.is_empty();
                     for &idx in indices {
                         let record = &mut self.records[idx as usize];
-                        record.modified_ts = ts;
-                        let was_dir = record.is_dir();
-                        record.flags = (record.flags
+                        let old_ts = record.modified_ts;
+                        let old_flags = record.flags;
+                        let next_flags = (record.flags
                             & !(FLAG_DIRECTORY | cairn_core::FLAG_REPARSE_POINT))
                             | mapped;
+                        record.modified_ts = ts;
+                        let was_dir = record.is_dir();
+                        record.flags = next_flags;
+                        if old_ts != ts || old_flags != next_flags {
+                            changed = true;
+                        }
                         if was_dir != record.is_dir() {
                             if !was_dir {
                                 self.live_file_bytes =
@@ -554,6 +559,7 @@ impl VolumeIndex {
                             }
                             record.size = 0;
                             kind_changed = true;
+                            changed = true;
                         }
                     }
                 }
@@ -587,7 +593,7 @@ impl VolumeIndex {
                     self.mark_directory_sizes_dirty();
                 }
                 self.pending_data_changes.insert(frn);
-                matched
+                changed
             }
             UsnChange::DataChanged { frn } => {
                 if self.excluded_frns.contains(&frn) {

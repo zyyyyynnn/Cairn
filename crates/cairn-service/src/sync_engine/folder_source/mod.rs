@@ -543,7 +543,7 @@ impl FolderSource {
         &mut self,
         path: &Path,
         removed: &mut Vec<u64>,
-    ) -> Option<(u64, JournalChangeKind)> {
+    ) -> Option<LiveUpsertOutcome> {
         let (rel_key, name) = self.relative_key(path)?;
         if self
             .exclusion_rules
@@ -565,7 +565,26 @@ impl FolderSource {
                 if was_dir != is_dir {
                     self.tombstone_subtree(&rel_key, removed);
                 } else {
+                    let old_name = self.arena.get_name(rec.name_offset, rec.name_len);
+                    let name_changed = old_name != name;
+                    let size_changed = !was_dir && old_size != size;
+                    let dates_changed =
+                        rec.created_ts != created_ts || rec.modified_ts != modified_ts;
+                    let flags_changed = rec.flags != flags;
+                    if !name_changed && !size_changed && !dates_changed && !flags_changed {
+                        return Some(LiveUpsertOutcome::Unchanged);
+                    }
+                    let new_name = if name_changed {
+                        Some(self.arena.insert(&name))
+                    } else {
+                        None
+                    };
                     let rec = &mut self.records[idx as usize];
+                    if let Some((name_offset, name_len, ext_offset)) = new_name {
+                        rec.name_offset = name_offset;
+                        rec.name_len = name_len;
+                        rec.ext_offset = ext_offset;
+                    }
                     rec.flags = flags;
                     rec.created_ts = created_ts;
                     rec.modified_ts = modified_ts;
@@ -577,11 +596,14 @@ impl FolderSource {
                     self.presorted.mark_repositioned(
                         self.records.len(),
                         [idx],
-                        false,
-                        !was_dir,
-                        true,
+                        name_changed,
+                        size_changed,
+                        dates_changed,
                     );
-                    return Some((frn, JournalChangeKind::Modified));
+                    return Some(LiveUpsertOutcome::Changed {
+                        frn,
+                        kind: JournalChangeKind::Modified,
+                    });
                 }
             }
         }
@@ -609,8 +631,17 @@ impl FolderSource {
             self.adjust_ancestors(parent_idx, size as i128);
         }
         self.presorted.mark_appended(self.records.len(), [idx]);
-        Some((key, JournalChangeKind::Created))
+        Some(LiveUpsertOutcome::Changed {
+            frn: key,
+            kind: JournalChangeKind::Created,
+        })
     }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum LiveUpsertOutcome {
+    Unchanged,
+    Changed { frn: u64, kind: JournalChangeKind },
 }
 
 impl super::index_source::IndexSource for FolderSource {
@@ -656,7 +687,7 @@ pub(super) struct FolderScanContext {
     pub property_handles: PropertyRefreshHandles,
     pub scanning: Arc<Mutex<HashSet<SourceId>>>,
     pub journal: Arc<Mutex<IndexJournal>>,
-    pub index_change: Arc<super::IndexChangeSignal>,
+    pub on_index_changed: Arc<dyn Fn() + Send + Sync>,
     #[cfg(any(test, feature = "test-support"))]
     pub status_sync: Arc<super::FolderStatusSync>,
 }
@@ -668,7 +699,7 @@ impl FolderScanContext {
     }
 
     pub(super) fn bump_index_revision(&self) {
-        self.index_change.bump();
+        (self.on_index_changed)();
     }
 
     pub(super) fn mark_property_refreshed(&self, source_id: SourceId) {
@@ -1401,6 +1432,45 @@ mod tests {
         assert!(
             !live_names.contains(&"other.txt"),
             "the outside target must not be recorded: {live_names:?}"
+        );
+    }
+
+    #[test]
+    fn unchanged_or_untracked_folder_events_report_no_mutation() {
+        let dir = tempdir().unwrap();
+        let file = dir.path().join("stable.txt");
+        std::fs::write(&file, "same").unwrap();
+        let mut source = FolderSource::new(SourceId(1000), dir.path()).unwrap();
+        source.rescan(&[]).unwrap();
+
+        let noop_modify =
+            source.apply_folder_events(&[FolderWatchEvent::Modified(file.clone())], None, 2);
+        assert!(
+            !noop_modify.mutated && noop_modify.changed_records.is_empty(),
+            "re-delivering Modified with identical metadata must not trigger a live refresh"
+        );
+
+        let untracked_remove = source.apply_folder_events(
+            &[FolderWatchEvent::Removed(dir.path().join("ghost.txt"))],
+            None,
+            3,
+        );
+        assert!(
+            !untracked_remove.mutated,
+            "removing an untracked path must not report mutation"
+        );
+
+        let untracked_rename = source.apply_folder_events(
+            &[FolderWatchEvent::Renamed {
+                old_path: dir.path().join("ghost_a.txt"),
+                new_path: dir.path().join("ghost_b.txt"),
+            }],
+            None,
+            4,
+        );
+        assert!(
+            !untracked_rename.mutated,
+            "renaming between untracked paths must not report mutation"
         );
     }
 }

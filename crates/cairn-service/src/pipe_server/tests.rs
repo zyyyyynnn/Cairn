@@ -1305,17 +1305,37 @@ fn wait_for_index_change_wakes_on_live_folder_and_usn_metadata_mutations() {
                 &mut stream,
                 &mut buf,
                 &ClientRequest::WaitForIndexChange {
-                    since_revision: 0,
+                    since: IndexCursor::ZERO,
                     timeout_ms: 5_000,
                 },
             )
             .await;
-            let rev1 = match initial.payload {
-                ResponsePayload::IndexRevision { revision } => revision,
+            let cursor1 = match initial.payload {
+                ResponsePayload::IndexRevision { cursor } => cursor,
                 other => panic!("expected IndexRevision, got {other:?}"),
             };
-            assert!(rev1 >= 1);
+            assert!(cursor1.epoch != 0 && cursor1.revision >= 1);
             assert!(started.elapsed() < std::time::Duration::from_secs(2));
+
+            let query_env = exchange(
+                &mut stream,
+                &mut buf,
+                &ClientRequest::Query {
+                    query_id: 1,
+                    raw_query: String::new(),
+                    defaults: Default::default(),
+                    sort_spec: SortSpec::default(),
+                    first_page_limit: 10,
+                    source_scope: None,
+                },
+            )
+            .await;
+            match query_env.payload {
+                ResponsePayload::QueryResult { index_cursor, .. } => {
+                    assert_eq!(index_cursor, cursor1);
+                }
+                other => panic!("expected QueryResult, got {other:?}"),
+            }
 
             let created_path = watched_dir.path().join("live_created.txt");
             let write_path = created_path.clone();
@@ -1323,44 +1343,73 @@ fn wait_for_index_change_wakes_on_live_folder_and_usn_metadata_mutations() {
                 tokio::task::yield_now().await;
                 std::fs::write(&write_path, b"hello").unwrap();
             });
+            let create_started = Instant::now();
             let after_create = exchange(
                 &mut stream,
                 &mut buf,
                 &ClientRequest::WaitForIndexChange {
-                    since_revision: rev1,
+                    since: cursor1,
                     timeout_ms: 10_000,
                 },
             )
             .await;
             writer.await.unwrap();
-            let rev2 = match after_create.payload {
-                ResponsePayload::IndexRevision { revision } => revision,
+            let cursor2 = match after_create.payload {
+                ResponsePayload::IndexRevision { cursor } => cursor,
                 other => panic!("expected IndexRevision after create, got {other:?}"),
             };
-            assert!(rev2 > rev1, "file creation must advance revision");
+            assert!(
+                create_started.elapsed() < std::time::Duration::from_secs(3),
+                "file creation must wake the waiter promptly rather than waiting for timeout"
+            );
+            assert_eq!(cursor2.epoch, cursor1.epoch);
+            assert!(cursor2.revision > cursor1.revision, "file creation must advance revision");
 
             let mod_path = created_path.clone();
             let modifier = tokio::spawn(async move {
                 tokio::task::yield_now().await;
                 std::fs::write(&mod_path, b"hello world with larger size").unwrap();
             });
+            let modify_started = Instant::now();
             let after_modify = exchange(
                 &mut stream,
                 &mut buf,
                 &ClientRequest::WaitForIndexChange {
-                    since_revision: rev2,
+                    since: cursor2,
                     timeout_ms: 10_000,
                 },
             )
             .await;
             modifier.await.unwrap();
-            let rev3 = match after_modify.payload {
-                ResponsePayload::IndexRevision { revision } => revision,
+            let cursor3 = match after_modify.payload {
+                ResponsePayload::IndexRevision { cursor } => cursor,
                 other => panic!("expected IndexRevision after modify, got {other:?}"),
             };
             assert!(
-                rev3 > rev2,
+                modify_started.elapsed() < std::time::Duration::from_secs(3),
+                "in-place modification must wake the waiter promptly rather than waiting for timeout"
+            );
+            assert_eq!(cursor3.epoch, cursor2.epoch);
+            assert!(
+                cursor3.revision > cursor2.revision,
                 "in-place modification must advance revision even when indexed count is unchanged"
+            );
+
+            let pure_timeout = exchange(
+                &mut stream,
+                &mut buf,
+                &ClientRequest::WaitForIndexChange {
+                    since: cursor3,
+                    timeout_ms: 35,
+                },
+            )
+            .await;
+            assert!(
+                matches!(
+                    pure_timeout.payload,
+                    ResponsePayload::IndexRevision { cursor } if cursor == cursor3
+                ),
+                "an idle timeout must return the unchanged cursor"
             );
 
             let stale_check_start = Instant::now();
@@ -1368,7 +1417,7 @@ fn wait_for_index_change_wakes_on_live_folder_and_usn_metadata_mutations() {
                 &mut stream,
                 &mut buf,
                 &ClientRequest::WaitForIndexChange {
-                    since_revision: rev1,
+                    since: cursor1,
                     timeout_ms: 10_000,
                 },
             )
@@ -1379,7 +1428,29 @@ fn wait_for_index_change_wakes_on_live_folder_and_usn_metadata_mutations() {
             );
             assert!(matches!(
                 stale_reply.payload,
-                ResponsePayload::IndexRevision { revision } if revision == rev3
+                ResponsePayload::IndexRevision { cursor } if cursor == cursor3
+            ));
+
+            let restart_epoch_start = Instant::now();
+            let restart_reply = exchange(
+                &mut stream,
+                &mut buf,
+                &ClientRequest::WaitForIndexChange {
+                    since: IndexCursor {
+                        epoch: cursor3.epoch.wrapping_add(1).max(1),
+                        revision: cursor3.revision,
+                    },
+                    timeout_ms: 10_000,
+                },
+            )
+            .await;
+            assert!(
+                restart_epoch_start.elapsed() < std::time::Duration::from_secs(2),
+                "mismatched epoch with identical revision must return immediately"
+            );
+            assert!(matches!(
+                restart_reply.payload,
+                ResponsePayload::IndexRevision { cursor } if cursor == cursor3
             ));
 
             let disk_file = root.path().join("meta_target.txt");
@@ -1453,7 +1524,7 @@ fn wait_for_index_change_enforces_auth_and_releases_client_on_disconnect() {
     });
     let (code, _) = denial(harness.handle(
         ClientRequest::WaitForIndexChange {
-            since_revision: 0,
+            since: IndexCursor::ZERO,
             timeout_ms: 0,
         },
         CallerAuthorization::StandardUser,
@@ -1526,18 +1597,19 @@ fn wait_for_index_change_enforces_auth_and_releases_client_on_disconnect() {
                 assert!(stream.read_more(&mut buf).await.unwrap() > 0);
             }
 
-            let current_rev = engine.index_revision();
-            stream
-                .write_frame(
-                    PROTOCOL_VERSION,
-                    &ClientRequest::WaitForIndexChange {
-                        since_revision: current_rev,
-                        timeout_ms: 25_000,
-                    },
-                )
-                .await
-                .unwrap();
-            while server.active_clients.available_permits() > MAX_ACTIVE_CLIENTS - 2 {
+            let current_cursor = engine.index_cursor();
+            let mut pipelined = cairn_protocol::codec::encode_frame(
+                &ClientRequest::WaitForIndexChange {
+                    since: current_cursor,
+                    timeout_ms: MAX_WAIT_FOR_INDEX_CHANGE_MS,
+                },
+            )
+            .unwrap();
+            pipelined.extend_from_slice(
+                &cairn_protocol::codec::encode_frame(&ClientRequest::GetStatus).unwrap(),
+            );
+            stream.write_all_flush(&pipelined).await.unwrap();
+            while server.watch_waiters.available_permits() == MAX_WATCH_WAITERS {
                 tokio::task::yield_now().await;
             }
             assert_eq!(
@@ -1561,9 +1633,14 @@ fn wait_for_index_change_enforces_auth_and_releases_client_on_disconnect() {
             )
             .await
             .expect(
-                "disconnecting during WaitForIndexChange must release the client lease immediately",
+                "disconnecting during WaitForIndexChange with buffered pipelined bytes must release the client lease immediately",
             )
             .unwrap();
+            assert_eq!(
+                server.watch_waiters.available_permits(),
+                MAX_WATCH_WAITERS,
+                "watch waiter permit must release on disconnect"
+            );
             drop((released, drained));
 
             srv_task.abort();

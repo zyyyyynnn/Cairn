@@ -51,7 +51,7 @@ pub(crate) fn spawn_folder_watcher(
 ) -> Option<FolderWatcherHandle> {
     use std::os::windows::ffi::OsStrExt;
     use windows_sys::Win32::Foundation::{
-        CloseHandle, HANDLE, INVALID_HANDLE_VALUE, WAIT_OBJECT_0,
+        CloseHandle, HANDLE, INVALID_HANDLE_VALUE, WAIT_OBJECT_0, WAIT_TIMEOUT,
     };
     use windows_sys::Win32::Storage::FileSystem::{
         CreateFileW, FILE_FLAG_BACKUP_SEMANTICS, FILE_FLAG_OVERLAPPED, FILE_LIST_DIRECTORY,
@@ -117,8 +117,13 @@ pub(crate) fn spawn_folder_watcher(
             let dir_h = dir_raw as HANDLE;
             let stop_h = stop_raw as HANDLE;
             let io_h = io_raw as HANDLE;
+            const COALESCE_QUIET_MS: u32 = 25;
+            const COALESCE_MAX_WINDOW: std::time::Duration = std::time::Duration::from_millis(100);
+
             let mut ready_tx = Some(ready_tx);
             let mut buffer = vec![0u8; 64 * 1024];
+            let mut pending: Vec<FolderWatchEvent> = Vec::new();
+            let mut batch_started: Option<std::time::Instant> = None;
             let filter = FILE_NOTIFY_CHANGE_FILE_NAME
                 | FILE_NOTIFY_CHANGE_DIR_NAME
                 | FILE_NOTIFY_CHANGE_ATTRIBUTES
@@ -148,6 +153,9 @@ pub(crate) fn spawn_folder_watcher(
                     if let Some(tx) = ready_tx.take() {
                         let _ = tx.send(false);
                     }
+                    if !pending.is_empty() {
+                        on_events(std::mem::take(&mut pending));
+                    }
                     break;
                 }
                 if let Some(tx) = ready_tx.take() {
@@ -155,8 +163,34 @@ pub(crate) fn spawn_folder_watcher(
                 }
 
                 let waits = [stop_h, io_h];
-                // SAFETY: Both event handles stay valid until the loop exits before FolderWatcherHandle closes stop_h.
-                let wait = unsafe { WaitForMultipleObjects(2, waits.as_ptr(), 0, INFINITE) };
+                let wait = loop {
+                    let timeout_ms = match batch_started {
+                        None => INFINITE,
+                        Some(started) => {
+                            let remaining = COALESCE_MAX_WINDOW.saturating_sub(started.elapsed());
+                            if remaining.is_zero() {
+                                if !pending.is_empty() {
+                                    on_events(std::mem::take(&mut pending));
+                                }
+                                batch_started = None;
+                                INFINITE
+                            } else {
+                                (remaining.as_millis() as u32).clamp(1, COALESCE_QUIET_MS)
+                            }
+                        }
+                    };
+                    // SAFETY: Both event handles stay valid until the loop exits before FolderWatcherHandle closes stop_h.
+                    let outcome =
+                        unsafe { WaitForMultipleObjects(2, waits.as_ptr(), 0, timeout_ms) };
+                    if outcome == WAIT_TIMEOUT {
+                        if !pending.is_empty() {
+                            on_events(std::mem::take(&mut pending));
+                        }
+                        batch_started = None;
+                        continue;
+                    }
+                    break outcome;
+                };
                 if wait == WAIT_OBJECT_0 {
                     // SAFETY: `stop_h` signaled stop; cancel pending overlapped I/O on `dir_h` before closing.
                     unsafe {
@@ -168,6 +202,9 @@ pub(crate) fn spawn_folder_watcher(
                     break;
                 }
                 if wait != WAIT_OBJECT_0 + 1 {
+                    if !pending.is_empty() {
+                        on_events(std::mem::take(&mut pending));
+                    }
                     on_events(vec![FolderWatchEvent::WatchFailed]);
                     break;
                 }
@@ -177,17 +214,32 @@ pub(crate) fn spawn_folder_watcher(
                 let completed =
                     unsafe { GetOverlappedResult(dir_h, &overlapped, &raw mut bytes_returned, 1) };
                 if completed == 0 {
+                    if !pending.is_empty() {
+                        on_events(std::mem::take(&mut pending));
+                    }
                     on_events(vec![FolderWatchEvent::WatchFailed]);
                     break;
                 }
                 if bytes_returned == 0 {
+                    pending.clear();
+                    batch_started = None;
                     on_events(vec![FolderWatchEvent::Overflow]);
                     continue;
                 }
 
                 let events = parse_notify_buffer(&root_path, &buffer[..bytes_returned as usize]);
                 if !events.is_empty() {
-                    on_events(events);
+                    if batch_started.is_none() {
+                        batch_started = Some(std::time::Instant::now());
+                    }
+                    pending.extend(events);
+                    if pending.len() >= FOLDER_CHANGE_BUFFER_CAP
+                        || batch_started
+                            .is_some_and(|started| started.elapsed() >= COALESCE_MAX_WINDOW)
+                    {
+                        on_events(std::mem::take(&mut pending));
+                        batch_started = None;
+                    }
                 }
             }
 

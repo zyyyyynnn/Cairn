@@ -38,12 +38,26 @@ impl std::error::Error for ConfigApplyError {}
 enum ConfigApplyOutcome {
     Changed {
         previous_content_enabled: bool,
+        affects_query_results: bool,
         property_scope_changed: bool,
         applied: ServiceConfig,
     },
     Unchanged {
         applied: ServiceConfig,
     },
+}
+
+fn config_affects_query_results(previous: &ServiceConfig, next: &ServiceConfig) -> bool {
+    previous.excluded_drives != next.excluded_drives
+        || previous.excluded_paths != next.excluded_paths
+        || previous.content_excluded_paths != next.content_excluded_paths
+        || previous.content_index_enabled != next.content_index_enabled
+        || previous.content_index_extensions != next.content_index_extensions
+        || previous.content_index_max_bytes != next.content_index_max_bytes
+        || previous.admin_only_query != next.admin_only_query
+        || previous.folder_sources != next.folder_sources
+        || previous.property_index_enabled != next.property_index_enabled
+        || previous.quick_filter_extensions != next.quick_filter_extensions
 }
 
 impl MultiVolumeEngine {
@@ -114,32 +128,36 @@ impl MultiVolumeEngine {
                     self.config_trusted.store(true, Ordering::SeqCst);
                 }
                 let previous_enabled = cfg.content_index_enabled;
+                let affects_query_results = config_affects_query_results(&cfg, &next);
                 let property_scope_changed = cfg.excluded_drives != next.excluded_drives
                     || cfg.excluded_paths != next.excluded_paths
                     || cfg.content_excluded_paths != next.content_excluded_paths;
                 *cfg = next.clone();
                 ConfigApplyOutcome::Changed {
                     previous_content_enabled: previous_enabled,
+                    affects_query_results,
                     property_scope_changed,
                     applied: next,
                 }
             }
         };
-        let (config_changed, previous_enabled, property_scope_changed, applied) = match outcome {
-            ConfigApplyOutcome::Changed {
-                previous_content_enabled,
-                property_scope_changed,
-                applied,
-            } => (
-                true,
-                previous_content_enabled,
-                property_scope_changed,
-                applied,
-            ),
-            ConfigApplyOutcome::Unchanged { applied } => {
-                (false, applied.content_index_enabled, false, applied)
-            }
-        };
+        let (affects_query_results, previous_enabled, property_scope_changed, applied) =
+            match outcome {
+                ConfigApplyOutcome::Changed {
+                    previous_content_enabled,
+                    affects_query_results,
+                    property_scope_changed,
+                    applied,
+                } => (
+                    affects_query_results,
+                    previous_content_enabled,
+                    property_scope_changed,
+                    applied,
+                ),
+                ConfigApplyOutcome::Unchanged { applied } => {
+                    (false, applied.content_index_enabled, false, applied)
+                }
+            };
         self.apply_content_switch(previous_enabled, applied.content_index_enabled);
         self.apply_property_config_change(applied.property_index_enabled, property_scope_changed);
         {
@@ -148,7 +166,7 @@ impl MultiVolumeEngine {
         }
         self.retain_indexed_volumes(&applied);
         self.sync_folder_sources_from_config(&applied.folder_sources, &applied.excluded_paths);
-        if config_changed {
+        if affects_query_results {
             self.bump_index_revision();
         }
         self.property_pipeline.wake();
@@ -161,8 +179,12 @@ impl MultiVolumeEngine {
     }
 
     fn apply_content_switch(&self, previous_enabled: bool, next_enabled: bool) {
-        self.content_pipeline
-            .apply_switch(previous_enabled, next_enabled);
+        if let Some(command) = self
+            .content_pipeline
+            .apply_switch(previous_enabled, next_enabled)
+        {
+            self.send_content_command(command);
+        }
     }
 
     fn retain_indexed_volumes(&self, cfg: &ServiceConfig) {

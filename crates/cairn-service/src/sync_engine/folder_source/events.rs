@@ -5,7 +5,9 @@
 //! Folder watch-event application: bounded live updates with rescan fallback.
 
 use super::super::index_journal::{IndexJournal, IndexJournalChange};
-use super::{FOLDER_CHANGE_BUFFER_CAP, FolderApplyOutcome, FolderSource, FolderWatchEvent};
+use super::{
+    FOLDER_CHANGE_BUFFER_CAP, FolderApplyOutcome, FolderSource, FolderWatchEvent, LiveUpsertOutcome,
+};
 use crate::exclusion::ExclusionPath;
 use cairn_core::path_cache::canonical_parent_path;
 use cairn_protocol::status::JournalChangeKind;
@@ -81,52 +83,58 @@ impl FolderSource {
                 FolderWatchEvent::Added(path) | FolderWatchEvent::Modified(path) => {
                     let raw_path = path;
                     let path = &canonical_parent_path(path);
-                    if let Some((frn, kind)) = self.upsert_live_path(path, &mut changed_records) {
-                        table_changed = true;
-                        changed_records.push(frn);
-                        if let Some(j) = journal.as_deref_mut() {
-                            j.push(IndexJournalChange {
-                                source_id: self.source_id,
-                                frn,
-                                kind,
-                                path: path.to_string_lossy().into_owned(),
-                                old_path: None,
-                                timestamp_ts: now_unix,
-                            });
+                    match self.upsert_live_path(path, &mut changed_records) {
+                        Some(LiveUpsertOutcome::Changed { frn, kind }) => {
+                            table_changed = true;
+                            changed_records.push(frn);
+                            if let Some(j) = journal.as_deref_mut() {
+                                j.push(IndexJournalChange {
+                                    source_id: self.source_id,
+                                    frn,
+                                    kind,
+                                    path: path.to_string_lossy().into_owned(),
+                                    old_path: None,
+                                    timestamp_ts: now_unix,
+                                });
+                            }
                         }
-                    } else if (self.relative_key(path).is_some()
-                        && path.exists()
-                        && !self
-                            .exclusion_rules
-                            .excludes(&ExclusionPath::new(&path.to_string_lossy())))
-                        || self
-                            .removal_key(path, raw_path)
-                            .is_some_and(|(_, _, used_lexical)| used_lexical)
-                    {
-                        needs_rescan = true;
+                        Some(LiveUpsertOutcome::Unchanged) => {}
+                        None => {
+                            if (self.relative_key(path).is_some()
+                                && path.exists()
+                                && !self
+                                    .exclusion_rules
+                                    .excludes(&ExclusionPath::new(&path.to_string_lossy())))
+                                || self
+                                    .removal_key(path, raw_path)
+                                    .is_some_and(|(_, _, used_lexical)| used_lexical)
+                            {
+                                needs_rescan = true;
+                            }
+                        }
                     }
                 }
                 FolderWatchEvent::Removed(path) => {
                     let raw_path = path;
                     let path = &canonical_parent_path(path);
                     if let Some((rel_key, _, used_lexical)) = self.removal_key(path, raw_path) {
-                        let frn = self
-                            .tombstone_subtree(&rel_key, &mut changed_records)
-                            .unwrap_or(0);
-                        table_changed = true;
-                        if let Some(j) = journal.as_deref_mut() {
-                            j.push(IndexJournalChange {
-                                source_id: self.source_id,
-                                frn,
-                                kind: JournalChangeKind::Deleted,
-                                path: if used_lexical {
-                                    raw_path.to_string_lossy().into_owned()
-                                } else {
-                                    path.to_string_lossy().into_owned()
-                                },
-                                old_path: None,
-                                timestamp_ts: now_unix,
-                            });
+                        let removed_frn = self.tombstone_subtree(&rel_key, &mut changed_records);
+                        if let Some(frn) = removed_frn {
+                            table_changed = true;
+                            if let Some(j) = journal.as_deref_mut() {
+                                j.push(IndexJournalChange {
+                                    source_id: self.source_id,
+                                    frn,
+                                    kind: JournalChangeKind::Deleted,
+                                    path: if used_lexical {
+                                        raw_path.to_string_lossy().into_owned()
+                                    } else {
+                                        path.to_string_lossy().into_owned()
+                                    },
+                                    old_path: None,
+                                    timestamp_ts: now_unix,
+                                });
+                            }
                         }
                     }
                 }
@@ -135,7 +143,8 @@ impl FolderSource {
                     let raw_new_path = new_path;
                     let old_path = &canonical_parent_path(old_path);
                     let new_path = &canonical_parent_path(new_path);
-                    let mut moved_frn = 0;
+                    let mut moved_frn = None;
+                    let mut renamed_mutated = false;
                     if let Some((old_key, _, used_lexical)) =
                         self.removal_key(old_path, raw_old_path)
                     {
@@ -147,36 +156,46 @@ impl FolderSource {
                         {
                             needs_rescan = true;
                         }
-                        moved_frn = self
-                            .tombstone_subtree(&old_key, &mut changed_records)
-                            .unwrap_or(0);
-                    }
-                    if let Some((frn, _)) = self.upsert_live_path(new_path, &mut changed_records) {
-                        moved_frn = frn;
-                        changed_records.push(frn);
-                        if self
-                            .frn_to_idx
-                            .first(frn)
-                            .is_some_and(|idx| self.records[idx as usize].is_dir())
-                        {
-                            needs_rescan = true;
+                        if let Some(frn) = self.tombstone_subtree(&old_key, &mut changed_records) {
+                            moved_frn = Some(frn);
+                            renamed_mutated = true;
                         }
-                    } else if self
-                        .removal_key(new_path, raw_new_path)
-                        .is_some_and(|(_, _, used_lexical)| used_lexical)
-                    {
-                        needs_rescan = true;
                     }
-                    table_changed = true;
-                    if let Some(j) = journal.as_deref_mut() {
-                        j.push(IndexJournalChange {
-                            source_id: self.source_id,
-                            frn: moved_frn,
-                            kind: JournalChangeKind::Renamed,
-                            path: new_path.to_string_lossy().into_owned(),
-                            old_path: Some(old_path.to_string_lossy().into_owned()),
-                            timestamp_ts: now_unix,
-                        });
+                    match self.upsert_live_path(new_path, &mut changed_records) {
+                        Some(LiveUpsertOutcome::Changed { frn, .. }) => {
+                            moved_frn = Some(frn);
+                            renamed_mutated = true;
+                            changed_records.push(frn);
+                            if self
+                                .frn_to_idx
+                                .first(frn)
+                                .is_some_and(|idx| self.records[idx as usize].is_dir())
+                            {
+                                needs_rescan = true;
+                            }
+                        }
+                        Some(LiveUpsertOutcome::Unchanged) => {}
+                        None => {
+                            if self
+                                .removal_key(new_path, raw_new_path)
+                                .is_some_and(|(_, _, used_lexical)| used_lexical)
+                            {
+                                needs_rescan = true;
+                            }
+                        }
+                    }
+                    if renamed_mutated {
+                        table_changed = true;
+                        if let Some(j) = journal.as_deref_mut() {
+                            j.push(IndexJournalChange {
+                                source_id: self.source_id,
+                                frn: moved_frn.unwrap_or(0),
+                                kind: JournalChangeKind::Renamed,
+                                path: new_path.to_string_lossy().into_owned(),
+                                old_path: Some(old_path.to_string_lossy().into_owned()),
+                                timestamp_ts: now_unix,
+                            });
+                        }
                     }
                 }
             }

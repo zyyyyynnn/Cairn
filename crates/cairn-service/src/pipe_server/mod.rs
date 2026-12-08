@@ -16,12 +16,13 @@ use crate::sync_engine::{ConfigApplyError, MultiVolumeEngine};
 use cairn_core::property_store::SourceId;
 use cairn_core::sort::SortSpec;
 use cairn_core::syntax::{MAX_CHILD_FILTERS, MAX_CONTENT_TERMS, QueryDefaults, parse_query_with};
+use cairn_protocol::codec::{HEADER_SIZE, MAX_FRAME_PAYLOAD};
 use cairn_protocol::framed::{BASE_IO_TIMEOUT, FramedPipeStream};
 use cairn_protocol::message::{
     ClientRequest, ERROR_CODE_CONFIG_REVISION_CONFLICT, ERROR_CODE_HANDSHAKE_REQUIRED,
     ERROR_CODE_INVALID_REQUEST, ERROR_CODE_PROTOCOL_VERSION_MISMATCH, ERROR_CODE_QUERY_TOO_COMPLEX,
-    ERROR_CODE_SESSION_EXPIRED, Envelope, MAX_SORT_KEYS, PIPE_NAME, PROTOCOL_VERSION,
-    ResponsePayload,
+    ERROR_CODE_SESSION_EXPIRED, Envelope, IndexCursor, MAX_SORT_KEYS, MAX_WAIT_FOR_INDEX_CHANGE_MS,
+    PIPE_NAME, PROTOCOL_VERSION, ResponsePayload,
 };
 use serde::Serialize;
 use std::sync::Arc;
@@ -31,7 +32,8 @@ use tokio::sync::Semaphore;
 use tracing::{error, info, warn};
 
 const MAX_ACTIVE_CLIENTS: usize = 64;
-const MAX_WAIT_FOR_INDEX_CHANGE_MS: u32 = 25_000;
+const MAX_WATCH_WAITERS: usize = 16;
+const MAX_WAIT_BUFFERED_BYTES: usize = MAX_FRAME_PAYLOAD + HEADER_SIZE;
 
 pub struct PipeServer {
     engine: Arc<MultiVolumeEngine>,
@@ -40,6 +42,7 @@ pub struct PipeServer {
     protocol_version: u16,
     active_clients: Arc<Semaphore>,
     heavy_tasks: Arc<Semaphore>,
+    watch_waiters: Arc<Semaphore>,
 }
 
 fn heavy_task_limit() -> usize {
@@ -67,6 +70,7 @@ impl PipeServer {
             protocol_version: PROTOCOL_VERSION,
             active_clients: Arc::new(Semaphore::new(MAX_ACTIVE_CLIENTS)),
             heavy_tasks: Arc::new(Semaphore::new(heavy_task_limit())),
+            watch_waiters: Arc::new(Semaphore::new(MAX_WATCH_WAITERS)),
         }
     }
 
@@ -106,6 +110,7 @@ impl PipeServer {
             let protocol_version = self.protocol_version;
             let pipe_name = self.pipe_name.clone();
             let heavy_tasks = Arc::clone(&self.heavy_tasks);
+            let watch_waiters = Arc::clone(&self.watch_waiters);
 
             tokio::spawn(async move {
                 let _client_permit = client_permit;
@@ -115,6 +120,7 @@ impl PipeServer {
                     sessions,
                     protocol_version,
                     heavy_tasks,
+                    watch_waiters,
                 )
                 .await
                 {
@@ -252,37 +258,27 @@ async fn wait_for_index_change_or_disconnect(
     stream: &mut FramedPipeStream<NamedPipeServer>,
     temp_buf: &mut [u8],
     engine: &MultiVolumeEngine,
-    since_revision: u64,
+    since: IndexCursor,
     timeout: Duration,
 ) -> Result<bool, std::io::Error> {
     let signal = engine.index_change_signal();
-    let notified = signal.notified();
-    tokio::pin!(notified);
-    notified.as_mut().enable();
-    if signal.revision() != since_revision || timeout.is_zero() {
+    if signal.cursor() != since || timeout.is_zero() {
         return Ok(false);
     }
-
-    let sleep = tokio::time::sleep(timeout);
-    tokio::pin!(sleep);
-    if !stream.has_buffered_read_bytes() {
+    let ready = async {
         tokio::select! {
-            _ = &mut notified => return Ok(false),
-            _ = &mut sleep => return Ok(false),
-            read = stream.read_more(temp_buf) => {
-                match read {
-                    Ok(0) => return Ok(true),
-                    Ok(_) => {}
-                    Err(err) if is_pipe_closed_error(&err) => return Ok(true),
-                    Err(err) => return Err(err),
-                }
-            }
+            _ = signal.wait_for_change(since) => {}
+            _ = tokio::time::sleep(timeout) => {}
         }
-    }
-    tokio::select! {
-        _ = &mut notified => Ok(false),
-        _ = &mut sleep => Ok(false),
-    }
+    };
+    stream
+        .wait_until_or_disconnect(
+            temp_buf,
+            MAX_WAIT_BUFFERED_BYTES,
+            ready,
+            is_pipe_closed_error,
+        )
+        .await
 }
 
 async fn handle_client(
@@ -291,6 +287,7 @@ async fn handle_client(
     sessions: Arc<SessionManager>,
     protocol_version: u16,
     heavy_tasks: Arc<Semaphore>,
+    watch_waiters: Arc<Semaphore>,
 ) -> Result<(), Box<dyn std::error::Error>> {
     #[cfg(windows)]
     let (caller, owner) =
@@ -342,95 +339,80 @@ async fn handle_client(
                 frame_started = false;
                 frame_deadline = None;
 
-                let (resp_payload, volumes) = if !hello_done
-                    && !matches!(req, ClientRequest::Hello { .. })
-                {
-                    (
-                        ResponsePayload::Error {
-                            code: ERROR_CODE_HANDSHAKE_REQUIRED,
-                            message: "protocol negotiation missing: send Hello first".to_string(),
-                        },
-                        Vec::new(),
-                    )
-                } else if let ClientRequest::WaitForIndexChange {
-                    since_revision,
-                    timeout_ms,
-                } = req
-                {
-                    let admin_only_query = engine.admin_only_query();
-                    if let Err((code, message)) = authorize(&req, caller, admin_only_query) {
-                        warn!("denied {code} from {caller:?}: {message}");
-                        (ResponsePayload::Error { code, message }, Vec::new())
-                    } else {
-                        let wait = Duration::from_millis(u64::from(
-                            timeout_ms.min(MAX_WAIT_FOR_INDEX_CHANGE_MS),
-                        ));
-                        let disconnected = wait_for_index_change_or_disconnect(
-                            &mut stream,
-                            &mut temp_buf,
-                            &engine,
-                            since_revision,
-                            wait,
+                let (resp_payload, volumes) =
+                    if !hello_done && !matches!(req, ClientRequest::Hello { .. }) {
+                        (
+                            ResponsePayload::Error {
+                                code: ERROR_CODE_HANDSHAKE_REQUIRED,
+                                message: "protocol negotiation missing: send Hello first"
+                                    .to_string(),
+                            },
+                            Vec::new(),
                         )
-                        .await?;
-                        if disconnected {
-                            return Ok(());
+                    } else {
+                        if let ClientRequest::WaitForIndexChange { since, timeout_ms } = &req
+                            && authorize(&req, caller, engine.admin_only_query()).is_ok()
+                            && let Ok(_watch_permit) = watch_waiters.clone().try_acquire_owned()
+                        {
+                            let wait = Duration::from_millis(u64::from(
+                                (*timeout_ms).min(MAX_WAIT_FOR_INDEX_CHANGE_MS),
+                            ));
+                            let disconnected = wait_for_index_change_or_disconnect(
+                                &mut stream,
+                                &mut temp_buf,
+                                &engine,
+                                *since,
+                                wait,
+                            )
+                            .await?;
+                            if disconnected {
+                                return Ok(());
+                            }
                         }
-                        let admin_only_query = engine.admin_only_query();
-                        if let Err((code, message)) = authorize(&req, caller, admin_only_query) {
-                            warn!("denied {code} from {caller:?}: {message}");
-                            (ResponsePayload::Error { code, message }, Vec::new())
-                        } else {
-                            let revision = engine.index_revision();
-                            let volumes = engine.get_volume_summaries();
-                            (ResponsePayload::IndexRevision { revision }, volumes)
-                        }
-                    }
-                } else {
-                    let _heavy_permit =
-                        if is_heavy_request(&req) {
+
+                        let _heavy_permit = if is_heavy_request(&req) {
                             Some(heavy_tasks.clone().acquire_owned().await.map_err(|_| {
                                 std::io::Error::other("heavy request limiter closed")
                             })?)
                         } else {
                             None
                         };
-                    let admin_only_query = engine.admin_only_query();
-                    let engine_blocking = Arc::clone(&engine);
-                    let sessions_blocking = Arc::clone(&sessions);
-                    let owner_blocking = owner.clone();
-                    tokio::task::spawn_blocking(move || {
-                        let resp_payload = process_request(
-                            req,
-                            &engine_blocking,
-                            &sessions_blocking,
-                            caller,
-                            &owner_blocking,
-                            admin_only_query,
-                            protocol_version,
-                        );
-                        let omit_volumes = matches!(
-                            resp_payload,
-                            ResponsePayload::Error {
-                                code: ERROR_CODE_HANDSHAKE_REQUIRED
-                                    | ERROR_CODE_PROTOCOL_VERSION_MISMATCH
-                                    | cairn_protocol::message::ERROR_CODE_UNAUTHORIZED
-                                    | cairn_protocol::message::ERROR_CODE_ADMIN_ONLY_QUERY,
-                                ..
-                            }
-                        );
-                        let volumes = if omit_volumes {
-                            Vec::new()
-                        } else if matches!(&resp_payload, ResponsePayload::QueryResult { .. }) {
-                            engine_blocking.get_volume_summaries_fresh()
-                        } else {
-                            engine_blocking.get_volume_summaries()
-                        };
-                        (resp_payload, volumes)
-                    })
-                    .await
-                    .map_err(|err| format!("blocking request task failed: {err}"))?
-                };
+                        let admin_only_query = engine.admin_only_query();
+                        let engine_blocking = Arc::clone(&engine);
+                        let sessions_blocking = Arc::clone(&sessions);
+                        let owner_blocking = owner.clone();
+                        tokio::task::spawn_blocking(move || {
+                            let resp_payload = process_request(
+                                req,
+                                &engine_blocking,
+                                &sessions_blocking,
+                                caller,
+                                &owner_blocking,
+                                admin_only_query,
+                                protocol_version,
+                            );
+                            let omit_volumes = matches!(
+                                resp_payload,
+                                ResponsePayload::Error {
+                                    code: ERROR_CODE_HANDSHAKE_REQUIRED
+                                        | ERROR_CODE_PROTOCOL_VERSION_MISMATCH
+                                        | cairn_protocol::message::ERROR_CODE_UNAUTHORIZED
+                                        | cairn_protocol::message::ERROR_CODE_ADMIN_ONLY_QUERY,
+                                    ..
+                                }
+                            );
+                            let volumes = if omit_volumes {
+                                Vec::new()
+                            } else if matches!(&resp_payload, ResponsePayload::QueryResult { .. }) {
+                                engine_blocking.get_volume_summaries_fresh()
+                            } else {
+                                engine_blocking.get_volume_summaries()
+                            };
+                            (resp_payload, volumes)
+                        })
+                        .await
+                        .map_err(|err| format!("blocking request task failed: {err}"))?
+                    };
                 if matches!(resp_payload, ResponsePayload::HelloAck { .. }) {
                     hello_done = true;
                 }
@@ -554,6 +536,7 @@ fn handle_query_request(
         owner,
         query_id,
     };
+    let index_cursor = engine.index_cursor();
     let reply = engine.execute_search_session_scoped(
         &raw_query,
         &defaults,
@@ -576,6 +559,7 @@ fn handle_query_request(
             first_page: reply.first_page,
             applied_sort: reply.applied_sort,
             degraded: reply.degraded,
+            index_cursor,
         },
         Err(RowsError::UnknownSession) => ResponsePayload::Error {
             code: ERROR_CODE_SESSION_EXPIRED,
@@ -840,7 +824,7 @@ fn process_request(
             }
         }
         ClientRequest::WaitForIndexChange { .. } => ResponsePayload::IndexRevision {
-            revision: engine.index_revision(),
+            cursor: engine.index_cursor(),
         },
     }
 }

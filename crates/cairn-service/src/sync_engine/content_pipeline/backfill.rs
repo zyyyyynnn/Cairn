@@ -260,7 +260,7 @@ impl MultiVolumeEngine {
         (changes, deletions)
     }
 
-    fn refresh_folder_pending_metadata(&self, changes: &HashMap<SourceId, HashSet<u64>>) {
+    fn refresh_folder_pending_metadata(&self, changes: &HashMap<SourceId, HashSet<u64>>) -> bool {
         let mut pending: Vec<(SourceId, u32, u64, String)> = Vec::new();
         {
             let folders = self.folder_sources.read().unwrap();
@@ -283,7 +283,7 @@ impl MultiVolumeEngine {
             }
         }
         if pending.is_empty() {
-            return;
+            return false;
         }
         let updates: Vec<(SourceId, RefreshedRecordMetadata, String)> = pending
             .into_iter()
@@ -306,11 +306,15 @@ impl MultiVolumeEngine {
             })
             .collect();
         let mut folders = self.folder_sources.write().unwrap();
+        let mut any_changed = false;
         for (sid, update, path) in updates {
             if let Some(folder) = folders.get_mut(&sid) {
-                folder.apply_refreshed_record_metadata_checked(update, &path);
+                any_changed |= folder
+                    .apply_refreshed_record_metadata_checked(update, &path)
+                    .changed();
             }
         }
+        any_changed
     }
 
     pub(super) fn changed_folder_content_tasks(
@@ -356,9 +360,9 @@ impl MultiVolumeEngine {
     pub(super) fn collect_folder_content_delta(
         &self,
         rules: &ContentRules<'_>,
-    ) -> (Vec<ContentIndexTask>, Vec<(u64, u64)>) {
+    ) -> (Vec<ContentIndexTask>, Vec<(u64, u64)>, bool) {
         let (changes, deletions_by_source) = self.drain_pending_folder_content_changes();
-        self.refresh_folder_pending_metadata(&changes);
+        let metadata_changed = self.refresh_folder_pending_metadata(&changes);
         let (present, live_by_source): (HashSet<SourceId>, HashMap<SourceId, HashSet<u64>>) = {
             let folders = self.folder_sources.read().unwrap();
             (
@@ -381,7 +385,7 @@ impl MultiVolumeEngine {
             }
         }
         let deletions = self.resolve_content_deletions(pending, rules);
-        (tasks, deletions)
+        (tasks, deletions, metadata_changed)
     }
 
     pub(super) fn drain_pending_content_deletions(&self) -> HashSet<(u64, u64)> {
@@ -586,7 +590,9 @@ impl MultiVolumeEngine {
 
         let rules = ContentRules::new(&cfg, &self.self_data_dirs);
         let (mut tasks, ineligible) = self.changed_content_tasks(&changes_by_drive, &rules);
-        let (folder_tasks, folder_deletions) = self.collect_folder_content_delta(&rules);
+        let (folder_tasks, folder_deletions, folder_metadata_updated) =
+            self.collect_folder_content_delta(&rules);
+        let metadata_updated = metadata_updated || folder_metadata_updated;
         tasks.extend(folder_tasks);
         let mut pending = pending_deletions;
         pending.extend(ineligible);

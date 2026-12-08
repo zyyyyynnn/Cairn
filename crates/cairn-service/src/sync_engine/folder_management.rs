@@ -187,12 +187,15 @@ impl MultiVolumeEngine {
     }
 
     fn folder_scan_context(&self) -> folder_source::FolderScanContext {
+        let index_change = Arc::clone(&self.index_change);
         folder_source::FolderScanContext {
             sources: Arc::clone(&self.folder_sources),
             property_handles: self.property_refresh_handles(),
             scanning: Arc::clone(&self.folder_scanning),
             journal: Arc::clone(&self.index_journal),
-            index_change: Arc::clone(&self.index_change),
+            on_index_changed: Arc::new(move || {
+                index_change.bump();
+            }),
             #[cfg(any(test, feature = "test-support"))]
             status_sync: Arc::clone(&self.folder_status_sync),
         }

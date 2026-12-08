@@ -180,7 +180,7 @@ fn folder_backfill_indexes_eligible_files_and_pure_folder_scope_hits_content() {
 fn apply_folder_delta(engine: &MultiVolumeEngine, port: &RecordingWorkerPort) {
     let cfg = engine.get_config();
     let rules = ContentRules::new(&cfg, &engine.self_data_dirs);
-    let (tasks, deletions) = engine.collect_folder_content_delta(&rules);
+    let (tasks, deletions, _) = engine.collect_folder_content_delta(&rules);
     engine.run_incremental_with(&tasks, &deletions, |tasks, deletions, clear| {
         port.run_batch(tasks, deletions, clear)
     });
@@ -442,10 +442,10 @@ fn failed_deletion_batch_keeps_the_registry_able_to_rederive_it() {
     let cfg = engine.get_config();
     let rules = ContentRules::new(&cfg, &engine.self_data_dirs);
     let pair = (u64::from(sid.0), frn);
-    let (_tasks, deletions) = engine.collect_folder_content_delta(&rules);
+    let (_tasks, deletions, _) = engine.collect_folder_content_delta(&rules);
     assert_eq!(deletions, vec![pair]);
 
-    let (tasks, deletions) = engine.collect_folder_content_delta(&rules);
+    let (tasks, deletions, _) = engine.collect_folder_content_delta(&rules);
     assert_eq!(
         deletions,
         vec![pair],
@@ -455,7 +455,7 @@ fn failed_deletion_batch_keeps_the_registry_able_to_rederive_it() {
         BatchOutcome::failed("simulated worker failure")
     });
 
-    let (tasks, deletions) = engine.collect_folder_content_delta(&rules);
+    let (tasks, deletions, _) = engine.collect_folder_content_delta(&rules);
     assert_eq!(
         deletions,
         vec![pair],
@@ -465,7 +465,7 @@ fn failed_deletion_batch_keeps_the_registry_able_to_rederive_it() {
         port.run_batch(tasks, deletions, clear)
     });
 
-    let (tasks, deletions) = engine.collect_folder_content_delta(&rules);
+    let (tasks, deletions, _) = engine.collect_folder_content_delta(&rules);
     assert!(
         tasks.is_empty(),
         "confirmed work is not re-derived: {tasks:?}"
@@ -966,5 +966,61 @@ fn folder_backfill_excludes_service_data_passed_with_dot_segments() {
     assert!(
         tasks.iter().all(|task| task.volume_id == u64::from(sid.0)),
         "folder tasks must carry the folder SourceId, got {tasks:?}"
+    );
+}
+
+#[test]
+fn folder_metadata_refresh_and_failed_content_clear_advance_index_revision() {
+    let temp = tempfile::tempdir().expect("temp");
+    let root = temp.path().join("workspace");
+    let svc = temp.path().join("svc");
+    std::fs::create_dir_all(&root).expect("dirs");
+    let note = root.join("note.txt");
+    std::fs::write(&note, "short").expect("note");
+
+    let engine = folder_engine(&svc, content_cfg());
+    let sid = insert_folder(&engine, &root, 1000);
+    let frn = {
+        let mut folders = engine.folder_sources.write().unwrap();
+        let folder = folders.get_mut(&sid).expect("folder");
+        let frn = folder
+            .records()
+            .iter()
+            .find(|r| !r.is_tombstone() && !r.is_dir())
+            .expect("note record")
+            .frn;
+        folder.queue_pending_content_change(frn);
+        frn
+    };
+    let _ = frn;
+
+    std::fs::write(&note, "much longer note payload on disk").expect("rewrite");
+    let before_meta = engine.index_revision();
+    engine.process_pending_data_changes();
+    assert!(
+        engine.index_revision() > before_meta,
+        "folder metadata refresh during pending-data drain must advance index revision"
+    );
+
+    let before_clear = engine.index_revision();
+    struct FailingClearPort;
+    impl WorkerProcessPort for FailingClearPort {
+        fn run_batch(
+            &self,
+            _tasks: &[cairn_protocol::ContentIndexTask],
+            _deletions: &[(u64, u64)],
+            _clear: bool,
+        ) -> BatchOutcome {
+            BatchOutcome::failed("simulated clear failure")
+        }
+
+        fn wait_before_retry(&self) -> bool {
+            false
+        }
+    }
+    engine.run_clear_content_with(&FailingClearPort);
+    assert!(
+        engine.index_revision() > before_clear,
+        "a failed content clear that drops the searcher must still advance index revision"
     );
 }
