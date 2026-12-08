@@ -1204,3 +1204,549 @@ fn frame_read_times_out_for_partial_and_idle_connections() {
     })
     .expect("frame timeout test timed out");
 }
+
+#[cfg(windows)]
+#[test]
+fn wait_for_index_change_wakes_on_live_folder_and_usn_metadata_mutations() {
+    use cairn_ntfs::ExtractedItem;
+    use cairn_ntfs::usn::UsnChange;
+    use cairn_protocol::status::VolumeState;
+
+    let rt = tokio::runtime::Builder::new_multi_thread()
+        .worker_threads(2)
+        .enable_all()
+        .build()
+        .unwrap();
+    rt.block_on(async {
+        tokio::time::timeout(std::time::Duration::from_secs(30), async {
+            let root = tempfile::tempdir().unwrap();
+            let watched_dir = tempfile::tempdir().unwrap();
+            let engine = Arc::new(MultiVolumeEngine::with_paths(
+                &root.path().join("index"),
+                &root.path().join("content"),
+                &root.path().join("service.toml"),
+                vec![],
+                ServiceConfig::default(),
+            ));
+            let sessions = Arc::new(SessionManager::default());
+            let pipe_name = format!(
+                r"\\.\pipe\cairn-test-live-watch-{}",
+                std::process::id() ^ 0x3C3C_u32
+            );
+            let server = Arc::new(PipeServer::with_pipe_name(
+                Arc::clone(&engine),
+                Arc::clone(&sessions),
+                pipe_name.clone(),
+            ));
+            let srv_task = {
+                let server = Arc::clone(&server);
+                tokio::spawn(async move {
+                    let _ = server.run().await;
+                })
+            };
+
+            let summary = engine
+                .add_folder_source(watched_dir.path(), false)
+                .expect("register folder source");
+            engine
+                .wait_for_folder_source_snapshot(
+                    |snapshot| {
+                        snapshot.sources.iter().any(|src| {
+                            src.source_id == summary.source_id && src.status == VolumeState::Synced
+                        })
+                    },
+                    std::time::Duration::from_secs(5),
+                )
+                .expect("folder source settles to Synced");
+
+            let client_pipe = loop {
+                use windows_sys::Win32::Storage::FileSystem::{
+                    SECURITY_IMPERSONATION, SECURITY_SQOS_PRESENT,
+                };
+                match tokio::net::windows::named_pipe::ClientOptions::new()
+                    .security_qos_flags(SECURITY_IMPERSONATION | SECURITY_SQOS_PRESENT)
+                    .open(&pipe_name)
+                {
+                    Ok(c) => break c,
+                    Err(_) => tokio::task::yield_now().await,
+                }
+            };
+            let mut stream = FramedPipeStream::new(client_pipe);
+            let mut buf = [0u8; 8192];
+
+            async fn exchange(
+                stream: &mut FramedPipeStream<tokio::net::windows::named_pipe::NamedPipeClient>,
+                buf: &mut [u8],
+                req: &ClientRequest,
+            ) -> Envelope<ResponsePayload> {
+                stream.write_frame(PROTOCOL_VERSION, req).await.unwrap();
+                loop {
+                    if let Some(env) = stream.try_decode::<Envelope<ResponsePayload>>().unwrap() {
+                        return env;
+                    }
+                    let n = stream.read_more(buf).await.unwrap();
+                    assert!(n > 0, "pipe closed unexpectedly");
+                }
+            }
+
+            let hello = exchange(
+                &mut stream,
+                &mut buf,
+                &ClientRequest::Hello {
+                    client_protocol_version: u32::from(PROTOCOL_VERSION),
+                    pid: std::process::id(),
+                },
+            )
+            .await;
+            assert!(matches!(hello.payload, ResponsePayload::HelloAck { .. }));
+
+            let started = Instant::now();
+            let initial = exchange(
+                &mut stream,
+                &mut buf,
+                &ClientRequest::WaitForIndexChange {
+                    since: IndexCursor::ZERO,
+                    timeout_ms: 5_000,
+                },
+            )
+            .await;
+            let cursor1 = match initial.payload {
+                ResponsePayload::IndexRevision { cursor } => cursor,
+                other => panic!("expected IndexRevision, got {other:?}"),
+            };
+            assert!(cursor1.epoch != 0 && cursor1.revision >= 1);
+            assert!(started.elapsed() < std::time::Duration::from_secs(2));
+
+            let query_env = exchange(
+                &mut stream,
+                &mut buf,
+                &ClientRequest::Query {
+                    query_id: 1,
+                    raw_query: String::new(),
+                    defaults: Default::default(),
+                    sort_spec: SortSpec::default(),
+                    first_page_limit: 10,
+                    source_scope: None,
+                },
+            )
+            .await;
+            match query_env.payload {
+                ResponsePayload::QueryResult { index_cursor, .. } => {
+                    assert_eq!(index_cursor, cursor1);
+                }
+                other => panic!("expected QueryResult, got {other:?}"),
+            }
+
+            let created_path = watched_dir.path().join("live_created.txt");
+            let write_path = created_path.clone();
+            let writer = tokio::spawn(async move {
+                tokio::task::yield_now().await;
+                std::fs::write(&write_path, b"hello").unwrap();
+            });
+            let create_started = Instant::now();
+            let after_create = exchange(
+                &mut stream,
+                &mut buf,
+                &ClientRequest::WaitForIndexChange {
+                    since: cursor1,
+                    timeout_ms: 10_000,
+                },
+            )
+            .await;
+            writer.await.unwrap();
+            let cursor2 = match after_create.payload {
+                ResponsePayload::IndexRevision { cursor } => cursor,
+                other => panic!("expected IndexRevision after create, got {other:?}"),
+            };
+            assert!(
+                create_started.elapsed() < std::time::Duration::from_secs(3),
+                "file creation must wake the waiter promptly rather than waiting for timeout"
+            );
+            assert_eq!(cursor2.epoch, cursor1.epoch);
+            assert!(cursor2.revision > cursor1.revision, "file creation must advance revision");
+
+            let mod_path = created_path.clone();
+            let modifier = tokio::spawn(async move {
+                tokio::task::yield_now().await;
+                std::fs::write(&mod_path, b"hello world with larger size").unwrap();
+            });
+            let modify_started = Instant::now();
+            let after_modify = exchange(
+                &mut stream,
+                &mut buf,
+                &ClientRequest::WaitForIndexChange {
+                    since: cursor2,
+                    timeout_ms: 10_000,
+                },
+            )
+            .await;
+            modifier.await.unwrap();
+            let cursor3 = match after_modify.payload {
+                ResponsePayload::IndexRevision { cursor } => cursor,
+                other => panic!("expected IndexRevision after modify, got {other:?}"),
+            };
+            assert!(
+                modify_started.elapsed() < std::time::Duration::from_secs(3),
+                "in-place modification must wake the waiter promptly rather than waiting for timeout"
+            );
+            assert_eq!(cursor3.epoch, cursor2.epoch);
+            assert!(
+                cursor3.revision > cursor2.revision,
+                "in-place modification must advance revision even when indexed count is unchanged"
+            );
+
+            let pure_timeout = exchange(
+                &mut stream,
+                &mut buf,
+                &ClientRequest::WaitForIndexChange {
+                    since: cursor3,
+                    timeout_ms: 35,
+                },
+            )
+            .await;
+            assert!(
+                matches!(
+                    pure_timeout.payload,
+                    ResponsePayload::IndexRevision { cursor } if cursor == cursor3
+                ),
+                "an idle timeout must return the unchanged cursor"
+            );
+
+            let stale_check_start = Instant::now();
+            let stale_reply = exchange(
+                &mut stream,
+                &mut buf,
+                &ClientRequest::WaitForIndexChange {
+                    since: cursor1,
+                    timeout_ms: 10_000,
+                },
+            )
+            .await;
+            assert!(
+                stale_check_start.elapsed() < std::time::Duration::from_secs(2),
+                "stale cursor must return immediately without missing prior updates"
+            );
+            assert!(matches!(
+                stale_reply.payload,
+                ResponsePayload::IndexRevision { cursor } if cursor == cursor3
+            ));
+
+            let restart_epoch_start = Instant::now();
+            let restart_reply = exchange(
+                &mut stream,
+                &mut buf,
+                &ClientRequest::WaitForIndexChange {
+                    since: IndexCursor {
+                        epoch: cursor3.epoch.wrapping_add(1).max(1),
+                        revision: cursor3.revision,
+                    },
+                    timeout_ms: 10_000,
+                },
+            )
+            .await;
+            assert!(
+                restart_epoch_start.elapsed() < std::time::Duration::from_secs(2),
+                "mismatched epoch with identical revision must return immediately"
+            );
+            assert!(matches!(
+                restart_reply.payload,
+                ResponsePayload::IndexRevision { cursor } if cursor == cursor3
+            ));
+
+            let disk_file = root.path().join("meta_target.txt");
+            std::fs::write(&disk_file, b"abc").unwrap();
+            let drive = disk_file
+                .to_string_lossy()
+                .chars()
+                .next()
+                .unwrap()
+                .to_ascii_uppercase();
+            let rel = disk_file
+                .to_string_lossy()
+                .split_once(":\\")
+                .unwrap()
+                .1
+                .to_string();
+            let parts: Vec<&str> = rel.split('\\').collect();
+            let mut items = Vec::new();
+            let mut parent_frn = 5u64;
+            for (idx, part) in parts.iter().enumerate() {
+                let frn = 100 + idx as u64;
+                let is_last = idx + 1 == parts.len();
+                items.push(ExtractedItem {
+                    frn,
+                    parent_frn,
+                    name: (*part).to_string(),
+                    size: if is_last { 3 } else { 0 },
+                    modified_ts: 1,
+                    created_ts: 1,
+                    is_dir: !is_last,
+                    is_reparse_point: false,
+                    flags: if is_last {
+                        0
+                    } else {
+                        cairn_core::FLAG_DIRECTORY
+                    },
+                });
+                parent_frn = frn;
+            }
+            let file_frn = parent_frn;
+            let vol = crate::sync_engine::VolumeIndex::from_complete_baseline(drive, items);
+            engine.add_volume(vol);
+
+            let before_meta_rev = engine.index_revision();
+            std::fs::write(&disk_file, b"updated longer content payload").unwrap();
+            engine.update_volume(drive, |v| {
+                v.apply_usn_changes([UsnChange::DataChanged { frn: file_frn }]);
+            });
+            let after_usn_rev = engine.index_revision();
+            engine.process_pending_data_changes();
+            assert!(
+                engine.index_revision() > after_usn_rev && after_usn_rev > before_meta_rev,
+                "USN metadata refresh must advance index revision after size/mtime updates"
+            );
+
+            srv_task.abort();
+            engine.stop_content_worker();
+            engine.stop_property_extraction();
+        })
+        .await
+    })
+    .expect("live watch pipe test timed out");
+}
+
+#[cfg(windows)]
+#[test]
+fn wait_for_index_change_enforces_auth_and_releases_client_on_disconnect() {
+    let harness = Harness::new(ServiceConfig {
+        admin_only_query: true,
+        ..Default::default()
+    });
+    let (code, _) = denial(harness.handle(
+        ClientRequest::WaitForIndexChange {
+            since: IndexCursor::ZERO,
+            timeout_ms: 0,
+        },
+        CallerAuthorization::StandardUser,
+    ));
+    assert_eq!(code, ERROR_CODE_ADMIN_ONLY_QUERY);
+
+    let rt = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .unwrap();
+    rt.block_on(async {
+        tokio::time::timeout(std::time::Duration::from_secs(15), async {
+            let root = tempfile::tempdir().unwrap();
+            let engine = Arc::new(MultiVolumeEngine::with_paths(
+                &root.path().join("index"),
+                &root.path().join("content"),
+                &root.path().join("service.toml"),
+                vec![],
+                ServiceConfig::default(),
+            ));
+            let sessions = Arc::new(SessionManager::default());
+            let pipe_name = format!(
+                r"\\.\pipe\cairn-test-watch-close-{}",
+                std::process::id() ^ 0x6D6D_u32
+            );
+            let server = Arc::new(PipeServer::with_pipe_name(
+                Arc::clone(&engine),
+                Arc::clone(&sessions),
+                pipe_name.clone(),
+            ));
+            let srv_task = {
+                let server = Arc::clone(&server);
+                tokio::spawn(async move {
+                    let _ = server.run().await;
+                })
+            };
+
+            let client_pipe = loop {
+                use windows_sys::Win32::Storage::FileSystem::{
+                    SECURITY_IMPERSONATION, SECURITY_SQOS_PRESENT,
+                };
+                match tokio::net::windows::named_pipe::ClientOptions::new()
+                    .security_qos_flags(SECURITY_IMPERSONATION | SECURITY_SQOS_PRESENT)
+                    .open(&pipe_name)
+                {
+                    Ok(c) => break c,
+                    Err(_) => tokio::task::yield_now().await,
+                }
+            };
+            let mut stream = FramedPipeStream::new(client_pipe);
+            let mut buf = [0u8; 4096];
+            stream
+                .write_frame(
+                    PROTOCOL_VERSION,
+                    &ClientRequest::Hello {
+                        client_protocol_version: u32::from(PROTOCOL_VERSION),
+                        pid: std::process::id(),
+                    },
+                )
+                .await
+                .unwrap();
+            loop {
+                if stream
+                    .try_decode::<Envelope<ResponsePayload>>()
+                    .unwrap()
+                    .is_some()
+                {
+                    break;
+                }
+                assert!(stream.read_more(&mut buf).await.unwrap() > 0);
+            }
+
+            let current_cursor = engine.index_cursor();
+            let mut pipelined = cairn_protocol::codec::encode_frame(
+                &ClientRequest::WaitForIndexChange {
+                    since: current_cursor,
+                    timeout_ms: MAX_WAIT_FOR_INDEX_CHANGE_MS,
+                },
+            )
+            .unwrap();
+            pipelined.extend_from_slice(
+                &cairn_protocol::codec::encode_frame(&ClientRequest::GetStatus).unwrap(),
+            );
+            stream.write_all_flush(&pipelined).await.unwrap();
+            while server.watch_waiters.available_permits() == MAX_WATCH_WAITERS {
+                tokio::task::yield_now().await;
+            }
+            assert_eq!(
+                server.active_clients.available_permits(),
+                MAX_ACTIVE_CLIENTS - 2,
+                "one permit stays with the accept loop and one with the parked watcher client"
+            );
+            let drained = server
+                .active_clients
+                .clone()
+                .acquire_many_owned((MAX_ACTIVE_CLIENTS - 2) as u32)
+                .await
+                .unwrap();
+            assert_eq!(server.active_clients.available_permits(), 0);
+
+            drop(stream);
+
+            let released = tokio::time::timeout(
+                std::time::Duration::from_secs(3),
+                server.active_clients.clone().acquire_owned(),
+            )
+            .await
+            .expect(
+                "disconnecting during WaitForIndexChange with buffered pipelined bytes must release the client lease immediately",
+            )
+            .unwrap();
+            assert_eq!(
+                server.watch_waiters.available_permits(),
+                MAX_WATCH_WAITERS,
+                "watch waiter permit must release on disconnect"
+            );
+            drop((released, drained));
+
+            let saturated = server
+                .watch_waiters
+                .clone()
+                .acquire_many_owned(MAX_WATCH_WAITERS as u32)
+                .await
+                .unwrap();
+            let overflow_pipe = loop {
+                use windows_sys::Win32::Storage::FileSystem::{
+                    SECURITY_IMPERSONATION, SECURITY_SQOS_PRESENT,
+                };
+                match tokio::net::windows::named_pipe::ClientOptions::new()
+                    .security_qos_flags(SECURITY_IMPERSONATION | SECURITY_SQOS_PRESENT)
+                    .open(&pipe_name)
+                {
+                    Ok(c) => break c,
+                    Err(_) => tokio::task::yield_now().await,
+                }
+            };
+            let mut overflow_stream = FramedPipeStream::new(overflow_pipe);
+            overflow_stream
+                .write_frame(
+                    PROTOCOL_VERSION,
+                    &ClientRequest::Hello {
+                        client_protocol_version: u32::from(PROTOCOL_VERSION),
+                        pid: std::process::id(),
+                    },
+                )
+                .await
+                .unwrap();
+            loop {
+                if overflow_stream
+                    .try_decode::<Envelope<ResponsePayload>>()
+                    .unwrap()
+                    .is_some()
+                {
+                    break;
+                }
+                assert!(overflow_stream.read_more(&mut buf).await.unwrap() > 0);
+            }
+            overflow_stream
+                .write_frame(
+                    PROTOCOL_VERSION,
+                    &ClientRequest::WaitForIndexChange {
+                        since: IndexCursor::ZERO,
+                        timeout_ms: MAX_WAIT_FOR_INDEX_CHANGE_MS,
+                    },
+                )
+                .await
+                .unwrap();
+            let immediate_reply = loop {
+                if let Some(env) = overflow_stream
+                    .try_decode::<Envelope<ResponsePayload>>()
+                    .unwrap()
+                {
+                    break env;
+                }
+                assert!(overflow_stream.read_more(&mut buf).await.unwrap() > 0);
+            };
+            let current_cursor = engine.index_cursor();
+            assert!(
+                matches!(
+                    immediate_reply.payload,
+                    ResponsePayload::IndexRevision { cursor } if cursor == current_cursor
+                ),
+                "zero-cursor immediate request must succeed even when watch pool is saturated"
+            );
+
+            overflow_stream
+                .write_frame(
+                    PROTOCOL_VERSION,
+                    &ClientRequest::WaitForIndexChange {
+                        since: current_cursor,
+                        timeout_ms: MAX_WAIT_FOR_INDEX_CHANGE_MS,
+                    },
+                )
+                .await
+                .unwrap();
+            let overflow_reply = loop {
+                if let Some(env) = overflow_stream
+                    .try_decode::<Envelope<ResponsePayload>>()
+                    .unwrap()
+                {
+                    break env;
+                }
+                assert!(overflow_stream.read_more(&mut buf).await.unwrap() > 0);
+            };
+            assert!(
+                matches!(
+                    overflow_reply.payload,
+                    ResponsePayload::Error {
+                        code: ERROR_CODE_TOO_MANY_WATCHERS,
+                        ..
+                    }
+                ),
+                "saturated watch pool must return ERROR_CODE_TOO_MANY_WATCHERS instead of an unchanged cursor: {:?}",
+                overflow_reply.payload
+            );
+            drop((overflow_stream, saturated));
+
+            srv_task.abort();
+            engine.stop_content_worker();
+            engine.stop_property_extraction();
+        })
+        .await
+    })
+    .expect("disconnect test timed out");
+}

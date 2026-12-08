@@ -19,7 +19,29 @@ use serde::{Deserialize, Serialize};
 /// Increment only when the frame payload layout or message semantics change. It is deliberately
 /// independent of the product version so a product release that does not touch the wire protocol
 /// keeps the same compatibility boundary (SPEC SVC-03).
-pub const PROTOCOL_VERSION: u16 = 2;
+pub const PROTOCOL_VERSION: u16 = 3;
+
+/// Maximum server-side wait duration honored by [`ClientRequest::WaitForIndexChange`].
+/// Requests asking for a longer timeout are clamped to this bound.
+pub const MAX_WAIT_FOR_INDEX_CHANGE_MS: u32 = 25_000;
+
+/// Engine-instance scoped cursor returned by query and change-watch replies.
+///
+/// Each service engine instance generates a random nonzero `epoch` from OS entropy and advances a
+/// nonzero `revision` on every committed index mutation (wrapping `u64::MAX -> 1`, never `0`).
+/// Clients must compare cursors for full equality rather than ordering across epochs.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub struct IndexCursor {
+    pub epoch: u64,
+    pub revision: u64,
+}
+
+impl IndexCursor {
+    pub const ZERO: Self = Self {
+        epoch: 0,
+        revision: 0,
+    };
+}
 
 pub const PIPE_NAME: &str = r"\\.\pipe\Cairn.Service";
 
@@ -48,6 +70,9 @@ pub const ERROR_CODE_INVALID_REQUEST: u32 = 417;
 /// configuration and resubmit against the fresh revision. `409` already means protocol version
 /// mismatch, so the stale-revision precondition carries its own code.
 pub const ERROR_CODE_CONFIG_REVISION_CONFLICT: u32 = 412;
+/// All concurrent `WaitForIndexChange` slots are occupied; the caller should close the watch
+/// connection and retry after backoff so short-request client capacity stays reserved.
+pub const ERROR_CODE_TOO_MANY_WATCHERS: u32 = 429;
 
 /// Upper bound on multi-key sort clauses accepted from a client.
 pub const MAX_SORT_KEYS: usize = 8;
@@ -129,6 +154,14 @@ pub enum ClientRequest {
     SetIndexJournalEnabled {
         enabled: bool,
     },
+    /// Waits until the service's [`IndexCursor`] differs from `since`, or until `timeout_ms`
+    /// (clamped to [`MAX_WAIT_FOR_INDEX_CHANGE_MS`]) elapses, then returns the current cursor and
+    /// volume status summaries. Passing [`IndexCursor::ZERO`] returns immediately with the live
+    /// cursor.
+    WaitForIndexChange {
+        since: IndexCursor,
+        timeout_ms: u32,
+    },
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -163,6 +196,8 @@ pub enum ResponsePayload {
         first_page: Vec<FileRowData>,
         applied_sort: SortSpec,
         degraded: Option<QueryDegradedReason>,
+        /// Lower-bound index cursor captured before evaluating this query.
+        index_cursor: IndexCursor,
     },
     RowsResult {
         session_id: u64,
@@ -226,6 +261,10 @@ pub enum ResponsePayload {
     IndexJournalStatus {
         status: IndexJournalStatus,
     },
+    /// Current epoch-qualified index cursor returned by `WaitForIndexChange`.
+    IndexRevision {
+        cursor: IndexCursor,
+    },
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq, Default)]
@@ -242,6 +281,8 @@ pub struct FileRowData {
     pub path_highlights: Vec<(usize, usize)>,
     pub snippets: Vec<String>,
     pub properties: Option<RecordPropertyData>,
+    #[serde(default)]
+    pub source_id: SourceId,
 }
 
 #[cfg(test)]
@@ -249,7 +290,7 @@ mod tests {
     use super::*;
     use crate::codec::{HEADER_SIZE, encode_frame};
 
-    const PUBLISHED_RESPONSE_SLOTS: [(&str, u8); 19] = [
+    const PUBLISHED_RESPONSE_SLOTS: [(&str, u8); 20] = [
         ("hello_ack", 0),
         ("query_result", 1),
         ("rows_result", 2),
@@ -269,9 +310,10 @@ mod tests {
         ("property_index_status", 16),
         ("index_journal_result", 17),
         ("index_journal_status", 18),
+        ("index_revision", 19),
     ];
 
-    const PUBLISHED_REQUEST_SLOTS: [(&str, u8); 20] = [
+    const PUBLISHED_REQUEST_SLOTS: [(&str, u8); 21] = [
         ("hello", 0),
         ("query", 1),
         ("cancel", 2),
@@ -292,6 +334,7 @@ mod tests {
         ("set_property_index_enabled", 17),
         ("get_index_journal", 18),
         ("set_index_journal_enabled", 19),
+        ("wait_for_index_change", 20),
     ];
 
     fn published_responses() -> Vec<(&'static str, ResponsePayload)> {
@@ -313,6 +356,7 @@ mod tests {
                     first_page: Vec::new(),
                     applied_sort: SortSpec::default(),
                     degraded: None,
+                    index_cursor: IndexCursor::ZERO,
                 },
             ),
             (
@@ -407,6 +451,15 @@ mod tests {
                     status: IndexJournalStatus::default(),
                 },
             ),
+            (
+                "index_revision",
+                ResponsePayload::IndexRevision {
+                    cursor: IndexCursor {
+                        epoch: 1,
+                        revision: 1,
+                    },
+                },
+            ),
         ]
     }
 
@@ -493,6 +546,13 @@ mod tests {
             (
                 "set_index_journal_enabled",
                 ClientRequest::SetIndexJournalEnabled { enabled: false },
+            ),
+            (
+                "wait_for_index_change",
+                ClientRequest::WaitForIndexChange {
+                    since: IndexCursor::ZERO,
+                    timeout_ms: 0,
+                },
             ),
         ]
     }

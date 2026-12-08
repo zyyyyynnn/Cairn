@@ -30,6 +30,7 @@ use crate::shell::theme::{self, ShellTokens};
 use gpui_kit::assets::IconName as AssetIconName;
 use gpui_kit::base::Disableable;
 use gpui_kit::base::motion::{Presence, transition_with_status};
+use gpui_kit::component::WindowExt as _;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::menu::{PopupMenu, PopupMenuItem};
 use gpui_kit::component::spinner::Spinner;
@@ -308,6 +309,14 @@ struct TableBand {
 impl Render for CairnApp {
     fn render(&mut self, window: &mut Window, cx: &mut Context<'_, Self>) -> impl IntoElement {
         let _perf = crate::shell::perf::scope("render");
+        let modal_open = window.has_active_dialog(cx) || window.has_active_sheet(cx);
+        let modal_just_closed = self.modal_overlay_open && !modal_open;
+        self.modal_overlay_open = modal_open;
+        if modal_just_closed {
+            cx.defer_in(window, |this, _window, cx| {
+                this.maybe_schedule_live_refresh(cx);
+            });
+        }
         let tokens = ShellTokens::current(cx);
         let row_height = layout::row_height(window);
         let toast = self
@@ -489,6 +498,7 @@ impl Render for CairnApp {
                                 up_view.update(cx, |this, cx| {
                                     if this.results.column_drag.take().is_some() {
                                         this.finish_column_resize(cx);
+                                        this.maybe_schedule_live_refresh(cx);
                                         cx.notify();
                                     }
                                 });

@@ -98,7 +98,7 @@ fn should_refresh_after_delete(
 impl CairnApp {
     pub fn open_recycle_bin(&mut self, _window: &mut Window, cx: &mut Context<'_, Self>) {
         self.discard_rename(cx);
-        self.close_group();
+        self.close_group(cx);
         self.update_current_nav_state_text();
         self.take_table_for_local_rows();
         self.normalize_local_listing_sort();
@@ -135,7 +135,7 @@ impl CairnApp {
         if items.is_empty() {
             return;
         }
-        self.close_group();
+        self.close_group(cx);
         let title = if items.len() == 1 {
             let mut args = FluentArgs::new();
             args.set("name", items[0].name.as_str());
@@ -209,7 +209,7 @@ impl CairnApp {
         if paths.is_empty() {
             return;
         }
-        self.close_group();
+        self.close_group(cx);
         let title = if paths.len() == 1 {
             let name = std::path::Path::new(&paths[0])
                 .file_name()
@@ -353,7 +353,7 @@ impl CairnApp {
         {
             return;
         }
-        self.close_group();
+        self.close_group(cx);
         let title = self.i18n.get_text("recycle_bin_restore_all_confirm_title");
         let description = self
             .i18n
@@ -396,7 +396,7 @@ impl CairnApp {
         {
             return;
         }
-        self.close_group();
+        self.close_group(cx);
         let title = self.i18n.get_text("recycle_bin_empty_confirm_title");
         let description = self.i18n.get_text("recycle_bin_empty_confirm_description");
         let ok = self.i18n.get_text("recycle_bin_empty_confirm_action");
@@ -493,6 +493,7 @@ impl CairnApp {
                 if let Ok(outcome) = received {
                     if let Err(failure) = &outcome {
                         if failure.is_cancelled() {
+                            this.maybe_schedule_live_refresh(cx);
                             cx.notify();
                             return;
                         }
@@ -517,7 +518,11 @@ impl CairnApp {
                                 }
                             }
                         }
+                    } else {
+                        this.maybe_schedule_live_refresh(cx);
                     }
+                } else {
+                    this.maybe_schedule_live_refresh(cx);
                 }
                 cx.notify();
             });

@@ -16,21 +16,24 @@ use crate::sync_engine::{ConfigApplyError, MultiVolumeEngine};
 use cairn_core::property_store::SourceId;
 use cairn_core::sort::SortSpec;
 use cairn_core::syntax::{MAX_CHILD_FILTERS, MAX_CONTENT_TERMS, QueryDefaults, parse_query_with};
+use cairn_protocol::codec::{HEADER_SIZE, MAX_FRAME_PAYLOAD};
 use cairn_protocol::framed::{BASE_IO_TIMEOUT, FramedPipeStream};
 use cairn_protocol::message::{
     ClientRequest, ERROR_CODE_CONFIG_REVISION_CONFLICT, ERROR_CODE_HANDSHAKE_REQUIRED,
     ERROR_CODE_INVALID_REQUEST, ERROR_CODE_PROTOCOL_VERSION_MISMATCH, ERROR_CODE_QUERY_TOO_COMPLEX,
-    ERROR_CODE_SESSION_EXPIRED, Envelope, MAX_SORT_KEYS, PIPE_NAME, PROTOCOL_VERSION,
-    ResponsePayload,
+    ERROR_CODE_SESSION_EXPIRED, ERROR_CODE_TOO_MANY_WATCHERS, Envelope, IndexCursor, MAX_SORT_KEYS,
+    MAX_WAIT_FOR_INDEX_CHANGE_MS, PIPE_NAME, PROTOCOL_VERSION, ResponsePayload,
 };
 use serde::Serialize;
 use std::sync::Arc;
-use std::time::Instant;
+use std::time::{Duration, Instant};
 use tokio::net::windows::named_pipe::{NamedPipeServer, ServerOptions};
 use tokio::sync::Semaphore;
 use tracing::{error, info, warn};
 
 const MAX_ACTIVE_CLIENTS: usize = 64;
+const MAX_WATCH_WAITERS: usize = 16;
+const MAX_WAIT_BUFFERED_BYTES: usize = MAX_FRAME_PAYLOAD + HEADER_SIZE;
 
 pub struct PipeServer {
     engine: Arc<MultiVolumeEngine>,
@@ -39,6 +42,7 @@ pub struct PipeServer {
     protocol_version: u16,
     active_clients: Arc<Semaphore>,
     heavy_tasks: Arc<Semaphore>,
+    watch_waiters: Arc<Semaphore>,
 }
 
 fn heavy_task_limit() -> usize {
@@ -66,6 +70,7 @@ impl PipeServer {
             protocol_version: PROTOCOL_VERSION,
             active_clients: Arc::new(Semaphore::new(MAX_ACTIVE_CLIENTS)),
             heavy_tasks: Arc::new(Semaphore::new(heavy_task_limit())),
+            watch_waiters: Arc::new(Semaphore::new(MAX_WATCH_WAITERS)),
         }
     }
 
@@ -105,6 +110,7 @@ impl PipeServer {
             let protocol_version = self.protocol_version;
             let pipe_name = self.pipe_name.clone();
             let heavy_tasks = Arc::clone(&self.heavy_tasks);
+            let watch_waiters = Arc::clone(&self.watch_waiters);
 
             tokio::spawn(async move {
                 let _client_permit = client_permit;
@@ -114,6 +120,7 @@ impl PipeServer {
                     sessions,
                     protocol_version,
                     heavy_tasks,
+                    watch_waiters,
                 )
                 .await
                 {
@@ -247,12 +254,40 @@ async fn read_frame_chunk_with_timeout(
     }
 }
 
+async fn wait_for_index_change_or_disconnect(
+    stream: &mut FramedPipeStream<NamedPipeServer>,
+    temp_buf: &mut [u8],
+    engine: &MultiVolumeEngine,
+    since: IndexCursor,
+    timeout: Duration,
+) -> Result<bool, std::io::Error> {
+    let signal = engine.index_change_signal();
+    if signal.cursor() != since || timeout.is_zero() {
+        return Ok(false);
+    }
+    let ready = async {
+        tokio::select! {
+            _ = signal.wait_for_change(since) => {}
+            _ = tokio::time::sleep(timeout) => {}
+        }
+    };
+    stream
+        .wait_until_or_disconnect(
+            temp_buf,
+            MAX_WAIT_BUFFERED_BYTES,
+            ready,
+            is_pipe_closed_error,
+        )
+        .await
+}
+
 async fn handle_client(
     pipe: NamedPipeServer,
     engine: Arc<MultiVolumeEngine>,
     sessions: Arc<SessionManager>,
     protocol_version: u16,
     heavy_tasks: Arc<Semaphore>,
+    watch_waiters: Arc<Semaphore>,
 ) -> Result<(), Box<dyn std::error::Error>> {
     #[cfg(windows)]
     let (caller, owner) =
@@ -304,13 +339,53 @@ async fn handle_client(
                 frame_started = false;
                 frame_deadline = None;
 
-                let (resp_payload, volumes) =
-                    if !hello_done && !matches!(req, ClientRequest::Hello { .. }) {
+                let (resp_payload, volumes) = if !hello_done
+                    && !matches!(req, ClientRequest::Hello { .. })
+                {
+                    (
+                        ResponsePayload::Error {
+                            code: ERROR_CODE_HANDSHAKE_REQUIRED,
+                            message: "protocol negotiation missing: send Hello first".to_string(),
+                        },
+                        Vec::new(),
+                    )
+                } else {
+                    let mut watch_limit_exceeded = false;
+                    if let ClientRequest::WaitForIndexChange { since, timeout_ms } = &req
+                        && authorize(&req, caller, engine.admin_only_query()).is_ok()
+                        && *timeout_ms > 0
+                        && engine.index_cursor() == *since
+                    {
+                        match watch_waiters.clone().try_acquire_owned() {
+                            Ok(_watch_permit) => {
+                                let wait = Duration::from_millis(u64::from(
+                                    (*timeout_ms).min(MAX_WAIT_FOR_INDEX_CHANGE_MS),
+                                ));
+                                let disconnected = wait_for_index_change_or_disconnect(
+                                    &mut stream,
+                                    &mut temp_buf,
+                                    &engine,
+                                    *since,
+                                    wait,
+                                )
+                                .await?;
+                                if disconnected {
+                                    return Ok(());
+                                }
+                            }
+                            Err(_) => {
+                                if engine.index_cursor() == *since {
+                                    watch_limit_exceeded = true;
+                                }
+                            }
+                        }
+                    }
+
+                    if watch_limit_exceeded {
                         (
                             ResponsePayload::Error {
-                                code: ERROR_CODE_HANDSHAKE_REQUIRED,
-                                message: "protocol negotiation missing: send Hello first"
-                                    .to_string(),
+                                code: ERROR_CODE_TOO_MANY_WATCHERS,
+                                message: "too many concurrent index watchers".to_string(),
                             },
                             Vec::new(),
                         )
@@ -327,6 +402,27 @@ async fn handle_client(
                         let sessions_blocking = Arc::clone(&sessions);
                         let owner_blocking = owner.clone();
                         tokio::task::spawn_blocking(move || {
+                            if matches!(req, ClientRequest::WaitForIndexChange { .. }) {
+                                if let Err((code, message)) =
+                                    authorize(&req, caller, admin_only_query)
+                                {
+                                    warn!("denied {code} from {caller:?}: {message}");
+                                    return (ResponsePayload::Error { code, message }, Vec::new());
+                                }
+                                let (cursor, volumes) = {
+                                    let mut attempts = 0u8;
+                                    loop {
+                                        let before = engine_blocking.index_cursor();
+                                        let summaries = engine_blocking.get_volume_summaries();
+                                        if engine_blocking.index_cursor() == before || attempts >= 2
+                                        {
+                                            break (before, summaries);
+                                        }
+                                        attempts += 1;
+                                    }
+                                };
+                                return (ResponsePayload::IndexRevision { cursor }, volumes);
+                            }
                             let resp_payload = process_request(
                                 req,
                                 &engine_blocking,
@@ -341,6 +437,7 @@ async fn handle_client(
                                 ResponsePayload::Error {
                                     code: ERROR_CODE_HANDSHAKE_REQUIRED
                                         | ERROR_CODE_PROTOCOL_VERSION_MISMATCH
+                                        | ERROR_CODE_TOO_MANY_WATCHERS
                                         | cairn_protocol::message::ERROR_CODE_UNAUTHORIZED
                                         | cairn_protocol::message::ERROR_CODE_ADMIN_ONLY_QUERY,
                                     ..
@@ -357,7 +454,8 @@ async fn handle_client(
                         })
                         .await
                         .map_err(|err| format!("blocking request task failed: {err}"))?
-                    };
+                    }
+                };
                 if matches!(resp_payload, ResponsePayload::HelloAck { .. }) {
                     hello_done = true;
                 }
@@ -481,6 +579,7 @@ fn handle_query_request(
         owner,
         query_id,
     };
+    let index_cursor = engine.index_cursor();
     let reply = engine.execute_search_session_scoped(
         &raw_query,
         &defaults,
@@ -503,6 +602,7 @@ fn handle_query_request(
             first_page: reply.first_page,
             applied_sort: reply.applied_sort,
             degraded: reply.degraded,
+            index_cursor,
         },
         Err(RowsError::UnknownSession) => ResponsePayload::Error {
             code: ERROR_CODE_SESSION_EXPIRED,
@@ -766,6 +866,9 @@ fn process_request(
                 },
             }
         }
+        ClientRequest::WaitForIndexChange { .. } => ResponsePayload::IndexRevision {
+            cursor: engine.index_cursor(),
+        },
     }
 }
 

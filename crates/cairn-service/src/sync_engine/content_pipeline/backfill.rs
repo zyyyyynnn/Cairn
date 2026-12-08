@@ -260,7 +260,7 @@ impl MultiVolumeEngine {
         (changes, deletions)
     }
 
-    fn refresh_folder_pending_metadata(&self, changes: &HashMap<SourceId, HashSet<u64>>) {
+    fn refresh_folder_pending_metadata(&self, changes: &HashMap<SourceId, HashSet<u64>>) -> bool {
         let mut pending: Vec<(SourceId, u32, u64, String)> = Vec::new();
         {
             let folders = self.folder_sources.read().unwrap();
@@ -283,7 +283,7 @@ impl MultiVolumeEngine {
             }
         }
         if pending.is_empty() {
-            return;
+            return false;
         }
         let updates: Vec<(SourceId, RefreshedRecordMetadata, String)> = pending
             .into_iter()
@@ -306,11 +306,15 @@ impl MultiVolumeEngine {
             })
             .collect();
         let mut folders = self.folder_sources.write().unwrap();
+        let mut any_changed = false;
         for (sid, update, path) in updates {
             if let Some(folder) = folders.get_mut(&sid) {
-                folder.apply_refreshed_record_metadata_checked(update, &path);
+                any_changed |= folder
+                    .apply_refreshed_record_metadata_checked(update, &path)
+                    .changed();
             }
         }
+        any_changed
     }
 
     pub(super) fn changed_folder_content_tasks(
@@ -356,9 +360,9 @@ impl MultiVolumeEngine {
     pub(super) fn collect_folder_content_delta(
         &self,
         rules: &ContentRules<'_>,
-    ) -> (Vec<ContentIndexTask>, Vec<(u64, u64)>) {
+    ) -> (Vec<ContentIndexTask>, Vec<(u64, u64)>, bool) {
         let (changes, deletions_by_source) = self.drain_pending_folder_content_changes();
-        self.refresh_folder_pending_metadata(&changes);
+        let metadata_changed = self.refresh_folder_pending_metadata(&changes);
         let (present, live_by_source): (HashSet<SourceId>, HashMap<SourceId, HashSet<u64>>) = {
             let folders = self.folder_sources.read().unwrap();
             (
@@ -381,7 +385,7 @@ impl MultiVolumeEngine {
             }
         }
         let deletions = self.resolve_content_deletions(pending, rules);
-        (tasks, deletions)
+        (tasks, deletions, metadata_changed)
     }
 
     pub(super) fn drain_pending_content_deletions(&self) -> HashSet<(u64, u64)> {
@@ -463,7 +467,7 @@ impl MultiVolumeEngine {
         result
     }
 
-    fn refresh_pending_metadata(&self, changes: &HashMap<char, HashSet<u64>>) {
+    fn refresh_pending_metadata(&self, changes: &HashMap<char, HashSet<u64>>) -> bool {
         let mut pending: Vec<(char, u32, u64, String)> = Vec::new();
         {
             let lock = self.volumes.read().unwrap();
@@ -492,7 +496,7 @@ impl MultiVolumeEngine {
             }
         }
         if pending.is_empty() {
-            return;
+            return false;
         }
 
         struct RefreshedMetadata {
@@ -520,19 +524,27 @@ impl MultiVolumeEngine {
             })
             .collect();
 
+        let mut any_updated = false;
         let mut lock = self.volumes.write().unwrap();
         for update in updates {
             let Some(volume) = lock.get_mut(&update.drive) else {
                 continue;
             };
-            volume.apply_refreshed_metadata(update.metadata);
+            any_updated |= volume.apply_refreshed_metadata(update.metadata);
         }
         for volume in lock.values_mut() {
             volume.ensure_directory_sizes();
         }
+        any_updated
     }
 
     pub fn process_pending_data_changes(&self) {
+        if self.process_pending_data_changes_inner() {
+            self.bump_index_revision();
+        }
+    }
+
+    pub(crate) fn process_pending_data_changes_inner(&self) -> bool {
         let changes_by_drive = self.drain_pending_data_changes();
         let pending_deletions = self.drain_pending_content_deletions();
         let folder_pending = self
@@ -556,36 +568,41 @@ impl MultiVolumeEngine {
             && !folder_pending
             && removed_folder_deletions.is_empty()
         {
-            return;
+            return false;
         }
 
-        if !changes_by_drive.is_empty() {
-            self.refresh_pending_metadata(&changes_by_drive);
-        }
+        let metadata_updated = if !changes_by_drive.is_empty() {
+            self.refresh_pending_metadata(&changes_by_drive)
+        } else {
+            false
+        };
 
         let cfg = self.config.read().unwrap().clone();
         if !cfg.content_index_enabled {
-            return;
+            return metadata_updated;
         }
         if matches!(
             self.content_index_status().state,
             ContentIndexState::Disabled | ContentIndexState::Error(_)
         ) {
-            return;
+            return metadata_updated;
         }
 
         let rules = ContentRules::new(&cfg, &self.self_data_dirs);
         let (mut tasks, ineligible) = self.changed_content_tasks(&changes_by_drive, &rules);
-        let (folder_tasks, folder_deletions) = self.collect_folder_content_delta(&rules);
+        let (folder_tasks, folder_deletions, folder_metadata_updated) =
+            self.collect_folder_content_delta(&rules);
+        let metadata_updated = metadata_updated || folder_metadata_updated;
         tasks.extend(folder_tasks);
         let mut pending = pending_deletions;
         pending.extend(ineligible);
         pending.extend(folder_deletions);
         let deletions = self.resolve_content_deletions(pending, &rules);
         if tasks.is_empty() && deletions.is_empty() {
-            return;
+            return metadata_updated;
         }
         self.send_content_command(ContentCommand::IndexChanges { tasks, deletions });
+        metadata_updated
     }
 }
 

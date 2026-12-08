@@ -76,7 +76,7 @@ pub(super) fn rescan_submenu_entries(
             action: None,
             command: None,
             on_select: Some(Rc::new(move |this, _, cx| {
-                this.close_group();
+                this.close_group(cx);
                 this.rescan_source(source_id, toast_label.clone(), cx);
             })),
             hint: None,

@@ -149,7 +149,7 @@ impl CairnApp {
         cx: &mut Context<'_, Self>,
     ) {
         self.dismiss_result_selection_on_chrome_press(cx);
-        self.close_group();
+        self.close_group(cx);
         self.query.search_input.select_all();
         self.query.search_focus.focus(window, cx);
         cx.notify();
@@ -203,7 +203,7 @@ impl CairnApp {
             self.cancel_rename(window, cx);
             return;
         }
-        if self.open_group_menu.take().is_some() {
+        if self.close_group(cx) {
             self.query.search_focus.focus(window, cx);
             cx.notify();
             return;

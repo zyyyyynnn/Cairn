@@ -18,7 +18,7 @@
 //! ## Design notes
 //! - `SELECT_ALL_LIMIT` caps Ctrl+A at 1000 rows, and Ctrl+A selects only the fetched window, never the whole virtual result set, so one bulk action can never collect unbounded rows.
 //! - `TableState::selection_anchor` is kept apart from `focused_idx` because focus moves with every Shift extension; a fixed anchor lets extending out and back cover the same range.
-//! - `TableState::refresh_rows` merges a newer first page without moving the viewport, because the refresh cannot replace a window the reader paged away from; the window is then marked for revalidation since the first page cannot vouch for rows already on screen, and selection, focus and anchor are dropped because an index that grew can move any row. The scroll position is kept so a background refresh never yanks the reader to the top.
+//! - `TableState::refresh_rows` merges a newer first page without moving the viewport, because the refresh cannot replace a window the reader paged away from; the window is then marked for revalidation since the first page cannot vouch for rows already on screen. Selection, focus, and anchor follow surviving rows by `(path, name)` identity and drop only rows that disappeared. The scroll position is kept so a background refresh never yanks the reader to the top.
 //! - `TableState::apply_page` installs a page at its absolute offset, extending a contiguous or overlapping window and truncating from the edge it grew toward; a page answering a revalidation replaces the stale window outright, and an empty page records its offset so render-driven paging does not ask again every frame.
 //! - `TableState::page_request` extends a still-overlapping window from the front to keep visible rows, page-aligns and replaces it when the viewport jumped fully outside, and still fetches the visible range while a revalidation window contains it.
 //! - `TableState::note_page_request` remembers the requested offset so the revalidation response replaces the stale window, and a page already in flight when the refresh landed is not mistaken for that replacement.
@@ -30,8 +30,8 @@
 //! - `format_timestamp` renders `YYYY.MM.DD HH:mm` in the user's local time through the bounded minute-bucket cache.
 
 use super::columns::{SortColumn, SortDirection, SortSpec};
-use cairn_protocol::message::{FileRowData, MAX_SORT_KEYS};
-use std::collections::{HashSet, VecDeque};
+use cairn_protocol::message::{FileRowData, MAX_SORT_KEYS, SourceId};
+use std::collections::{HashMap, HashSet, VecDeque};
 use std::ops::Range;
 
 pub(crate) const OVERSCAN_ROWS: usize = 3;
@@ -65,6 +65,70 @@ pub fn visible_range(
 
 pub const MAX_LOADED_ROWS: usize = 2000;
 
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+enum RowKey {
+    Indexed {
+        source_id: SourceId,
+        frn: u64,
+        path_lower: String,
+        name_lower: String,
+    },
+    LocalPath {
+        path_lower: String,
+        name_lower: String,
+    },
+}
+
+impl RowKey {
+    fn of(row: &FileRowData) -> Self {
+        let path_lower = row.path.to_lowercase();
+        let name_lower = row.name.to_lowercase();
+        if row.frn != 0 {
+            Self::Indexed {
+                source_id: row.source_id,
+                frn: row.frn,
+                path_lower,
+                name_lower,
+            }
+        } else {
+            Self::LocalPath {
+                path_lower,
+                name_lower,
+            }
+        }
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+struct RowOccurrence {
+    key: RowKey,
+    rank: usize,
+}
+
+#[derive(Clone, Debug)]
+struct SelectionSnapshot {
+    generation: u64,
+    indexed_frns: HashSet<(SourceId, u64)>,
+    has_local: bool,
+    selected: HashSet<RowOccurrence>,
+    focused: Option<RowOccurrence>,
+    anchor: Option<RowOccurrence>,
+}
+
+impl SelectionSnapshot {
+    fn is_empty(&self) -> bool {
+        self.selected.is_empty() && self.focused.is_none() && self.anchor.is_none()
+    }
+
+    fn may_match_row(&self, row: &FileRowData) -> bool {
+        if row.frn != 0 {
+            self.indexed_frns.contains(&(row.source_id, row.frn))
+        } else {
+            self.has_local
+        }
+    }
+}
+
 #[derive(Debug, Default)]
 pub struct TableState {
     rows: VecDeque<FileRowData>,
@@ -72,8 +136,11 @@ pub struct TableState {
     total_rows: usize,
     empty_page_offsets: HashSet<usize>,
     fresh_page_end: usize,
+    last_visible_end: usize,
     revalidate: bool,
     revalidate_offset: Option<usize>,
+    refresh_generation: u64,
+    pending_selection: Option<SelectionSnapshot>,
     pub selected_indices: HashSet<usize>,
     pub focused_idx: Option<usize>,
     pub selection_anchor: Option<usize>,
@@ -93,8 +160,11 @@ impl TableState {
         self.empty_page_offsets.clear();
         self.empty_page_offsets.shrink_to_fit();
         self.fresh_page_end = self.rows.len();
+        self.last_visible_end = 0;
         self.revalidate = false;
         self.revalidate_offset = None;
+        self.refresh_generation = self.refresh_generation.wrapping_add(1);
+        self.pending_selection = None;
         self.selected_indices.clear();
         self.selected_indices.shrink_to_fit();
         self.focused_idx = None;
@@ -107,14 +177,186 @@ impl TableState {
         self.empty_page_offsets.shrink_to_fit();
     }
 
-    pub fn refresh_rows(&mut self, mut rows: Vec<FileRowData>, total_rows: usize) {
+    pub fn discard_pending_selection(&mut self) {
+        self.pending_selection = None;
+    }
+
+    pub fn needs_revalidation(&self) -> bool {
+        self.revalidate
+    }
+
+    pub fn fresh_top_end(&self) -> usize {
+        if self.rows_offset == 0 {
+            self.fresh_page_end
+        } else {
+            0
+        }
+    }
+
+    pub fn set_last_visible_end(&mut self, visible_end: usize) {
+        self.last_visible_end = visible_end;
+    }
+
+    pub fn top_page_covers_viewport(&self) -> bool {
+        self.rows_offset == 0
+            && self.fresh_page_end > 0
+            && (self.last_visible_end > 0 || self.scroll_top <= 0.0)
+            && self.last_visible_end <= self.fresh_page_end
+    }
+
+    fn capture_selection(&self, generation: u64) -> Option<SelectionSnapshot> {
+        if self.selected_indices.is_empty()
+            && self.focused_idx.is_none()
+            && self.selection_anchor.is_none()
+        {
+            return None;
+        }
+        let mut counts: HashMap<RowKey, usize> = HashMap::new();
+        let mut indexed_frns = HashSet::new();
+        let mut has_local = false;
+        let mut selected = HashSet::new();
+        let mut focused = None;
+        let mut anchor = None;
+
+        for ix in self.loaded_range() {
+            let Some(row) = self.row(ix) else {
+                continue;
+            };
+            let key = RowKey::of(row);
+            let rank = *counts
+                .entry(key.clone())
+                .and_modify(|c| *c += 1)
+                .or_insert(0);
+            let is_selected = self.selected_indices.contains(&ix);
+            let is_focused = self.focused_idx == Some(ix);
+            let is_anchor = self.selection_anchor == Some(ix);
+            if is_selected || is_focused || is_anchor {
+                if row.frn != 0 {
+                    indexed_frns.insert((row.source_id, row.frn));
+                } else {
+                    has_local = true;
+                }
+                let occ = RowOccurrence { key, rank };
+                if is_selected {
+                    selected.insert(occ.clone());
+                }
+                if is_focused {
+                    focused = Some(occ.clone());
+                }
+                if is_anchor {
+                    anchor = Some(occ);
+                }
+            }
+        }
+        if selected.is_empty() && focused.is_none() && anchor.is_none() {
+            return None;
+        }
+        Some(SelectionSnapshot {
+            generation,
+            indexed_frns,
+            has_local,
+            selected,
+            focused,
+            anchor,
+        })
+    }
+
+    fn restore_selection_in(
+        &mut self,
+        snapshot: &mut SelectionSnapshot,
+        range: Range<usize>,
+        replace_existing: bool,
+        consume_matched: bool,
+    ) {
+        if replace_existing {
+            self.selected_indices.clear();
+            self.focused_idx = None;
+            self.selection_anchor = None;
+        }
+
+        let mut counts: HashMap<RowKey, usize> = HashMap::new();
+        for ix in range {
+            let Some(row) = self.row(ix) else {
+                continue;
+            };
+            if !snapshot.may_match_row(row) {
+                continue;
+            }
+            let key = RowKey::of(row);
+            let rank = *counts
+                .entry(key.clone())
+                .and_modify(|c| *c += 1)
+                .or_insert(0);
+            let occ = RowOccurrence { key, rank };
+            let matched_selected = if consume_matched {
+                snapshot.selected.remove(&occ)
+            } else {
+                snapshot.selected.contains(&occ)
+            };
+            if matched_selected {
+                self.selected_indices.insert(ix);
+            }
+            if snapshot.focused.as_ref() == Some(&occ) {
+                self.focused_idx = Some(ix);
+                if consume_matched {
+                    snapshot.focused = None;
+                }
+            }
+            if snapshot.anchor.as_ref() == Some(&occ) {
+                self.selection_anchor = Some(ix);
+                if consume_matched {
+                    snapshot.anchor = None;
+                }
+            }
+        }
+
+        if !self.selected_indices.is_empty() {
+            if self.focused_idx.is_none() {
+                self.focused_idx = self
+                    .selection_anchor
+                    .or_else(|| self.selected_indices.iter().copied().min());
+            }
+            if self.selection_anchor.is_none() {
+                self.selection_anchor = self.focused_idx;
+            }
+        }
+    }
+
+    pub fn refresh_rows(&mut self, mut rows: Vec<FileRowData>, total_rows: usize) -> bool {
         if rows.len() > MAX_LOADED_ROWS {
             rows.truncate(MAX_LOADED_ROWS);
         }
+        let fresh_page_end = rows.len().min(total_rows);
+        let needs_revalidate = self.rows_offset != 0 || total_rows > fresh_page_end;
+
+        if !needs_revalidate
+            && self.rows_offset == 0
+            && self.total_rows == total_rows
+            && self.rows.len() == rows.len()
+            && self.rows.iter().eq(rows.iter())
+        {
+            self.empty_page_offsets.clear();
+            self.empty_page_offsets.shrink_to_fit();
+            self.fresh_page_end = fresh_page_end;
+            self.revalidate = false;
+            self.revalidate_offset = None;
+            self.pending_selection = None;
+            return false;
+        }
+
+        self.refresh_generation = self.refresh_generation.wrapping_add(1);
+        let generation = self.refresh_generation;
+        let snapshot = match self.pending_selection.take() {
+            Some(mut previous) => {
+                previous.generation = generation;
+                Some(previous)
+            }
+            None => self.capture_selection(generation),
+        };
         self.total_rows = total_rows;
         self.empty_page_offsets.clear();
         self.empty_page_offsets.shrink_to_fit();
-        self.fresh_page_end = rows.len().min(total_rows);
+        self.fresh_page_end = fresh_page_end;
         self.revalidate_offset = None;
 
         if self.rows_offset == 0 {
@@ -134,8 +376,23 @@ impl TableState {
         if self.rows.is_empty() {
             self.rows_offset = 0;
         }
-        self.clear_selection();
+        if total_rows == 0 {
+            self.scroll_top = 0.0;
+        }
+        self.selected_indices.clear();
+        self.focused_idx = None;
+        self.selection_anchor = None;
         self.revalidate = self.rows_offset != 0 || total_rows > self.fresh_page_end;
+
+        if let Some(mut snapshot) = snapshot {
+            if self.rows_offset == 0 && self.fresh_page_end > 0 {
+                self.restore_selection_in(&mut snapshot, 0..self.fresh_page_end, true, false);
+            }
+            if self.revalidate {
+                self.pending_selection = Some(snapshot);
+            }
+        }
+        true
     }
 
     pub fn apply_page(&mut self, offset: usize, page: Vec<FileRowData>) {
@@ -145,9 +402,18 @@ impl TableState {
             }
             self.revalidate = false;
             self.revalidate_offset = None;
+            let snapshot = self
+                .pending_selection
+                .take()
+                .filter(|s| s.generation == self.refresh_generation)
+                .or_else(|| self.capture_selection(self.refresh_generation));
+            self.selected_indices.clear();
+            self.focused_idx = None;
+            self.selection_anchor = None;
             if page.is_empty() {
                 self.rows.clear();
                 self.rows_offset = 0;
+                self.scroll_top = 0.0;
                 self.empty_page_offsets.insert(offset);
                 return;
             }
@@ -159,6 +425,13 @@ impl TableState {
                 .retain(|&off| off < offset || off >= offset + page.len());
             self.rows = VecDeque::from(page);
             self.rows_offset = offset;
+            if let Some(mut snapshot) = snapshot {
+                let range = offset..offset + self.rows.len();
+                self.restore_selection_in(&mut snapshot, range, true, true);
+                if !snapshot.is_empty() {
+                    self.pending_selection = Some(snapshot);
+                }
+            }
             return;
         }
 
@@ -172,6 +445,7 @@ impl TableState {
 
         let current_start = self.rows_offset;
         let current_end = self.rows_offset + self.rows.len();
+        let page_len = page.len();
 
         if self.rows.is_empty() {
             let mut page = page;
@@ -218,6 +492,21 @@ impl TableState {
             let max_keep = offset.saturating_add(MAX_LOADED_ROWS * 2);
             self.empty_page_offsets
                 .retain(|&off| off >= min_keep && off <= max_keep);
+        }
+
+        if let Some(mut snapshot) = self
+            .pending_selection
+            .take()
+            .filter(|s| s.generation == self.refresh_generation)
+        {
+            let loaded = self.loaded_range();
+            let applied = offset.max(loaded.start)..offset.saturating_add(page_len).min(loaded.end);
+            if !applied.is_empty() {
+                self.restore_selection_in(&mut snapshot, applied, false, true);
+            }
+            if !snapshot.is_empty() {
+                self.pending_selection = Some(snapshot);
+            }
         }
     }
 
@@ -357,6 +646,7 @@ impl TableState {
     }
 
     pub fn select_row(&mut self, ix: usize, extend: bool) {
+        self.pending_selection = None;
         if extend {
             let anchor = self.selection_anchor.or(self.focused_idx).unwrap_or(ix);
             self.select_range(anchor, ix, true);
@@ -369,6 +659,7 @@ impl TableState {
     }
 
     pub fn select_range(&mut self, anchor: usize, ix: usize, additive: bool) {
+        self.pending_selection = None;
         if !additive {
             self.selected_indices.clear();
         }
@@ -383,6 +674,7 @@ impl TableState {
     }
 
     pub fn toggle_row(&mut self, ix: usize) {
+        self.pending_selection = None;
         if !self.selected_indices.remove(&ix) {
             self.selected_indices.insert(ix);
         }
@@ -391,6 +683,7 @@ impl TableState {
     }
 
     pub fn select_all_loaded(&mut self, limit: usize) -> usize {
+        self.pending_selection = None;
         let loaded = self.loaded_range();
         let end = loaded.start.saturating_add(limit.min(loaded.len()));
         self.selected_indices.clear();
@@ -401,6 +694,7 @@ impl TableState {
     }
 
     pub fn clear_selection(&mut self) {
+        self.pending_selection = None;
         self.selected_indices.clear();
         self.focused_idx = None;
         self.selection_anchor = None;

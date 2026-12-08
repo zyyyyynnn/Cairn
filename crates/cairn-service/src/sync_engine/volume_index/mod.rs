@@ -181,6 +181,7 @@ where
         path_highlights,
         snippets: snippet_lookup(rec.frn),
         properties: property_lookup(rec.frn, rec.modified_ts),
+        source_id: view.source_id,
     })
 }
 

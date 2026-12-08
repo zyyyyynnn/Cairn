@@ -9,6 +9,24 @@ use cairn_core::model::{
 };
 use std::collections::{HashMap, HashSet};
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum FolderMetadataRefresh {
+    Skipped,
+    AppliedUnchanged,
+    AppliedChanged,
+}
+
+impl FolderMetadataRefresh {
+    pub(crate) fn changed(self) -> bool {
+        matches!(self, Self::AppliedChanged)
+    }
+
+    #[cfg(test)]
+    pub(crate) fn applied(self) -> bool {
+        !matches!(self, Self::Skipped)
+    }
+}
+
 impl FolderSource {
     pub(crate) fn content_volume_id(&self) -> u64 {
         u64::from(self.source_id.0)
@@ -88,30 +106,46 @@ impl FolderSource {
         self.pending_content_deletions = deletions;
     }
 
-    pub(crate) fn apply_refreshed_record_metadata(&mut self, update: RefreshedRecordMetadata) {
+    pub(crate) fn apply_refreshed_record_metadata(
+        &mut self,
+        update: RefreshedRecordMetadata,
+    ) -> bool {
         let Some(rec) = self.records.get(update.index as usize).copied() else {
-            return;
+            return false;
         };
         if rec.frn != update.frn || rec.is_tombstone() {
-            return;
+            return false;
         }
         let was_dir = rec.is_dir();
         let old_size = rec.size;
         let parent_idx = rec.parent_idx;
         let refreshed_flags = flags_from_win32_attributes(update.win32_attributes);
+        let next_flags = (rec.flags & !FLAG_INDEXED_ATTRIBUTES_MASK) | refreshed_flags;
+        let flags_changed = rec.flags != next_flags;
         let is_dir = (refreshed_flags & FLAG_DIRECTORY) != 0;
         let dates_changed =
             rec.created_ts != update.created_ts || rec.modified_ts != update.modified_ts;
         let kind_changed = was_dir != is_dir;
         let size_changed = !is_dir && update.size != old_size;
+        let next_size = if kind_changed || !is_dir {
+            if is_dir { 0 } else { update.size }
+        } else {
+            old_size
+        };
+        if !flags_changed
+            && !dates_changed
+            && !kind_changed
+            && !size_changed
+            && next_size == old_size
+        {
+            return false;
+        }
         {
             let rec = &mut self.records[update.index as usize];
-            rec.flags = (rec.flags & !FLAG_INDEXED_ATTRIBUTES_MASK) | refreshed_flags;
+            rec.flags = next_flags;
             rec.created_ts = update.created_ts;
             rec.modified_ts = update.modified_ts;
-            if kind_changed || !is_dir {
-                rec.size = if is_dir { 0 } else { update.size };
-            }
+            rec.size = next_size;
         }
         let ancestor_delta = if kind_changed && was_dir && !is_dir {
             update.size as i128
@@ -135,6 +169,7 @@ impl FolderSource {
                 dates_changed,
             );
         }
+        true
     }
 
     pub(crate) fn queue_pending_content_change(&mut self, frn: u64) {
@@ -155,19 +190,22 @@ impl FolderSource {
         &mut self,
         update: RefreshedRecordMetadata,
         snapshot_path: &str,
-    ) -> bool {
+    ) -> FolderMetadataRefresh {
         let Some(record) = self.records.get(update.index as usize).copied() else {
             self.queue_pending_content_change(update.frn);
-            return false;
+            return FolderMetadataRefresh::Skipped;
         };
         if record.frn != update.frn || record.is_tombstone() {
-            return false;
+            return FolderMetadataRefresh::Skipped;
         }
         if self.record_path_at(update.index as usize).as_deref() != Some(snapshot_path) {
-            return false;
+            return FolderMetadataRefresh::Skipped;
         }
-        self.apply_refreshed_record_metadata(update);
-        true
+        if self.apply_refreshed_record_metadata(update) {
+            FolderMetadataRefresh::AppliedChanged
+        } else {
+            FolderMetadataRefresh::AppliedUnchanged
+        }
     }
 }
 
@@ -280,7 +318,7 @@ mod tests {
         folder.records[idx as usize].ext_offset = other.ext_offset;
         folder.path_cache.clear();
 
-        let applied = folder.apply_refreshed_record_metadata_checked(
+        let outcome = folder.apply_refreshed_record_metadata_checked(
             update_for(
                 &folder,
                 idx,
@@ -293,7 +331,7 @@ mod tests {
             &snapshot_path,
         );
         assert!(
-            !applied,
+            !outcome.applied() && !outcome.changed(),
             "a stale snapshot path must not overwrite the moved record"
         );
         assert_eq!(folder.records()[idx as usize].size, before.size);
@@ -310,7 +348,7 @@ mod tests {
             .record_path_at(idx as usize)
             .expect("record path after the move");
         assert_ne!(current_path, snapshot_path);
-        let applied = folder.apply_refreshed_record_metadata_checked(
+        let outcome = folder.apply_refreshed_record_metadata_checked(
             update_for(
                 &folder,
                 idx,
@@ -322,7 +360,28 @@ mod tests {
             ),
             &current_path,
         );
-        assert!(applied, "a matching snapshot path applies");
+        assert_eq!(
+            outcome,
+            FolderMetadataRefresh::AppliedChanged,
+            "a matching snapshot path with different metadata applies and reports changed"
+        );
+        let repeat = folder.apply_refreshed_record_metadata_checked(
+            update_for(
+                &folder,
+                idx,
+                frn,
+                999,
+                before.created_ts,
+                before.modified_ts + 10,
+                0,
+            ),
+            &current_path,
+        );
+        assert_eq!(
+            repeat,
+            FolderMetadataRefresh::AppliedUnchanged,
+            "reapplying identical metadata must report unchanged"
+        );
         assert_eq!(folder.records()[idx as usize].size, 999);
         assert_eq!(
             folder.records()[idx as usize].modified_ts,

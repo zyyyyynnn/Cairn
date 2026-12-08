@@ -7,12 +7,13 @@
 use cairn_core::IndexMemoryFootprint;
 use cairn_core::property_store::{FOLDER_SOURCE_ID_BASE, SourceId};
 use cairn_ntfs::volume_identity::{VolumeIdentity, enumerate_volumes};
+use cairn_protocol::message::IndexCursor;
 use cairn_protocol::status::{
     IndexJournalEntry, IndexJournalStatus, SourceStatusSummary, VolumeState, VolumeStatusSummary,
 };
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, RwLock};
 #[cfg(any(test, feature = "test-support"))]
 use std::time::{Duration, Instant};
@@ -152,6 +153,80 @@ impl WorkerProvider for FixedWorkerProvider {
     }
 }
 
+#[derive(Debug)]
+pub(crate) struct IndexChangeSignal {
+    epoch: u64,
+    revision: AtomicU64,
+    notify: Notify,
+}
+
+fn next_signal_epoch() -> u64 {
+    use std::collections::hash_map::RandomState;
+    use std::hash::{BuildHasher, Hasher};
+
+    static NEXT_INSTANCE: AtomicU64 = AtomicU64::new(1);
+    let seq = NEXT_INSTANCE.fetch_add(1, Ordering::Relaxed);
+    let os_random = RandomState::new().build_hasher().finish();
+    let mixed = os_random ^ seq.wrapping_mul(0x9E37_79B9_7F4A_7C15);
+    if mixed == 0 { 1 } else { mixed }
+}
+
+fn next_nonzero_revision(current: u64) -> u64 {
+    match current.wrapping_add(1) {
+        0 => 1,
+        next => next,
+    }
+}
+
+impl IndexChangeSignal {
+    pub(crate) fn new() -> Self {
+        Self::with_epoch_and_revision(next_signal_epoch(), 1)
+    }
+
+    fn with_epoch_and_revision(epoch: u64, revision: u64) -> Self {
+        Self {
+            epoch: if epoch == 0 { 1 } else { epoch },
+            revision: AtomicU64::new(if revision == 0 { 1 } else { revision }),
+            notify: Notify::new(),
+        }
+    }
+
+    pub(crate) fn cursor(&self) -> IndexCursor {
+        IndexCursor {
+            epoch: self.epoch,
+            revision: self.revision.load(Ordering::SeqCst),
+        }
+    }
+
+    pub(crate) fn bump(&self) -> IndexCursor {
+        let mut next_rev = 1u64;
+        let _ = self
+            .revision
+            .try_update(Ordering::SeqCst, Ordering::SeqCst, |current| {
+                next_rev = next_nonzero_revision(current);
+                Some(next_rev)
+            });
+        self.notify.notify_waiters();
+        IndexCursor {
+            epoch: self.epoch,
+            revision: next_rev,
+        }
+    }
+
+    pub(crate) async fn wait_for_change(&self, since: IndexCursor) -> IndexCursor {
+        loop {
+            let notified = self.notify.notified();
+            tokio::pin!(notified);
+            notified.as_mut().enable();
+            let current = self.cursor();
+            if current != since {
+                return current;
+            }
+            notified.await;
+        }
+    }
+}
+
 pub struct MultiVolumeEngine {
     // See docs/engineering/indexing.md#3-并发内存与流式查询.
     persist_lock: Mutex<()>,
@@ -162,6 +237,7 @@ pub struct MultiVolumeEngine {
     folder_scanning: Arc<Mutex<HashSet<SourceId>>>,
     #[cfg(any(test, feature = "test-support"))]
     folder_status_sync: Arc<FolderStatusSync>,
+    index_change: Arc<IndexChangeSignal>,
     config_changed: Arc<Notify>,
     next_folder_source_id: AtomicU32,
     property_pipeline: property_pipeline::PropertyPipeline,
@@ -201,6 +277,22 @@ impl MultiVolumeEngine {
 
     pub(crate) fn config_change_notify(&self) -> Arc<Notify> {
         Arc::clone(&self.config_changed)
+    }
+
+    pub fn index_cursor(&self) -> IndexCursor {
+        self.index_change.cursor()
+    }
+
+    pub fn index_revision(&self) -> u64 {
+        self.index_change.cursor().revision
+    }
+
+    pub(crate) fn index_change_signal(&self) -> Arc<IndexChangeSignal> {
+        Arc::clone(&self.index_change)
+    }
+
+    pub(crate) fn bump_index_revision(&self) -> IndexCursor {
+        self.index_change.bump()
     }
 
     /// Releases query-only caches when the last client connection leaves. The index and journal
@@ -574,6 +666,7 @@ impl MultiVolumeEngine {
             folder_scanning: Arc::new(Mutex::new(HashSet::new())),
             #[cfg(any(test, feature = "test-support"))]
             folder_status_sync: Arc::new(FolderStatusSync::default()),
+            index_change: Arc::new(IndexChangeSignal::new()),
             config_changed: Arc::new(Notify::new()),
             next_folder_source_id: AtomicU32::new(FOLDER_SOURCE_ID_BASE),
             property_pipeline: property_pipeline::PropertyPipeline::new(property_enabled),
@@ -796,5 +889,62 @@ impl MultiVolumeEngine {
         total.scratch_bytes += self.usn_read_buf.lock().unwrap().capacity();
         total.scratch_bytes += self.index_journal.lock().unwrap().status().resident_bytes;
         total
+    }
+}
+
+#[cfg(test)]
+mod signal_tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn signal_wakes_multiple_waiters_and_skips_zero_on_wrap() {
+        let signal = Arc::new(IndexChangeSignal::with_epoch_and_revision(77, u64::MAX));
+        let initial = signal.cursor();
+        assert_eq!(
+            initial,
+            IndexCursor {
+                epoch: 77,
+                revision: u64::MAX,
+            }
+        );
+
+        let w1 = {
+            let signal = Arc::clone(&signal);
+            tokio::spawn(async move { signal.wait_for_change(initial).await })
+        };
+        let w2 = {
+            let signal = Arc::clone(&signal);
+            tokio::spawn(async move { signal.wait_for_change(initial).await })
+        };
+        tokio::task::yield_now().await;
+
+        let bumped = signal.bump();
+        assert_eq!(
+            bumped,
+            IndexCursor {
+                epoch: 77,
+                revision: 1,
+            },
+            "wrapping u64::MAX must skip 0 so live revisions stay nonzero"
+        );
+        let (r1, r2) = tokio::time::timeout(Duration::from_secs(2), async {
+            (w1.await.unwrap(), w2.await.unwrap())
+        })
+        .await
+        .expect("both concurrent waiters must wake on a single bump");
+        assert_eq!(r1, bumped);
+        assert_eq!(r2, bumped);
+
+        let restarted_cursor = IndexCursor {
+            epoch: 76,
+            revision: bumped.revision,
+        };
+        let immediate = tokio::time::timeout(
+            Duration::from_millis(200),
+            signal.wait_for_change(restarted_cursor),
+        )
+        .await
+        .expect("different epoch with identical revision must wake immediately");
+        assert_eq!(immediate, bumped);
     }
 }

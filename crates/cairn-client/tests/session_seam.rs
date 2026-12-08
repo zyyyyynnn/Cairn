@@ -7,8 +7,8 @@
 use cairn_client::client::ClientError;
 use cairn_client::codec::{encode_frame, try_decode_frame};
 use cairn_client::message::{
-    ClientRequest, Envelope, PROTOCOL_VERSION, QueryDefaults, ResponsePayload, SortColumn,
-    SortDirection, SortKey, SortSpec, SourceId,
+    ClientRequest, Envelope, IndexCursor, PROTOCOL_VERSION, QueryDefaults, ResponsePayload,
+    SortColumn, SortDirection, SortKey, SortSpec, SourceId,
 };
 use cairn_client::status::{
     IndexJournalStatus, PropertyIndexStatus, SourceKind, SourceStatusSummary, VolumeState,
@@ -127,6 +127,7 @@ async fn session_reuses_one_connection_per_slot_across_rpcs_body() {
                             first_page: Vec::new(),
                             applied_sort: sort_spec,
                             degraded: None,
+                            index_cursor: IndexCursor::ZERO,
                         },
                         ClientRequest::GetSources => ResponsePayload::SourcesResult {
                             sources: vec![SourceStatusSummary {
@@ -366,6 +367,7 @@ async fn a_retried_query_carries_the_same_request_body() {
                                 first_page: Vec::new(),
                                 applied_sort: sort_spec,
                                 degraded: None,
+                                index_cursor: IndexCursor::ZERO,
                             },
                         )
                         .await;
@@ -418,6 +420,7 @@ async fn a_retried_query_carries_the_same_request_body() {
                         first_page: Vec::new(),
                         applied_sort: sort_spec,
                         degraded: None,
+                        index_cursor: IndexCursor::ZERO,
                     }
                 }
                 other => panic!("unexpected req on conn 2: {other:?}"),
@@ -570,6 +573,7 @@ async fn cancel_uses_independent_connection_while_query_is_in_flight_body() {
                             first_page: Vec::new(),
                             applied_sort: SortSpec::default(),
                             degraded: None,
+                            index_cursor: IndexCursor::ZERO,
                         },
                     )
                     .await;

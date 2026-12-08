@@ -377,8 +377,21 @@ pub enum ContentCommand {
 }
 
 impl crate::sync_engine::MultiVolumeEngine {
-    fn send_content_command(&self, command: ContentCommand) -> bool {
-        self.content_pipeline.send_command(command)
+    pub(super) fn send_content_command(&self, command: ContentCommand) -> bool {
+        let failure_is_visible = !matches!(command, ContentCommand::Cancel);
+        match self.content_pipeline.try_send_command(command) {
+            Some(true) => true,
+            Some(false) => {
+                tracing::error!(
+                    "content command could not be delivered: the content thread has stopped"
+                );
+                if failure_is_visible {
+                    self.set_content_error("content indexing stopped unexpectedly".to_string());
+                }
+                false
+            }
+            None => false,
+        }
     }
 }
 

@@ -27,48 +27,40 @@ fn seed_sources_match(groups: &[(u32, Vec<u64>)], expected: &[(String, u32)]) ->
 }
 
 impl ContentPipeline {
-    pub(super) fn send_command(&self, command: ContentCommand) -> bool {
+    pub(super) fn try_send_command(&self, command: ContentCommand) -> Option<bool> {
         let sender = self.commands.lock().unwrap();
-        let Some(tx) = sender.as_ref() else {
-            return false;
-        };
-        let failure_is_visible = !matches!(command, ContentCommand::Cancel);
-        let delivered = tx.send(command).is_ok();
-        drop(sender);
-        if !delivered {
-            tracing::error!(
-                "content command could not be delivered: the content thread has stopped"
-            );
-            if failure_is_visible {
-                self.set_error("content indexing stopped unexpectedly".to_string());
-            }
-        }
-        delivered
+        let tx = sender.as_ref()?;
+        Some(tx.send(command).is_ok())
     }
 
-    pub(in crate::sync_engine) fn apply_switch(&self, previous_enabled: bool, next_enabled: bool) {
+    pub(in crate::sync_engine) fn apply_switch(
+        &self,
+        previous_enabled: bool,
+        next_enabled: bool,
+    ) -> Option<ContentCommand> {
         if self.is_shutdown() {
-            return;
+            return None;
         }
         if previous_enabled != next_enabled {
             if next_enabled {
                 if !self.reset_cancel() {
-                    return;
+                    return None;
                 }
                 self.set_progress(0, 0);
-                self.send_command(ContentCommand::Start);
+                return Some(ContentCommand::Start);
             } else {
                 self.mark_cancelled();
                 self.set_disabled();
-                self.send_command(ContentCommand::Cancel);
+                return Some(ContentCommand::Cancel);
             }
         } else if next_enabled && matches!(self.status().state, ContentIndexState::Error(_)) {
             if !self.reset_cancel() {
-                return;
+                return None;
             }
             self.set_progress(0, 0);
-            self.send_command(ContentCommand::Start);
+            return Some(ContentCommand::Start);
         }
+        None
     }
 
     pub(super) fn reset_cancel(&self) -> bool {
@@ -562,6 +554,7 @@ impl MultiVolumeEngine {
 
     pub(super) fn set_content_error(&self, message: String) {
         self.content_pipeline.set_error(message);
+        self.bump_index_revision();
     }
 
     #[cfg(test)]
@@ -657,6 +650,7 @@ impl MultiVolumeEngine {
                 self.remove_backfill_marker();
                 self.drop_content_searcher();
                 self.set_content_disabled();
+                self.bump_index_revision();
             }
             ContentCommand::Clear => self.run_clear_content(),
         }
@@ -699,6 +693,7 @@ impl MultiVolumeEngine {
         if self.clear_content_index().is_ok() {
             self.content_pipeline.clear_folder_documents();
             self.content_pipeline.clear_disabled();
+            self.bump_index_revision();
             return true;
         }
         false
@@ -732,9 +727,13 @@ impl MultiVolumeEngine {
         match self.run_worker_batch_with(port, &[], &[], true) {
             BatchOutcome::Completed(_) => {
                 self.content_pipeline.clear_folder_documents();
-                self.content_pipeline.clear_disabled()
+                self.content_pipeline.clear_disabled();
+                self.bump_index_revision();
             }
-            BatchOutcome::Cancelled => self.set_content_state(ContentIndexState::Disabled),
+            BatchOutcome::Cancelled => {
+                self.set_content_state(ContentIndexState::Disabled);
+                self.bump_index_revision();
+            }
             BatchOutcome::Failed(failure) => self.set_content_error(failure.message),
         }
     }
@@ -742,6 +741,7 @@ impl MultiVolumeEngine {
     pub(in crate::sync_engine) fn reopen_content_index_ready(&self) {
         self.content_pipeline
             .reopen_ready(|| self.config.read().unwrap().content_index_enabled);
+        self.bump_index_revision();
     }
 }
 

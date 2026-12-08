@@ -9,7 +9,8 @@ use cairn_protocol::framed::{BASE_IO_TIMEOUT, FramedPipeStream};
 use cairn_protocol::message::{
     ClientRequest, ERROR_CODE_ADMIN_ONLY_QUERY, ERROR_CODE_CONFIG_REVISION_CONFLICT,
     ERROR_CODE_HANDSHAKE_REQUIRED, ERROR_CODE_PROTOCOL_VERSION_MISMATCH, ERROR_CODE_UNAUTHORIZED,
-    Envelope, PIPE_NAME, PROTOCOL_VERSION, QueryDefaults, ResponsePayload, SortSpec, SourceId,
+    Envelope, IndexCursor, MAX_WAIT_FOR_INDEX_CHANGE_MS, PIPE_NAME, PROTOCOL_VERSION,
+    QueryDefaults, ResponsePayload, SortSpec, SourceId,
 };
 use std::time::{Duration, Instant};
 use thiserror::Error;
@@ -333,6 +334,32 @@ impl CairnClient {
         })
     }
 
+    /// Waits on this connection until the service's [`IndexCursor`] differs from `since`, or until
+    /// `timeout_ms` (clamped to [`MAX_WAIT_FOR_INDEX_CHANGE_MS`]) elapses. The call extends its
+    /// read deadline by the clamped wait window so transport timeout does not cut the wait short.
+    pub async fn wait_for_index_change(
+        &mut self,
+        since: IndexCursor,
+        timeout_ms: u32,
+    ) -> Result<Envelope<ResponsePayload>, ClientError> {
+        let clamped_ms = timeout_ms.min(MAX_WAIT_FOR_INDEX_CHANGE_MS);
+        let deadline = self
+            .io_timeout
+            .saturating_add(Duration::from_millis(u64::from(clamped_ms)));
+        let envelope = self
+            .send_request_with_timeout(
+                &ClientRequest::WaitForIndexChange {
+                    since,
+                    timeout_ms: clamped_ms,
+                },
+                deadline,
+            )
+            .await?;
+        Self::expect_variant(envelope, |payload| {
+            matches!(payload, ResponsePayload::IndexRevision { .. })
+        })
+    }
+
     /// Reads the content-index lifecycle, including backfill progress and the last error.
     pub async fn get_content_index_status(
         &mut self,
@@ -568,6 +595,14 @@ impl CairnClient {
         &mut self,
         req: &ClientRequest,
     ) -> Result<Envelope<ResponsePayload>, ClientError> {
+        self.send_request_with_timeout(req, self.io_timeout).await
+    }
+
+    async fn send_request_with_timeout(
+        &mut self,
+        req: &ClientRequest,
+        timeout: Duration,
+    ) -> Result<Envelope<ResponsePayload>, ClientError> {
         if self.poisoned {
             return Err(ClientError::ConnectionPoisoned);
         }
@@ -576,7 +611,7 @@ impl CairnClient {
             return Err(ClientError::Codec(error));
         }
         self.poisoned = true;
-        let exchange = tokio::time::timeout(self.io_timeout, async {
+        let exchange = tokio::time::timeout(timeout, async {
             self.stream
                 .write_staged_frame()
                 .await
@@ -892,6 +927,7 @@ mod tests {
                 dimensions: Some((1920, 1080)),
                 framerate_mfps: Some(30_000),
             }),
+            source_id: SourceId(2),
         };
         let fallback_sort = SortSpec::default();
         let degraded_reason = QueryDegradedReason::PropertyIndexDisabled {
@@ -907,6 +943,7 @@ mod tests {
                 first_page: vec![sample_row.clone()],
                 applied_sort: fallback_sort.clone(),
                 degraded: Some(degraded_reason.clone()),
+                index_cursor: IndexCursor::ZERO,
             },
         })
         .expect("encode stub answer");
@@ -1313,6 +1350,7 @@ mod tests {
                         first_page: Vec::new(),
                         applied_sort: sort_spec,
                         degraded: None,
+                        index_cursor: IndexCursor::ZERO,
                     },
                     ClientRequest::GetRows {
                         session_id, offset, ..
@@ -1640,6 +1678,96 @@ mod tests {
         assert!(matches!(
             r9.payload,
             ResponsePayload::IndexJournalStatus { ref status } if !status.enabled
+        ));
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn wait_for_index_change_extends_io_deadline_past_base_timeout() {
+        let pipe = format!(
+            r"\\.\pipe\cairn-client-test-wait-index-change-{}",
+            std::process::id()
+        );
+        let server_pipe = ServerOptions::new()
+            .first_pipe_instance(true)
+            .create(&pipe)
+            .unwrap();
+
+        let pipe_name = pipe.clone();
+        let client_fut = tokio::spawn(async move {
+            let session = crate::ServiceSession::for_pipe(pipe_name)
+                .with_io_timeout(Duration::from_millis(120));
+            let mut client = session.connect_dedicated().await?;
+            client
+                .wait_for_index_change(
+                    IndexCursor {
+                        epoch: 3,
+                        revision: 7,
+                    },
+                    500,
+                )
+                .await
+        });
+
+        server_pipe.connect().await.unwrap();
+        let mut server = server_pipe;
+        let mut read_buf = Vec::new();
+        let mut chunk = [0u8; 4096];
+
+        for expected in 0..2 {
+            let req: ClientRequest = loop {
+                if let Some((consumed, req)) = try_decode_frame(&read_buf).unwrap() {
+                    read_buf.drain(0..consumed);
+                    break req;
+                }
+                let n = server.read(&mut chunk).await.unwrap();
+                assert!(n > 0);
+                read_buf.extend_from_slice(&chunk[..n]);
+            };
+            let reply = match (expected, req) {
+                (0, ClientRequest::Hello { .. }) => ResponsePayload::HelloAck {
+                    server_protocol_version: PROTOCOL_VERSION as u32,
+                    caller_is_admin: false,
+                },
+                (1, ClientRequest::WaitForIndexChange { since, timeout_ms }) => {
+                    assert_eq!(
+                        since,
+                        IndexCursor {
+                            epoch: 3,
+                            revision: 7,
+                        }
+                    );
+                    assert_eq!(timeout_ms, 500);
+                    tokio::time::sleep(Duration::from_millis(220)).await;
+                    ResponsePayload::IndexRevision {
+                        cursor: IndexCursor {
+                            epoch: 3,
+                            revision: 8,
+                        },
+                    }
+                }
+                other => panic!("unexpected request: {other:?}"),
+            };
+            let frame = encode_frame(&Envelope {
+                volumes: Vec::new(),
+                payload: reply,
+            })
+            .unwrap();
+            server.write_all(&frame).await.unwrap();
+            server.flush().await.unwrap();
+        }
+
+        let envelope = client_fut
+            .await
+            .unwrap()
+            .expect("long-poll reply after base io_timeout must succeed");
+        assert!(matches!(
+            envelope.payload,
+            ResponsePayload::IndexRevision {
+                cursor: IndexCursor {
+                    epoch: 3,
+                    revision: 8,
+                }
+            }
         ));
     }
 }

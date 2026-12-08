@@ -21,7 +21,7 @@ const MAX_LINES: usize = 2000;
 const MAX_PROD_LINES: usize = 1000;
 
 const PROD_BASELINE: &[(&str, usize)] = &[
-    ("crates/cairn-app/src/service/ipc_tasks.rs", 1251),
+    ("crates/cairn-app/src/service/ipc_tasks.rs", 1088),
     ("crates/cairn-app/src/shell/os.rs", 1117),
     ("crates/cairn-core/src/syntax.rs", 1101),
     ("crates/cairn-setup/src/view.rs", 1129),

@@ -219,7 +219,7 @@ impl CairnApp {
             cx.notify();
             return;
         }
-        self.prepare_for_index_location();
+        self.prepare_for_index_location(cx);
         self.query.active_filter = category;
         self.record_nav_state();
         self.request_result_set(ResultSetChange::Replace, cx);

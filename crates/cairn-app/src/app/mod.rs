@@ -377,7 +377,7 @@ pub struct ServiceDomain {
     pub(crate) connection: ServiceConnection,
     pub(crate) probe_generation: u64,
     pub(crate) active_probe: Option<u64>,
-    pub(crate) is_refreshing_status: bool,
+    pub(crate) live_refresh: crate::service::live_refresh::LiveRefreshController,
     pub status: StatusBarModel,
     pub session: cairn_client::ServiceSession,
     pub content: SubsystemState<ContentIndexStatus>,
@@ -443,6 +443,7 @@ pub struct CairnApp {
     pub system_dark: bool,
     pub(crate) open_group_menu: Option<OpenGroupMenu>,
     pub(crate) result_menu_dismiss: Option<Subscription>,
+    pub(crate) modal_overlay_open: bool,
     pub _focus_lost: Vec<Subscription>,
     pub _keyboard_modality: Subscription,
     _window_activation: Subscription,
@@ -603,7 +604,7 @@ impl CairnApp {
                 connection: ServiceConnection::initial(),
                 probe_generation: 0,
                 active_probe: None,
-                is_refreshing_status: false,
+                live_refresh: Default::default(),
                 status: StatusBarModel::default(),
                 session,
                 content: SubsystemState::default(),
@@ -621,6 +622,7 @@ impl CairnApp {
             system_dark,
             open_group_menu: None,
             result_menu_dismiss: None,
+            modal_overlay_open: false,
             _focus_lost: vec![focus_lost],
             _keyboard_modality: keyboard_modality,
             _window_activation: window_activation_subscription,
@@ -968,6 +970,7 @@ mod tests {
             path_highlights: Vec::new(),
             snippets: Vec::new(),
             properties: None,
+            source_id: cairn_protocol::message::SourceId(0),
         }
     }
 
@@ -1319,6 +1322,7 @@ mod tests {
                     first_page: vec![test_row("report.txt")],
                     applied_sort: Default::default(),
                     degraded: None,
+                    index_cursor: cairn_protocol::message::IndexCursor::ZERO,
                 },
                 cx,
             );
@@ -1425,6 +1429,7 @@ mod tests {
             first_page: Vec::new(),
             applied_sort: Default::default(),
             degraded: None,
+            index_cursor: cairn_protocol::message::IndexCursor::ZERO,
         }
     }
 

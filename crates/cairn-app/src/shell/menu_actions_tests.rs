@@ -417,7 +417,7 @@ mod visibility_tests {
                     .update(cx, |_, window, cx| {
                         app.update(cx, |this, cx| {
                             this.update_state = state;
-                            this.close_group();
+                            this.close_group(cx);
                             this.show_group(MenuGroup::Help, window, cx);
                         });
                         window.draw(cx).clear(cx);
@@ -674,6 +674,7 @@ mod visibility_tests {
                                 path_highlights: Vec::new(),
                                 snippets: Vec::new(),
                                 properties: None,
+                                source_id: cairn_protocol::message::SourceId(0),
                             }],
                             1,
                         );
