@@ -127,19 +127,15 @@ pub enum ClientRequest {
     ClearContentIndex,
     /// Returns every indexed source (NTFS volumes and folder sources).
     GetSources,
-    /// Registers and starts indexing a folder source.
     AddFolderSource {
         path: String,
     },
-    /// Stops monitoring and removes a folder source from the index.
     RemoveFolderSource {
         path: String,
     },
-    /// Triggers a rescan for a single indexed source.
     RescanSource {
         source_id: SourceId,
     },
-    /// Reads the current state of the optional extended-property index.
     GetPropertyIndexStatus,
     /// Enables or disables optional extended-property indexing and persists the setting.
     SetPropertyIndexEnabled {
@@ -150,7 +146,6 @@ pub enum ClientRequest {
         after_seq: u64,
         limit: usize,
     },
-    /// Enables or disables index journal recording.
     SetIndexJournalEnabled {
         enabled: bool,
     },
@@ -242,7 +237,6 @@ pub enum ResponsePayload {
         code: u32,
         message: String,
     },
-    /// The acknowledgement of a cancelled query.
     CancelAck,
     SourcesResult {
         sources: Vec<SourceStatusSummary>,

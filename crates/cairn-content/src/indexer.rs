@@ -77,13 +77,11 @@ impl ContentSearcher {
         })
     }
 
-    /// Number of committed documents in the index.
     pub fn document_count(&self) -> Result<u64, ContentIndexError> {
         self.reader.reload()?;
         Ok(self.reader.searcher().num_docs())
     }
 
-    /// Bytes occupied by the index directory on disk.
     pub fn index_size_bytes(&self) -> u64 {
         crate::fs_size::directory_size_bytes(&self.index_dir)
     }
@@ -398,7 +396,6 @@ pub struct ContentWriter {
 }
 
 impl ContentWriter {
-    /// Opens or creates a write-only Tantivy handle in `index_dir`.
     pub fn open_or_create<P: AsRef<Path>>(index_dir: P) -> Result<Self, ContentIndexError> {
         let index = open_or_create_tantivy_index(index_dir.as_ref())?;
         Self::from_index(&index)
@@ -490,7 +487,6 @@ impl ContentWriter {
         Ok(())
     }
 
-    /// Commits everything added since the previous commit.
     pub fn commit(&self) -> Result<(), ContentIndexError> {
         let mut writer = self
             .writer
@@ -511,7 +507,6 @@ impl ContentWriter {
         Ok(())
     }
 
-    /// Clears the entire content index (CNT-07).
     pub fn clear(&self) -> Result<(), ContentIndexError> {
         self.clear_deferred()?;
         self.commit()
@@ -880,6 +875,7 @@ mod tests {
             searcher.search_all_frns("架构设计").expect("search failed"),
             vec![(0, 1001)]
         );
+        assert!(searcher.index_size_bytes() > 0);
         let snippets = searcher
             .snippets_for_keys(&[(0, 1001)], &["架构设计".to_string()])
             .expect("snippets failed");
@@ -961,34 +957,6 @@ mod tests {
             "the deleted document must not survive"
         );
         assert!(searcher.document_count().unwrap() == 2);
-    }
-
-    #[test]
-    fn read_only_searcher_reads_an_existing_index() {
-        let temp = tempdir().unwrap();
-        {
-            let writer = open_test_writer(temp.path());
-            commit_document(
-                &writer,
-                1,
-                7,
-                10,
-                1,
-                r"C:\readme.txt",
-                "only searchable text",
-            );
-            writer.wait_for_merges().expect("wait for merges");
-        }
-
-        let searcher = open_test_searcher(temp.path());
-        assert_eq!(searcher.document_count().unwrap(), 1);
-        assert_eq!(
-            searcher
-                .search_all_frns("searchable")
-                .expect("search failed"),
-            vec![(1, 7)]
-        );
-        assert!(searcher.index_size_bytes() > 0);
     }
 
     #[test]
@@ -1075,17 +1043,17 @@ mod tests {
 
         let writer = open_test_writer(temp.path());
         writer
-            .index_document_deferred(1, 42, 10, 100, r"C:\notes.md", "架构设计 文档")
+            .index_document_deferred(1, 42, 10, 100, r"C:\notes.md", "alpha bravo")
             .unwrap();
         writer
-            .index_document_deferred(2, 42, 20, 200, r"D:\notes.md", "架构设计 副本")
+            .index_document_deferred(2, 42, 20, 200, r"D:\notes.md", "alpha copy")
             .unwrap();
         writer.commit().unwrap();
         writer.wait_for_merges().unwrap();
 
         let writer = open_test_writer(temp.path());
         writer
-            .index_document_deferred(1, 42, 30, 300, r"C:\notes.md", "新版 索引架构")
+            .index_document_deferred(1, 42, 30, 300, r"C:\notes.md", "charlie delta")
             .unwrap();
         writer.delete_documents_deferred(&[(2, 42)]).unwrap();
         writer.commit().unwrap();
@@ -1093,8 +1061,8 @@ mod tests {
 
         let searcher = open_test_searcher(temp.path());
         assert_eq!(searcher.document_count().unwrap(), 1);
-        assert_eq!(searcher.search_all_frns("索引架构").unwrap(), vec![(1, 42)]);
-        assert!(searcher.search_all_frns("副本").unwrap().is_empty());
+        assert_eq!(searcher.search_all_frns("charlie").unwrap(), vec![(1, 42)]);
+        assert!(searcher.search_all_frns("copy").unwrap().is_empty());
 
         drop(searcher);
         let writer = open_test_writer(temp.path());

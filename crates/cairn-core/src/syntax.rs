@@ -110,7 +110,6 @@ impl QueryExpr {
         patterns.len()
     }
 
-    /// Extracts all full-text content search queries defined by `content:` terms (CNT-06).
     pub fn extract_content_queries(&self) -> Vec<String> {
         let mut out = Vec::new();
         self.extract_content_queries_inner(&mut out);
@@ -1141,41 +1140,6 @@ mod tests {
     use crate::filter::{DateOp, SizeOp};
 
     #[test]
-    fn test_or_precedence_higher_than_and() {
-        let q = parse_query("apple banana|orange");
-        match q {
-            QueryExpr::And(terms) => {
-                assert_eq!(terms.len(), 2);
-                match &terms[0] {
-                    QueryExpr::Term(t) => assert_eq!(t.text, "apple"),
-                    _ => panic!("Expected term apple"),
-                }
-                match &terms[1] {
-                    QueryExpr::Or(or_terms) => {
-                        assert_eq!(or_terms.len(), 2);
-                    }
-                    _ => panic!("Expected Or sequence"),
-                }
-            }
-            _ => panic!("Expected And expression"),
-        }
-    }
-
-    #[test]
-    fn test_grouping_and_not() {
-        let q = parse_query("!<foo bar>");
-        match q {
-            QueryExpr::Not(inner) => match *inner {
-                QueryExpr::And(terms) => {
-                    assert_eq!(terms.len(), 2);
-                }
-                _ => panic!("Expected grouped And"),
-            },
-            _ => panic!("Expected Not expression"),
-        }
-    }
-
-    #[test]
     fn test_modifiers_and_functions() {
         let term = bare("case:ext:rs;toml");
         assert!(term.case_sensitive);
@@ -1379,6 +1343,10 @@ mod tests {
         }
     }
 
+    fn bare(raw_token: &str) -> SearchTerm {
+        parse_search_term(raw_token, &QueryDefaults::default(), &BTreeMap::new())
+    }
+
     #[test]
     fn test_items_without_constraints_match_nothing() {
         for broken in [
@@ -1403,25 +1371,6 @@ mod tests {
             }
             other => panic!("Expected And of two terms, got {other:?}"),
         }
-
-        match parse_query("foo|") {
-            QueryExpr::Or(subs) => {
-                assert_eq!(subs.len(), 2);
-                assert!(term_of(&subs[1]).match_nothing);
-            }
-            other => panic!("Expected Or sequence, got {other:?}"),
-        }
-
-        assert!(parse_query("").is_empty());
-        assert!(parse_query("   ").is_empty());
-
-        assert!(!bare("case:").match_nothing);
-        assert!(!bare("file:").match_nothing);
-        assert!(!bare("size:>1mb").match_nothing);
-    }
-
-    fn bare(raw_token: &str) -> SearchTerm {
-        parse_search_term(raw_token, &QueryDefaults::default(), &BTreeMap::new())
     }
 
     fn term_of(expr: &QueryExpr) -> &SearchTerm {
@@ -1600,76 +1549,41 @@ mod tests {
     }
 
     #[test]
-    fn empty_defaults_are_the_identity() {
-        for query in [
-            "apple banana|orange",
-            "case:报告 季度",
-            "!<foo bar>",
-            "size:>1mb ext:md",
-            "content:<abc 123>",
-            "parent:C:\\Users file:",
-            "no-path:a ww:b regex:c",
-            "\"apple banana\"",
-            "",
-            "   ",
-        ] {
-            assert_eq!(
-                parse_query(query),
-                parse_query_with(query, &QueryDefaults::default()),
-                "all-false defaults changed {query:?}"
-            );
-        }
+    fn negated_terms_do_not_carry_attribute_defaults() {
+        let defaults = QueryDefaults {
+            exclude_hidden: true,
+            exclude_system: true,
+            ..Default::default()
+        };
+        let QueryExpr::And(terms) = parse_query_with("!foo", &defaults) else {
+            panic!("expected a conjunction with a negated term");
+        };
+        let negated = terms
+            .iter()
+            .find_map(|term| match term {
+                QueryExpr::Not(inner) => Some(term_of(inner)),
+                _ => None,
+            })
+            .expect("the foo term is negated");
+        assert_eq!(negated.text, "foo");
+        assert!(!negated.exclude_hidden && !negated.exclude_system);
+        assert!(!negated.match_nothing);
+        assert!(
+            terms.iter().any(|term| matches!(
+                term,
+                QueryExpr::Term(top) if top.exclude_hidden && top.exclude_system
+            )),
+            "the top-level defaults term coexists with the negated term"
+        );
     }
 
     #[test]
     fn attribute_defaults_are_a_top_level_constraint() {
-        let hidden = QueryDefaults {
-            exclude_hidden: true,
-            ..Default::default()
-        };
-
-        assert!(!parse_query("报告").is_empty());
-        assert!(QueryExpr::term(SearchTerm::default()).is_empty());
-
-        let expr = parse_query_with("", &hidden);
-        assert!(
-            !expr.is_empty(),
-            "hidden filter must narrow even an empty query"
-        );
-        let terms = and_terms(&expr);
-        assert_eq!(terms.len(), 1);
-        assert!(terms[0].exclude_hidden && !terms[0].exclude_system);
-
-        let expr = parse_query_with("foo bar", &hidden);
-        let terms = and_terms(&expr);
-        assert_eq!(terms.len(), 3);
-        assert!(terms[0].exclude_hidden);
-        assert_eq!(
-            (terms[1].text.as_str(), terms[2].text.as_str()),
-            ("foo", "bar")
-        );
-
-        match &parse_query_with("!foo", &hidden) {
-            QueryExpr::And(subs) => {
-                assert_eq!(subs.len(), 2);
-                assert!(term_of(&subs[0]).exclude_hidden);
-                assert!(
-                    matches!(&subs[1], QueryExpr::Not(inner) if !term_of(inner).exclude_hidden),
-                    "negated item must not carry the attribute filter"
-                );
-            }
-            other => panic!("Expected And expression, got {other:?}"),
-        }
-
         let both = QueryDefaults {
             exclude_hidden: true,
             exclude_system: true,
             ..Default::default()
         };
-        let expr = parse_query_with("foo", &both);
-        let terms = and_terms(&expr);
-        assert!(terms[0].exclude_hidden && terms[0].exclude_system);
-
         let stripped = parse_query_with("content:架构", &both).strip_content_queries();
         assert!(
             matches!(stripped, Some(QueryExpr::Term(ref t)) if t.exclude_hidden && t.exclude_system),

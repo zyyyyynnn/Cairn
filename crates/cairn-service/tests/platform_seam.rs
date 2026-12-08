@@ -621,7 +621,6 @@ fn property_index_degrades_explicitly_when_off_and_handles_missing_worker_cleanl
 }
 
 #[test]
-#[ignore = "requires target/debug/CairnWorker.exe"]
 fn property_index_extracts_through_real_worker_and_recovers_from_corrupt_files() {
     let temp = tempdir().expect("tempdir");
     let media_dir = temp.path().join("media");

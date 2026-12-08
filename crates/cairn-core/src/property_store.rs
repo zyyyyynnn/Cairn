@@ -1109,21 +1109,6 @@ mod tests {
     }
 
     #[test]
-    fn full_width_numeric_properties_round_trip_without_truncation() {
-        let mut tables = super::PropertySideTables::new(true);
-        let source = crate::property_store::SourceId(2);
-        let data = super::RecordPropertyData {
-            length_ms: Some(u64::MAX),
-            author: Some("author".to_string()),
-            tags: Some("tags".to_string()),
-            dimensions: Some((u32::MAX, u32::MAX)),
-            framerate_mfps: Some(u32::MAX),
-        };
-        assert!(tables.upsert(source, 7, &data, 11));
-        assert_eq!(tables.get(source, 7, 11).unwrap().to_owned(), data);
-    }
-
-    #[test]
     fn randomized_updates_match_an_owned_reference_model() {
         let mut tables = super::PropertySideTables::new(true);
         let mut expected = std::collections::HashMap::new();

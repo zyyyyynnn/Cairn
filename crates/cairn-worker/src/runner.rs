@@ -143,7 +143,6 @@ fn apply_batches<RB: BufRead, RD: BufRead>(
     Ok((processed, failed))
 }
 
-/// Parses CLI flags, enters background priority, and runs the requested worker batch.
 pub fn main_entry() -> std::process::ExitCode {
     let args = WorkerCli::parse();
 
@@ -291,29 +290,6 @@ fn run(args: WorkerCli) -> Result<(), Box<dyn std::error::Error>> {
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn test_worker_cli_custom_flags() {
-        let args = WorkerCli::try_parse_from([
-            "CairnWorker",
-            "--index-dir",
-            r"C:\test\idx",
-            "--batch",
-            r"C:\test\batch.jsonl",
-            "--delete-batch",
-            r"C:\test\del.jsonl",
-            "--max-bytes",
-            "4096",
-            "--clear",
-        ])
-        .expect("parse custom");
-
-        assert_eq!(args.index_dir, Some(PathBuf::from(r"C:\test\idx")));
-        assert_eq!(args.batch, Some(PathBuf::from(r"C:\test\batch.jsonl")));
-        assert_eq!(args.delete_batch, Some(PathBuf::from(r"C:\test\del.jsonl")));
-        assert_eq!(args.max_bytes, 4096);
-        assert!(args.clear);
-    }
 
     #[test]
     fn extract_properties_without_out_is_an_explicit_error() {
@@ -584,5 +560,33 @@ mod tests {
         let err = run_property_worker(Some(Cursor::new(batch.as_bytes())), &mut FailingWriter)
             .expect_err("write errors must propagate instead of being discarded");
         assert!(err.to_string().contains("injected write error"));
+    }
+
+    #[test]
+    fn worker_cli_parses_all_flags() {
+        use clap::Parser as _;
+
+        let args = WorkerCli::try_parse_from([
+            "CairnWorker",
+            "--index-dir",
+            "idx",
+            "--batch",
+            "b.jsonl",
+            "--out",
+            "o.jsonl",
+            "--max-bytes",
+            "42",
+            "--delete-batch",
+            "d.jsonl",
+            "--clear",
+        ])
+        .expect("all worker flags parse");
+        assert_eq!(args.index_dir.as_deref(), Some(Path::new("idx")));
+        assert_eq!(args.batch.as_deref(), Some(Path::new("b.jsonl")));
+        assert_eq!(args.out.as_deref(), Some(Path::new("o.jsonl")));
+        assert_eq!(args.delete_batch.as_deref(), Some(Path::new("d.jsonl")));
+        assert_eq!(args.max_bytes, 42);
+        assert!(args.clear);
+        assert!(!args.extract_properties);
     }
 }

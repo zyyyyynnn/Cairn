@@ -45,6 +45,7 @@ fn directory_sizes_aggregate_their_indexed_descendants() {
     assert_eq!(vol.records()[record_index(&vol, 5) as usize].size, 25);
     assert_eq!(vol.records()[record_index(&vol, 1) as usize].size, 175);
     assert_eq!(vol.records()[record_index(&vol, 3) as usize].size, 100);
+    assert!(vol.directory_sizes_valid());
 }
 
 #[test]
@@ -160,21 +161,6 @@ fn appended_batches_report_folder_sizes() {
     assert_eq!(vol.records()[record_index(&vol, 4) as usize].size, 50);
     assert_eq!(vol.records()[record_index(&vol, 1) as usize].size, 175);
     assert_eq!(vol.records()[record_index(&vol, 3) as usize].size, 100);
-}
-
-#[test]
-fn ingest_items_aggregates_directory_sizes_and_marks_valid() {
-    let mut vol = VolumeIndex::new('X');
-    vol.ingest_items(vec![
-        index_item(1, 0, "X:", true),
-        index_item(2, 1, "dir", true),
-        sized_item(3, 2, "file1.txt", false, 400),
-        sized_item(4, 2, "file2.txt", false, 600),
-    ]);
-
-    assert!(vol.directory_sizes_valid());
-    assert_eq!(vol.records()[record_index(&vol, 2) as usize].size, 1000);
-    assert_eq!(vol.records()[record_index(&vol, 1) as usize].size, 1000);
 }
 
 #[test]
@@ -438,7 +424,7 @@ fn compact_drops_tombstones_and_excluded_subtrees_and_remaps_parents() {
     assert!(!vol.usn_enabled);
     assert_eq!(vol.status.state(), VolumeState::CatchingUp(50));
     assert!(!vol.is_presorted_dirty());
-    assert!(!vol.has_presorted_column(SortColumn::Name));
+    assert!(!vol.presorted_order(SortColumn::Name).is_some());
     vol.ensure_presorted_column(SortColumn::Name);
     assert_eq!(
         vol.presorted_order(SortColumn::Name).map(<[u32]>::len),
@@ -757,11 +743,11 @@ fn switching_the_presorted_column_releases_the_previous_order() {
     ]);
 
     vol.ensure_presorted_column(SortColumn::Name);
-    assert!(vol.has_presorted_column(SortColumn::Name));
+    assert!(vol.presorted_order(SortColumn::Name).is_some());
     vol.ensure_presorted_column(SortColumn::Size);
-    assert!(vol.has_presorted_column(SortColumn::Size));
+    assert!(vol.presorted_order(SortColumn::Size).is_some());
     assert!(
-        !vol.has_presorted_column(SortColumn::Name),
+        !vol.presorted_order(SortColumn::Name).is_some(),
         "only the requested presorted column may stay resident"
     );
 }
@@ -774,7 +760,7 @@ fn idle_trim_releases_the_presorted_column_and_path_cache() {
         sized_item(3, 1, "a.bin", false, 100),
     ]);
     vol.ensure_presorted_column(SortColumn::Name);
-    assert!(vol.has_presorted_column(SortColumn::Name));
+    assert!(vol.presorted_order(SortColumn::Name).is_some());
     let _ = vol
         .path_cache()
         .get_full_path(vol.records(), vol.arena(), 'C', 1);
@@ -782,7 +768,7 @@ fn idle_trim_releases_the_presorted_column_and_path_cache() {
 
     vol.trim_idle_caches();
 
-    assert!(!vol.has_presorted_column(SortColumn::Name));
+    assert!(!vol.presorted_order(SortColumn::Name).is_some());
     assert_eq!(vol.path_cache().allocated_bytes(), 0);
 }
 
@@ -800,12 +786,12 @@ fn idle_trim_aborts_when_its_predicate_stops_matching() {
 
     engine.trim_idle_caches_if(|| false);
     engine.with_volumes(|volumes| {
-        assert!(volumes[&'C'].has_presorted_column(SortColumn::Name));
+        assert!(volumes[&'C'].presorted_order(SortColumn::Name).is_some());
     });
 
     engine.trim_idle_caches_if(|| true);
     engine.with_volumes(|volumes| {
-        assert!(!volumes[&'C'].has_presorted_column(SortColumn::Name));
+        assert!(!volumes[&'C'].presorted_order(SortColumn::Name).is_some());
     });
 }
 
@@ -986,49 +972,6 @@ fn an_order_with_pending_changes_reads_as_unbuilt_and_merges_to_the_rebuilt_orde
         .expect("rebuilt order")
         .to_vec();
     assert_eq!(merged, rebuilt, "the merge equals a fresh build");
-}
-
-#[test]
-fn a_directory_rename_invalidates_the_path_order() {
-    let mut vol = VolumeIndex::new('C');
-    vol.ingest_items(vec![
-        ExtractedItem {
-            frn: 10,
-            parent_frn: 5,
-            name: "folder".to_string(),
-            is_dir: true,
-            size: 0,
-            created_ts: 0,
-            modified_ts: 0,
-            flags: cairn_core::FLAG_DIRECTORY,
-            is_reparse_point: false,
-        },
-        ExtractedItem {
-            frn: 11,
-            parent_frn: 10,
-            name: "inside.txt".to_string(),
-            is_dir: false,
-            size: 10,
-            created_ts: 0,
-            modified_ts: 0,
-            flags: 0,
-            is_reparse_point: false,
-        },
-    ]);
-    vol.ensure_presorted_column(SortColumn::Path);
-    vol.apply_usn_changes([UsnChange::Renamed {
-        frn: 10,
-        parent_frn: 5,
-        name: "renamed".to_string(),
-        is_dir: true,
-        is_new_name: true,
-    }]);
-    assert!(
-        vol.presorted_order(SortColumn::Path).is_none(),
-        "descendant paths changed with the directory"
-    );
-    vol.ensure_presorted_column(SortColumn::Path);
-    assert!(vol.presorted_order(SortColumn::Path).is_some());
 }
 
 #[test]

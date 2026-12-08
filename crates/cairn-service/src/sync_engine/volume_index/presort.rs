@@ -286,10 +286,6 @@ impl VolumeIndex {
         self.presorted.mark_path_stale();
     }
 
-    pub fn has_presorted_column(&self, col: SortColumn) -> bool {
-        self.presorted.column == Some(col) && self.presorted.order(col).is_some()
-    }
-
     pub fn presorted_order_snapshot(&self, sort_by: SortColumn) -> Option<&[u32]> {
         self.presorted.order_snapshot(sort_by)
     }

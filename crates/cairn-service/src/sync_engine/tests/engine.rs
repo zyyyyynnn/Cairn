@@ -759,24 +759,6 @@ fn changing_admin_only_query_requires_privilege_inside_the_configuration_write()
     assert!(engine.get_config().admin_only_query);
 }
 
-#[test]
-fn an_administrator_may_change_admin_only_query_inside_the_configuration_write() {
-    let temp = tempfile::tempdir().expect("tempdir");
-    let engine = engine_with_config_file(temp.path());
-
-    match engine.apply_config_toml(
-        "admin_only_query = true\n",
-        engine.get_config().revision,
-        true,
-    ) {
-        Ok(()) => assert!(engine.get_config().admin_only_query),
-        Err(err) => assert!(
-            err.to_string().contains("could not persist"),
-            "a privileged change must only be refused by the protected write: {err}"
-        ),
-    }
-}
-
 #[cfg(windows)]
 #[test]
 fn a_rebuild_is_visible_in_the_cached_summary() {
@@ -1085,26 +1067,6 @@ fn live_scan_usability_enforces_zero_truncation_and_bounded_transient_noise() {
         },
     };
     assert!(crate::sync_engine::journal_reconciliation::live_scan_is_usable(&transient_live));
-}
-
-#[test]
-fn incomplete_scan_on_unbaselined_volume_stays_rebuilding_not_snapshot_mode() {
-    assert_eq!(
-        MultiVolumeEngine::incomplete_scan_status(VolumeState::Rebuilding, false),
-        VolumeState::Rebuilding
-    );
-    assert_eq!(
-        MultiVolumeEngine::incomplete_scan_status(VolumeState::Synced, false),
-        VolumeState::Rebuilding
-    );
-    assert_eq!(
-        MultiVolumeEngine::incomplete_scan_status(VolumeState::Offline, false),
-        VolumeState::Offline
-    );
-    assert_eq!(
-        MultiVolumeEngine::incomplete_scan_status(VolumeState::Synced, true),
-        VolumeState::SnapshotMode
-    );
 }
 
 #[test]

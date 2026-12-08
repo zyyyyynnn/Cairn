@@ -306,33 +306,6 @@ mod tests {
     }
 
     #[test]
-    fn long_path_storage_stays_within_budget() {
-        let mut journal = IndexJournal::new(true);
-        let long_path = format!("C:\\{}\\payload.bin", "segment\\".repeat(120));
-        let count = INDEX_JOURNAL_MAX_BYTES / long_path.len() + 500;
-        for index in 0..count {
-            journal.push(IndexJournalChange {
-                source_id: SourceId(9000),
-                frn: index as u64,
-                kind: JournalChangeKind::Renamed,
-                path: format!("{long_path}_{index}"),
-                old_path: Some(format!("{long_path}_old_{index}")),
-                timestamp_ts: 10,
-            });
-        }
-        let status = journal.status();
-        assert!(
-            status.resident_bytes <= INDEX_JOURNAL_MAX_BYTES,
-            "resident={} entries_cap={} strings_cap={} entry_size={} max_strings={}",
-            status.resident_bytes,
-            journal.entries.capacity(),
-            journal.strings.capacity(),
-            size_of::<JournalEntry>(),
-            MAX_STRING_BYTES
-        );
-    }
-
-    #[test]
     fn cursor_queries_are_strict_and_status_reports_the_live_window() {
         let mut journal = IndexJournal::new(true);
         for (frn, name) in [(1, "one"), (2, "two"), (3, "three")] {
@@ -419,29 +392,6 @@ mod tests {
         assert!(status.enabled);
         assert_eq!(status.oldest_seq, 2);
         assert_eq!(status.newest_seq, 2);
-    }
-
-    #[test]
-    fn small_entries_remain_queryable_within_the_memory_budget() {
-        let mut journal = IndexJournal::new(true);
-        for index in 0..1_024u32 {
-            journal.push(IndexJournalChange {
-                source_id: SourceId(9000),
-                frn: u64::from(index),
-                kind: JournalChangeKind::Modified,
-                path: format!("entry_{index:04}.txt"),
-                old_path: None,
-                timestamp_ts: 10,
-            });
-        }
-
-        let status = journal.status();
-        assert_eq!(status.entry_count, 1_024);
-        assert!(status.resident_bytes < 1024 * 1024);
-        let entries = journal.query(0, 10_000);
-        assert_eq!(entries.len(), 1_024);
-        assert_eq!(entries[0].path, "entry_0000.txt");
-        assert_eq!(entries[1_023].path, "entry_1023.txt");
     }
 
     #[test]

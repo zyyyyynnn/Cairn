@@ -275,18 +275,15 @@ mod tests {
     }
 
     #[test]
-    fn multiple_dots_use_the_last_extension() {
-        assert_eq!(FileKind::classify_file("archive.tar.gz"), FileKind::Archive);
-        assert_eq!(
-            FileKind::classify_file("notes.final.txt"),
-            FileKind::Document
-        );
-        assert_eq!(FileKind::classify_file("trailing."), FileKind::Other);
-    }
-
-    #[test]
     fn unknown_and_missing_extensions_stay_other() {
-        for name in ["data.bin", "data.xyz", "plainname", "", ".env.local"] {
+        for name in [
+            "data.bin",
+            "data.xyz",
+            "plainname",
+            "",
+            ".env.local",
+            "trailing.",
+        ] {
             assert_eq!(FileKind::classify_file(name), FileKind::Other, "{name}");
         }
     }

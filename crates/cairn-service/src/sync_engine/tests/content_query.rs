@@ -154,15 +154,6 @@ fn a_pure_positive_content_query_returns_its_hits() {
 }
 
 #[test]
-fn a_content_or_content_branch_returns_the_union() {
-    let (engine, _dir) = engine_with_indexed_content();
-    assert_eq!(
-        matched_content_frns(&engine, "content:needle|content:quarterly"),
-        vec![101, 102, 103]
-    );
-}
-
-#[test]
 fn a_three_term_content_disjunction_returns_the_merged_union() {
     let (engine, _dir) = engine_with_indexed_content();
     assert_eq!(

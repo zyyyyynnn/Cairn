@@ -77,11 +77,45 @@ pub fn apply_post_scan_decision(vol: &mut VolumeIndex, decision: PostScanDecisio
 #[cfg(test)]
 mod tests {
     use super::*;
-    use cairn_ntfs::mft::ExtractedItem;
+    use cairn_ntfs::ExtractedItem;
 
     fn applied_state(decision: PostScanDecision) -> Option<VolumeState> {
         let mut vol = VolumeIndex::new('C');
         apply_post_scan_decision(&mut vol, decision).then(|| vol.status.state())
+    }
+
+    #[test]
+    fn test_apply_post_scan_decision_keeps_an_incomplete_scan_unsynced() {
+        let mut vol = VolumeIndex::new('C');
+        vol.ingest_items(vec![ExtractedItem {
+            frn: 10,
+            parent_frn: 5,
+            name: "scanned_file.txt".to_string(),
+            is_dir: false,
+            size: 100,
+            created_ts: 10,
+            modified_ts: 10,
+            flags: 0,
+            is_reparse_point: false,
+        }]);
+
+        vol.journal_id = 7;
+        vol.usn_enabled = true;
+        vol.last_usn = 1500;
+        let decision = post_scan_decision(false, 1000, Some(vol.last_usn), Some(2000));
+        assert!(apply_post_scan_decision(&mut vol, decision));
+
+        assert_ne!(
+            vol.status.state(),
+            VolumeState::Synced,
+            "a snapshot with an open backlog must not report synced"
+        );
+        assert!(matches!(vol.status.state(), VolumeState::CatchingUp(_)));
+        assert_eq!(vol.records().len(), 1, "the partial index is still served");
+        assert_eq!(
+            vol.last_usn, 1500,
+            "the saved position must stay the real replay offset"
+        );
     }
 
     #[test]
@@ -128,40 +162,6 @@ mod tests {
             applied_state(post_scan_decision(false, 1000, Some(1500), None)),
             Some(VolumeState::CatchingUp(0)),
             "unknown post-scan tail leaves catch-up to the polling loop"
-        );
-    }
-
-    #[test]
-    fn test_apply_post_scan_decision_keeps_an_incomplete_scan_unsynced() {
-        let mut vol = VolumeIndex::new('C');
-        vol.ingest_items(vec![ExtractedItem {
-            frn: 10,
-            parent_frn: 5,
-            name: "scanned_file.txt".to_string(),
-            is_dir: false,
-            size: 100,
-            created_ts: 10,
-            modified_ts: 10,
-            flags: 0,
-            is_reparse_point: false,
-        }]);
-
-        vol.journal_id = 7;
-        vol.usn_enabled = true;
-        vol.last_usn = 1500;
-        let decision = post_scan_decision(false, 1000, Some(vol.last_usn), Some(2000));
-        assert!(apply_post_scan_decision(&mut vol, decision));
-
-        assert_ne!(
-            vol.status.state(),
-            VolumeState::Synced,
-            "a snapshot with an open backlog is the exact IDX-07 violation this state machine forbids"
-        );
-        assert!(matches!(vol.status.state(), VolumeState::CatchingUp(_)));
-        assert_eq!(vol.records().len(), 1, "the partial index is still served");
-        assert_eq!(
-            vol.last_usn, 1500,
-            "the saved position must stay the real replay offset"
         );
     }
 }

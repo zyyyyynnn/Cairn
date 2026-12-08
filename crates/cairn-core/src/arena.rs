@@ -66,7 +66,6 @@ impl NamePool {
         })
     }
 
-    /// Creates a new empty `NamePool` with pre-allocated capacity.
     pub fn with_capacity(capacity_bytes: usize) -> Self {
         Self {
             arena: Vec::with_capacity(capacity_bytes),
@@ -118,7 +117,6 @@ impl NamePool {
         (offset, len, ext_offset)
     }
 
-    /// Retrieves the original filename as a UTF-8 string slice.
     #[inline(always)]
     pub fn get_name(&self, offset: u32, len: u16) -> &str {
         let start = offset as usize;
@@ -179,7 +177,6 @@ impl NamePool {
         self.folded_arena = Vec::new();
     }
 
-    /// Returns allocated backing capacities `(arena_bytes, folded_arena_bytes)`.
     pub fn allocated_bytes(&self) -> (usize, usize) {
         (self.arena.capacity(), self.folded_arena.capacity())
     }

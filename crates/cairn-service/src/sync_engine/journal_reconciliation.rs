@@ -424,6 +424,13 @@ mod tests {
             .expect("full replay reconciles to Synced");
         assert_eq!(replay_vol.last_usn, 250);
         assert_eq!(replay_vol.status.state(), VolumeState::Synced);
+        assert_eq!(
+            crate::persistence::load_volume_index(&dir.path().join("vol_D.idx"))
+                .expect("saved index")
+                .last_usn,
+            250,
+            "the persisted journal position must be the real replay offset"
+        );
     }
 
     #[test]

@@ -113,8 +113,6 @@ pub fn peek_frame_header(buf: &[u8]) -> Result<Option<FrameHeader>, CodecError> 
     }))
 }
 
-/// Decodes a frame from bytes if a complete frame is present.
-/// Returns `Ok(Some((consumed_bytes, payload)))` or `Ok(None)` if more data is needed.
 pub fn try_decode_frame<T: DeserializeOwned>(buf: &[u8]) -> Result<Option<(usize, T)>, CodecError> {
     let Some(header) = peek_frame_header(buf)? else {
         return Ok(None);
