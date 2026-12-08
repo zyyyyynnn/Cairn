@@ -5,7 +5,20 @@
 use windows_sys::Win32::Foundation::LocalFree;
 use windows_sys::Win32::Security::PSECURITY_DESCRIPTOR;
 
-pub(crate) struct OwnedDescriptor(pub(crate) PSECURITY_DESCRIPTOR);
+pub(crate) struct OwnedDescriptor(PSECURITY_DESCRIPTOR);
+
+impl OwnedDescriptor {
+    /// # Safety
+    ///
+    /// `raw` must be a security descriptor allocated with LocalAlloc by the producing API, or null.
+    pub(crate) unsafe fn from_raw(raw: PSECURITY_DESCRIPTOR) -> Self {
+        Self(raw)
+    }
+
+    pub(crate) fn as_raw(&self) -> PSECURITY_DESCRIPTOR {
+        self.0
+    }
+}
 
 impl Drop for OwnedDescriptor {
     fn drop(&mut self) {
