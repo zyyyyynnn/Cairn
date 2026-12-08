@@ -71,13 +71,13 @@ fn quiet_setup_with_discovery(
     let Ok((msi, payload_dir)) = msi_for_build(expected_sha256.as_deref()) else {
         return EXIT_ERROR;
     };
+    let _payload_cleanup = crate::fs_cleanup::CleanupGuard::new(payload_dir.clone());
     let package_code = msi::package_product_code(&msi);
 
     if let Some(product) = &installed
         && legacy.is_empty()
         && (product.is_same_build(package_code.as_deref()) || product.is_newer_than_package())
     {
-        let _ = crate::fs_cleanup::remove_dir_tree_safe(&payload_dir, &payload_dir);
         if restart_app {
             relaunch(&product.install_dir);
         }
@@ -91,7 +91,6 @@ fn quiet_setup_with_discovery(
         .unwrap_or_else(default_install_dir);
     let app_dir = install_dir.clone();
     let Ok(log) = platform::install_log_path() else {
-        let _ = crate::fs_cleanup::remove_dir_tree_safe(&payload_dir, &payload_dir);
         return EXIT_ERROR;
     };
 
@@ -102,7 +101,6 @@ fn quiet_setup_with_discovery(
         legacy,
     };
     let result = msi::run_install(&request, None);
-    let _ = crate::fs_cleanup::remove_dir_tree_safe(&payload_dir, &payload_dir);
     let code = exit_code(result.as_ref().err(), result.as_ref().ok(), false);
     if restart_app {
         relaunch(&app_dir);
@@ -239,6 +237,13 @@ mod tests {
             || panic!("cleanup must not run after failed discovery"),
         );
         assert_eq!(code, EXIT_ERROR);
+    }
+
+    #[test]
+    fn exit_code_boundary_values_are_pinned() {
+        assert_eq!(EXIT_OK, 0);
+        assert_eq!(EXIT_ERROR, 1);
+        assert_eq!(EXIT_REBOOT, 3010);
     }
 
     #[test]

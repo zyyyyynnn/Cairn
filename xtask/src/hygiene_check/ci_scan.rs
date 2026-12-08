@@ -4,7 +4,10 @@
 
 //! CI workflow text scanning: test-filter extraction and cache-slot consistency.
 
-use super::{CI_WORKFLOW_DOC, MAINTAIN_SCRIPT_DOC, MUTANTS_SLOT};
+use super::MUTANTS_SLOT;
+
+pub(super) const CI_WORKFLOW_DOC: &str = ".github/workflows/ci.yml";
+pub(super) const MAINTAIN_SCRIPT_DOC: &str = ".github/actions/r2-cache/maintain.mjs";
 use std::collections::BTreeSet;
 
 pub(super) fn strip_ci_comment(line: &str) -> &str {
@@ -174,7 +177,7 @@ fn definition_start(text: &str) -> Option<usize> {
                         i += 1;
                     }
                     i += 2;
-                } else if text[i..].starts_with("KEEP_ALIVE_PR_SLOTS")
+                } else if bytes[i..].starts_with(b"KEEP_ALIVE_PR_SLOTS")
                     && (i == 0 || !(bytes[i - 1].is_ascii_alphanumeric() || bytes[i - 1] == b'_'))
                 {
                     let after = text[i + "KEEP_ALIVE_PR_SLOTS".len()..].trim_start();
@@ -253,7 +256,7 @@ pub(super) fn keep_alive_slot_violations(ci_yml: &str, maintain_mjs: &str) -> Ve
             continue;
         };
         let value = value.trim().trim_matches(['\'', '"']);
-        if value.is_empty() || value == ">" || value == "|" {
+        if value.is_empty() || matches!(value, ">" | "|" | ">-" | ">+" | "|-" | "|+") {
             violations.push(format!(
                 "{CI_WORKFLOW_DOC}:{}: unrecognized shared-key form",
                 idx + 1

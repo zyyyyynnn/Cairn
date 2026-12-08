@@ -60,6 +60,16 @@ fn config_affects_query_results(previous: &ServiceConfig, next: &ServiceConfig) 
 }
 
 impl MultiVolumeEngine {
+    fn persist_config(
+        &self,
+        config: &ServiceConfig,
+        path: &std::path::Path,
+    ) -> Result<(), ConfigApplyError> {
+        config.save_atomic_secure(path).map_err(|e| {
+            ConfigApplyError::Rejected(format!("could not persist {}: {e}", path.display()))
+        })
+    }
+
     pub fn get_config(&self) -> ServiceConfig {
         self.config.read().unwrap().clone()
     }
@@ -85,59 +95,67 @@ impl MultiVolumeEngine {
     ) -> Result<(), ConfigApplyError> {
         let _serialized = self.config_apply_lock.lock().unwrap();
         let path = self.config_path.clone();
-        let outcome = {
-            let mut cfg = self.config.write().unwrap();
-            let mut next = build(&cfg).map_err(ConfigApplyError::Rejected)?;
-            if let Some(expected_revision) = expected_revision
-                && expected_revision != cfg.revision
-            {
+        let current = self.config.read().unwrap().clone();
+        let mut next = build(&current).map_err(ConfigApplyError::Rejected)?;
+        if let Some(expected_revision) = expected_revision
+            && expected_revision != current.revision
+        {
+            return Err(ConfigApplyError::RevisionConflict {
+                expected_revision,
+                current_revision: current.revision,
+            });
+        }
+        next.revision = current.revision;
+        let outcome = if next == current {
+            if persist && !self.config_trusted.load(Ordering::SeqCst) {
+                self.persist_config(&next, &path)?;
+                self.config_trusted.store(true, Ordering::SeqCst);
+            }
+            ConfigApplyOutcome::Unchanged { applied: current }
+        } else {
+            next.revision = current.revision.checked_add(1).ok_or_else(|| {
+                ConfigApplyError::Rejected("service configuration revision overflow".to_string())
+            })?;
+            next.validate().map_err(ConfigApplyError::Rejected)?;
+            let observed_revision = self.config.read().unwrap().revision;
+            if observed_revision != current.revision {
                 return Err(ConfigApplyError::RevisionConflict {
-                    expected_revision,
-                    current_revision: cfg.revision,
+                    expected_revision: expected_revision.unwrap_or(current.revision),
+                    current_revision: observed_revision,
                 });
             }
-            next.revision = cfg.revision;
-            if next == *cfg {
-                if persist && !self.config_trusted.load(Ordering::SeqCst) {
-                    next.save_atomic_secure(&path).map_err(|e| {
-                        ConfigApplyError::Rejected(format!(
-                            "could not persist {}: {e}",
-                            path.display()
-                        ))
-                    })?;
-                    self.config_trusted.store(true, Ordering::SeqCst);
+            if persist {
+                self.persist_config(&next, &path)?;
+            }
+            let mut cfg = self.config.write().unwrap();
+            if cfg.revision != current.revision {
+                let conflict = ConfigApplyError::RevisionConflict {
+                    expected_revision: expected_revision.unwrap_or(current.revision),
+                    current_revision: cfg.revision,
+                };
+                let authoritative = cfg.clone();
+                drop(cfg);
+                if persist && let Err(rollback_error) = self.persist_config(&authoritative, &path) {
+                    tracing::error!(
+                        "failed to restore authoritative configuration after revision conflict: {rollback_error}"
+                    );
                 }
-                ConfigApplyOutcome::Unchanged {
-                    applied: cfg.clone(),
-                }
-            } else {
-                next.revision = cfg.revision.checked_add(1).ok_or_else(|| {
-                    ConfigApplyError::Rejected(
-                        "service configuration revision overflow".to_string(),
-                    )
-                })?;
-                next.validate().map_err(ConfigApplyError::Rejected)?;
-                if persist {
-                    next.save_atomic_secure(&path).map_err(|e| {
-                        ConfigApplyError::Rejected(format!(
-                            "could not persist {}: {e}",
-                            path.display()
-                        ))
-                    })?;
-                    self.config_trusted.store(true, Ordering::SeqCst);
-                }
-                let previous_enabled = cfg.content_index_enabled;
-                let affects_query_results = config_affects_query_results(&cfg, &next);
-                let property_scope_changed = cfg.excluded_drives != next.excluded_drives
-                    || cfg.excluded_paths != next.excluded_paths
-                    || cfg.content_excluded_paths != next.content_excluded_paths;
-                *cfg = next.clone();
-                ConfigApplyOutcome::Changed {
-                    previous_content_enabled: previous_enabled,
-                    affects_query_results,
-                    property_scope_changed,
-                    applied: next,
-                }
+                return Err(conflict);
+            }
+            let previous_enabled = cfg.content_index_enabled;
+            let affects_query_results = config_affects_query_results(&cfg, &next);
+            let property_scope_changed = cfg.excluded_drives != next.excluded_drives
+                || cfg.excluded_paths != next.excluded_paths
+                || cfg.content_excluded_paths != next.content_excluded_paths;
+            *cfg = next.clone();
+            if persist {
+                self.config_trusted.store(true, Ordering::SeqCst);
+            }
+            ConfigApplyOutcome::Changed {
+                previous_content_enabled: previous_enabled,
+                affects_query_results,
+                property_scope_changed,
+                applied: next,
             }
         };
         let (affects_query_results, previous_enabled, property_scope_changed, applied) =
@@ -529,5 +547,35 @@ mod tests {
             .expect_err("a submission based on the pre-reload revision must be refused");
         assert!(matches!(error, ConfigApplyError::RevisionConflict { .. }));
         assert!(engine.get_config().content_index_enabled);
+    }
+
+    #[test]
+    fn untrusted_config_remains_untrusted_when_submission_conflicts() {
+        use std::sync::atomic::Ordering;
+
+        let temp = tempfile::tempdir().expect("tempdir");
+        let config_path = temp.path().join("service.toml");
+        let engine = MultiVolumeEngine::with_paths(
+            &temp.path().join("index"),
+            &temp.path().join("content"),
+            &config_path,
+            vec![],
+            ServiceConfig::default(),
+        );
+        engine.config_trusted.store(false, Ordering::SeqCst);
+        let before = engine.get_config();
+        engine.update_config(ServiceConfig {
+            content_index_enabled: true,
+            ..before.clone()
+        });
+
+        let err = engine
+            .apply_config_toml("content_index_enabled = false\n", before.revision, true)
+            .expect_err("stale revision must conflict");
+        assert!(matches!(err, ConfigApplyError::RevisionConflict { .. }));
+        assert!(
+            !engine.config_trusted.load(Ordering::SeqCst),
+            "rejected submission must not flip config_trusted to true"
+        );
     }
 }

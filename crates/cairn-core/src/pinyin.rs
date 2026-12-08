@@ -153,17 +153,25 @@ pub(crate) fn pinyin_matches_anchored(
         (&mut heap_curr[..=m], &mut heap_next[..=m])
     };
 
-    let mut remaining = haystack
-        .chars()
-        .filter_map(|ch| filter_match_char(ch, opts, true))
-        .count();
+    let mut remaining = if end_with {
+        haystack
+            .chars()
+            .filter_map(|ch| filter_match_char(ch, opts, true))
+            .count()
+    } else {
+        0
+    };
     let mut first = true;
     for ch in haystack.chars() {
         let Some(mapped) = filter_match_char(ch, opts, true) else {
             continue;
         };
-        remaining -= 1;
-        let is_last = remaining == 0;
+        let is_last = if end_with {
+            remaining -= 1;
+            remaining == 0
+        } else {
+            false
+        };
 
         let mut lit_buf = [0u8; 16];
         let lit_len = encode_char_for_match(mapped, opts.case_sensitive, &mut lit_buf);
@@ -237,23 +245,24 @@ fn encode_char_for_match(ch: char, case_sensitive: bool, out: &mut [u8; 16]) -> 
 #[inline]
 fn advance_syllable(syl: &str, rem: &[u8], q_pos: usize, next: &mut [bool]) -> bool {
     let sb = syl.as_bytes();
-    if rem.len() <= sb.len() && sb.starts_with(rem) {
-        return true;
-    }
-    if rem.starts_with(sb) {
+    let matched = rem.len() <= sb.len() && sb[..rem.len()].eq_ignore_ascii_case(rem);
+    if rem.len() >= sb.len() && rem[..sb.len()].eq_ignore_ascii_case(sb) {
         next[q_pos + sb.len()] = true;
     }
-    if rem.first() == Some(&sb[0]) {
+    if rem
+        .first()
+        .is_some_and(|byte| byte.eq_ignore_ascii_case(&sb[0]))
+    {
         next[q_pos + 1] = true;
     }
     if sb.len() >= 2
         && matches!(&sb[..2], b"zh" | b"ch" | b"sh")
         && rem.len() > 2
-        && rem[..2] == sb[..2]
+        && rem[..2].eq_ignore_ascii_case(&sb[..2])
     {
         next[q_pos + 2] = true;
     }
-    false
+    matched
 }
 
 #[cfg(test)]
@@ -277,5 +286,38 @@ mod tests {
         assert!(pinyin_matches("略微.txt", "luewei"));
         assert!(pinyin_matches("略微.txt", "lvewei"));
         assert!(!pinyin_matches("文档报告.txt", "wenb"));
+    }
+
+    #[test]
+    fn end_with_pinyin_keeps_transitions_after_a_full_syllable() {
+        let opts = TextMatchOptions::default();
+        assert!(pinyin_matches_anchored(
+            "a\u{6587}\u{6069}",
+            "awen",
+            opts,
+            false,
+            true
+        ));
+        assert!(pinyin_matches_anchored(
+            "a\u{6587}\u{6069}",
+            "awen",
+            opts,
+            true,
+            true
+        ));
+    }
+
+    #[test]
+    fn case_sensitive_pinyin_still_matches_syllables_case_insensitively() {
+        let opts = TextMatchOptions {
+            case_sensitive: true,
+            ..TextMatchOptions::default()
+        };
+        assert!(pinyin_matches_with_options(
+            "\u{6587}\u{6863}",
+            "WENDANG",
+            opts
+        ));
+        assert!(!pinyin_matches_with_options("ABC", "abc", opts));
     }
 }

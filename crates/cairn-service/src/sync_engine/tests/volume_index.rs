@@ -1164,14 +1164,32 @@ fn an_event_invalidates_only_the_orders_its_key_moves() {
     }]);
     vol.ensure_presorted_column(SortColumn::Name);
 
-    vol.mark_presorted_sizes_changed([0]);
+    vol.note_presorted_changed(
+        [0],
+        crate::sync_engine::volume_index::presort::PresortedChange {
+            appended: false,
+            names: false,
+            sizes: true,
+            dates: false,
+            path: false,
+        },
+    );
     assert!(
         vol.presorted_order(SortColumn::Name).is_some(),
         "a size change does not move a record in the name order"
     );
     assert!(vol.needs_presorted_column(SortColumn::Size));
 
-    vol.mark_presorted_names_changed([0]);
+    vol.note_presorted_changed(
+        [0],
+        crate::sync_engine::volume_index::presort::PresortedChange {
+            appended: false,
+            names: true,
+            sizes: true,
+            dates: true,
+            path: false,
+        },
+    );
     assert!(
         vol.needs_presorted_column(SortColumn::Name),
         "a rename is merged into the name order"

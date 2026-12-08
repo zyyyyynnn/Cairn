@@ -21,7 +21,7 @@ use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 use std::time::{Duration, Instant, SystemTime};
 
-pub(super) fn sort(column: SortColumn, asc: bool) -> SortSpec {
+fn sort(column: SortColumn, asc: bool) -> SortSpec {
     let dir = if asc {
         SortDirection::Ascending
     } else {
@@ -30,7 +30,7 @@ pub(super) fn sort(column: SortColumn, asc: bool) -> SortSpec {
     SortSpec::single(column, dir)
 }
 
-pub(super) fn wait_for_content_status(
+fn wait_for_content_status(
     engine: &MultiVolumeEngine,
     mut predicate: impl FnMut(&ContentIndexStatus) -> bool,
     timeout: Duration,
@@ -56,7 +56,17 @@ pub(super) fn wait_for_content_status(
     }
 }
 
-pub(super) fn volume_with_files(files: &[(&[&str], u16)]) -> (VolumeIndex, Vec<u64>) {
+impl MultiVolumeEngine {
+    fn content_searcher(&self) -> Option<Arc<ContentSearcher>> {
+        self.content_pipeline.searcher()
+    }
+
+    fn backfill_marker_path(&self) -> std::path::PathBuf {
+        self.content_pipeline.backfill_marker_path()
+    }
+}
+
+fn volume_with_files(files: &[(&[&str], u16)]) -> (VolumeIndex, Vec<u64>) {
     let mut items = Vec::new();
     let mut directories: HashMap<String, u64> = HashMap::new();
     let mut next_frn = 1u64;
@@ -105,7 +115,7 @@ pub(super) fn volume_with_files(files: &[(&[&str], u16)]) -> (VolumeIndex, Vec<u
     (volume, file_frns)
 }
 
-pub(super) fn content_config() -> ServiceConfig {
+fn content_config() -> ServiceConfig {
     ServiceConfig {
         content_index_extensions: ["json", "toml", "log", "txt"]
             .into_iter()

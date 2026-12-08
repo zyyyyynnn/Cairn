@@ -70,9 +70,6 @@ impl WorkerProcessPort for RecordingWorkerPort {
             failed: 0,
         })
     }
-    fn wait_before_retry(&self) -> bool {
-        true
-    }
 }
 
 fn folder_engine(svc: &std::path::Path, config: ServiceConfig) -> MultiVolumeEngine {
@@ -1012,10 +1009,6 @@ fn folder_metadata_refresh_and_failed_content_clear_advance_index_revision() {
             _clear: bool,
         ) -> BatchOutcome {
             BatchOutcome::failed("simulated clear failure")
-        }
-
-        fn wait_before_retry(&self) -> bool {
-            false
         }
     }
     engine.run_clear_content_with(&FailingClearPort);

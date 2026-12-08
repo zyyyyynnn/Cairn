@@ -2,7 +2,7 @@
 // Copyright (c) 2026 Cairn Contributors
 // SPDX-License-Identifier: Apache-2.0
 
-//! Client user preferences persistence in `%APPDATA%\Cairn\settings.toml` (SET-01, UI-02).
+//! Client user preferences persistence in `%APPDATA%\Cairn\settings.toml`.
 //!
 //! ## Design notes
 //! - `LANGUAGE_SYSTEM`, `LANGUAGE_ZH_CN` and `LANGUAGE_EN_US` are the only stored language values; the Settings menu, the startup selection and the persisted value all read them, so a third locale cannot be offered before the bundle can resolve it.

@@ -60,6 +60,9 @@ impl ServiceDomain {
     pub(crate) fn clear_foreground(&mut self) {
         self.live_refresh.clear();
         self.journal_entries = Default::default();
+        self.content.supersede_load();
+        self.property.supersede_load();
+        self.journal.supersede_load();
         self.invalidate_probe();
         self.next_sources_generation();
         self.in_flight_sources_refresh = None;
@@ -124,6 +127,11 @@ impl CairnApp {
 
     pub(super) fn release_background_state(&mut self, cx: &mut Context<'_, Self>) {
         self.close_group(cx);
+        self.results.rows_scroll.sync.reset_drag();
+        self.discard_rename(cx);
+        self.query.text_selection_anchor = None;
+        self.query.search_input.marked_range = None;
+        self.resize_settle_task = None;
         let cancels = self.take_in_flight_query_cancels().unwrap_or_default();
         self.query.clear_foreground();
         self.results.clear_foreground();

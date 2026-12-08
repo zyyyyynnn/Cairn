@@ -43,6 +43,19 @@ pub enum VolumeError {
     MissingMftDataAttribute,
 }
 
+#[cfg(windows)]
+fn journal_returned_len(
+    buf_len: usize,
+    bytes_returned: u32,
+) -> Result<usize, crate::usn::UsnError> {
+    let returned = usize::try_from(bytes_returned)
+        .map_err(|_| crate::usn::UsnError::BufferTooSmall(buf_len))?;
+    if returned > buf_len {
+        return Err(crate::usn::UsnError::BufferTooSmall(buf_len));
+    }
+    Ok(returned)
+}
+
 /// An open raw volume device handle; the stored path has no trailing separator.
 #[cfg(windows)]
 pub struct RawVolumeHandle {
@@ -116,6 +129,12 @@ impl RawVolumeHandle {
             return Err(std::io::Error::last_os_error());
         }
 
+        let buf_len = u32::try_from(buf.len()).map_err(|_| {
+            std::io::Error::new(
+                std::io::ErrorKind::InvalidInput,
+                "raw volume read buffer exceeds u32::MAX bytes",
+            )
+        })?;
         let mut bytes_read = 0u32;
         // SAFETY: `buf` is exclusively borrowed for the call and `bytes_read` is a valid out
         // pointer; a null `OVERLAPPED` selects synchronous I/O on this handle.
@@ -123,7 +142,7 @@ impl RawVolumeHandle {
             ReadFile(
                 self.handle,
                 buf.as_mut_ptr(),
-                buf.len() as u32,
+                buf_len,
                 &raw mut bytes_read,
                 std::ptr::null_mut(),
             )
@@ -131,8 +150,18 @@ impl RawVolumeHandle {
         if read_ok == 0 {
             return Err(std::io::Error::last_os_error());
         }
+        let bytes_read = bytes_read as usize;
+        if bytes_read > buf.len() {
+            return Err(std::io::Error::new(
+                std::io::ErrorKind::InvalidData,
+                format!(
+                    "raw volume read reported {bytes_read} bytes for a {}-byte buffer",
+                    buf.len()
+                ),
+            ));
+        }
 
-        Ok(bytes_read as usize)
+        Ok(bytes_read)
     }
 
     /// Queries the volume's USN journal metadata (`FSCTL_QUERY_USN_JOURNAL`).
@@ -140,6 +169,8 @@ impl RawVolumeHandle {
         &self,
     ) -> Result<crate::usn::USN_JOURNAL_DATA_V0, crate::usn::UsnError> {
         let mut out_buf = [0u8; 80];
+        let out_len = u32::try_from(out_buf.len())
+            .map_err(|_| crate::usn::UsnError::BufferTooSmall(out_buf.len()))?;
         let mut bytes_returned = 0u32;
         // SAFETY: `self.handle` is an open volume handle, the control code takes no input, and
         // `out_buf` with `bytes_returned` are valid output storage for this synchronous IOCTL.
@@ -150,7 +181,7 @@ impl RawVolumeHandle {
                 std::ptr::null(),
                 0,
                 out_buf.as_mut_ptr().cast(),
-                out_buf.len() as u32,
+                out_len,
                 &raw mut bytes_returned,
                 std::ptr::null_mut(),
             )
@@ -160,7 +191,8 @@ impl RawVolumeHandle {
             let code = unsafe { GetLastError() };
             return Err(crate::usn::UsnError::QueryFailed(code));
         }
-        crate::usn::parse_journal_data(&out_buf[..bytes_returned as usize])
+        let returned = journal_returned_len(out_buf.len(), bytes_returned)?;
+        crate::usn::parse_journal_data(&out_buf[..returned])
     }
 
     /// Reads USN change journal records starting from `start_usn` (`FSCTL_READ_USN_JOURNAL`).
@@ -178,6 +210,10 @@ impl RawVolumeHandle {
             BytesToWaitFor: 0,
             UsnJournalID: journal_id,
         };
+        let in_len = u32::try_from(size_of::<crate::usn::READ_USN_JOURNAL_DATA_V0>())
+            .map_err(|_| crate::usn::UsnError::BufferTooSmall(out_buf.len()))?;
+        let out_len = u32::try_from(out_buf.len())
+            .map_err(|_| crate::usn::UsnError::BufferTooSmall(out_buf.len()))?;
         let mut bytes_returned = 0u32;
         // SAFETY: `self.handle` is an open volume handle, `in_data` is a fully initialized
         // input struct of the stated size, and `out_buf` with `bytes_returned` are valid output
@@ -187,9 +223,9 @@ impl RawVolumeHandle {
                 self.handle,
                 crate::usn::FSCTL_READ_USN_JOURNAL,
                 std::ptr::from_ref(&in_data).cast(),
-                size_of::<crate::usn::READ_USN_JOURNAL_DATA_V0>() as u32,
+                in_len,
                 out_buf.as_mut_ptr().cast(),
-                out_buf.len() as u32,
+                out_len,
                 &raw mut bytes_returned,
                 std::ptr::null_mut(),
             )
@@ -199,7 +235,8 @@ impl RawVolumeHandle {
             let code = unsafe { GetLastError() };
             return Err(crate::usn::UsnError::ReadFailed(code));
         }
-        crate::usn::parse_usn_records(&out_buf[..bytes_returned as usize])
+        let returned = journal_returned_len(out_buf.len(), bytes_returned)?;
+        crate::usn::parse_usn_records(&out_buf[..returned])
     }
 }
 
@@ -237,4 +274,20 @@ pub fn scan_live_volume_mft(
         &mut raw_vol,
         MftScanOptions::default().with_chunk_records(chunk_records),
     )
+}
+
+#[cfg(all(test, windows))]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn journal_returned_len_rejects_lengths_beyond_the_buffer() {
+        assert_eq!(journal_returned_len(80, 0).ok(), Some(0));
+        assert_eq!(journal_returned_len(80, 80).ok(), Some(80));
+        let err = journal_returned_len(80, 81).expect_err("returned length beyond the buffer");
+        assert!(matches!(err, crate::usn::UsnError::BufferTooSmall(80)));
+        let err =
+            journal_returned_len(80, u32::MAX).expect_err("returned length beyond the buffer");
+        assert!(matches!(err, crate::usn::UsnError::BufferTooSmall(80)));
+    }
 }

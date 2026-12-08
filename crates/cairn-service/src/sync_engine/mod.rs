@@ -15,7 +15,6 @@ use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, RwLock};
-#[cfg(any(test, feature = "test-support"))]
 use std::time::{Duration, Instant};
 use std::time::{SystemTime, UNIX_EPOCH};
 use tokio::sync::Notify;
@@ -42,20 +41,17 @@ fn invalidate_cached_volume(vol: &mut VolumeIndex, index_dir: &Path, drive: char
     persistence::remove_volume_index(index_dir, drive);
 }
 
-#[cfg(any(test, feature = "test-support"))]
 #[derive(Default)]
 pub(super) struct FolderStatusState {
     pub generation: u64,
 }
 
-#[cfg(any(test, feature = "test-support"))]
 #[derive(Default)]
 pub(super) struct FolderStatusSync {
     pub changed: Mutex<FolderStatusState>,
     pub ready: std::sync::Condvar,
 }
 
-#[cfg(any(test, feature = "test-support"))]
 impl FolderStatusSync {
     pub fn notify(&self) {
         let mut changed = self.changed.lock().unwrap();
@@ -70,7 +66,7 @@ pub mod content_pipeline;
 mod folder_management;
 pub mod folder_source;
 pub mod index_journal;
-pub(in crate::sync_engine) mod index_source;
+pub(crate) mod index_source;
 pub mod journal_reconciliation;
 pub(crate) mod path_exclusions;
 pub mod post_scan;
@@ -199,13 +195,15 @@ impl IndexChangeSignal {
     }
 
     pub(crate) fn bump(&self) -> IndexCursor {
-        let mut next_rev = 1u64;
-        let _ = self
-            .revision
-            .try_update(Ordering::SeqCst, Ordering::SeqCst, |current| {
-                next_rev = next_nonzero_revision(current);
-                Some(next_rev)
-            });
+        let next_rev =
+            match self
+                .revision
+                .try_update(Ordering::SeqCst, Ordering::SeqCst, |current| {
+                    Some(next_nonzero_revision(current))
+                }) {
+                Ok(previous) => next_nonzero_revision(previous),
+                Err(current) => current,
+            };
         self.notify.notify_waiters();
         IndexCursor {
             epoch: self.epoch,
@@ -235,7 +233,6 @@ pub struct MultiVolumeEngine {
     folder_sources: Arc<RwLock<HashMap<SourceId, folder_source::FolderSource>>>,
     folder_watchers: Mutex<HashMap<SourceId, folder_source::FolderWatcherHandle>>,
     folder_scanning: Arc<Mutex<HashSet<SourceId>>>,
-    #[cfg(any(test, feature = "test-support"))]
     folder_status_sync: Arc<FolderStatusSync>,
     index_change: Arc<IndexChangeSignal>,
     config_changed: Arc<Notify>,
@@ -260,6 +257,12 @@ impl Default for MultiVolumeEngine {
     }
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) enum SummaryFreshness {
+    Cached,
+    Blocking,
+}
+
 impl MultiVolumeEngine {
     pub fn new() -> Self {
         Self::with_config(ServiceConfig::default())
@@ -271,6 +274,7 @@ impl MultiVolumeEngine {
     }
 
     pub(crate) fn start(self: &Arc<Self>) {
+        self.ensure_folder_sources_loaded();
         self.ensure_content_runtime();
         self.ensure_property_runtime();
     }
@@ -327,7 +331,7 @@ impl MultiVolumeEngine {
         .with_service_data_root(&root)
     }
 
-    /// Builds the engine around the SPEC SET-02 data layout, whose access control has already been
+    /// Builds the engine around the data layout, whose access control has already been
     /// enforced by [`crate::security::prepare_data_layout`].
     pub fn for_data_layout(
         layout: &crate::security::ServiceDataLayout,
@@ -525,7 +529,7 @@ impl MultiVolumeEngine {
                                         }
                                         Err(e) => {
                                             tracing::warn!(
-                                                "USN query failed for {}: ({:?}), falling back to SnapshotMode (IDX-08)",
+                                                "USN query failed for {}: ({:?}), falling back to SnapshotMode",
                                                 d,
                                                 e
                                             );
@@ -658,13 +662,12 @@ impl MultiVolumeEngine {
         let content_enabled = config.content_index_enabled;
         let property_enabled = config.property_index_enabled;
         let journal_enabled = config.index_journal_enabled;
-        let engine = Self {
+        Self {
             volumes: RwLock::new(map),
             rescan_in_flight: Mutex::new(HashSet::new()),
             folder_sources: Arc::new(RwLock::new(HashMap::new())),
             folder_watchers: Mutex::new(HashMap::new()),
             folder_scanning: Arc::new(Mutex::new(HashSet::new())),
-            #[cfg(any(test, feature = "test-support"))]
             folder_status_sync: Arc::new(FolderStatusSync::default()),
             index_change: Arc::new(IndexChangeSignal::new()),
             config_changed: Arc::new(Notify::new()),
@@ -684,9 +687,7 @@ impl MultiVolumeEngine {
             usn_read_buf: Mutex::new(Vec::new()),
             worker_provider: Arc::new(AdjacentWorkerProvider),
             config_trusted: AtomicBool::new(true),
-        };
-        engine.ensure_folder_sources_loaded();
-        engine
+        }
     }
 
     #[cfg(test)]
@@ -793,36 +794,42 @@ impl MultiVolumeEngine {
     /// Cached summaries for ordinary envelopes. A query holds the volume read lock for seconds;
     /// a handshake must still complete, so a summary one query old is served instead of waiting.
     pub fn get_volume_summaries(&self) -> Vec<VolumeStatusSummary> {
-        let summaries = match self.volumes.try_read() {
-            Ok(volumes) => {
-                let summaries = Self::collect_volume_summaries(&volumes);
-                *self.summary_cache.lock().unwrap() = summaries.clone();
-                summaries
-            }
-            Err(_) => {
-                let cached = self.summary_cache.lock().unwrap().clone();
-                if cached.is_empty() {
-                    let volumes = self.volumes.read().unwrap();
-                    let summaries = Self::collect_volume_summaries(&volumes);
-                    *self.summary_cache.lock().unwrap() = summaries.clone();
-                    summaries
-                } else {
-                    cached
-                }
-            }
-        };
-        self.filter_excluded_drives(summaries)
+        self.volume_summaries(SummaryFreshness::Cached)
     }
 
     /// Fresh summaries for the answer to a query: its final volume state decides whether the
     /// client shows an animating scan or a settled result. The query has already released the
     /// index, so this read only waits for an unrelated short writer critical section.
     pub fn get_volume_summaries_fresh(&self) -> Vec<VolumeStatusSummary> {
-        let summaries = {
-            let volumes = self.volumes.read().unwrap();
-            let summaries = Self::collect_volume_summaries(&volumes);
-            *self.summary_cache.lock().unwrap() = summaries.clone();
-            summaries
+        self.volume_summaries(SummaryFreshness::Blocking)
+    }
+
+    fn volume_summaries(&self, freshness: SummaryFreshness) -> Vec<VolumeStatusSummary> {
+        let summaries = match freshness {
+            SummaryFreshness::Blocking => {
+                let volumes = self.volumes.read().unwrap();
+                let summaries = Self::collect_volume_summaries(&volumes);
+                *self.summary_cache.lock().unwrap() = summaries.clone();
+                summaries
+            }
+            SummaryFreshness::Cached => match self.volumes.try_read() {
+                Ok(volumes) => {
+                    let summaries = Self::collect_volume_summaries(&volumes);
+                    *self.summary_cache.lock().unwrap() = summaries.clone();
+                    summaries
+                }
+                Err(_) => {
+                    let cached = self.summary_cache.lock().unwrap().clone();
+                    if cached.is_empty() {
+                        let volumes = self.volumes.read().unwrap();
+                        let summaries = Self::collect_volume_summaries(&volumes);
+                        *self.summary_cache.lock().unwrap() = summaries.clone();
+                        summaries
+                    } else {
+                        cached
+                    }
+                }
+            },
         };
         self.filter_excluded_drives(summaries)
     }

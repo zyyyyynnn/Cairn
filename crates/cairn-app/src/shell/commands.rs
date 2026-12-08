@@ -2,7 +2,7 @@
 // Copyright (c) 2026 Cairn Contributors
 // SPDX-License-Identifier: Apache-2.0
 
-//! Keyboard command vocabulary for the main window (SPEC UI-03).
+//! Keyboard command vocabulary for the main window.
 //!
 //! Each desktop command is modelled once as a GPUI Action and bound once to its key here. The
 //! window root owns the `on_action` handlers, so a menu item, a chrome button and the keyboard all
@@ -10,7 +10,7 @@
 //! when the search box happens to hold focus.
 //!
 //! ## Design notes
-//! - `RESULTS_CONTEXT` scopes `left`, `right`, `home`, `end`, `delete`, `f2` and `alt-space` to the focused result table: a window-scoped Action resolves before the query box's own key handler and would take the caret keys away (SPEC UI-03).
+//! - `RESULTS_CONTEXT` scopes `left`, `right`, `home`, `end`, `delete`, `f2` and `alt-space` to the focused result table: a window-scoped Action resolves before the query box's own key handler and would take the caret keys away.
 //! - `WINDOW_CONTROL_CONTEXT` binds enter and space to `NoAction` so a focused caption button activates through its own click handler instead of also running the window-scoped `enter` (open the selected result).
 //! - `KeyBindingEntry` keeps the key table as data so the advertised shortcut, the action it reaches and its context can be read and compared without a running application.
 //! - `KeyBindingEntry.shortcut` is spelled exactly as the accesskit announcement spells it.

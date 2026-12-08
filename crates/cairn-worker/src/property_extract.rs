@@ -2,7 +2,7 @@
 // Copyright (c) 2026 Cairn Contributors
 // SPDX-License-Identifier: Apache-2.0
 
-//! Pure-Rust extended property parsers (`IDX-12`).
+//! Pure-Rust extended property parsers.
 //!
 //! Properties come only from the in-repo parsers. The Windows Shell property system is not
 //! queried: its handlers are third-party code and would run inside the elevated worker.
@@ -559,16 +559,17 @@ fn decode_id3_text(payload: &[u8]) -> Option<String> {
     let decoded = match enc {
         0 => raw.iter().map(|&byte| char::from(byte)).collect::<String>(),
         3 => String::from_utf8_lossy(raw).into_owned(),
-        1 | 2 => {
+        1 => {
             let (le, data) = if raw.starts_with(&[0xFF, 0xFE]) {
                 (true, &raw[2..])
             } else if raw.starts_with(&[0xFE, 0xFF]) {
                 (false, &raw[2..])
             } else {
-                (enc == 2, raw)
+                (true, raw)
             };
             decode_utf16(data, le)
         }
+        2 => decode_utf16(raw, false),
         _ => return None,
     };
     clean_opt_text(decoded.trim_matches('\0'))
@@ -1031,6 +1032,24 @@ mod tests {
             decode_id3_text(&payload).as_deref(),
             Some("Caf\u{e9}\u{ff}")
         );
+    }
+
+    #[test]
+    fn decode_id3_text_decodes_utf16_encodings() {
+        let be_bom = [1u8, 0xFE, 0xFF, 0x00, b'A', 0x00, 0xE9];
+        assert_eq!(decode_id3_text(&be_bom).as_deref(), Some("A\u{e9}"));
+
+        let le_bom = [1u8, 0xFF, 0xFE, b'A', 0x00, 0xE9, 0x00];
+        assert_eq!(decode_id3_text(&le_bom).as_deref(), Some("A\u{e9}"));
+
+        let no_bom_defaults_to_le = [1u8, b'A', 0x00, 0xE9, 0x00];
+        assert_eq!(
+            decode_id3_text(&no_bom_defaults_to_le).as_deref(),
+            Some("A\u{e9}")
+        );
+
+        let be_without_bom = [2u8, 0x00, b'A', 0x00, 0xE9];
+        assert_eq!(decode_id3_text(&be_without_bom).as_deref(), Some("A\u{e9}"));
     }
 
     #[test]

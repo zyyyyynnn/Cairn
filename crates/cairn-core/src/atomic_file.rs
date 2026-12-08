@@ -16,12 +16,22 @@ const MAX_REPLACE_ATTEMPTS: usize = 20;
 
 static NEXT_STAGE: AtomicU64 = AtomicU64::new(0);
 
+#[cfg(windows)]
+fn is_transient_replace_error(error: &io::Error) -> bool {
+    matches!(error.raw_os_error(), Some(5 | 32))
+}
+
+#[cfg(not(windows))]
+fn is_transient_replace_error(_error: &io::Error) -> bool {
+    false
+}
+
 pub fn atomic_replace_file(src: &Path, dst: &Path) -> io::Result<()> {
     for attempt in 0..MAX_REPLACE_ATTEMPTS {
         match fs::rename(src, dst) {
             Ok(()) => return Ok(()),
             Err(error) => {
-                let transient = matches!(error.raw_os_error(), Some(5 | 32))
+                let transient = is_transient_replace_error(&error)
                     && !fs::symlink_metadata(dst).is_ok_and(|meta| meta.is_dir());
                 if !transient || attempt + 1 == MAX_REPLACE_ATTEMPTS {
                     return Err(error);

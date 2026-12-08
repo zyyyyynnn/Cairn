@@ -16,7 +16,6 @@
 //! - `package_product_code` names the build, not the version: the `ProductCode` is generated per build, so two packages of one version carry different codes.
 //! - `MsiExternalUiGuard` owns the callback context and unregisters the external UI handler in `Drop`, before the context field drops.
 
-use crate::registry::wide;
 use std::ffi::c_void;
 use std::path::{Path, PathBuf};
 use std::process::Command;
@@ -291,10 +290,11 @@ pub(crate) fn run_uninstall_all(
     log: &Path,
     sender: Option<&Sender<MsiEvent>>,
 ) -> Result<MsiSuccess, MsiFailure> {
-    let log_wide = wide(log.as_os_str());
-    // SAFETY: `log_wide` is null-terminated and stays valid for the synchronous MsiEnableLogW call.
-    unsafe {
-        let _ = MsiEnableLogW(log_filter(), log_wide.as_ptr(), 0);
+    if let Some(log_wide) = crate::win32_wide::to_wide_os_nul_checked(log.as_os_str()) {
+        // SAFETY: `log_wide` is null-terminated and stays valid for the synchronous MsiEnableLogW call.
+        unsafe {
+            let _ = MsiEnableLogW(log_filter(), log_wide.as_ptr(), 0);
+        }
     }
     let mut restart_required = false;
     for product_code in product_codes {
@@ -346,7 +346,14 @@ fn run_uninstall(
     log: &Path,
     sender: Option<&Sender<MsiEvent>>,
 ) -> Result<MsiSuccess, MsiFailure> {
-    let product_wide = wide(std::ffi::OsStr::new(product_code));
+    let Some(product_wide) =
+        crate::win32_wide::to_wide_os_nul_checked(std::ffi::OsStr::new(product_code))
+    else {
+        return Err(MsiFailure::new(
+            windows_sys::Win32::Foundation::ERROR_INVALID_PARAMETER,
+            log.to_path_buf(),
+        ));
+    };
     let _guard = MsiExternalUiGuard::install(sender);
 
     // SAFETY: `product_wide` is null-terminated and the guard unregisters the callback before
@@ -367,15 +374,29 @@ fn run_msi(
     log: &Path,
     sender: Option<&Sender<MsiEvent>>,
 ) -> Result<MsiSuccess, MsiFailure> {
-    let package_wide = wide(msi.as_os_str());
-    let command_wide = wide(std::ffi::OsStr::new(command_line));
-    let log_wide = wide(log.as_os_str());
+    let invalid_parameter = || {
+        MsiFailure::new(
+            windows_sys::Win32::Foundation::ERROR_INVALID_PARAMETER,
+            log.to_path_buf(),
+        )
+    };
+    let Some(package_wide) = crate::win32_wide::to_wide_os_nul_checked(msi.as_os_str()) else {
+        return Err(invalid_parameter());
+    };
+    let Some(command_wide) =
+        crate::win32_wide::to_wide_os_nul_checked(std::ffi::OsStr::new(command_line))
+    else {
+        return Err(invalid_parameter());
+    };
+    let log_wide = crate::win32_wide::to_wide_os_nul_checked(log.as_os_str());
     let _guard = MsiExternalUiGuard::install(sender);
 
     // SAFETY: all wide strings are null-terminated, the guard unregisters the callback before
     // its context drops, and the log is enabled before the synchronous install call.
     let code = unsafe {
-        let _ = MsiEnableLogW(log_filter(), log_wide.as_ptr(), 0);
+        if let Some(log_wide) = &log_wide {
+            let _ = MsiEnableLogW(log_filter(), log_wide.as_ptr(), 0);
+        }
         MsiInstallProductW(package_wide.as_ptr(), command_wide.as_ptr())
     };
     finish(code, log)
@@ -491,10 +512,10 @@ pub fn package_product_code(package: &Path) -> Option<String> {
         MsiViewFetch,
     };
 
-    let path = wide(package.as_os_str());
-    let query = wide(std::ffi::OsStr::new(
+    let path = crate::win32_wide::to_wide_os_nul_checked(package.as_os_str())?;
+    let query = crate::win32_wide::to_wide_os_nul_checked(std::ffi::OsStr::new(
         "SELECT `Value` FROM `Property` WHERE `Property`='ProductCode'",
-    ));
+    ))?;
     // SAFETY: every handle opened here is closed before returning, and both wide strings stay
     // alive for the calls that read them.
     unsafe {
@@ -523,12 +544,14 @@ pub fn package_product_code(package: &Path) -> Option<String> {
     }
 }
 
+const MAX_MSI_STRING_CHARS: usize = 65_536;
+
 /// # Safety
 ///
 /// `record` must be a valid open Windows Installer `MSIHANDLE` readable by `MsiRecordGetStringW`.
 unsafe fn record_string(record: MSIHANDLE, field: u32) -> Option<String> {
     let mut buffer = vec![0u16; 512];
-    loop {
+    for _ in 0..4 {
         let mut length = buffer.len() as u32;
         // SAFETY: caller guarantees `record` is a live `MSIHANDLE`; `buffer` holds `length` writable UTF-16 code units.
         let result =
@@ -540,9 +563,13 @@ unsafe fn record_string(record: MSIHANDLE, field: u32) -> Option<String> {
         if result != ERROR_MORE_DATA {
             return None;
         }
-        let required = (length as usize).max(buffer.len() + 1);
+        let required = (length as usize).checked_add(1)?.max(buffer.len() + 1);
+        if required > MAX_MSI_STRING_CHARS {
+            return None;
+        }
         buffer.resize(required, 0);
     }
+    None
 }
 #[cfg(test)]
 mod tests {

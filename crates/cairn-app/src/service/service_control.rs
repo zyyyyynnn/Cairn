@@ -20,7 +20,7 @@
 
 use crate::service::elevation::{ElevationError, run_elevated_self};
 
-pub use cairn_protocol::message::SERVICE_NAME;
+pub use cairn_protocol::identity::SERVICE_NAME;
 
 pub const START_SERVICE_FLAG: &str = "--start-service";
 pub const STOP_SERVICE_FLAG: &str = "--stop-service";

@@ -41,21 +41,6 @@ impl NavHistory {
         &self.entries[self.index]
     }
 
-    #[cfg(test)]
-    pub(crate) fn len(&self) -> usize {
-        self.entries.len()
-    }
-
-    #[cfg(test)]
-    pub(crate) fn index(&self) -> usize {
-        self.index
-    }
-
-    #[cfg(test)]
-    pub(crate) fn entries(&self) -> &[NavState] {
-        &self.entries
-    }
-
     pub fn can_go_back(&self) -> bool {
         self.index > 0
     }
@@ -247,12 +232,12 @@ mod tests {
         assert!(history.go_forward().is_none());
 
         history.record(state("", FilterCategory::All));
-        assert_eq!(history.len(), 1);
+        assert_eq!(history.entries.len(), 1);
 
         history.record(state("one", FilterCategory::Document));
         history.record(state("two", FilterCategory::Picture));
-        assert_eq!(history.len(), 3);
-        assert_eq!(history.index(), 2);
+        assert_eq!(history.entries.len(), 3);
+        assert_eq!(history.index, 2);
 
         let back = history.go_back().expect("step back");
         assert_eq!(back.filter, FilterCategory::Document);
@@ -270,16 +255,16 @@ mod tests {
         assert_eq!(history.current().text, "edited");
 
         history.record(state("branch", FilterCategory::Executable));
-        assert_eq!(history.len(), 3);
-        assert_eq!(history.index(), 2);
+        assert_eq!(history.entries.len(), 3);
+        assert_eq!(history.index, 2);
         assert!(!history.can_go_forward());
 
         for idx in 0..MAX_NAV_HISTORY + 10 {
             history.record(state(&format!("q{idx}"), FilterCategory::All));
         }
-        assert_eq!(history.len(), MAX_NAV_HISTORY);
-        assert_eq!(history.index(), MAX_NAV_HISTORY - 1);
-        assert_eq!(history.entries()[0].text, "q10");
+        assert_eq!(history.entries.len(), MAX_NAV_HISTORY);
+        assert_eq!(history.index, MAX_NAV_HISTORY - 1);
+        assert_eq!(history.entries.as_slice()[0].text, "q10");
         assert_eq!(history.current().text, format!("q{}", MAX_NAV_HISTORY + 9));
     }
 
@@ -303,20 +288,20 @@ mod tests {
             source_scope: None,
         });
         let _ = history.go_back();
-        assert_eq!(history.index(), 1);
+        assert_eq!(history.index, 1);
 
         history.prune_missing_sources(|scope| scope != removed);
         assert_eq!(
-            history.entries(),
+            history.entries.as_slice(),
             &[
                 state("", FilterCategory::All),
                 state("", FilterCategory::Document),
             ]
         );
-        assert_eq!(history.index(), 0);
+        assert_eq!(history.index, 0);
 
         history.prune_missing_sources(|_| true);
-        assert_eq!(history.index(), 0);
+        assert_eq!(history.index, 0);
 
         let mut all_removed = NavHistory::new(NavState {
             text: String::new(),
@@ -329,8 +314,11 @@ mod tests {
             source_scope: Some(SourceId(2000)),
         });
         all_removed.prune_missing_sources(|_| false);
-        assert_eq!(all_removed.entries(), &[state("", FilterCategory::All)]);
-        assert_eq!(all_removed.index(), 0);
+        assert_eq!(
+            all_removed.entries.as_slice(),
+            &[state("", FilterCategory::All)]
+        );
+        assert_eq!(all_removed.index, 0);
     }
 
     #[test]
@@ -353,7 +341,7 @@ mod tests {
                         this.record_nav_state();
                         this.open_recycle_bin(window, cx);
                         assert!(this.active_location().is_recycle_bin());
-                        let hist_len = this.nav_history.len();
+                        let hist_len = this.nav_history.entries.len();
 
                         this.query.search_input.set_text("bin filter");
                         this.go_back(window, cx);
@@ -364,7 +352,7 @@ mod tests {
                             crate::search::filters::FilterCategory::Document,
                             "returning restores the filter captured before leaving"
                         );
-                        assert_eq!(this.nav_history.len(), hist_len);
+                        assert_eq!(this.nav_history.entries.len(), hist_len);
 
                         this.open_recycle_bin(window, cx);
                         this.query.search_input.set_text("local only");

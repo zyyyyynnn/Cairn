@@ -2,7 +2,7 @@
 // Copyright (c) 2026 Cairn Contributors
 // SPDX-License-Identifier: Apache-2.0
 
-//! Integration tests for `cairn-core` query execution across `QRY-10`, `IDX-12` properties,
+//! Integration tests for `cairn-core` query execution across extended properties,
 //! folder sources, multi-key sorting, and `PropertySideTables`.
 
 use cairn_core::engine::CancellationToken;

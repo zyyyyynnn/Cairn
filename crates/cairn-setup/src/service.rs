@@ -49,6 +49,27 @@ fn resend_error_after(outcome: Result<(), u32>) -> Option<u32> {
     }
 }
 
+fn stop_timeout_message(timeout: std::time::Duration, resend_error: Option<u32>) -> String {
+    match resend_error {
+        Some(code) => {
+            format!("did not stop within {timeout:?}; ControlService failed: {code}")
+        }
+        None => format!("did not stop within {timeout:?}"),
+    }
+}
+
+fn control_service_stop(service: &OwnedScHandle) -> Result<(), u32> {
+    let mut status = SERVICE_STATUS::default();
+    // SAFETY: `service` is a live service handle owned by `remove_service`, which outlives this
+    // call, and `status` is the structure `ControlService` writes.
+    if unsafe { ControlService(service.raw(), SERVICE_CONTROL_STOP, &raw mut status) } != 0 {
+        Ok(())
+    } else {
+        // SAFETY: reads the error left by the failed `ControlService`.
+        Err(unsafe { GetLastError() })
+    }
+}
+
 fn deletion_result(outcome: Result<(), u32>) -> Result<(), String> {
     match outcome {
         Ok(()) | Err(ERROR_SERVICE_DOES_NOT_EXIST) => Ok(()),
@@ -69,7 +90,11 @@ pub fn remove_service(name: &str) -> Result<(), String> {
             return Err(format!("OpenSCManagerW failed: {}", GetLastError()));
         }
         let scm = OwnedScHandle::from_raw(scm);
-        let service_name = crate::registry::wide(std::ffi::OsStr::new(name));
+        let Some(service_name) =
+            crate::win32_wide::to_wide_os_nul_checked(std::ffi::OsStr::new(name))
+        else {
+            return Err("service name contains an embedded NUL".to_string());
+        };
         let service = OpenServiceW(
             scm.raw(),
             service_name.as_ptr(),
@@ -84,12 +109,7 @@ pub fn remove_service(name: &str) -> Result<(), String> {
         }
         let service = OwnedScHandle::from_raw(service);
 
-        let mut status = SERVICE_STATUS::default();
-        let outcome = if ControlService(service.raw(), SERVICE_CONTROL_STOP, &raw mut status) != 0 {
-            Ok(())
-        } else {
-            Err(GetLastError())
-        };
+        let outcome = control_service_stop(&service);
         match stop_request(outcome) {
             StopRequest::WaitForStop { resend } => wait_for_stop(&service, STOP_TIMEOUT, resend)
                 .map_err(|error| format!("service {name} {error}"))?,
@@ -132,26 +152,10 @@ fn wait_for_stop(
             return Ok(());
         }
         if resend_stop && status.dwCurrentState == SERVICE_RUNNING {
-            let mut ignored = SERVICE_STATUS::default();
-            // SAFETY: `service` is live and `ignored` is writable for the duration of the call.
-            let outcome =
-                if unsafe { ControlService(service.raw(), SERVICE_CONTROL_STOP, &raw mut ignored) }
-                    == 0
-                {
-                    Ok(())
-                } else {
-                    // SAFETY: reads the error left by the failed `ControlService`.
-                    Err(unsafe { GetLastError() })
-                };
-            resend_error = resend_error_after(outcome);
+            resend_error = resend_error_after(control_service_stop(service));
         }
         if std::time::Instant::now() >= deadline {
-            return Err(match resend_error {
-                Some(code) => {
-                    format!("did not stop within {timeout:?}; ControlService failed: {code}")
-                }
-                None => format!("did not stop within {timeout:?}"),
-            });
+            return Err(stop_timeout_message(timeout, resend_error));
         }
         std::thread::sleep(std::time::Duration::from_millis(50));
     }
@@ -205,5 +209,27 @@ mod tests {
             None
         );
         assert_eq!(resend_error_after(Err(5)), Some(5));
+        assert_eq!(
+            resend_error_after(Err(super::ERROR_SERVICE_CANNOT_ACCEPT_CTRL)),
+            Some(super::ERROR_SERVICE_CANNOT_ACCEPT_CTRL)
+        );
+    }
+
+    #[test]
+    fn stop_timeout_message_includes_a_resend_failure_only_when_present() {
+        use super::stop_timeout_message;
+        use std::time::Duration;
+        assert_eq!(
+            stop_timeout_message(Duration::from_secs(5), None),
+            "did not stop within 5s"
+        );
+        assert_eq!(
+            stop_timeout_message(Duration::from_secs(5), Some(5)),
+            "did not stop within 5s; ControlService failed: 5"
+        );
+        assert_eq!(
+            stop_timeout_message(Duration::from_secs(5), super::resend_error_after(Err(5))),
+            "did not stop within 5s; ControlService failed: 5"
+        );
     }
 }

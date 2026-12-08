@@ -10,17 +10,17 @@
 //! before deleting, so a junction planted inside the tree cannot redirect deletion outside it.
 
 use super::handles::LocalAllocGuard;
-use crate::fs_cleanup::{OwnedHandle, open_cleanup_handle, remove_opened_tree};
-use crate::registry::{pwstr_to_string, wide};
+use crate::fs_cleanup::OwnedHandle;
+use crate::registry::pwstr_to_string;
 use crate::win32_descriptor::OwnedDescriptor;
 use std::path::Path;
 use std::time::SystemTime;
 use windows_sys::Win32::Foundation::{
-    ERROR_ALREADY_EXISTS, ERROR_SUCCESS, GENERIC_READ, GetLastError, INVALID_HANDLE_VALUE,
+    ERROR_ALREADY_EXISTS, ERROR_SUCCESS, GENERIC_READ, GetLastError,
 };
 use windows_sys::Win32::Security::Authorization::{
-    ConvertSidToStringSidW, ConvertStringSecurityDescriptorToSecurityDescriptorW,
-    GetNamedSecurityInfoW, SE_FILE_OBJECT,
+    ConvertSidToStringSidW, ConvertStringSecurityDescriptorToSecurityDescriptorW, GetSecurityInfo,
+    SE_FILE_OBJECT,
 };
 use windows_sys::Win32::Security::{
     ACL, DACL_SECURITY_INFORMATION, GetSecurityDescriptorControl, GetSecurityDescriptorDacl,
@@ -28,18 +28,14 @@ use windows_sys::Win32::Security::{
     SE_DACL_PROTECTED, SECURITY_ATTRIBUTES,
 };
 use windows_sys::Win32::Storage::FileSystem::{
-    CreateDirectoryW, CreateFileW, FILE_ATTRIBUTE_DIRECTORY, FILE_ATTRIBUTE_REPARSE_POINT,
-    FILE_FLAG_BACKUP_SEMANTICS, FILE_FLAG_OPEN_REPARSE_POINT, FILE_SHARE_READ, OPEN_EXISTING,
+    CreateDirectoryW, FILE_ATTRIBUTE_DIRECTORY, FILE_ATTRIBUTE_REPARSE_POINT, FILE_SHARE_READ,
     READ_CONTROL, WRITE_DAC, WRITE_OWNER,
 };
 
 const STAGING_SDDL: &str = "O:BAD:P(A;OICI;GA;;;SY)(A;OICI;GA;;;BA)";
 
 pub(super) fn secure_staging_root(root: &Path) -> std::io::Result<()> {
-    let sddl: Vec<u16> = STAGING_SDDL
-        .encode_utf16()
-        .chain(std::iter::once(0))
-        .collect();
+    let sddl: Vec<u16> = crate::win32_wide::to_wide_nul(STAGING_SDDL);
     let mut descriptor: PSECURITY_DESCRIPTOR = std::ptr::null_mut();
     // SAFETY: `sddl` is a valid null-terminated SDDL string; `descriptor` receives the allocation.
     if unsafe {
@@ -53,7 +49,8 @@ pub(super) fn secure_staging_root(root: &Path) -> std::io::Result<()> {
     {
         return Err(std::io::Error::last_os_error());
     }
-    let descriptor = OwnedDescriptor(descriptor);
+    // SAFETY: `descriptor` was allocated by the producing API above for this guard alone.
+    let descriptor = unsafe { OwnedDescriptor::from_raw(descriptor) };
 
     let mut owner: PSID = std::ptr::null_mut();
     let mut dacl: *mut ACL = std::ptr::null_mut();
@@ -61,9 +58,9 @@ pub(super) fn secure_staging_root(root: &Path) -> std::io::Result<()> {
     let mut defaulted: windows_sys::core::BOOL = 0;
     // SAFETY: `descriptor` is alive for the whole block, and the out-parameters point at locals.
     unsafe {
-        if GetSecurityDescriptorOwner(descriptor.0, &raw mut owner, &raw mut defaulted) == 0
+        if GetSecurityDescriptorOwner(descriptor.as_raw(), &raw mut owner, &raw mut defaulted) == 0
             || GetSecurityDescriptorDacl(
-                descriptor.0,
+                descriptor.as_raw(),
                 &raw mut present,
                 &raw mut dacl,
                 &raw mut defaulted,
@@ -78,10 +75,15 @@ pub(super) fn secure_staging_root(root: &Path) -> std::io::Result<()> {
         ));
     }
 
-    let path = wide(root.as_os_str());
+    let path = crate::win32_wide::to_wide_path_nul_checked(root).ok_or_else(|| {
+        std::io::Error::new(
+            std::io::ErrorKind::InvalidInput,
+            format!("staging path contains an embedded NUL: {}", root.display()),
+        )
+    })?;
     let security = SECURITY_ATTRIBUTES {
         nLength: size_of::<SECURITY_ATTRIBUTES>() as u32,
-        lpSecurityDescriptor: descriptor.0,
+        lpSecurityDescriptor: descriptor.as_raw(),
         bInheritHandle: 0,
     };
     // SAFETY: `path` is null-terminated and `security` stays alive across the call.
@@ -99,29 +101,12 @@ pub(super) fn secure_staging_root(root: &Path) -> std::io::Result<()> {
 }
 
 pub(super) fn open_staging_directory(path: &Path, write: bool) -> std::io::Result<OwnedHandle> {
-    let wide_path = wide(path.as_os_str());
     let access = if write {
         GENERIC_READ | READ_CONTROL | WRITE_DAC | WRITE_OWNER
     } else {
         GENERIC_READ | READ_CONTROL
     };
-    // SAFETY: `wide_path` is null-terminated and null security attributes select the defaults;
-    // the returned handle is owned by the guard.
-    let handle = unsafe {
-        CreateFileW(
-            wide_path.as_ptr(),
-            access,
-            FILE_SHARE_READ,
-            std::ptr::null(),
-            OPEN_EXISTING,
-            FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_REPARSE_POINT,
-            std::ptr::null_mut(),
-        )
-    };
-    if handle.is_null() || handle == INVALID_HANDLE_VALUE {
-        return Err(std::io::Error::last_os_error());
-    }
-    Ok(OwnedHandle::from_raw(handle))
+    crate::fs_cleanup::open_handle(path, access, FILE_SHARE_READ)
 }
 
 fn secure_existing_staging_root(root: &Path, owner: PSID, dacl: *mut ACL) -> std::io::Result<()> {
@@ -154,13 +139,16 @@ pub(super) fn check_staging_attributes(attributes: u32) -> std::io::Result<()> {
 }
 
 fn verify_staging_root(root: &Path) -> std::io::Result<()> {
-    let path = wide(root.as_os_str());
+    let handle = open_staging_directory(root, false)?;
+    let attributes = handle.verify(root)?;
+    check_staging_attributes(attributes)?;
     let mut descriptor: PSECURITY_DESCRIPTOR = std::ptr::null_mut();
-    // SAFETY: `path` is null-terminated and the descriptor is freed by the guard below; null
-    // out-parameters skip the owner/group/DACL/SACL slots this check does not need.
+    // SAFETY: `handle` is the verified staging directory opened with READ_CONTROL, and the
+    // descriptor is freed by the guard below; null out-parameters skip the
+    // owner/group/DACL/SACL slots this check does not need.
     let error = unsafe {
-        GetNamedSecurityInfoW(
-            path.as_ptr(),
+        GetSecurityInfo(
+            handle.raw(),
             SE_FILE_OBJECT,
             OWNER_SECURITY_INFORMATION | DACL_SECURITY_INFORMATION,
             std::ptr::null_mut(),
@@ -173,7 +161,8 @@ fn verify_staging_root(root: &Path) -> std::io::Result<()> {
     if error != ERROR_SUCCESS {
         return Err(std::io::Error::from_raw_os_error(error as i32));
     }
-    let descriptor = OwnedDescriptor(descriptor);
+    // SAFETY: `descriptor` was allocated by the producing API above for this guard alone.
+    let descriptor = unsafe { OwnedDescriptor::from_raw(descriptor) };
 
     let mut owner: PSID = std::ptr::null_mut();
     let mut defaulted: windows_sys::core::BOOL = 0;
@@ -183,14 +172,18 @@ fn verify_staging_root(root: &Path) -> std::io::Result<()> {
     let mut revision = 0u32;
     // SAFETY: `descriptor` is alive for the whole block; the pointers are read-only views into it.
     unsafe {
-        if GetSecurityDescriptorOwner(descriptor.0, &raw mut owner, &raw mut defaulted) == 0
+        if GetSecurityDescriptorOwner(descriptor.as_raw(), &raw mut owner, &raw mut defaulted) == 0
             || GetSecurityDescriptorDacl(
-                descriptor.0,
+                descriptor.as_raw(),
                 &raw mut present,
                 &raw mut dacl,
                 &raw mut defaulted,
             ) == 0
-            || GetSecurityDescriptorControl(descriptor.0, &raw mut control, &raw mut revision) == 0
+            || GetSecurityDescriptorControl(
+                descriptor.as_raw(),
+                &raw mut control,
+                &raw mut revision,
+            ) == 0
         {
             return Err(std::io::Error::last_os_error());
         }
@@ -209,7 +202,8 @@ fn verify_staging_root(root: &Path) -> std::io::Result<()> {
     if text.is_null() {
         return Err(std::io::Error::other("the staging owner SID is unreadable"));
     }
-    let text_guard = LocalAllocGuard::new(text.cast());
+    // SAFETY: `text` was allocated by `ConvertSidToStringSidW` and must be freed with `LocalFree`.
+    let text_guard = unsafe { LocalAllocGuard::new(text.cast()) };
     // SAFETY: `text` is the null-terminated string returned by ConvertSidToStringSidW above
     // and stays alive until the guard drops at the end of this function.
     let owner_text = unsafe { pwstr_to_string(text_guard.as_ptr() as *const u16) };
@@ -243,8 +237,11 @@ where
         if !is_stale(&name, age, &metadata) {
             continue;
         }
-        if let Ok(handle) = open_cleanup_handle(&entry.path()) {
-            let _ = remove_opened_tree(handle, &entry.path(), true);
+        if let Err(error) = crate::fs_cleanup::remove_tree(&entry.path()) {
+            tracing::warn!(
+                "stale staging cleanup failed for {}: {error}",
+                entry.path().display()
+            );
         }
     }
 }

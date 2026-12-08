@@ -2,7 +2,7 @@
 // Copyright (c) 2026 Cairn Contributors
 // SPDX-License-Identifier: Apache-2.0
 
-//! Fast atomic index persistence and verification for Cairn (IDX-04, NFR-09). The byte layout
+//! Fast atomic index persistence and verification for Cairn. The byte layout
 //! belongs to `cairn_core::index_file`; this module owns the file IO and the atomic replace.
 
 use cairn_core::arena::NamePool;
@@ -235,13 +235,6 @@ pub(crate) fn load_volume_guid_sidecar(dir: &Path, drive_letter: char) -> Option
     (!trimmed.is_empty()).then(|| trimmed.to_string())
 }
 
-#[cfg(test)]
-pub(crate) fn load_volume_index_from<R: Read>(
-    reader: R,
-) -> Result<LoadedIndexData, PersistenceError> {
-    load_volume_index_with_len(reader, None)
-}
-
 /// Loads and validates an index file from disk.
 pub fn load_volume_index(path: &Path) -> Result<LoadedIndexData, PersistenceError> {
     let file = File::open(path)?;
@@ -420,6 +413,12 @@ mod tests {
     use super::*;
     use cairn_core::index_file::{HEADER_BASELINE_COMPLETE, HEADER_DIRECTORY_SIZES_VALID};
     use tempfile::tempdir;
+
+    fn load_volume_index_from<R: std::io::Read>(
+        reader: R,
+    ) -> Result<LoadedIndexData, PersistenceError> {
+        load_volume_index_with_len(reader, None)
+    }
 
     #[test]
     fn test_index_atomic_save_and_load_roundtrip() {
@@ -696,7 +695,10 @@ mod tests {
         ));
 
         let truncated = &raw[..raw.len() - 5];
-        assert!(load_volume_index_from(std::io::Cursor::new(truncated)).is_err());
+        assert!(matches!(
+            load_volume_index_from(std::io::Cursor::new(truncated)),
+            Err(PersistenceError::InvalidPayloadLength)
+        ));
     }
 
     #[test]

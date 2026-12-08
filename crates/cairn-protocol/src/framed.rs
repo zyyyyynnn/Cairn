@@ -83,8 +83,19 @@ impl<S> FramedPipeStream<S> {
     }
 }
 
+fn ensure_non_empty_temp_buf(temp_buf: &[u8]) -> std::io::Result<()> {
+    if temp_buf.is_empty() {
+        return Err(std::io::Error::new(
+            std::io::ErrorKind::InvalidInput,
+            "framed pipe read requires a non-empty temporary buffer",
+        ));
+    }
+    Ok(())
+}
+
 impl<S: AsyncRead + AsyncWrite + Unpin> FramedPipeStream<S> {
     pub async fn read_more(&mut self, temp_buf: &mut [u8]) -> std::io::Result<usize> {
+        ensure_non_empty_temp_buf(temp_buf)?;
         let n = self.inner.read(temp_buf).await?;
         self.read_buf.extend_from_slice(&temp_buf[..n]);
         Ok(n)
@@ -106,18 +117,30 @@ impl<S: AsyncRead + AsyncWrite + Unpin> FramedPipeStream<S> {
         F: Future<Output = ()>,
         C: Fn(&std::io::Error) -> bool,
     {
+        ensure_non_empty_temp_buf(temp_buf)?;
         let mut ready = std::pin::pin!(ready);
         loop {
-            if self.read_buf.len() >= max_buffered_bytes {
-                ready.await;
-                return Ok(false);
+            let room = max_buffered_bytes.saturating_sub(self.read_buf.len());
+            if room == 0 {
+                let ready_now = std::future::poll_fn(|cx| {
+                    std::task::Poll::Ready(ready.as_mut().poll(cx).is_ready())
+                })
+                .await;
+                if ready_now {
+                    return Ok(false);
+                }
+                return Err(std::io::Error::new(
+                    std::io::ErrorKind::InvalidData,
+                    "framed pipe read buffer is full; disconnect monitoring cannot continue",
+                ));
             }
+            let read_len = room.min(temp_buf.len());
             enum Step {
                 Ready,
                 Read(std::io::Result<usize>),
             }
             let step = {
-                let mut read_fut = std::pin::pin!(self.inner.read(temp_buf));
+                let mut read_fut = std::pin::pin!(self.inner.read(&mut temp_buf[..read_len]));
                 std::future::poll_fn(|cx| {
                     if ready.as_mut().poll(cx).is_ready() {
                         return std::task::Poll::Ready(Step::Ready);
@@ -139,6 +162,34 @@ impl<S: AsyncRead + AsyncWrite + Unpin> FramedPipeStream<S> {
         }
     }
 
+    /// Reads one chunk under a caller-chosen timeout tier: the long idle tier before a frame
+    /// starts, or the short tier while a partial frame is in flight. A closed peer reads as a
+    /// zero-length read, and an elapsed tier fails with `TimedOut`.
+    pub async fn read_timeout_or_disconnect<C>(
+        &mut self,
+        temp_buf: &mut [u8],
+        timeout: Duration,
+        has_partial_frame: bool,
+        is_closed_err: C,
+    ) -> std::io::Result<usize>
+    where
+        C: Fn(&std::io::Error) -> bool,
+    {
+        match tokio::time::timeout(timeout, self.read_more(temp_buf)).await {
+            Ok(Ok(n)) => Ok(n),
+            Ok(Err(err)) if is_closed_err(&err) => Ok(0),
+            Ok(Err(err)) => Err(err),
+            Err(_) => Err(std::io::Error::new(
+                std::io::ErrorKind::TimedOut,
+                if has_partial_frame {
+                    "timed out waiting for complete request frame"
+                } else {
+                    "timed out waiting for request frame"
+                },
+            )),
+        }
+    }
+
     pub fn stage_frame<T: Serialize>(
         &mut self,
         version: u16,
@@ -153,12 +204,30 @@ impl<S: AsyncRead + AsyncWrite + Unpin> FramedPipeStream<S> {
     }
 
     pub async fn write_staged_frame(&mut self) -> std::io::Result<()> {
+        struct WriteBufGuard<'a> {
+            target: &'a mut Vec<u8>,
+            buf: Vec<u8>,
+        }
+        impl Drop for WriteBufGuard<'_> {
+            fn drop(&mut self) {
+                *self.target = std::mem::take(&mut self.buf);
+                self.target.clear();
+                if self.target.capacity() > WRITE_BUF_BASELINE {
+                    self.target.shrink_to(WRITE_BUF_BASELINE);
+                }
+            }
+        }
+        let buf = std::mem::take(&mut self.write_buf);
+        let guard = WriteBufGuard {
+            target: &mut self.write_buf,
+            buf,
+        };
         let write_result = async {
-            self.inner.write_all(&self.write_buf).await?;
+            self.inner.write_all(&guard.buf).await?;
             self.inner.flush().await
         }
         .await;
-        self.discard_write_buf();
+        drop(guard);
         write_result
     }
 
@@ -183,5 +252,55 @@ impl<S: AsyncRead + AsyncWrite + Unpin> FramedPipeStream<S> {
         self.inner.write_all(bytes).await?;
         self.inner.flush().await?;
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::FramedPipeStream;
+    use std::pin::Pin;
+    use std::task::{Context, Poll, Waker};
+    use tokio::io::{AsyncRead, AsyncWrite, ReadBuf};
+
+    struct DummyStream;
+
+    impl AsyncRead for DummyStream {
+        fn poll_read(
+            self: Pin<&mut Self>,
+            _cx: &mut Context<'_>,
+            _buf: &mut ReadBuf<'_>,
+        ) -> Poll<std::io::Result<()>> {
+            Poll::Pending
+        }
+    }
+
+    impl AsyncWrite for DummyStream {
+        fn poll_write(
+            self: Pin<&mut Self>,
+            _cx: &mut Context<'_>,
+            buf: &[u8],
+        ) -> Poll<std::io::Result<usize>> {
+            Poll::Ready(Ok(buf.len()))
+        }
+
+        fn poll_flush(self: Pin<&mut Self>, _cx: &mut Context<'_>) -> Poll<std::io::Result<()>> {
+            Poll::Ready(Ok(()))
+        }
+
+        fn poll_shutdown(self: Pin<&mut Self>, _cx: &mut Context<'_>) -> Poll<std::io::Result<()>> {
+            Poll::Ready(Ok(()))
+        }
+    }
+
+    #[test]
+    fn read_more_rejects_empty_temp_buffer() {
+        let mut stream = FramedPipeStream::new(DummyStream);
+        let mut empty = [];
+        let mut fut = std::pin::pin!(stream.read_more(&mut empty));
+        let mut cx = Context::from_waker(Waker::noop());
+        match fut.as_mut().poll(&mut cx) {
+            Poll::Ready(Err(err)) => assert_eq!(err.kind(), std::io::ErrorKind::InvalidInput),
+            other => panic!("expected InvalidInput for empty temp_buf, got {other:?}"),
+        }
     }
 }

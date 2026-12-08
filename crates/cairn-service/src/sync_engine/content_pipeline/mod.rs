@@ -2,7 +2,7 @@
 // Copyright (c) 2026 Cairn Contributors
 // SPDX-License-Identifier: Apache-2.0
 
-//! Full-text content index pipeline (CNT-01, CNT-04, CNT-05, CNT-06, CNT-07).
+//! Full-text content index pipeline.
 //!
 //! The service owns MFT discovery and decides which files are eligible. Extraction and Tantivy
 //! writes happen in `CairnWorker.exe`; this module builds batches, drives the worker and
@@ -18,7 +18,6 @@ use cairn_protocol::status::{
 use serde::{Deserialize, Serialize};
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
-#[cfg(test)]
 use std::sync::Condvar;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, RwLock};
@@ -36,9 +35,7 @@ pub(in crate::sync_engine) struct ContentPipeline {
     seed_write_lock: Mutex<()>,
     searcher: RwLock<Option<Arc<ContentSearcher>>>,
     status: RwLock<ContentIndexStatus>,
-    #[cfg(test)]
     status_wait: Mutex<()>,
-    #[cfg(test)]
     status_changed: Condvar,
     cancel: Arc<AtomicBool>,
     shutdown: Arc<AtomicBool>,
@@ -97,9 +94,7 @@ impl ContentPipeline {
             seed_write_lock: Mutex::new(()),
             searcher: RwLock::new(None),
             status: RwLock::new(status),
-            #[cfg(test)]
             status_wait: Mutex::new(()),
-            #[cfg(test)]
             status_changed: Condvar::new(),
             cancel: Arc::new(AtomicBool::new(false)),
             shutdown: Arc::new(AtomicBool::new(false)),
@@ -347,7 +342,6 @@ impl ContentPipeline {
         self.status.read().unwrap().clone()
     }
 
-    #[cfg(test)]
     fn notify_status_changed(&self) {
         let _changed = self.status_wait.lock().unwrap();
         self.status_changed.notify_all();

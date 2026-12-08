@@ -10,7 +10,7 @@ use std::collections::BTreeMap;
 use std::fs;
 use std::path::Path;
 
-/// The service configuration inside the SPEC SET-02 data root.
+/// The service configuration inside the data root.
 pub fn service_config_path() -> std::path::PathBuf {
     crate::security::default_service_data_root().join("service.toml")
 }
@@ -48,6 +48,7 @@ fn default_content_index_extensions() -> Vec<String> {
 }
 
 pub const MAX_CONTENT_INDEX_MAX_BYTES: u64 = 64 * 1024 * 1024;
+pub const MAX_FOLDER_RESCAN_INTERVAL_SECS: u64 = 31_536_000;
 
 fn default_content_index_max_bytes() -> u64 {
     10 * 1024 * 1024
@@ -136,6 +137,11 @@ impl ServiceConfig {
     }
 
     pub fn validate(&self) -> Result<(), String> {
+        if self.folder_rescan_interval_secs > MAX_FOLDER_RESCAN_INTERVAL_SECS {
+            return Err(format!(
+                "folder_rescan_interval_secs must not exceed {MAX_FOLDER_RESCAN_INTERVAL_SECS} seconds"
+            ));
+        }
         if self.content_index_max_bytes > MAX_CONTENT_INDEX_MAX_BYTES {
             return Err(format!(
                 "content_index_max_bytes must not exceed {MAX_CONTENT_INDEX_MAX_BYTES} bytes"
@@ -172,7 +178,7 @@ impl ServiceConfig {
         crate::persistence::atomic_write_bytes(path, serialized.as_bytes())
     }
 
-    /// Writes the privileged service configuration (SPEC SET-02): the bytes land in a temporary
+    /// Writes the privileged service configuration: the bytes land in a temporary
     /// file in the same directory, the temporary's descriptor is restricted to SYSTEM and
     /// Administrators while it is still temporary, and only then does it atomically replace the
     /// target, so `service.toml` never exists with new contents under an inherited,

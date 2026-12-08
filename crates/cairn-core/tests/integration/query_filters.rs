@@ -2,7 +2,7 @@
 // Copyright (c) 2026 Cairn Contributors
 // SPDX-License-Identifier: Apache-2.0
 
-//! End-to-end regressions for SPEC QRY-02 (operators), QRY-03 (modifiers) and QRY-04 (functions).
+//! End-to-end regressions for query operators, modifiers and functions.
 //!
 //! Every case runs the real pipeline `parse_query` -> `execute_query` and asserts an exact hit
 //! count, so a query that silently degrades to "the whole library" cannot pass.

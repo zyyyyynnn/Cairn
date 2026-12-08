@@ -2,7 +2,7 @@
 // Copyright (c) 2026 Cairn Contributors
 // SPDX-License-Identifier: Apache-2.0
 
-//! File-type filter model for the sidebar file-type locations (UI-03, QRY-09 macros).
+//! File-type filter model for the sidebar file-type locations.
 //!
 //! The category is a stable machine-readable enum: the UI looks up its label through
 //! Fluent, the query builder looks up its macro prefix, and settings persist [`FilterCategory::key`].

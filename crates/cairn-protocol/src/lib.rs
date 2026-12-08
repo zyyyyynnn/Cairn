@@ -20,7 +20,7 @@ pub mod identity {
     include!("../../shared/identity.rs");
 }
 
-pub use identity::encode_lower_hex;
+pub use identity::{SERVICE_NAME, encode_lower_hex};
 
 pub use codec::{
     CodecError, encode_frame, encode_frame_into, encode_frame_with_version, peek_frame_header,
@@ -30,11 +30,11 @@ pub use codec::{
 pub use framed::{BASE_IO_TIMEOUT, FramedPipeStream};
 pub use message::{
     ClientRequest, ERROR_CODE_ADMIN_ONLY_QUERY, ERROR_CODE_CONFIG_REVISION_CONFLICT,
-    ERROR_CODE_HANDSHAKE_REQUIRED, ERROR_CODE_INVALID_REQUEST,
+    ERROR_CODE_HANDSHAKE_REQUIRED, ERROR_CODE_INTERNAL_ERROR, ERROR_CODE_INVALID_REQUEST,
     ERROR_CODE_PROTOCOL_VERSION_MISMATCH, ERROR_CODE_QUERY_TOO_COMPLEX, ERROR_CODE_SESSION_EXPIRED,
     ERROR_CODE_UNAUTHORIZED, Envelope, FileRowData, MAX_SORT_KEYS, PIPE_NAME, PROTOCOL_VERSION,
     PropertyKind, QueryDefaults, QueryDegradedReason, RecordPropertyData, ResponsePayload,
-    SERVICE_NAME, SortColumn, SortDirection, SortKey, SortSpec, SourceId,
+    SortColumn, SortDirection, SortKey, SortSpec, SourceId,
 };
 pub use status::{
     ContentIndexState, ContentIndexStatus, ContentIndexTask, IndexJournalEntry, IndexJournalStatus,

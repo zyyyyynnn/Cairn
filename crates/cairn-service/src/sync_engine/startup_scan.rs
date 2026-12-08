@@ -2,6 +2,7 @@
 // Copyright (c) 2026 Cairn Contributors
 // SPDX-License-Identifier: Apache-2.0
 
+use super::index_source::IndexSource;
 use super::{MultiVolumeEngine, VolumeIndex};
 use cairn_core::property_store::SourceId;
 #[cfg(windows)]
@@ -281,7 +282,7 @@ impl MultiVolumeEngine {
         let mut lock = self.volumes.write().unwrap();
         let generation = lock
             .get(&drive_letter)
-            .map(|previous| previous.generation().wrapping_add(1));
+            .map(|previous| previous.stamp().generation.wrapping_add(1));
         if let Some(generation) = generation {
             vol.set_generation(generation);
         }

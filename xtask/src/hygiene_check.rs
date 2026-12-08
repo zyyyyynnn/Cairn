@@ -8,14 +8,17 @@
 
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::fs;
-use std::path::{Path, PathBuf};
+use std::path::Path;
 
 mod ci_scan;
-mod source_scan;
-
+mod ignored_registry;
+#[cfg(test)]
 use ci_scan::{
-    ci_substring_filters, keep_alive_slot_violations, strip_ci_comment, workflow_sparse_violations,
+    CI_WORKFLOW_DOC, MAINTAIN_SCRIPT_DOC, ci_substring_filters, keep_alive_slot_violations,
 };
+#[cfg(test)]
+use ignored_registry::TESTING_DOC;
+mod source_scan;
 
 pub(crate) use source_scan::{
     ScannedSource, collect_rust_files, is_ident_char, match_quoted_string_prefix,
@@ -25,11 +28,7 @@ pub(crate) use source_scan::{
 
 use crate::gate_common::normalize_rel;
 
-const TESTING_DOC: &str = "docs/engineering/testing.md";
-const CI_WORKFLOW_DOC: &str = ".github/workflows/ci.yml";
-const MAINTAIN_SCRIPT_DOC: &str = ".github/actions/r2-cache/maintain.mjs";
 const MUTANTS_SLOT: &str = "windows-mutants";
-const IGNORED_SECTION_HEADER: &str = "## 被忽略的测试";
 
 const FORBID_UNSAFE_ENTRYPOINTS: &[&str] = &[
     "crates/cairn-core/src/lib.rs",
@@ -51,12 +50,22 @@ const FORBID_UNSAFE_ENTRYPOINTS: &[&str] = &[
     "xtask/src/main.rs",
 ];
 
+#[cfg(test)]
 pub(crate) fn check_hygiene_summary(workspace: &Path) -> Result<String, String> {
+    let inventory = crate::gate_common::WorkspaceInventory::collect(workspace)?;
+    check_hygiene_with_inventory(workspace, &inventory)
+}
+
+pub(crate) fn check_hygiene_with_inventory(
+    workspace: &Path,
+    inventory: &crate::gate_common::WorkspaceInventory,
+) -> Result<String, String> {
     let mut violations = Vec::new();
 
-    let rust_files = collect_rust_files(workspace)?;
+    let rust_files = inventory.rust_files().to_vec();
     let member_count = check_workspace_lints(workspace, &mut violations)?;
-    let ignored_count = check_sources(workspace, &rust_files, &mut violations)?;
+    let ignored_count =
+        ignored_registry::check_sources(workspace, &rust_files, inventory, &mut violations)?;
     let copy_count = check_copy_symbols(workspace, &mut violations)?;
 
     if !violations.is_empty() {
@@ -464,330 +473,6 @@ fn inherits_workspace_key(manifest: &toml::Table, path: &[&str]) -> bool {
         == Some(true)
 }
 
-fn check_sources(
-    workspace: &Path,
-    rust_files: &[PathBuf],
-    violations: &mut Vec<String>,
-) -> Result<usize, String> {
-    let per_file = crate::gate_common::parallel_try_map(rust_files, |file| {
-        let text = fs::read_to_string(file).map_err(|err| format!("{}: {err}", file.display()))?;
-        let rel = normalize_rel(workspace, file);
-        let crate_name = crate_name_for(&rel);
-        let scanned = scan_rust_source(&text);
-        let mut file_violations = Vec::new();
-        let mut found_ignored = Vec::new();
-
-        for (idx, (line_no, code)) in scanned.code_lines.iter().enumerate() {
-            let trimmed = code.trim();
-            if let Some(forbidden_lint) = unsuppressible_clippy_lints()
-                .find(|lint| trimmed.contains(&format!("clippy::{lint}")))
-            {
-                file_violations.push(format!(
-                    "{rel}:{line_no}: forbidden clippy suppression `{trimmed}` (`clippy::{forbidden_lint}`)"
-                ));
-            }
-            if trimmed.contains(concat!("core::prelude::", "rust_"))
-                || trimmed.contains(concat!("std::prelude::", "rust_"))
-            {
-                file_violations.push(format!(
-                    "{rel}:{line_no}: forbidden edition-tied prelude import `{trimmed}`"
-                ));
-            }
-            if !(trimmed.starts_with("#[") && trimmed.contains("ignore")) {
-                continue;
-            }
-            let raw_line = text.lines().nth(line_no.saturating_sub(1)).unwrap_or("");
-            if !has_ignore_reason(raw_line) {
-                file_violations.push(format!(
-                    "{rel}:{line_no}: #[ignore] must include a non-empty reason (e.g. #[ignore = \"...\"])"
-                ));
-            }
-            match find_next_fn_name(&scanned.code_lines[idx + 1..]) {
-                Some(fn_name) => {
-                    let inline_modules = inline_module_prefix(&scanned.code_lines, idx);
-                    let fn_path = if inline_modules.is_empty() {
-                        fn_name
-                    } else {
-                        format!("{inline_modules}::{fn_name}")
-                    };
-                    let qualified = qualified_test_name(&rel, &fn_path);
-                    found_ignored.push((*line_no, crate_name.clone(), qualified));
-                }
-                None => {
-                    file_violations.push(format!(
-                        "{rel}:{line_no}: #[ignore] attribute has no following `fn`"
-                    ));
-                }
-            }
-        }
-        Ok((rel, file_violations, found_ignored))
-    })?;
-
-    let mut actual: BTreeSet<(String, String)> = BTreeSet::new();
-    for (rel, file_violations, found_ignored) in per_file {
-        violations.extend(file_violations);
-        for (line_no, crate_name, qualified) in found_ignored {
-            if !actual.insert((crate_name.clone(), qualified.clone())) {
-                violations.push(format!(
-                    "{rel}:{line_no}: duplicate #[ignore] test `{crate_name}` `{qualified}`"
-                ));
-            }
-        }
-    }
-
-    let testing_path = workspace.join(TESTING_DOC);
-    if testing_path.is_file() {
-        let testing_doc = fs::read_to_string(&testing_path)
-            .map_err(|err| format!("{}: {err}", testing_path.display()))?;
-        let registered = parse_ignored_table(&testing_doc, violations)?;
-        for (crate_name, fn_name) in actual.difference(&registered) {
-            violations.push(format!(
-                "{TESTING_DOC}: unregistered #[ignore] test `{crate_name}` `{fn_name}`"
-            ));
-        }
-        for (crate_name, fn_name) in registered.difference(&actual) {
-            violations.push(format!(
-                "{TESTING_DOC}: stale ignored-test entry `{crate_name}` `{fn_name}` (no matching #[ignore] test found)"
-            ));
-        }
-    } else {
-        violations.push(format!("{TESTING_DOC} is missing"));
-    }
-    violations.extend(ci_scan::publish_guard_violations(workspace)?);
-    check_ci_ignored_test_filters(workspace, &actual, violations)?;
-
-    Ok(actual.len())
-}
-
-fn check_ci_ignored_test_filters(
-    workspace: &Path,
-    actual: &BTreeSet<(String, String)>,
-    violations: &mut Vec<String>,
-) -> Result<(), String> {
-    let ci_path = workspace.join(CI_WORKFLOW_DOC);
-    let maintain_path = workspace.join(MAINTAIN_SCRIPT_DOC);
-    if !ci_path.is_file() {
-        violations.push(format!("{CI_WORKFLOW_DOC} is missing"));
-        if !maintain_path.is_file() {
-            violations.push(format!("{MAINTAIN_SCRIPT_DOC} is missing"));
-        }
-        return Ok(());
-    }
-    let ci_text =
-        fs::read_to_string(&ci_path).map_err(|err| format!("{}: {err}", ci_path.display()))?;
-    let valid_filters: BTreeSet<&str> = actual
-        .iter()
-        .map(|(_, name)| runtime_test_name(name))
-        .collect();
-    for (line_no, filter) in extract_ci_ignored_test_filters(&ci_text) {
-        if !valid_filters.contains(filter.as_str()) {
-            violations.push(format!(
-                "{CI_WORKFLOW_DOC}:{line_no}: stale CI ignored-test filter `{filter}` (no matching #[ignore] test found)"
-            ));
-        }
-    }
-    let leaf_names: BTreeSet<&str> = actual
-        .iter()
-        .map(|(_, name)| name.rsplit("::").next().unwrap_or(name))
-        .collect();
-    for (line_no, filter) in ci_substring_filters(&ci_text) {
-        let identifier = !filter.is_empty()
-            && filter
-                .chars()
-                .all(|c| c.is_ascii_alphanumeric() || matches!(c, '_' | ':' | '.' | '-'));
-        if filter.is_empty() || filter.starts_with('$') {
-            violations.push(format!(
-                "{CI_WORKFLOW_DOC}:{line_no}: unrecognized CI substring test filter"
-            ));
-        } else if identifier
-            && !leaf_names.contains(filter.as_str())
-            && !actual.iter().any(|(_, n)| n.contains(filter.as_str()))
-        {
-            violations.push(format!(
-                "{CI_WORKFLOW_DOC}:{line_no}: stale CI substring test filter `{filter}` (no matching #[ignore] test found)"
-            ));
-        } else if !identifier {
-            violations.push(format!(
-                "{CI_WORKFLOW_DOC}:{line_no}: unrecognized CI substring test filter"
-            ));
-        }
-    }
-    if maintain_path.is_file() {
-        violations.extend(keep_alive_slot_violations(
-            &ci_text,
-            &fs::read_to_string(&maintain_path)
-                .map_err(|err| format!("{}: {err}", maintain_path.display()))?,
-        ));
-    } else {
-        violations.push(format!("{MAINTAIN_SCRIPT_DOC} is missing"));
-    }
-    let workflows_dir = workspace.join(".github/workflows");
-    violations.extend(workflow_sparse_violations(&workflows_dir)?);
-    Ok(())
-}
-
-fn runtime_test_name(qualified: &str) -> &str {
-    if let Some(rest) = qualified.strip_prefix("tests::")
-        && let Some((_, inner)) = rest.split_once("::")
-    {
-        return inner;
-    }
-    qualified
-}
-
-fn extract_ci_ignored_test_filters(ci_yml: &str) -> Vec<(usize, String)> {
-    let mut filters = Vec::new();
-    for (line_idx, raw) in ci_yml.lines().enumerate() {
-        let trimmed = strip_ci_comment(raw).trim();
-        if trimmed.is_empty() || trimmed.starts_with('#') {
-            continue;
-        }
-        if trimmed.contains("Invoke-IgnoredTest")
-            && let Some((_, after_flag)) = trimmed.split_once("-Filter")
-        {
-            if let Some(tok) = after_flag.split_whitespace().next() {
-                let filter = tok.trim_matches(['\'', '"']);
-                if !filter.is_empty() && !filter.contains('$') {
-                    filters.push((line_idx + 1, filter.to_string()));
-                }
-            }
-            continue;
-        }
-        if trimmed.contains("--ignored") && trimmed.contains("--exact") {
-            let tokens: Vec<&str> = trimmed.split_whitespace().collect();
-            for i in 1..tokens.len() {
-                if tokens[i].trim_matches(['\'', '"', ',']) == "--ignored" {
-                    let filter = tokens[i - 1].trim_matches(['\'', '"', ',', ';', '(', ')']);
-                    if !filter.is_empty() && !filter.starts_with('-') && !filter.contains('$') {
-                        filters.push((line_idx + 1, filter.to_string()));
-                    }
-                }
-            }
-        }
-    }
-    filters
-}
-
-fn has_ignore_reason(attr_line: &str) -> bool {
-    let Some(pos) = attr_line.find("ignore") else {
-        return false;
-    };
-    let rest = &attr_line[pos + "ignore".len()..];
-    let Some((_, rhs)) = rest.split_once('=') else {
-        return false;
-    };
-    let value = rhs
-        .trim()
-        .trim_end_matches([')', ']'])
-        .trim()
-        .trim_matches('"')
-        .trim();
-    !value.is_empty()
-}
-
-fn find_next_fn_name(lines: &[(usize, String)]) -> Option<String> {
-    for (_, raw) in lines {
-        let line = raw.trim();
-        if line.is_empty() || line.starts_with("#[") {
-            continue;
-        }
-        if let Some(after_fn) = find_fn_keyword(line) {
-            let ident: String = after_fn
-                .chars()
-                .take_while(|ch| ch.is_ascii_alphanumeric() || *ch == '_')
-                .collect();
-            if !ident.is_empty() {
-                return Some(ident);
-            }
-        }
-    }
-    None
-}
-
-fn find_fn_keyword(line: &str) -> Option<&str> {
-    let bytes = line.as_bytes();
-    for (idx, _) in line.match_indices("fn") {
-        let prev_ok = idx == 0 || bytes[idx - 1].is_ascii_whitespace();
-        let after = idx + 2;
-        let next_ok = bytes.get(after).is_some_and(u8::is_ascii_whitespace);
-        if prev_ok && next_ok {
-            return Some(line[after..].trim_start());
-        }
-    }
-    None
-}
-
-fn parse_ignored_table(
-    doc: &str,
-    violations: &mut Vec<String>,
-) -> Result<BTreeSet<(String, String)>, String> {
-    let mut entries = BTreeSet::new();
-    let mut in_section = false;
-    let mut saw_table = false;
-
-    for (line_idx, raw) in doc.lines().enumerate() {
-        let trimmed = raw.trim();
-        if trimmed == IGNORED_SECTION_HEADER {
-            in_section = true;
-            continue;
-        }
-        if !in_section {
-            continue;
-        }
-        if trimmed.starts_with("## ") {
-            break;
-        }
-        if !trimmed.starts_with('|') {
-            continue;
-        }
-        saw_table = true;
-        let cells: Vec<&str> = trimmed
-            .trim_matches('|')
-            .split('|')
-            .map(str::trim)
-            .collect();
-        if cells.len() < 3 {
-            continue;
-        }
-        if cells[0] == "测试" || cells[0].chars().all(|ch| ch == '-' || ch == ':') {
-            continue;
-        }
-        let ticks = backtick_tokens(cells[0]);
-        if ticks.len() < 2 {
-            violations.push(format!(
-                "{TESTING_DOC}:{}: ignored-test row column 1 must contain `<crate> <fn_name>` in backticks",
-                line_idx + 1
-            ));
-            continue;
-        }
-        if cells[1].is_empty() || cells[2].is_empty() {
-            violations.push(format!(
-                "{TESTING_DOC}:{}: ignored-test row `{}` `{}` must document both reason and run prerequisites",
-                line_idx + 1,
-                ticks[0],
-                ticks[1]
-            ));
-        }
-        let key = (ticks[0].to_string(), ticks[1].to_string());
-        if !entries.insert(key.clone()) {
-            violations.push(format!(
-                "{TESTING_DOC}:{}: duplicate ignored-test entry `{}` `{}`",
-                line_idx + 1,
-                key.0,
-                key.1
-            ));
-        }
-    }
-
-    if !in_section || !saw_table {
-        violations.push(format!(
-            "{TESTING_DOC}: missing section `{IGNORED_SECTION_HEADER}` with registration table"
-        ));
-    }
-
-    Ok(entries)
-}
-
 fn backtick_tokens(text: &str) -> Vec<&str> {
     let mut out = Vec::new();
     let mut rest = text;
@@ -905,78 +590,6 @@ fn check_copy_symbols(workspace: &Path, violations: &mut Vec<String>) -> Result<
 fn is_forbidden_copy_char(ch: char) -> bool {
     matches!(ch, '·' | '▼' | '▾' | '\u{FE0F}')
         || matches!(ch as u32, 0x1F300..=0x1FAFF | 0x2600..=0x27BF)
-}
-
-fn inline_module_prefix(lines: &[(usize, String)], end: usize) -> String {
-    let mut depth = 0i32;
-    let mut modules: Vec<(String, i32)> = Vec::new();
-    for (_, line) in &lines[..end] {
-        let trimmed = line.trim();
-        if let Some(name) = inline_module_name(trimmed) {
-            modules.push((name, depth));
-        }
-        depth += line.matches('{').count() as i32 - line.matches('}').count() as i32;
-        while modules
-            .last()
-            .is_some_and(|(_, module_depth)| depth <= *module_depth)
-        {
-            modules.pop();
-        }
-    }
-    modules
-        .into_iter()
-        .map(|(name, _)| name)
-        .collect::<Vec<_>>()
-        .join("::")
-}
-
-fn inline_module_name(line: &str) -> Option<String> {
-    let rest = if let Some(rest) = line.strip_prefix("pub(") {
-        let close = rest.find(')')?;
-        rest[close + 1..].trim_start()
-    } else {
-        ["pub "]
-            .iter()
-            .find_map(|prefix| line.strip_prefix(prefix))
-            .unwrap_or(line)
-    };
-    let rest = rest.strip_prefix("mod ")?;
-    if !rest.contains('{') {
-        return None;
-    }
-    let name: String = rest
-        .chars()
-        .take_while(|ch| ch.is_ascii_alphanumeric() || *ch == '_')
-        .collect();
-    (!name.is_empty()).then_some(name)
-}
-
-fn qualified_test_name(rel_path: &str, fn_name: &str) -> String {
-    let rest = rel_path
-        .strip_prefix("crates/")
-        .and_then(|tail| tail.split_once('/').map(|(_, tail)| tail))
-        .or_else(|| rel_path.split_once('/').map(|(_, tail)| tail))
-        .unwrap_or(rel_path);
-    if matches!(rest, "src/lib.rs" | "src/main.rs") {
-        return fn_name.to_string();
-    }
-    let without_src = rest.strip_prefix("src/").unwrap_or(rest);
-    let stem = without_src.strip_suffix(".rs").unwrap_or(without_src);
-    let module_path = stem.strip_suffix("/mod").unwrap_or(stem).replace('/', "::");
-    if module_path.is_empty() {
-        fn_name.to_string()
-    } else {
-        format!("{module_path}::{fn_name}")
-    }
-}
-
-fn crate_name_for(rel_path: &str) -> String {
-    let mut parts = rel_path.split('/');
-    match (parts.next(), parts.next()) {
-        (Some("crates"), Some(crate_dir)) => crate_dir.to_string(),
-        (Some(first), _) => first.to_string(),
-        _ => String::new(),
-    }
 }
 
 fn read_rel(workspace: &Path, rel: &Path) -> Result<String, String> {
@@ -1579,6 +1192,26 @@ if ($tests -match 'hardware_round_trip') { Write-Host $tests }
         );
         assert!(
             keep_alive_slot_violations("shared-key: windows-lint\n", maintain_commented).is_empty()
+        );
+        for indicator in [">", "|", ">-", "|+", "|-", ">+"] {
+            let block_ci = format!("shared-key: {indicator}\n");
+            let block_violations = keep_alive_slot_violations(&block_ci, maintain_lint);
+            assert_eq!(
+                block_violations.len(),
+                2,
+                "{indicator}: {block_violations:?}"
+            );
+            assert!(
+                block_violations[0].contains("unrecognized shared-key form"),
+                "{indicator}: {block_violations:?}"
+            );
+        }
+        let non_ascii_maintain = concat!(
+            "const NOTE = \"caf\u{00e9} KEEP_ALIVE_PR_SLOTS mention\";\n",
+            "const KEEP_ALIVE_PR_SLOTS = new Set([\"windows-lint\"]);\n",
+        );
+        assert!(
+            keep_alive_slot_violations("shared-key: windows-lint\n", non_ascii_maintain).is_empty()
         );
         let unparseable_violations =
             keep_alive_slot_violations("shared-key: windows-lint\n", "const OTHER = 1;\n");

@@ -20,9 +20,10 @@ use cairn_protocol::codec::{HEADER_SIZE, MAX_FRAME_PAYLOAD};
 use cairn_protocol::framed::{BASE_IO_TIMEOUT, FramedPipeStream};
 use cairn_protocol::message::{
     ClientRequest, ERROR_CODE_CONFIG_REVISION_CONFLICT, ERROR_CODE_HANDSHAKE_REQUIRED,
-    ERROR_CODE_INVALID_REQUEST, ERROR_CODE_PROTOCOL_VERSION_MISMATCH, ERROR_CODE_QUERY_TOO_COMPLEX,
-    ERROR_CODE_SESSION_EXPIRED, ERROR_CODE_TOO_MANY_WATCHERS, Envelope, IndexCursor, MAX_SORT_KEYS,
-    MAX_WAIT_FOR_INDEX_CHANGE_MS, PIPE_NAME, PROTOCOL_VERSION, ResponsePayload,
+    ERROR_CODE_INTERNAL_ERROR, ERROR_CODE_INVALID_REQUEST, ERROR_CODE_PROTOCOL_VERSION_MISMATCH,
+    ERROR_CODE_QUERY_TOO_COMPLEX, ERROR_CODE_SESSION_EXPIRED, ERROR_CODE_TOO_MANY_WATCHERS,
+    Envelope, IndexCursor, MAX_SORT_KEYS, MAX_WAIT_FOR_INDEX_CHANGE_MS, PIPE_NAME,
+    PROTOCOL_VERSION, ResponsePayload,
 };
 use serde::Serialize;
 use std::sync::Arc;
@@ -34,6 +35,7 @@ use tracing::{error, info, warn};
 const MAX_ACTIVE_CLIENTS: usize = 64;
 const MAX_WATCH_WAITERS: usize = 16;
 const MAX_WAIT_BUFFERED_BYTES: usize = MAX_FRAME_PAYLOAD + HEADER_SIZE;
+const PIPE_ACCEPT_ERROR_BACKOFF: Duration = Duration::from_millis(50);
 
 pub struct PipeServer {
     engine: Arc<MultiVolumeEngine>,
@@ -74,19 +76,8 @@ impl PipeServer {
         }
     }
 
-    #[cfg(test)]
-    pub fn with_pipe_name(
-        engine: Arc<MultiVolumeEngine>,
-        sessions: Arc<SessionManager>,
-        pipe_name: impl Into<String>,
-    ) -> Self {
-        Self {
-            pipe_name: pipe_name.into(),
-            ..Self::new(engine, sessions)
-        }
-    }
-
     pub async fn run(&self) -> Result<(), Box<dyn std::error::Error>> {
+        self.engine.ensure_folder_sources_loaded();
         self.engine.ensure_content_runtime();
         self.engine.ensure_property_runtime();
         info!("Starting Named Pipe server on {}", self.pipe_name);
@@ -100,7 +91,15 @@ impl PipeServer {
                 .acquire_owned()
                 .await
                 .map_err(|_| std::io::Error::other("pipe client limiter closed"))?;
-            server.connect().await?;
+            if let Err(err) = server.connect().await {
+                error!(
+                    "accepting a pipe client on {} failed: {err}",
+                    self.pipe_name
+                );
+                tokio::time::sleep(PIPE_ACCEPT_ERROR_BACKOFF).await;
+                server = self.create_pipe_instance(false)?;
+                continue;
+            }
             let connected_server = server;
 
             server = self.create_pipe_instance(false)?;
@@ -235,23 +234,9 @@ async fn read_frame_chunk_with_timeout(
     has_partial_frame: bool,
     timeout: std::time::Duration,
 ) -> Result<usize, std::io::Error> {
-    let io_result = tokio::time::timeout(timeout, stream.read_more(temp_buf))
+    stream
+        .read_timeout_or_disconnect(temp_buf, timeout, has_partial_frame, is_pipe_closed_error)
         .await
-        .map_err(|_| {
-            std::io::Error::new(
-                std::io::ErrorKind::TimedOut,
-                if has_partial_frame {
-                    "timed out waiting for complete request frame"
-                } else {
-                    "timed out waiting for request frame"
-                },
-            )
-        })?;
-    match io_result {
-        Ok(n) => Ok(n),
-        Err(e) if is_pipe_closed_error(&e) => Ok(0),
-        Err(e) => Err(e),
-    }
 }
 
 async fn wait_for_index_change_or_disconnect(
@@ -413,7 +398,8 @@ async fn handle_client(
                                     let mut attempts = 0u8;
                                     loop {
                                         let before = engine_blocking.index_cursor();
-                                        let summaries = engine_blocking.get_volume_summaries();
+                                        let summaries =
+                                            engine_blocking.get_volume_summaries_fresh();
                                         if engine_blocking.index_cursor() == before || attempts >= 2
                                         {
                                             break (before, summaries);
@@ -432,17 +418,8 @@ async fn handle_client(
                                 admin_only_query,
                                 protocol_version,
                             );
-                            let omit_volumes = matches!(
-                                resp_payload,
-                                ResponsePayload::Error {
-                                    code: ERROR_CODE_HANDSHAKE_REQUIRED
-                                        | ERROR_CODE_PROTOCOL_VERSION_MISMATCH
-                                        | ERROR_CODE_TOO_MANY_WATCHERS
-                                        | cairn_protocol::message::ERROR_CODE_UNAUTHORIZED
-                                        | cairn_protocol::message::ERROR_CODE_ADMIN_ONLY_QUERY,
-                                    ..
-                                }
-                            );
+                            let omit_volumes =
+                                matches!(resp_payload, ResponsePayload::Error { .. });
                             let volumes = if omit_volumes {
                                 Vec::new()
                             } else if matches!(&resp_payload, ResponsePayload::QueryResult { .. }) {
@@ -750,7 +727,7 @@ fn process_request(
                     revision: cfg.revision,
                 },
                 Err(err) => ResponsePayload::Error {
-                    code: ERROR_CODE_INVALID_REQUEST,
+                    code: ERROR_CODE_INTERNAL_ERROR,
                     message: format!("service configuration could not be serialized: {err}"),
                 },
             }

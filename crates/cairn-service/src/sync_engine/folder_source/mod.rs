@@ -2,14 +2,15 @@
 // Copyright (c) 2026 Cairn Contributors
 // SPDX-License-Identifier: Apache-2.0
 
-//! Directory-backed index source (`IDX-11`) for non-NTFS paths and arbitrary watched folders.
+//! Directory-backed index source for non-NTFS paths and arbitrary watched folders.
 //!
 //! Uses an iterative directory tree scan with symlink/junction loop protection and a bounded
 //! Win32 `ReadDirectoryChangesW` watcher that falls back cleanly to a full rescan on overflow.
 
 use super::index_journal::{IndexJournal, IndexJournalChange};
+use super::index_source::SourceStamp;
 use super::property_refresh::PropertyRefreshHandles;
-use super::volume_index::presort::PresortedCache;
+use super::volume_index::presort::{PresortedCache, PresortedChange, apply_presorted_change};
 use super::volume_status::VolumeStatus;
 use crate::exclusion::{ExclusionPath, ExclusionRules};
 use cairn_core::DirectorySizeIndex;
@@ -80,7 +81,6 @@ pub struct FolderSource {
     path_to_idx: HashMap<String, u32>,
     excluded_paths: Vec<String>,
     exclusion_rules: ExclusionRules,
-    exclusion_epoch: u64,
     presorted: PresortedCache,
     live_watch_enabled: bool,
     scan_pending: bool,
@@ -88,7 +88,7 @@ pub struct FolderSource {
     pending_overflow: bool,
     overflow_retry_used: bool,
     last_skipped: u64,
-    generation: u64,
+    stamp: SourceStamp,
     pub(super) property_refresh: super::FolderPropertyRefresh,
     pending_content_changes: HashSet<u64>,
     pending_content_deletions: HashSet<u64>,
@@ -115,7 +115,6 @@ impl FolderSource {
             path_to_idx: HashMap::new(),
             excluded_paths: Vec::new(),
             exclusion_rules: ExclusionRules::default(),
-            exclusion_epoch: 0,
             presorted: PresortedCache::default(),
             live_watch_enabled: false,
             scan_pending: false,
@@ -123,7 +122,10 @@ impl FolderSource {
             pending_overflow: false,
             overflow_retry_used: false,
             last_skipped: 0,
-            generation: 1,
+            stamp: SourceStamp {
+                generation: 1,
+                exclusion_epoch: 0,
+            },
             property_refresh: super::FolderPropertyRefresh::default(),
             pending_content_changes: HashSet::new(),
             pending_content_deletions: HashSet::new(),
@@ -151,10 +153,6 @@ impl FolderSource {
 
     pub fn path_cache(&self) -> &DirectoryPathCache {
         &self.path_cache
-    }
-
-    pub fn generation(&self) -> u64 {
-        self.generation
     }
 
     pub fn live_count(&self) -> u64 {
@@ -195,6 +193,13 @@ impl FolderSource {
     pub fn presorted_order(&self, col: SortColumn) -> Option<&[u32]> {
         self.presorted.order(col)
     }
+    pub(crate) fn note_presorted_changed(
+        &mut self,
+        indices: impl IntoIterator<Item = u32>,
+        change: PresortedChange,
+    ) {
+        apply_presorted_change(&mut self.presorted, self.records.len(), indices, change);
+    }
 
     pub fn presorted_order_snapshot(&self, col: SortColumn) -> Option<&[u32]> {
         self.presorted.order_snapshot(col)
@@ -209,10 +214,6 @@ impl FolderSource {
         self.path_cache.clear();
     }
 
-    pub fn exclusion_epoch(&self) -> u64 {
-        self.exclusion_epoch
-    }
-
     pub(in crate::sync_engine) fn exclusion_rules(&self) -> &ExclusionRules {
         &self.exclusion_rules
     }
@@ -221,14 +222,14 @@ impl FolderSource {
         self.live_count < self.records.len() as u64
     }
 
-    pub fn view(&self) -> SourceView<'_> {
+    pub(crate) fn view(&self) -> SourceView<'_> {
         SourceView {
             source_id: self.source_id,
             root_prefix: &self.root_prefix,
             records: &self.records,
             arena: &self.arena,
             path_cache: &self.path_cache,
-            generation: self.generation,
+            generation: self.stamp.generation,
         }
     }
 
@@ -289,7 +290,7 @@ impl FolderSource {
         }
         self.excluded_paths = excluded_paths.to_vec();
         self.exclusion_rules = ExclusionRules::parse(excluded_paths);
-        self.exclusion_epoch = self.exclusion_epoch.wrapping_add(1);
+        self.stamp.exclusion_epoch = self.stamp.exclusion_epoch.wrapping_add(1);
     }
 
     pub fn excluded_paths(&self) -> &[String] {
@@ -435,7 +436,7 @@ impl FolderSource {
         self.presorted.reset(false);
         self.path_cache.clear();
         self.live_count = live_count;
-        self.generation = self.generation.wrapping_add(1);
+        self.stamp.generation = self.stamp.generation.wrapping_add(1);
         self.last_skipped = skipped;
         self.reconcile_content_pending(&previous_live);
         self.status.mark_folder_scanned(self.live_watch_enabled);
@@ -593,12 +594,15 @@ impl FolderSource {
                         let delta = size as i128 - old_size as i128;
                         self.adjust_ancestors(parent_idx, delta);
                     }
-                    self.presorted.mark_repositioned(
-                        self.records.len(),
+                    self.note_presorted_changed(
                         [idx],
-                        name_changed,
-                        size_changed,
-                        dates_changed,
+                        PresortedChange {
+                            appended: false,
+                            names: name_changed,
+                            sizes: size_changed,
+                            dates: dates_changed,
+                            path: false,
+                        },
                     );
                     return Some(LiveUpsertOutcome::Changed {
                         frn,
@@ -630,7 +634,7 @@ impl FolderSource {
         if !is_dir {
             self.adjust_ancestors(parent_idx, size as i128);
         }
-        self.presorted.mark_appended(self.records.len(), [idx]);
+        self.note_presorted_changed([idx], PresortedChange::APPENDED);
         Some(LiveUpsertOutcome::Changed {
             frn: key,
             kind: JournalChangeKind::Created,
@@ -647,6 +651,10 @@ pub(super) enum LiveUpsertOutcome {
 impl super::index_source::IndexSource for FolderSource {
     fn view(&self) -> SourceView<'_> {
         FolderSource::view(self)
+    }
+
+    fn stamp(&self) -> SourceStamp {
+        self.stamp
     }
 
     fn presorted_order(&self, col: SortColumn) -> Option<&[u32]> {
@@ -688,13 +696,11 @@ pub(super) struct FolderScanContext {
     pub scanning: Arc<Mutex<HashSet<SourceId>>>,
     pub journal: Arc<Mutex<IndexJournal>>,
     pub on_index_changed: Arc<dyn Fn() + Send + Sync>,
-    #[cfg(any(test, feature = "test-support"))]
     pub status_sync: Arc<super::FolderStatusSync>,
 }
 
 impl FolderScanContext {
     pub(super) fn notify_status_changed(&self) {
-        #[cfg(any(test, feature = "test-support"))]
         self.status_sync.notify();
     }
 
@@ -820,7 +826,7 @@ fn install_scanned_source(
         if exclusions_changed {
             scanned.set_excluded_paths(&live_excluded);
         }
-        scanned.generation = old.generation.wrapping_add(1);
+        scanned.stamp.generation = old.stamp.generation.wrapping_add(1);
         scanned.property_refresh = old.property_refresh.clone();
         scanned.live_watch_enabled = old.live_watch_enabled;
         scanned.overflow_retry_used = old.overflow_retry_used;

@@ -2,7 +2,7 @@
 // Copyright (c) 2026 Cairn Contributors
 // SPDX-License-Identifier: Apache-2.0
 
-//! Bounded in-memory change journal (`IDX-13`).
+//! Bounded in-memory change journal.
 //!
 //! Records index changes across NTFS volumes and folder sources with strict FIFO eviction
 //! bounded by both entry count (`200_000`) and heap memory (`32 MiB`). The IPC surface exposes

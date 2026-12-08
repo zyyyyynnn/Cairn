@@ -307,7 +307,7 @@ fn a_folder_match_reports_its_recursive_space_once() {
 #[test]
 fn a_filtered_query_does_not_build_the_whole_volume_sort() {
     let (_temp_dir, engine) = engine_with_sorting_fixture();
-    engine.update_volume('C', VolumeIndex::mark_presorted_dirty);
+    engine.update_volume('C', VolumeIndex::reset_presorted);
 
     let cancel = CancellationToken::new();
     let outcome = engine.execute_search_multi(
@@ -389,7 +389,7 @@ fn test_single_volume_query_sorts_columns_without_presorted_arrays() {
 #[test]
 fn test_single_volume_name_query_falls_back_when_presorted_index_is_empty() {
     let (_temp_dir, engine) = engine_with_sorting_fixture();
-    engine.update_volume('C', VolumeIndex::mark_presorted_dirty);
+    engine.update_volume('C', VolumeIndex::reset_presorted);
 
     assert_eq!(
         result_names(&engine, SortColumn::Name, true),
@@ -412,7 +412,7 @@ fn test_presorted_order_rejects_dirty_or_missing_columns() {
     assert!(vol.presorted_order(SortColumn::DateCreated).is_none());
     assert!(vol.presorted_order(SortColumn::Extension).is_none());
 
-    vol.mark_presorted_dirty();
+    vol.reset_presorted();
     assert!(
         vol.presorted_order(SortColumn::Name).is_none(),
         "a dirty presorted index is not a valid order"

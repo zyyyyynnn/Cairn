@@ -649,6 +649,9 @@ impl CairnApp {
         cx: &mut Context<'_, Self>,
         result: Result<(PathBuf, String), UpdateError>,
     ) {
+        if !matches!(self.update_state, UpdateState::Downloading(_)) {
+            return;
+        }
         let UpdateState::Downloading(release) = std::mem::take(&mut self.update_state) else {
             return;
         };
@@ -712,9 +715,9 @@ impl CairnApp {
             });
         });
         cx.spawn(async move |_this, cx| {
-            let Ok(outcome) = rx.await else {
-                return;
-            };
+            let outcome = rx
+                .await
+                .unwrap_or_else(|_| InstallLaunchOutcome::Failed("installer task stopped".into()));
             let _ = cx.update_window(handle, |_, window, cx| {
                 if let Some(view) = view.upgrade() {
                     view.update(cx, |this, cx| {

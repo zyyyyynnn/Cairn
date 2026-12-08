@@ -773,3 +773,50 @@ mod confirmation_i18n_tests {
         }
     }
 }
+
+#[cfg(test)]
+mod build_menu_tests {
+    use crate::shell::commands::ToggleSidebar;
+    use crate::view::menu::entry_item;
+    use crate::view::{MenuEntry, MenuTrailing};
+    use gpui_kit::component::menu::PopupMenuItem;
+    use gpui_kit::gpui::SharedString;
+
+    fn action_item(disabled: bool) -> PopupMenuItem {
+        let entry = MenuEntry {
+            label: SharedString::from("Sidebar"),
+            checked: true,
+            radio: true,
+            disabled,
+            action: None,
+            command: None,
+            on_select: None,
+            hint: None,
+            submenu: None,
+            trailing: MenuTrailing::None,
+            separates: false,
+        };
+        entry_item(&entry, entry.label.clone()).action(Box::new(ToggleSidebar))
+    }
+
+    #[test]
+    fn entry_item_propagates_disabled_state() {
+        match action_item(true) {
+            PopupMenuItem::Item {
+                disabled,
+                checked,
+                action,
+                ..
+            } => {
+                assert!(disabled, "a disabled entry must disable its menu item");
+                assert!(checked);
+                assert!(action.is_some());
+            }
+            _ => panic!("radio action entries build standard items"),
+        }
+        match action_item(false) {
+            PopupMenuItem::Item { disabled, .. } => assert!(!disabled),
+            _ => panic!("radio action entries build standard items"),
+        }
+    }
+}

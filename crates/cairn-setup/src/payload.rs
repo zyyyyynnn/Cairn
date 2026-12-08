@@ -97,7 +97,7 @@ pub fn append_payload(exe: &Path, msi: &Path) -> Result<(), PayloadError> {
     Ok(())
 }
 
-pub(crate) fn has_payload(exe: &Path) -> Result<bool, PayloadError> {
+fn has_payload(exe: &Path) -> Result<bool, PayloadError> {
     let logical_len = logical_end_at(exe)?;
     if logical_len < FOOTER_LEN {
         return Ok(false);
@@ -145,6 +145,7 @@ pub(crate) fn msi_for_this_build(
     expected_sha256: Option<&str>,
 ) -> Result<(PathBuf, PathBuf), PayloadError> {
     let payload_dir = crate::platform::create_payload_dir().map_err(PayloadError::Io)?;
+    let mut cleanup = crate::fs_cleanup::CleanupGuard::new(payload_dir.clone());
     let msi = payload_dir.join(crate::identity::MSI_ARTIFACT_NAME);
 
     let prepared = (|| -> Result<(), PayloadError> {
@@ -163,10 +164,8 @@ pub(crate) fn msi_for_this_build(
         Ok(())
     })();
 
-    if let Err(error) = prepared {
-        let _ = crate::fs_cleanup::remove_dir_tree_safe(&payload_dir, &payload_dir);
-        return Err(error);
-    }
+    prepared?;
+    cleanup.disarm();
     Ok((msi, payload_dir))
 }
 
@@ -390,6 +389,7 @@ fn extract_payload_from(file: &mut File, destination: &Path) -> Result<(), Paylo
             .unwrap_or("payload"),
         std::process::id()
     ));
+    let mut cleanup = crate::fs_cleanup::CleanupGuard::new(temporary.clone());
     let outcome = (|| {
         file.seek(SeekFrom::Start(logical_len - FOOTER_LEN - length))?;
         let mut reader = file.take(length);
@@ -417,14 +417,12 @@ fn extract_payload_from(file: &mut File, destination: &Path) -> Result<(), Paylo
         Ok(())
     })();
     let parent = destination.parent().unwrap_or_else(|| Path::new("."));
-    if outcome.is_err() {
-        let _ = crate::fs_cleanup::remove_dir_tree_safe(parent, &temporary);
-        return outcome;
-    }
+    outcome?;
     if destination.exists() {
         crate::fs_cleanup::remove_dir_tree_safe(parent, destination)?;
     }
     std::fs::rename(&temporary, destination)?;
+    cleanup.disarm();
     Ok(())
 }
 

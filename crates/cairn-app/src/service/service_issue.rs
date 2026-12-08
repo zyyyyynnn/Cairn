@@ -4,15 +4,15 @@
 
 //! Why the window cannot show results, and what it may try about that.
 //!
-//! The issue is the window's vocabulary for a service that is unusable (SVC-03, SVC-04). It
+//! The issue is the window's vocabulary for a service that is unusable. It
 //! carries the condition and the recovery the copy may name, so it is derived from the client
 //! error type rather than from a string match on a message.
 //!
 //! ## Design notes
 //! - `ServiceIssue::NotRunning` also covers a registered service whose pipe is not answering yet.
-//! - `ServiceIssue::accessibility_key` names an entry of the NFR-11 announcement registry, not a Fluent key; each issue has its own entry.
+//! - `ServiceIssue::accessibility_key` names an entry of the announcement registry, not a Fluent key; each issue has its own entry.
 //! - `should_try_silent_start` allows one silent SCM start per connection-loss episode and never for a missing service, which gets install guidance instead of elevation.
-//! - `ServiceBandAction` offers only actions that can change the outcome (SVC-04); issues cleared outside the app make the band name that recovery and offer no control.
+//! - `ServiceBandAction` offers only actions that can change the outcome; issues cleared outside the app make the band name that recovery and offer no control.
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ServiceIssue {

@@ -3,13 +3,13 @@
 // SPDX-License-Identifier: Apache-2.0
 
 //! Result table model: the fetched row window, selection, sort, and the viewport state that drives
-//! windowed rendering (UI-02).
+//! windowed rendering.
 //!
 //! The table owns viewport state only. Rendering a row stays with the view, and the view asks
 //! [`visible_range`] which absolute row indices the current scroll position actually requires. The
 //! scroll extent is the server-reported `total_rows`, so the scrollbar reflects the whole result set
 //! even while a smaller window has arrived; indices outside [`TableState::loaded_range`] render as
-//! loading placeholders and are fetched through the QRY-07 `(offset, limit)` contract.
+//! loading placeholders and are fetched through the `(offset, limit)` contract.
 //!
 //! Row indices handed to this type are always *absolute* positions in the result set, never
 //! positions inside `rows`, so selection and keyboard navigation keep working when the fetched
@@ -119,14 +119,6 @@ impl SelectionSnapshot {
     fn is_empty(&self) -> bool {
         self.selected.is_empty() && self.focused.is_none() && self.anchor.is_none()
     }
-
-    fn may_match_row(&self, row: &FileRowData) -> bool {
-        if row.frn != 0 {
-            self.indexed_frns.contains(&(row.source_id, row.frn))
-        } else {
-            self.has_local
-        }
-    }
 }
 
 #[derive(Debug, Default)]
@@ -204,6 +196,33 @@ impl TableState {
             && self.last_visible_end <= self.fresh_page_end
     }
 
+    fn for_each_ranked(
+        rows: &VecDeque<FileRowData>,
+        rows_offset: usize,
+        range: Range<usize>,
+        include: impl Fn(&FileRowData) -> bool,
+        mut visit: impl FnMut(usize, &FileRowData, RowOccurrence),
+    ) {
+        let mut counts: HashMap<RowKey, usize> = HashMap::new();
+        for ix in range {
+            let Some(local) = ix.checked_sub(rows_offset) else {
+                continue;
+            };
+            let Some(row) = rows.get(local) else {
+                continue;
+            };
+            if !include(row) {
+                continue;
+            }
+            let key = RowKey::of(row);
+            let rank = *counts
+                .entry(key.clone())
+                .and_modify(|c| *c += 1)
+                .or_insert(0);
+            visit(ix, row, RowOccurrence { key, rank });
+        }
+    }
+
     fn capture_selection(&self, generation: u64) -> Option<SelectionSnapshot> {
         if self.selected_indices.is_empty()
             && self.focused_idx.is_none()
@@ -211,43 +230,41 @@ impl TableState {
         {
             return None;
         }
-        let mut counts: HashMap<RowKey, usize> = HashMap::new();
         let mut indexed_frns = HashSet::new();
         let mut has_local = false;
         let mut selected = HashSet::new();
         let mut focused = None;
         let mut anchor = None;
 
-        for ix in self.loaded_range() {
-            let Some(row) = self.row(ix) else {
-                continue;
-            };
-            let key = RowKey::of(row);
-            let rank = *counts
-                .entry(key.clone())
-                .and_modify(|c| *c += 1)
-                .or_insert(0);
-            let is_selected = self.selected_indices.contains(&ix);
-            let is_focused = self.focused_idx == Some(ix);
-            let is_anchor = self.selection_anchor == Some(ix);
-            if is_selected || is_focused || is_anchor {
-                if row.frn != 0 {
-                    indexed_frns.insert((row.source_id, row.frn));
-                } else {
-                    has_local = true;
+        let range = self.loaded_range();
+        let rows_offset = self.rows_offset;
+        Self::for_each_ranked(
+            &self.rows,
+            rows_offset,
+            range,
+            |_| true,
+            |ix, row, occ| {
+                let is_selected = self.selected_indices.contains(&ix);
+                let is_focused = self.focused_idx == Some(ix);
+                let is_anchor = self.selection_anchor == Some(ix);
+                if is_selected || is_focused || is_anchor {
+                    if row.frn != 0 {
+                        indexed_frns.insert((row.source_id, row.frn));
+                    } else {
+                        has_local = true;
+                    }
+                    if is_selected {
+                        selected.insert(occ.clone());
+                    }
+                    if is_focused {
+                        focused = Some(occ.clone());
+                    }
+                    if is_anchor {
+                        anchor = Some(occ);
+                    }
                 }
-                let occ = RowOccurrence { key, rank };
-                if is_selected {
-                    selected.insert(occ.clone());
-                }
-                if is_focused {
-                    focused = Some(occ.clone());
-                }
-                if is_anchor {
-                    anchor = Some(occ);
-                }
-            }
-        }
+            },
+        );
         if selected.is_empty() && focused.is_none() && anchor.is_none() {
             return None;
         }
@@ -274,41 +291,43 @@ impl TableState {
             self.selection_anchor = None;
         }
 
-        let mut counts: HashMap<RowKey, usize> = HashMap::new();
-        for ix in range {
-            let Some(row) = self.row(ix) else {
-                continue;
-            };
-            if !snapshot.may_match_row(row) {
-                continue;
-            }
-            let key = RowKey::of(row);
-            let rank = *counts
-                .entry(key.clone())
-                .and_modify(|c| *c += 1)
-                .or_insert(0);
-            let occ = RowOccurrence { key, rank };
-            let matched_selected = if consume_matched {
-                snapshot.selected.remove(&occ)
-            } else {
-                snapshot.selected.contains(&occ)
-            };
-            if matched_selected {
-                self.selected_indices.insert(ix);
-            }
-            if snapshot.focused.as_ref() == Some(&occ) {
-                self.focused_idx = Some(ix);
-                if consume_matched {
-                    snapshot.focused = None;
+        let indexed_frns = snapshot.indexed_frns.clone();
+        let has_local = snapshot.has_local;
+        let rows_offset = self.rows_offset;
+        Self::for_each_ranked(
+            &self.rows,
+            rows_offset,
+            range,
+            |row| {
+                if row.frn != 0 {
+                    indexed_frns.contains(&(row.source_id, row.frn))
+                } else {
+                    has_local
                 }
-            }
-            if snapshot.anchor.as_ref() == Some(&occ) {
-                self.selection_anchor = Some(ix);
-                if consume_matched {
-                    snapshot.anchor = None;
+            },
+            |ix, _row, occ| {
+                let matched_selected = if consume_matched {
+                    snapshot.selected.remove(&occ)
+                } else {
+                    snapshot.selected.contains(&occ)
+                };
+                if matched_selected {
+                    self.selected_indices.insert(ix);
                 }
-            }
-        }
+                if snapshot.focused.as_ref() == Some(&occ) {
+                    self.focused_idx = Some(ix);
+                    if consume_matched {
+                        snapshot.focused = None;
+                    }
+                }
+                if snapshot.anchor.as_ref() == Some(&occ) {
+                    self.selection_anchor = Some(ix);
+                    if consume_matched {
+                        snapshot.anchor = None;
+                    }
+                }
+            },
+        );
 
         if !self.selected_indices.is_empty() {
             if self.focused_idx.is_none() {
@@ -327,7 +346,13 @@ impl TableState {
             rows.truncate(MAX_LOADED_ROWS);
         }
         let fresh_page_end = rows.len().min(total_rows);
-        let needs_revalidate = self.rows_offset != 0 || total_rows > fresh_page_end;
+        let adopting_top_page = self.rows_offset == 0 || self.rows_offset >= total_rows;
+        let stale_loaded_end = if self.rows_offset == 0 {
+            self.rows.len().min(total_rows)
+        } else {
+            0
+        };
+        let needs_revalidate = !adopting_top_page || stale_loaded_end > fresh_page_end;
 
         if !needs_revalidate
             && self.rows_offset == 0
@@ -367,6 +392,10 @@ impl TableState {
                     *slot = fresh;
                 }
             }
+        } else if self.rows_offset >= total_rows {
+            self.rows_offset = 0;
+            rows.truncate(total_rows);
+            self.rows = VecDeque::from(rows);
         }
         // See docs/engineering/performance.md#21-流式与虚拟化.
         let keep = total_rows
@@ -382,7 +411,7 @@ impl TableState {
         self.selected_indices.clear();
         self.focused_idx = None;
         self.selection_anchor = None;
-        self.revalidate = self.rows_offset != 0 || total_rows > self.fresh_page_end;
+        self.revalidate = needs_revalidate;
 
         if let Some(mut snapshot) = snapshot {
             if self.rows_offset == 0 && self.fresh_page_end > 0 {

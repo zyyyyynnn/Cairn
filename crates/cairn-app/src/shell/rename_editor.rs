@@ -3,7 +3,7 @@
 // SPDX-License-Identifier: Apache-2.0
 
 //! In-place rename editor: opening on the single selected result, submitting the typed name to
-//! the shell, and settling the row and focus when the write answers (UI-05).
+//! the shell, and settling the row and focus when the write answers.
 
 use crate::app::{CairnApp, join_row_path};
 use crate::shell::commands::RenameSelected;

@@ -302,11 +302,13 @@ fn skip_raw_string(
     i
 }
 pub(crate) fn collect_rust_files(workspace: &Path) -> Result<Vec<PathBuf>, String> {
-    for manifest in xtask::versioning::workspace_members(workspace)? {
-        let Some(member) = manifest.parent() else {
-            continue;
-        };
-        fs::read_dir(member).map_err(|err| format!("{}: {err}", member.display()))?;
+    if workspace.join("Cargo.toml").is_file() {
+        for manifest in xtask::versioning::workspace_members(workspace)? {
+            let Some(member) = manifest.parent() else {
+                continue;
+            };
+            fs::read_dir(member).map_err(|err| format!("{}: {err}", member.display()))?;
+        }
     }
     let mut files = Vec::new();
     collect_rs_recursive(workspace, &mut files)?;
@@ -315,7 +317,7 @@ pub(crate) fn collect_rust_files(workspace: &Path) -> Result<Vec<PathBuf>, Strin
     Ok(files)
 }
 
-fn collect_rs_recursive(dir: &Path, files: &mut Vec<PathBuf>) -> Result<(), String> {
+pub(crate) fn collect_rs_recursive(dir: &Path, files: &mut Vec<PathBuf>) -> Result<(), String> {
     let entries = fs::read_dir(dir).map_err(|err| format!("{}: {err}", dir.display()))?;
     for entry in entries {
         let entry = entry.map_err(|err| format!("{}: {err}", dir.display()))?;
@@ -340,6 +342,158 @@ fn collect_rs_recursive(dir: &Path, files: &mut Vec<PathBuf>) -> Result<(), Stri
     Ok(())
 }
 
+pub(crate) const INCLUDE_SITES: &[(&str, &str)] = &[
+    (
+        "crates/cairn-app/build.rs",
+        "../../crates/shared/build_winres.rs",
+    ),
+    (
+        "crates/cairn-app/build.rs",
+        "../../crates/shared/identity.rs",
+    ),
+    (
+        "crates/cairn-cli/build.rs",
+        "../../crates/shared/build_winres.rs",
+    ),
+    (
+        "crates/cairn-cli/build.rs",
+        "../../crates/shared/identity.rs",
+    ),
+    (
+        "crates/cairn-core/src/format.rs",
+        "../../shared/format_count.rs",
+    ),
+    (
+        "crates/cairn-install-guard/build.rs",
+        "../../crates/shared/build_winres.rs",
+    ),
+    (
+        "crates/cairn-protocol/src/lib.rs",
+        "../../shared/identity.rs",
+    ),
+    (
+        "crates/cairn-service/build.rs",
+        "../../crates/shared/build_winres.rs",
+    ),
+    (
+        "crates/cairn-service/build.rs",
+        "../../crates/shared/identity.rs",
+    ),
+    (
+        "crates/cairn-service/src/lib.rs",
+        "../../shared/win32_descriptor.rs",
+    ),
+    (
+        "crates/cairn-service/src/lib.rs",
+        "../../shared/win32_wide.rs",
+    ),
+    (
+        "crates/cairn-setup-bin/build.rs",
+        "../../crates/shared/build_winres.rs",
+    ),
+    ("crates/cairn-setup/src/lib.rs", "../../shared/identity.rs"),
+    (
+        "crates/cairn-setup/src/lib.rs",
+        "../../shared/win32_descriptor.rs",
+    ),
+    (
+        "crates/cairn-setup/src/lib.rs",
+        "../../shared/win32_path.rs",
+    ),
+    (
+        "crates/cairn-setup/src/lib.rs",
+        "../../shared/win32_wide.rs",
+    ),
+    (
+        "crates/cairn-worker/build.rs",
+        "../../crates/shared/build_winres.rs",
+    ),
+    (
+        "crates/cairn-worker/build.rs",
+        "../../crates/shared/identity.rs",
+    ),
+    (
+        "crates/cairn-worker/src/lib.rs",
+        "../../shared/win32_path.rs",
+    ),
+    (
+        "crates/cairn-worker/src/lib.rs",
+        "../../shared/win32_wide.rs",
+    ),
+    ("xtask/build.rs", "../crates/shared/build_winres.rs"),
+    ("xtask/build.rs", "../crates/shared/identity.rs"),
+    (
+        "xtask/src/output/mod.rs",
+        "../../../crates/shared/format_count.rs",
+    ),
+];
+
+pub(crate) fn include_paths_in(text: &str) -> Vec<String> {
+    struct IncludeVisitor {
+        found: Vec<String>,
+    }
+
+    fn is_include_macro(path: &syn::Path) -> bool {
+        let idents: Vec<String> = path
+            .segments
+            .iter()
+            .map(|segment| segment.ident.to_string())
+            .collect();
+        matches!(idents.as_slice(), [single] if single == "include")
+            || matches!(
+                idents.as_slice(),
+                [prefix, name] if (prefix == "std" || prefix == "core") && name == "include"
+            )
+    }
+
+    impl<'ast> syn::visit::Visit<'ast> for IncludeVisitor {
+        fn visit_macro(&mut self, mac: &'ast syn::Macro) {
+            if is_include_macro(&mac.path) {
+                if let Ok(lit) = syn::parse2::<syn::LitStr>(mac.tokens.clone()) {
+                    let value = lit.value();
+                    if value.contains("shared/") {
+                        self.found.push(value);
+                    }
+                } else {
+                    let raw = mac.tokens.to_string();
+                    if raw.contains("shared/") {
+                        self.found.push(raw);
+                    }
+                }
+            }
+            syn::visit::visit_macro(self, mac);
+        }
+    }
+
+    let Ok(parsed) = syn::parse_file(text) else {
+        return Vec::new();
+    };
+    let mut visitor = IncludeVisitor { found: Vec::new() };
+    syn::visit::visit_file(&mut visitor, &parsed);
+    visitor.found
+}
+
+pub(crate) fn include_inventory_violations(
+    actual: &std::collections::BTreeSet<(String, String)>,
+) -> Vec<String> {
+    let expected: std::collections::BTreeSet<(String, String)> = INCLUDE_SITES
+        .iter()
+        .map(|(rel, path)| (rel.to_string(), path.to_string()))
+        .collect();
+    let mut violations = Vec::new();
+    for (rel, path) in actual.difference(&expected) {
+        violations.push(format!(
+            "{rel}: uninventoried shared include `{path}`; record the boundary decision in INCLUDE_SITES before adding a site"
+        ));
+    }
+    for (rel, path) in expected.difference(actual) {
+        violations.push(format!(
+            "{rel}: inventoried shared include `{path}` is missing"
+        ));
+    }
+    violations
+}
+
 #[cfg(test)]
 mod tests {
     use super::scan_rust_source;
@@ -352,6 +506,14 @@ mod tests {
             scanned.code_lines,
             vec![(1, "let x = ; ".to_string()), (2, "let y = 1;".to_string())]
         );
+    }
+
+    #[test]
+    fn empty_char_literal_quotes_do_not_swallow_following_code_or_comments() {
+        let scanned = scan_rust_source("let a = ''; // marker\nlet b = 'x';\n");
+        assert_eq!(scanned.comments, vec![(1, " marker".to_string())]);
+        assert_eq!(scanned.code_lines[0], (1, "let a = ''; ".to_string()));
+        assert_eq!(scanned.code_lines[1], (2, "let b = ;".to_string()));
     }
 
     #[test]
@@ -379,6 +541,23 @@ mod tests {
             scanned.code_lines[0].1.contains("let r ="),
             "code before the raw string stays: {:?}",
             scanned.code_lines[0].1
+        );
+    }
+
+    #[test]
+    fn include_paths_handles_multiline_std_include_and_ignores_comments() {
+        let source = concat!(
+            "// include!(\"../../shared/commented.rs\");\n",
+            "/* include!(\"../../shared/block_commented.rs\"); */\n",
+            "include!(\n    \"../../shared/multiline.rs\"\n);\n",
+            "std::include!(\"../../shared/qualified.rs\");\n",
+        );
+        assert_eq!(
+            super::include_paths_in(source),
+            vec![
+                "../../shared/multiline.rs".to_string(),
+                "../../shared/qualified.rs".to_string(),
+            ]
         );
     }
 }

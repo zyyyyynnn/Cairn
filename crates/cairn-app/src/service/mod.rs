@@ -7,6 +7,7 @@
 
 pub(crate) mod config_submission;
 pub(crate) mod elevation;
+pub(crate) mod folder_source_tasks;
 pub(crate) mod ipc_tasks;
 pub(crate) mod live_refresh;
 pub(crate) mod service_control;

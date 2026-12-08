@@ -124,7 +124,6 @@ impl ContentPipeline {
 
     pub(super) fn set_state(&self, state: ContentIndexState) {
         self.status.write().unwrap().state = state;
-        #[cfg(test)]
         self.notify_status_changed();
     }
 
@@ -137,7 +136,6 @@ impl ContentPipeline {
             status.index_bytes = bytes;
             status.last_updated_ts = 0;
         }
-        #[cfg(test)]
         self.notify_status_changed();
     }
 
@@ -149,13 +147,11 @@ impl ContentPipeline {
             status.index_bytes = 0;
             status.last_updated_ts = 0;
         }
-        #[cfg(test)]
         self.notify_status_changed();
     }
 
     pub(super) fn set_progress(&self, processed: u64, total: u64) {
         self.status.write().unwrap().state = ContentIndexState::Backfilling { processed, total };
-        #[cfg(test)]
         self.notify_status_changed();
     }
 
@@ -167,14 +163,12 @@ impl ContentPipeline {
             status.index_bytes = bytes;
             status.last_updated_ts = unix_now();
         }
-        #[cfg(test)]
         self.notify_status_changed();
     }
 
     pub(super) fn set_error(&self, message: String) {
         self.remove_backfill_marker();
         self.status.write().unwrap().state = ContentIndexState::Error(message);
-        #[cfg(test)]
         self.notify_status_changed();
     }
 
@@ -523,11 +517,6 @@ impl ContentPipeline {
 }
 
 impl MultiVolumeEngine {
-    #[cfg(test)]
-    pub(super) fn content_searcher(&self) -> Option<Arc<ContentSearcher>> {
-        self.content_pipeline.searcher()
-    }
-
     pub(crate) fn get_or_create_content_searcher(&self) -> Option<Arc<ContentSearcher>> {
         self.content_pipeline.get_or_create_searcher()
     }
@@ -555,11 +544,6 @@ impl MultiVolumeEngine {
     pub(super) fn set_content_error(&self, message: String) {
         self.content_pipeline.set_error(message);
         self.bump_index_revision();
-    }
-
-    #[cfg(test)]
-    pub(super) fn backfill_marker_path(&self) -> PathBuf {
-        self.content_pipeline.backfill_marker_path()
     }
 
     pub(super) fn remove_backfill_marker(&self) {

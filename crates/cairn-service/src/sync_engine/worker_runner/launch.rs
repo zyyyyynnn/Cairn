@@ -115,20 +115,8 @@ impl RunningProcess {
     pub(super) fn terminate(&mut self) {
         #[cfg(windows)]
         match self {
-            RunningProcess::Windows { process, .. } => {
-                use windows_sys::Win32::System::Threading::{
-                    TerminateProcess, WaitForSingleObject,
-                };
-
-                let handle = process.get();
-                // SAFETY: handle is owned by the running worker process guard.
-                unsafe {
-                    let _ = TerminateProcess(handle, 1);
-                }
-                // SAFETY: the terminated process handle remains valid for the bounded wait.
-                unsafe {
-                    let _ = WaitForSingleObject(handle, 10_000);
-                }
+            RunningProcess::Windows { process, _job: job } => {
+                terminate_job_and_wait(job, process);
             }
         }
         #[cfg(not(windows))]
@@ -138,6 +126,46 @@ impl RunningProcess {
                 let _ = child.wait();
             }
         }
+    }
+
+    pub(super) fn finish_after_exit(self) {
+        #[cfg(windows)]
+        {
+            use windows_sys::Win32::System::JobObjects::TerminateJobObject;
+            match self {
+                RunningProcess::Windows { _job: job, .. } => {
+                    // SAFETY: `job` owns the worker job handle; terminating it after the main
+                    // worker has exited kills any grandchild that inherited the pipe write ends.
+                    unsafe {
+                        let _ = TerminateJobObject(job.get(), 1);
+                    }
+                }
+            }
+        }
+        #[cfg(not(windows))]
+        {
+            drop(self);
+        }
+    }
+}
+
+#[cfg(windows)]
+fn terminate_job_and_wait(job: &OwnedHandle, process: &OwnedHandle) {
+    use windows_sys::Win32::System::JobObjects::TerminateJobObject;
+    use windows_sys::Win32::System::Threading::{TerminateProcess, WaitForSingleObject};
+
+    // SAFETY: job owns the worker job handle; terminating the job first also
+    // terminates grandchildren that inherited the pipe write ends.
+    unsafe {
+        let _ = TerminateJobObject(job.get(), 1);
+    }
+    // SAFETY: process owns the worker process handle.
+    unsafe {
+        let _ = TerminateProcess(process.get(), 1);
+    }
+    // SAFETY: the terminated process handle remains valid for the bounded wait.
+    unsafe {
+        let _ = WaitForSingleObject(process.get(), 10_000);
     }
 }
 
@@ -156,16 +184,7 @@ impl SuspendedProcess {
             return;
         }
         self.armed = false;
-        use windows_sys::Win32::System::Threading::{TerminateProcess, WaitForSingleObject};
-
-        // SAFETY: process owns the suspended worker process handle.
-        unsafe {
-            let _ = TerminateProcess(self.process.get(), 1);
-        }
-        // SAFETY: the terminated process handle remains valid for the bounded wait.
-        unsafe {
-            let _ = WaitForSingleObject(self.process.get(), 10_000);
-        }
+        terminate_job_and_wait(&self.job, &self.process);
     }
 
     fn into_handles(self) -> (OwnedHandle, OwnedHandle, OwnedHandle) {
@@ -244,6 +263,20 @@ fn worker_standard_handles() -> Result<WorkerStandardHandles, String> {
     }
     let stderr_read = OwnedHandle(stderr_read);
     let stderr_write = OwnedHandle(stderr_write);
+    {
+        use windows_sys::Win32::Foundation::{HANDLE_FLAG_INHERIT, SetHandleInformation};
+        // SAFETY: the read end is owned by the guard above and stays open across the call.
+        let stdout_cleared =
+            unsafe { SetHandleInformation(stdout_read.get(), HANDLE_FLAG_INHERIT, 0) };
+        // SAFETY: the read end is owned by the guard above and stays open across the call.
+        let stderr_cleared =
+            unsafe { SetHandleInformation(stderr_read.get(), HANDLE_FLAG_INHERIT, 0) };
+        if stdout_cleared == 0 || stderr_cleared == 0 {
+            return Err(last_error(
+                "could not clear the inherit flag on CairnWorker pipe read ends",
+            ));
+        }
+    }
     // SAFETY: the returned handle is a readable NUL device handle or null on failure.
     let stdin = unsafe {
         CreateFileW(
@@ -256,7 +289,7 @@ fn worker_standard_handles() -> Result<WorkerStandardHandles, String> {
             std::ptr::null_mut(),
         )
     };
-    if stdin.is_null() {
+    if stdin.is_null() || stdin == windows_sys::Win32::Foundation::INVALID_HANDLE_VALUE {
         return Err(last_error("could not open NUL stdin for CairnWorker"));
     }
     Ok(WorkerStandardHandles {

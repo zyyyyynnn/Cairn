@@ -150,11 +150,15 @@ pub(crate) fn spawn_folder_watcher(
                     )
                 };
                 if issued == 0 {
+                    let startup = ready_tx.is_some();
                     if let Some(tx) = ready_tx.take() {
                         let _ = tx.send(false);
                     }
                     if !pending.is_empty() {
                         on_events(std::mem::take(&mut pending));
+                    }
+                    if !startup {
+                        on_events(vec![FolderWatchEvent::WatchFailed]);
                     }
                     break;
                 }

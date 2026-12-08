@@ -11,7 +11,7 @@ use crate::shell::theme::{HAIRLINE, ShellTokens, overlay_scrollbar, tabular_figu
 use crate::table::model::format_timestamp;
 use cairn_core::format::format_count;
 use cairn_core::format_size_bytes;
-use cairn_protocol::status::{IndexJournalEntry, IndexJournalStatus, JournalChangeKind};
+use cairn_protocol::status::{IndexJournalEntry, IndexJournalStatus};
 use fluent_bundle::FluentArgs;
 use gpui_kit::assets::IconName as AssetIconName;
 use gpui_kit::base::Disableable;
@@ -22,10 +22,6 @@ use gpui_kit::component::spinner::Spinner;
 use gpui_kit::component::switch::Switch;
 use gpui_kit::component::{ActiveTheme as _, Sizable as _, WindowExt as _, h_flex, v_flex};
 use gpui_kit::gpui::*;
-
-pub(crate) fn change_kind_label_key(kind: JournalChangeKind) -> String {
-    format!("journal_kind_{}", kind.key())
-}
 
 pub(crate) fn journal_summary_text(
     i18n: &I18nManager,
@@ -320,7 +316,7 @@ fn render_journal_row(
     tokens: &ShellTokens,
 ) -> AnyElement {
     let timestamp = format_timestamp(entry.timestamp_ts);
-    let kind_label = i18n.get_text(&change_kind_label_key(entry.kind));
+    let kind_label = i18n.get_text(&format!("journal_kind_{}", entry.kind.key()));
     let old_path_line = entry.old_path.as_ref().map(|old| {
         let mut args = FluentArgs::new();
         args.set("path", old.as_str());
@@ -814,7 +810,7 @@ mod tests {
             JournalChangeKind::AttributeChanged,
             JournalChangeKind::OverflowRescan,
         ] {
-            let key = super::change_kind_label_key(kind);
+            let key = format!("journal_kind_{}", kind.key());
             for locale in ["zh-CN", "en-US"] {
                 let i18n = I18nManager::new(locale);
                 let text = i18n

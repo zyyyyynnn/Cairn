@@ -12,12 +12,11 @@ import {
 import { R2Client } from "./s3.mjs";
 
 const SCCACHE_PREFIX = "sccache/";
-// Cloudflare bills R2 storage in decimal GB; the sccache budget below is binary GiB.
-// The 85% decimal-quota warning line sits just under the binary budget, so both
-// constraints trip at roughly the same active-usage level by design.
+// Cloudflare bills R2 storage in decimal GB; the sccache budget below is also
+// decimal, so the budget trips before the 85% decimal-quota warning line.
 const FREE_TIER_BYTES = 10_000_000_000;
 const FREE_TIER_WARNING_RATIO = 0.85;
-const SCCACHE_BUDGET_BYTES = 8 * 1024 * 1024 * 1024;
+const SCCACHE_BUDGET_BYTES = 8_000_000_000;
 const LEGACY_PREFIXES = ["cairn/", "cairn-pr/"];
 const MUTANTS_SLOT = "windows-mutants";
 const SCCACHE_MAX_AGE_MS = 14 * 24 * 60 * 60 * 1000;
@@ -208,10 +207,19 @@ async function main() {
     let deletedBytes = 0;
     let remainingBytes = 0;
 
-    for (const obj of legacyObjects) {
-      await client.deleteObject(obj.key);
-      deleted++;
-      deletedBytes += obj.size;
+    for (let i = 0; i < legacyObjects.length; i += 1000) {
+      const batch = legacyObjects.slice(i, i + 1000);
+      const result = await client.deleteObjects(batch.map((obj) => obj.key));
+      const deletedKeys = new Set(result.deletedKeys || []);
+      deleted += deletedKeys.size;
+      deletedBytes += batch
+        .filter((obj) => deletedKeys.has(obj.key))
+        .reduce((sum, obj) => sum + obj.size, 0);
+      if (result.failures.length > 0) {
+        throw new Error(
+          `legacy object batch delete failures: ${result.failures.map((failure) => `${failure.key}: ${failure.code}`).join("; ")}`,
+        );
+      }
     }
 
     const mainToolchainHead = await client.headObject(`${R2_PREFIX}/toolchain/main/windows-x64.tar.zst`);

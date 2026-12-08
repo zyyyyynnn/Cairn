@@ -6,7 +6,7 @@
 //!
 //! Ordering matters for security: the data locations are created and their access control enforced
 //! *before* `service.toml` is read, so a configuration planted by an unprivileged account is never
-//! applied (SPEC SET-02, SVC-05). Only a configuration file that does not exist falls back to
+//! applied. Only a configuration file that does not exist falls back to
 //! defaults; a file that exists but cannot be parsed or is not trusted fails the startup before an
 //! engine or pipe is built, because the defaults would open the query pipe to standard users.
 
@@ -38,7 +38,7 @@ pub struct ServiceRuntime {
 }
 
 impl ServiceRuntime {
-    /// Builds the runtime over the SPEC SET-02 data locations of the current machine.
+    /// Builds the runtime over the data locations of the current machine.
     pub fn build() -> Result<Self, StartupError> {
         Self::build_at(&default_service_data_root())
     }
@@ -66,7 +66,7 @@ impl ServiceRuntime {
     }
 
     /// Serves the pipe until `shutdown` resolves, keeping the index current in the background, and
-    /// persists the indexes on the way out (IDX-04, NFR-09). A control-channel failure is returned
+    /// persists the indexes on the way out. A control-channel failure is returned
     /// after the index is saved, so the host exits with a failure status instead of looking stopped.
     pub async fn run(
         self,
@@ -124,7 +124,6 @@ impl ServiceRuntime {
         });
 
         engine.start();
-        engine.ensure_folder_sources_loaded();
         engine.spawn_property_extraction();
 
         let engine_recovery = engine.clone();
@@ -141,13 +140,16 @@ impl ServiceRuntime {
                 tokio::time::Instant::now() + Duration::from_secs(SNAPSHOT_RESCAN_PERIOD_SECS);
 
             loop {
-                let deadline = next_rebuild_retry.min(next_snapshot_rescan);
                 let notified = recovery_notify.notified();
                 tokio::pin!(notified);
                 notified.as_mut().enable();
-                tokio::select! {
-                    _ = tokio::time::sleep_until(deadline) => {}
-                    _ = &mut notified => {}
+                let deadline = next_rebuild_retry.min(next_snapshot_rescan);
+                let config_changed = tokio::select! {
+                    _ = tokio::time::sleep_until(deadline) => false,
+                    _ = &mut notified => true,
+                };
+                if config_changed {
+                    next_rebuild_retry = tokio::time::Instant::now();
                 }
                 let now = tokio::time::Instant::now();
 
@@ -206,7 +208,10 @@ impl ServiceRuntime {
                     notified.await;
                     continue;
                 }
-                let deadline = last_rescan + Duration::from_secs(secs);
+                let Some(deadline) = last_rescan.checked_add(Duration::from_secs(secs)) else {
+                    last_rescan = tokio::time::Instant::now();
+                    continue;
+                };
                 let due = tokio::select! {
                     _ = tokio::time::sleep_until(deadline) => true,
                     _ = &mut notified => false,
@@ -221,6 +226,7 @@ impl ServiceRuntime {
                     }
                     Err(e) => {
                         error!("Folder rescan task panicked: {}", e);
+                        last_rescan = tokio::time::Instant::now();
                     }
                 }
             }
@@ -243,6 +249,7 @@ impl ServiceRuntime {
         persist_task.abort();
         recovery_task.abort();
         folder_rescan_task.abort();
+        let _ = tokio::join!(usn_task, persist_task, recovery_task, folder_rescan_task);
         engine.stop_content_worker();
         engine.stop_property_extraction();
 

@@ -163,3 +163,24 @@ pub(crate) fn all_commands() -> Vec<GroupCommand> {
     }
     commands
 }
+
+pub(crate) fn label_carries_mnemonic(text: &str) -> bool {
+    let chars: Vec<char> = text.chars().collect();
+    for (index, ch) in chars.iter().enumerate() {
+        if !matches!(ch, '(' | '（') {
+            continue;
+        }
+        let inner: String = chars[index + 1..]
+            .iter()
+            .take_while(|c| **c != ')' && **c != '）')
+            .filter(|c| **c != '&' && !c.is_whitespace())
+            .collect();
+        let mut letters = inner.chars();
+        if let (Some(letter), None) = (letters.next(), letters.next())
+            && letter.is_ascii_alphabetic()
+        {
+            return true;
+        }
+    }
+    false
+}

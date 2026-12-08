@@ -64,12 +64,12 @@ jobs:
           filters: |
             code:
               - '**'
-              - '!README.md'
               - '!docs/**'
               - '!**/*.md'
               - '!.codegraph/**'
               - '!.agents/**'
               - '!skills-lock.json'
+              - '!.github/ISSUE_TEMPLATE/**'
       - id: classify
         env:
           EVENT: ${{ github.event_name }}
@@ -101,11 +101,11 @@ jobs:
             case "$file" in
               Cargo.toml|Cargo.lock|rust-toolchain.toml|.cargo/config.toml|.github/workflows/ci.yml|.github/actions/*) shared=true ;;
               .config/nextest.toml) engine=true; desktop_tests=true; tools=true ;;
-              clippy.toml|deny.toml|.github/workflows/*|.github/ISSUE_TEMPLATE/*) tools=true ;;
+              clippy.toml|deny.toml|.github/workflows/*) tools=true ;;
               crates/cairn-service/Cargo.toml|crates/cairn-service/build.rs) engine=true; bench=true; packaging=true ;;
               crates/cairn-cli/Cargo.toml|crates/cairn-cli/build.rs|crates/cairn-worker/Cargo.toml|crates/cairn-worker/build.rs) engine=true; packaging=true ;;
               crates/cairn-setup/*) packaging=true; desktop_tests=true ;;
-              xtask/src/package.rs|xtask/src/signing.rs|xtask/src/versioning.rs|xtask/src/lib.rs|xtask/Cargo.toml|xtask/build.rs|crates/cairn-setup-bin/*|crates/cairn-install-guard/*) packaging=true ;;
+              xtask/src/package.rs|xtask/src/package/*|xtask/src/signing.rs|xtask/src/versioning.rs|xtask/src/lib.rs|xtask/Cargo.toml|xtask/build.rs|crates/cairn-setup-bin/*|crates/cairn-install-guard/*) packaging=true ;;
               xtask/src/bench.rs) bench=true; tools=true ;;
               xtask/src/main.rs) bench=true; packaging=true; tools=true ;;
               xtask/*) tools=true ;;
@@ -114,8 +114,8 @@ jobs:
               crates/cairn-client/*) shared_engine=true ;;
               crates/cairn-ntfs/*|crates/cairn-content/*|crates/cairn-service/*) engine=true; bench=true ;;
               crates/cairn-worker/*|crates/cairn-cli/*) engine=true ;;
-              # Neutral paths mirror the paths-filter exclusions above; keep both in sync.
-              .codegraph/*|.agents/*|skills-lock.json) ;;
+              # Neutral paths are no-ops here; keep in sync with the paths-filter exclusions above.
+              .codegraph/*|.agents/*|skills-lock.json|.github/ISSUE_TEMPLATE/*) ;;
               *) other=true ;;
             esac
           done < <(jq -r '.[]' <<< "${CODE_FILES:-[]}")
@@ -165,19 +165,15 @@ jobs:
           asset="actionlint_1.7.12_linux_amd64.tar.gz"
           curl -fsSL "https://github.com/rhysd/actionlint/releases/download/v1.7.12/${asset}" -o "${RUNNER_TEMP}/${asset}"
           echo "8aca8db96f1b94770f1b0d72b6dddcb1ebb8123cb3712530b08cc387b349a3d8  ${RUNNER_TEMP}/${asset}" | sha256sum -c -
-          tar -xzf "${RUNNER_TEMP}/${asset}" -C "${RUNNER_TEMP}" actionlint
-          echo "${RUNNER_TEMP}" >> "$GITHUB_PATH"
+          mkdir -p "${RUNNER_TEMP}/actionlint-bin"
+          tar -xzf "${RUNNER_TEMP}/${asset}" -C "${RUNNER_TEMP}/actionlint-bin" actionlint
+          echo "${RUNNER_TEMP}/actionlint-bin" >> "$GITHUB_PATH"
       - name: Lint GitHub Actions
         run: actionlint
       - name: Audit GitHub Actions
         run: zizmor -q --no-progress --offline .github/workflows .github/actions
       - name: Install Rust toolchain
         uses: ./.github/actions/setup-ubuntu-rust # zizmor: ignore[self-repository]
-      - name: Resolve Cargo home
-        run: |
-          set -euo pipefail
-          cargo_home="${CARGO_HOME:-$HOME/.cargo}"
-          echo "CARGO_HOME=${cargo_home}" >> "$GITHUB_ENV"
       - name: Setup Cargo cache
         uses: ./.github/actions/cargo-cache # zizmor: ignore[self-repository]
         with:

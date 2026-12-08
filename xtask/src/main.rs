@@ -127,7 +127,7 @@ enum Commands {
         #[arg(default_value = ".")]
         workspace: PathBuf,
     },
-    /// Package the GPUI setup (CairnSetup.exe), WiX MSI, and SHA256 checksums (REL-01, REL-02, REL-04)
+    /// Package the GPUI setup (CairnSetup.exe), WiX MSI, and SHA256 checksums
     #[cfg(feature = "package")]
     Package {
         #[arg(short, long, default_value = "dist")]
@@ -172,57 +172,87 @@ enum Commands {
 struct Gate {
     name: &'static str,
     docs_only: bool,
+    needs_inventory: bool,
     repro: &'static str,
-    run: fn(&Path) -> Result<String, String>,
+    run: fn(&Path, &gate_common::WorkspaceInventory) -> Result<String, String>,
+}
+
+fn docs_gate(
+    workspace: &Path,
+    _inventory: &gate_common::WorkspaceInventory,
+) -> Result<String, String> {
+    docs_check::check_docs_summary(workspace)
+}
+
+fn version_gate(
+    workspace: &Path,
+    _inventory: &gate_common::WorkspaceInventory,
+) -> Result<String, String> {
+    version_check::check_versions_summary(workspace)
+}
+
+fn changelog_gate(
+    workspace: &Path,
+    _inventory: &gate_common::WorkspaceInventory,
+) -> Result<String, String> {
+    changelog_check::check_changelog_summary(workspace)
 }
 
 const GATE_I18N: Gate = Gate {
     name: "i18n",
     docs_only: false,
+    needs_inventory: true,
     repro: "cargo xtask check-i18n",
-    run: i18n_check::check_i18n_summary,
+    run: i18n_check::check_i18n_with_inventory,
 };
 const GATE_SIZE: Gate = Gate {
     name: "size",
     docs_only: false,
+    needs_inventory: true,
     repro: "cargo xtask check-size",
-    run: size_check::check_size_summary,
+    run: size_check::check_size_with_inventory,
 };
 const GATE_TESTS: Gate = Gate {
     name: "tests",
     docs_only: false,
+    needs_inventory: true,
     repro: "cargo xtask check-tests",
-    run: tests_gate::check_tests_summary,
+    run: tests_gate::check_tests_with_inventory,
 };
 const GATE_COMMENTS: Gate = Gate {
     name: "comments",
     docs_only: false,
+    needs_inventory: true,
     repro: "cargo xtask check-comments",
-    run: comment_check::check_comments_summary,
+    run: comment_check::check_comments_with_inventory,
 };
 const GATE_DOCS: Gate = Gate {
     name: "docs",
     docs_only: true,
+    needs_inventory: false,
     repro: "cargo xtask check-docs",
-    run: docs_check::check_docs_summary,
+    run: docs_gate,
 };
 const GATE_HYGIENE: Gate = Gate {
     name: "hygiene",
     docs_only: true,
+    needs_inventory: true,
     repro: "cargo xtask check-hygiene",
-    run: hygiene_check::check_hygiene_summary,
+    run: hygiene_check::check_hygiene_with_inventory,
 };
 const GATE_VERSION: Gate = Gate {
     name: "version",
     docs_only: true,
+    needs_inventory: false,
     repro: "cargo xtask check-hygiene",
-    run: version_check::check_versions_summary,
+    run: version_gate,
 };
 const GATE_CHANGELOG: Gate = Gate {
     name: "changelog",
     docs_only: true,
+    needs_inventory: false,
     repro: "cargo xtask check-changelog",
-    run: changelog_check::check_changelog_summary,
+    run: changelog_gate,
 };
 
 const GATES: &[Gate] = &[
@@ -244,6 +274,22 @@ fn run_gates_parallel(
     workspace: &Path,
     selected: &[Gate],
 ) -> Vec<(Gate, std::time::Duration, Result<String, String>)> {
+    let (inventory, collect_error) = if selected.iter().any(|gate| gate.needs_inventory) {
+        match gate_common::WorkspaceInventory::collect(workspace) {
+            Ok(inventory) => (std::sync::Arc::new(inventory), None),
+            Err(error) => (
+                std::sync::Arc::new(gate_common::WorkspaceInventory::empty()),
+                Some(error),
+            ),
+        }
+    } else {
+        (
+            std::sync::Arc::new(gate_common::WorkspaceInventory::empty()),
+            None,
+        )
+    };
+    let inventory = inventory.as_ref();
+    let collect_error = collect_error.as_ref();
     std::thread::scope(|scope| {
         let handles: Vec<_> = selected
             .iter()
@@ -251,7 +297,14 @@ fn run_gates_parallel(
                 let run = gate.run;
                 scope.spawn(move || {
                     let started = Instant::now();
-                    let outcome = run(workspace);
+                    let outcome = if gate.needs_inventory {
+                        match collect_error {
+                            Some(error) => Err(error.clone()),
+                            None => run(workspace, inventory),
+                        }
+                    } else {
+                        run(workspace, inventory)
+                    };
                     (started.elapsed(), outcome)
                 })
             })
@@ -310,9 +363,30 @@ fn run_check(workspace: &Path, docs_only: bool, fail_fast: bool) -> bool {
         .collect();
     let mut records = Vec::with_capacity(selected.len());
     if fail_fast {
+        let (inventory, collect_error) = if selected.iter().any(|gate| gate.needs_inventory) {
+            match gate_common::WorkspaceInventory::collect(workspace) {
+                Ok(inventory) => (std::sync::Arc::new(inventory), None),
+                Err(error) => (
+                    std::sync::Arc::new(gate_common::WorkspaceInventory::empty()),
+                    Some(error),
+                ),
+            }
+        } else {
+            (
+                std::sync::Arc::new(gate_common::WorkspaceInventory::empty()),
+                None,
+            )
+        };
         for gate in selected {
             let gate_started = Instant::now();
-            let outcome = (gate.run)(workspace);
+            let outcome = if gate.needs_inventory {
+                match &collect_error {
+                    Some(error) => Err(error.clone()),
+                    None => (gate.run)(workspace, &inventory),
+                }
+            } else {
+                (gate.run)(workspace, &inventory)
+            };
             let failed = outcome.is_err();
             records.push(gate_record(
                 workspace,
@@ -463,6 +537,20 @@ fn verify_test_args(packages: &[String], use_nextest: bool, verbose: bool) -> Ve
     args
 }
 
+fn service_tests_selected(packages: &[String]) -> bool {
+    packages.is_empty() || packages.iter().any(|package| package == "cairn-service")
+}
+
+fn worker_prebuild_args() -> Vec<String> {
+    vec![
+        "build".to_string(),
+        "-p".to_string(),
+        "cairn-worker".to_string(),
+        "--bin".to_string(),
+        "CairnWorker".to_string(),
+    ]
+}
+
 fn has_cargo_nextest(workspace: &Path) -> bool {
     let cargo = env::var_os("CARGO").unwrap_or_else(|| OsString::from("cargo"));
     Command::new(cargo)
@@ -489,7 +577,8 @@ fn run_verify(
         packages.join(", ")
     };
     print_title(mode, "Cairn Verify", Some(&scope_label));
-    let total = if skip_tests { 3 } else { 4 };
+    let prebuild_worker = !skip_tests && service_tests_selected(&packages);
+    let total = 3 + usize::from(!skip_tests) + usize::from(prebuild_worker);
     let mut runner = StepRunner::new(mode, total);
 
     let fmt_args = vec![
@@ -569,6 +658,20 @@ fn run_verify(
         return runner.finish();
     }
 
+    if prebuild_worker {
+        let prebuild_args = worker_prebuild_args();
+        let prebuild_repro = format!("cargo {}", prebuild_args.join(" "));
+        let prebuild = runner.run_step(
+            "worker-prebuild",
+            "CairnWorker built",
+            Some(prebuild_repro),
+            || run_cargo(&workspace, mode, &prebuild_args),
+        );
+        if prebuild.is_err() && !keep_going {
+            return runner.finish();
+        }
+    }
+
     if !skip_tests {
         let test_args = verify_test_args(&packages, use_nextest, verbose);
         let test_repro = format!("cargo {}", test_args.join(" "));
@@ -594,15 +697,34 @@ fn run_gate_command(
     command: &str,
     selected: &[&Gate],
 ) -> ExitCode {
+    let (inventory, collect_error) = if selected.iter().any(|gate| gate.needs_inventory) {
+        match gate_common::WorkspaceInventory::collect(workspace) {
+            Ok(inventory) => (inventory, None),
+            Err(error) => (gate_common::WorkspaceInventory::empty(), Some(error)),
+        }
+    } else {
+        (gate_common::WorkspaceInventory::empty(), None)
+    };
+    let mut failures: Vec<String> = Vec::new();
     for gate in selected {
-        match (gate.run)(workspace) {
-            Ok(summary) => print_gate_pass(mode, gate.name, &summary),
-            Err(error) => {
-                return finish_standalone(mode, command, Some(workspace), Err(error));
+        let outcome = if gate.needs_inventory {
+            match &collect_error {
+                Some(error) => Err(error.clone()),
+                None => (gate.run)(workspace, &inventory),
             }
+        } else {
+            (gate.run)(workspace, &inventory)
+        };
+        match outcome {
+            Ok(summary) => print_gate_pass(mode, gate.name, &summary),
+            Err(error) => failures.push(format!("{}:\n{}", gate.name, error)),
         }
     }
-    ExitCode::SUCCESS
+    if failures.is_empty() {
+        ExitCode::SUCCESS
+    } else {
+        finish_standalone(mode, command, Some(workspace), Err(failures.join("\n\n")))
+    }
 }
 
 fn finish_standalone(
@@ -710,7 +832,22 @@ fn main() -> ExitCode {
 
 #[cfg(test)]
 mod tests {
-    use super::verify_test_args;
+    use super::{service_tests_selected, verify_test_args, worker_prebuild_args};
+
+    #[test]
+    fn worker_prebuild_scopes_to_service_test_selection() {
+        assert!(service_tests_selected(&[]));
+        assert!(service_tests_selected(&["cairn-service".to_string()]));
+        assert!(!service_tests_selected(&["cairn-core".to_string()]));
+        assert!(!service_tests_selected(&[
+            "cairn-core".to_string(),
+            "cairn-ntfs".to_string()
+        ]));
+        let args = worker_prebuild_args();
+        assert_eq!(args.first().map(String::as_str), Some("build"));
+        assert!(args.iter().any(|arg| arg == "cairn-worker"), "{args:?}");
+        assert!(args.iter().any(|arg| arg == "CairnWorker"), "{args:?}");
+    }
 
     #[test]
     fn verify_test_args_selects_nextest_when_available_or_falls_back_to_cargo_test() {

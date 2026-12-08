@@ -5,10 +5,12 @@
 //! Indexed record table of one volume: ingestion, journal changes, folder totals and compaction.
 
 pub(in crate::sync_engine) mod presort;
+pub(in crate::sync_engine) use self::presort::PresortedChange;
 mod refresh;
 
 use self::presort::PresortedCache;
 use super::index_journal::{IndexJournal, IndexJournalChange};
+use super::index_source::SourceStamp;
 use super::volume_status::VolumeStatus;
 use crate::persistence::{LoadedIndexData, headroom_for_arena, headroom_for_records};
 use cairn_core::DirectorySizeIndex;
@@ -204,12 +206,11 @@ pub struct VolumeIndex {
     pub volume_serial: u64,
     pub usn_enabled: bool,
     pub(super) usn_parse_failed: bool,
-    generation: u64,
+    stamp: SourceStamp,
     live_count: u64,
     live_file_bytes: u64,
     directory_sizes_valid: bool,
     has_baseline: bool,
-    exclusion_epoch: u64,
     full_path_exclusion_rules: bool,
     exclusion_cache: Mutex<Option<ExclusionStatesCache>>,
 }
@@ -236,12 +237,11 @@ impl VolumeIndex {
             volume_serial: 0,
             usn_enabled: true,
             usn_parse_failed: false,
-            generation: 0,
+            stamp: SourceStamp::default(),
             live_count: 0,
             live_file_bytes: 0,
             directory_sizes_valid: true,
             has_baseline: false,
-            exclusion_epoch: 0,
             full_path_exclusion_rules: false,
             exclusion_cache: Mutex::new(None),
         }
@@ -275,10 +275,10 @@ impl VolumeIndex {
         self.last_usn = 0;
         self.journal_id = 0;
         self.usn_parse_failed = false;
-        self.generation = self.generation.wrapping_add(1);
+        self.stamp.generation = self.stamp.generation.wrapping_add(1);
         self.directory_sizes_valid = true;
         self.has_baseline = false;
-        self.exclusion_epoch = self.exclusion_epoch.wrapping_add(1);
+        self.stamp.exclusion_epoch = self.stamp.exclusion_epoch.wrapping_add(1);
         self.exclusion_cache = Mutex::new(None);
     }
 
@@ -314,8 +314,8 @@ impl VolumeIndex {
         self.live_count = live_count;
         self.live_file_bytes = live_file_bytes;
         self.frn_to_idx = frn_to_idx;
-        self.generation = self.generation.wrapping_add(1);
-        self.exclusion_epoch = self.exclusion_epoch.wrapping_add(1);
+        self.stamp.generation = self.stamp.generation.wrapping_add(1);
+        self.stamp.exclusion_epoch = self.stamp.exclusion_epoch.wrapping_add(1);
         self.exclusion_cache = Mutex::new(None);
     }
 
@@ -421,11 +421,11 @@ impl VolumeIndex {
     }
 
     pub fn generation(&self) -> u64 {
-        self.generation
+        self.stamp.generation
     }
 
     pub(crate) fn set_generation(&mut self, generation: u64) {
-        self.generation = generation;
+        self.stamp.generation = generation;
     }
 
     pub fn live_count(&self) -> u64 {
@@ -560,10 +560,6 @@ impl VolumeIndex {
     /// Version of the path-derived exclusion verdicts. It moves when a rename can change a
     /// verdict, on every rename while full-path rules are active, and when the table is
     /// replaced.
-    pub fn exclusion_epoch(&self) -> u64 {
-        self.exclusion_epoch
-    }
-
     /// Records whether the active rules need the full path, so a rename may change a verdict
     /// without the segment table noticing.
     pub fn set_full_path_exclusion_rules(&mut self, active: bool) {
@@ -574,7 +570,7 @@ impl VolumeIndex {
         let mut cache = self.exclusion_cache.lock().unwrap();
         let needs_rebuild = match cache.as_ref() {
             Some(entry) => {
-                entry.epoch != self.exclusion_epoch
+                entry.epoch != self.stamp.exclusion_epoch
                     || entry.segments.as_slice() != segments
                     || entry.states.len() > self.records.len()
             }
@@ -584,7 +580,7 @@ impl VolumeIndex {
             let states = Arc::new(self.segment_excluded_states(segments));
             *cache = Some(ExclusionStatesCache {
                 segments: segments.to_vec(),
-                epoch: self.exclusion_epoch,
+                epoch: self.stamp.exclusion_epoch,
                 states: states.clone(),
             });
             return states;
@@ -743,10 +739,10 @@ impl VolumeIndex {
         self.arena = arena;
         self.frn_to_idx = frn_to_idx;
         self.path_cache.clear();
-        self.generation = self.generation.wrapping_add(1);
+        self.stamp.generation = self.stamp.generation.wrapping_add(1);
         self.recompute_directory_sizes();
         self.presorted.reset(false);
-        self.exclusion_epoch = self.exclusion_epoch.wrapping_add(1);
+        self.stamp.exclusion_epoch = self.stamp.exclusion_epoch.wrapping_add(1);
         self.exclusion_cache = Mutex::new(None);
         CompactionReport {
             dropped_records,
@@ -810,7 +806,7 @@ impl VolumeIndex {
             && (self.status.state().is_synced() || !self.records.is_empty())
     }
 
-    pub fn view(&self) -> SourceView<'_> {
+    pub(crate) fn view(&self) -> SourceView<'_> {
         let source_id =
             SourceId::for_drive(self.drive_letter).expect("NTFS drive letter maps to a SourceId");
         SourceView {
@@ -819,7 +815,7 @@ impl VolumeIndex {
             records: &self.records,
             arena: &self.arena,
             path_cache: &self.path_cache,
-            generation: self.generation,
+            generation: self.stamp.generation,
         }
     }
 

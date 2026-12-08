@@ -32,11 +32,34 @@ pub fn encode_frame<T: Serialize>(payload: &T) -> Result<Vec<u8>, CodecError> {
     encode_frame_with_version(PROTOCOL_VERSION, payload)
 }
 
-struct VecWriter<'a>(&'a mut Vec<u8>);
+struct BoundedFlavor<'a> {
+    buf: &'a mut Vec<u8>,
+    remaining: usize,
+}
 
-impl<'a> Extend<u8> for VecWriter<'a> {
-    fn extend<I: IntoIterator<Item = u8>>(&mut self, iter: I) {
-        self.0.extend(iter);
+impl<'a> postcard::ser_flavors::Flavor for BoundedFlavor<'a> {
+    type Output = &'a mut Vec<u8>;
+
+    fn try_push(&mut self, data: u8) -> Result<(), postcard::Error> {
+        if self.remaining == 0 {
+            return Err(postcard::Error::SerializeBufferFull);
+        }
+        self.remaining -= 1;
+        self.buf.push(data);
+        Ok(())
+    }
+
+    fn try_extend(&mut self, data: &[u8]) -> Result<(), postcard::Error> {
+        if data.len() > self.remaining {
+            return Err(postcard::Error::SerializeBufferFull);
+        }
+        self.remaining -= data.len();
+        self.buf.extend_from_slice(data);
+        Ok(())
+    }
+
+    fn finalize(self) -> Result<Self::Output, postcard::Error> {
+        Ok(self.buf)
     }
 }
 
@@ -49,9 +72,23 @@ pub fn encode_frame_into<T: Serialize>(
 ) -> Result<(), CodecError> {
     let start_offset = buf.len();
     buf.resize(start_offset + HEADER_SIZE, 0u8);
-    if let Err(e) = postcard::to_extend(payload, VecWriter(buf)) {
-        buf.truncate(start_offset);
-        return Err(CodecError::Serialization(e));
+    let encoded = postcard::serialize_with_flavor::<T, BoundedFlavor<'_>, _>(
+        payload,
+        BoundedFlavor {
+            buf,
+            remaining: MAX_FRAME_PAYLOAD,
+        },
+    );
+    match encoded {
+        Ok(_) => {}
+        Err(postcard::Error::SerializeBufferFull) => {
+            buf.truncate(start_offset);
+            return Err(CodecError::FrameTooLarge(MAX_FRAME_PAYLOAD + 1));
+        }
+        Err(e) => {
+            buf.truncate(start_offset);
+            return Err(CodecError::Serialization(e));
+        }
     }
     let payload_len = buf.len() - start_offset - HEADER_SIZE;
     if payload_len > MAX_FRAME_PAYLOAD {
@@ -68,7 +105,7 @@ pub fn encode_frame_into<T: Serialize>(
 /// Encodes a message with an explicit protocol version in the frame header.
 ///
 /// Needed to answer a client that speaks another version: a rejection the recipient cannot decode is
-/// indistinguishable from a broken service, and SVC-03 requires the GUI to explain the mismatch.
+/// indistinguishable from a broken service, and the GUI must explain the mismatch.
 pub fn encode_frame_with_version<T: Serialize>(
     version: u16,
     payload: &T,

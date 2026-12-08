@@ -18,7 +18,7 @@ use serde::{Deserialize, Serialize};
 ///
 /// Increment only when the frame payload layout or message semantics change. It is deliberately
 /// independent of the product version so a product release that does not touch the wire protocol
-/// keeps the same compatibility boundary (SPEC SVC-03).
+/// keeps the same compatibility boundary.
 pub const PROTOCOL_VERSION: u16 = 3;
 
 /// Maximum server-side wait duration honored by [`ClientRequest::WaitForIndexChange`].
@@ -45,17 +45,15 @@ impl IndexCursor {
 
 pub const PIPE_NAME: &str = r"\\.\pipe\Cairn.Service";
 
-pub use crate::identity::SERVICE_NAME;
-
 /// Machine-readable `ResponsePayload::Error` codes. Text stays in English and technical:
-/// localizing it is the presentation layer's responsibility (SPEC UI-07).
+/// localizing it is the presentation layer's responsibility.
 pub const ERROR_CODE_PROTOCOL_VERSION_MISMATCH: u32 = 409;
 /// The caller identity could not be derived from the OS access token, or the request is refused by
 /// policy (an unauthenticated caller, or a non-administrator changing `admin_only_query`).
 pub const ERROR_CODE_UNAUTHORIZED: u32 = 403;
-/// `admin_only_query` is enabled and the caller is not an administrator (SPEC SVC-02, SVC-05).
+/// `admin_only_query` is enabled and the caller is not an administrator.
 pub const ERROR_CODE_ADMIN_ONLY_QUERY: u32 = 401;
-/// A request arrived before the `Hello` negotiation, so no version has been agreed on yet (SVC-03).
+/// A request arrived before the `Hello` negotiation, so no version has been agreed on yet.
 pub const ERROR_CODE_HANDSHAKE_REQUIRED: u32 = 400;
 /// The requested query session does not exist or has expired (e.g. invalidation, reload, or compaction).
 pub const ERROR_CODE_SESSION_EXPIRED: u32 = 410;
@@ -73,6 +71,7 @@ pub const ERROR_CODE_CONFIG_REVISION_CONFLICT: u32 = 412;
 /// All concurrent `WaitForIndexChange` slots are occupied; the caller should close the watch
 /// connection and retry after backoff so short-request client capacity stays reserved.
 pub const ERROR_CODE_TOO_MANY_WATCHERS: u32 = 429;
+pub const ERROR_CODE_INTERNAL_ERROR: u32 = 500;
 
 /// Upper bound on multi-key sort clauses accepted from a client.
 pub const MAX_SORT_KEYS: usize = 8;
@@ -81,7 +80,7 @@ pub const MAX_SORT_KEYS: usize = 8;
 ///
 /// `client_protocol_version` is a self-reported compatibility value used only for negotiation;
 /// `pid` is diagnostic. The service derives the real caller identity from the pipe client token
-/// and enforces authorization server-side (SPEC SVC-02).
+/// and enforces authorization server-side.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum ClientRequest {
     Hello {
@@ -171,13 +170,13 @@ pub struct Envelope<T> {
 /// wire contract rather than an implementation detail. The service answers a peer that speaks
 /// another protocol version with the rejection, using its own payload layout; that peer has to be
 /// able to read it, or a service that needs updating is indistinguishable from a broken one
-/// (SVC-03). A new payload is therefore appended at the end and never inserted in the middle.
+/// A new payload is therefore appended at the end and never inserted in the middle.
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub enum ResponsePayload {
     HelloAck {
         server_protocol_version: u32,
         /// Whether the *caller* is an administrator or SYSTEM, as derived by the service from the
-        /// pipe client's access token. It is not a claim the client can make (SPEC SVC-05).
+        /// pipe client's access token. It is not a claim the client can make.
         caller_is_admin: bool,
     },
     QueryResult {

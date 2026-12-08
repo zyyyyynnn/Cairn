@@ -11,53 +11,8 @@
 use std::ffi::OsStr;
 
 use windows_sys::Win32::Foundation::{ERROR_SUCCESS, LocalFree};
-use windows_sys::Win32::Security::Authorization::{SE_FILE_OBJECT, SetSecurityInfo};
-use windows_sys::Win32::Security::{
-    ACL, DACL_SECURITY_INFORMATION, OWNER_SECURITY_INFORMATION,
-    PROTECTED_DACL_SECURITY_INFORMATION, PSID,
-};
-use windows_sys::Win32::Storage::FileSystem::{
-    BY_HANDLE_FILE_INFORMATION, GetFileInformationByHandle,
-};
 use windows_sys::Win32::System::Registry::{HKEY, REG_SAM_FLAGS, RegCloseKey, RegOpenKeyExW};
 use windows_sys::Win32::System::Services::{CloseServiceHandle, SC_HANDLE};
-
-impl crate::fs_cleanup::OwnedHandle {
-    pub(crate) fn file_identity(&self) -> std::io::Result<(u32, u32, u32)> {
-        let mut info = BY_HANDLE_FILE_INFORMATION::default();
-        // SAFETY: the handle is open and `info` is the structure the call writes.
-        if unsafe { GetFileInformationByHandle(self.raw(), &raw mut info) } == 0 {
-            return Err(std::io::Error::last_os_error());
-        }
-        Ok((
-            info.dwVolumeSerialNumber,
-            info.nFileIndexHigh,
-            info.nFileIndexLow,
-        ))
-    }
-
-    pub(crate) fn set_security(&self, owner: PSID, dacl: *mut ACL) -> std::io::Result<()> {
-        // SAFETY: the handle is open with WRITE_DAC/WRITE_OWNER; `owner` and `dacl` belong to the
-        // live descriptor built by `secure_staging_root`.
-        let error = unsafe {
-            SetSecurityInfo(
-                self.raw(),
-                SE_FILE_OBJECT,
-                OWNER_SECURITY_INFORMATION
-                    | DACL_SECURITY_INFORMATION
-                    | PROTECTED_DACL_SECURITY_INFORMATION,
-                owner,
-                std::ptr::null_mut(),
-                dacl,
-                std::ptr::null_mut(),
-            )
-        };
-        if error != ERROR_SUCCESS {
-            return Err(std::io::Error::from_raw_os_error(error as i32));
-        }
-        Ok(())
-    }
-}
 
 pub(crate) struct OwnedHkey(HKEY);
 
@@ -67,7 +22,10 @@ impl OwnedHkey {
     }
 
     pub(crate) fn open(root: HKEY, subkey: &str, access: REG_SAM_FLAGS) -> Result<Self, u32> {
-        let subkey_wide = crate::registry::wide(OsStr::new(subkey));
+        let Some(subkey_wide) = crate::win32_wide::to_wide_os_nul_checked(OsStr::new(subkey))
+        else {
+            return Err(windows_sys::Win32::Foundation::ERROR_INVALID_PARAMETER);
+        };
         let mut key: HKEY = std::ptr::null_mut();
         // SAFETY: `subkey_wide` is null-terminated and lives for the call; `key` receives the opened handle.
         let status = unsafe { RegOpenKeyExW(root, subkey_wide.as_ptr(), 0, access, &raw mut key) };
@@ -95,7 +53,11 @@ impl Drop for OwnedHkey {
 pub(crate) struct OwnedScHandle(SC_HANDLE);
 
 impl OwnedScHandle {
-    pub(crate) fn from_raw(handle: SC_HANDLE) -> Self {
+    /// # Safety
+    ///
+    /// `handle` must be an open SCM/service handle exclusively owned by this guard and safe to
+    /// close with `CloseServiceHandle` on drop.
+    pub(crate) unsafe fn from_raw(handle: SC_HANDLE) -> Self {
         Self(handle)
     }
 
@@ -118,7 +80,11 @@ impl Drop for OwnedScHandle {
 pub(crate) struct LocalAllocGuard(*mut std::ffi::c_void);
 
 impl LocalAllocGuard {
-    pub(crate) fn new(pointer: *mut std::ffi::c_void) -> Self {
+    /// # Safety
+    ///
+    /// `pointer` must be null or a `LocalAlloc`-allocated block exclusively owned by this guard
+    /// and safe to release with `LocalFree` on drop.
+    pub(crate) unsafe fn new(pointer: *mut std::ffi::c_void) -> Self {
         Self(pointer)
     }
 

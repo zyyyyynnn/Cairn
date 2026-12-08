@@ -178,14 +178,13 @@ pub struct DirectoryPathCache {
 fn read_cache_recovered(
     cache: &RwLock<HashMap<u32, Arc<str>>>,
 ) -> RwLockReadGuard<'_, HashMap<u32, Arc<str>>> {
-    match cache.read() {
-        Ok(guard) => guard,
-        Err(poison) => {
-            drop(poison);
-            drop(write_cache_recovered(cache));
-            cache
-                .read()
-                .unwrap_or_else(std::sync::PoisonError::into_inner)
+    loop {
+        match cache.read() {
+            Ok(guard) => return guard,
+            Err(poison) => {
+                drop(poison);
+                drop(write_cache_recovered(cache));
+            }
         }
     }
 }
@@ -347,7 +346,7 @@ fn reconstruct_dir_path(
     let mut cached_prefix = None;
 
     {
-        let read_guard = Some(read_cache_recovered(cache));
+        let read_guard = read_cache_recovered(cache);
         while curr_idx != FileRecord::ROOT_PARENT && visited < MAX_PATH_DEPTH {
             visited += 1;
             let Some(rec) = records.get(curr_idx as usize) else {
@@ -363,7 +362,7 @@ fn reconstruct_dir_path(
                 break;
             }
 
-            if let Some(prefix) = read_guard.as_ref().and_then(|g| g.get(&rec.parent_idx)) {
+            if let Some(prefix) = read_guard.get(&rec.parent_idx) {
                 cached_prefix = Some(prefix.clone());
                 break;
             }

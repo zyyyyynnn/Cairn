@@ -233,13 +233,7 @@ pub fn detect_degraded_properties(
 
 fn definitely_empty_without_properties(expr: &QueryExpr) -> bool {
     match expr {
-        QueryExpr::Term(t) => {
-            t.properties.length_filter.is_some()
-                || t.properties.author_filter.is_some()
-                || t.properties.tags_filter.is_some()
-                || t.properties.dimensions_filter.is_some()
-                || t.properties.framerate_filter.is_some()
-        }
+        QueryExpr::Term(t) => !t.properties.is_empty(),
         QueryExpr::And(subs) => subs.iter().any(definitely_empty_without_properties),
         QueryExpr::Or(subs) => {
             !subs.is_empty() && subs.iter().all(definitely_empty_without_properties)
@@ -264,8 +258,7 @@ pub(crate) fn eval_extra_term(
         }
     }
 
-    if term.empty_folder_only
-        || term.hierarchy.child_count_filter.is_some()
+    if term.hierarchy.needs_counts()
         || term.hierarchy.child_file_count_filter.is_some()
         || term.hierarchy.child_folder_count_filter.is_some()
     {
@@ -277,7 +270,7 @@ pub(crate) fn eval_extra_term(
         };
         let (files, folders) = h.child_counts.get(idx as usize).copied().unwrap_or((0, 0));
         let total = (files + folders) as u64;
-        if term.empty_folder_only && total != 0 {
+        if term.hierarchy.empty_folder_only && total != 0 {
             return false;
         }
         if let Some(f) = &term.hierarchy.child_count_filter
@@ -484,11 +477,7 @@ fn collect_hierarchy_needs(
             if t.hierarchy.depth_filter.is_some() {
                 *need_depth = true;
             }
-            if t.empty_folder_only
-                || t.hierarchy.child_count_filter.is_some()
-                || t.hierarchy.child_file_count_filter.is_some()
-                || t.hierarchy.child_folder_count_filter.is_some()
-            {
+            if t.hierarchy.needs_counts() {
                 *need_counts = true;
             }
             if let Some(pat) = &t.hierarchy.child_filter {

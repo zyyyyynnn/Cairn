@@ -110,6 +110,27 @@ pub(crate) struct SessionPage<'a> {
     pub limit: usize,
 }
 
+pub(crate) struct PreparedSession {
+    session_id: u64,
+    session: QuerySession,
+}
+
+impl PreparedSession {
+    pub(crate) fn finish(
+        mut self,
+        snippets: HashMap<(u32, u64), Vec<String>>,
+        first_page: &mut [FileRowData],
+    ) -> (u64, QuerySession) {
+        for row in first_page.iter_mut() {
+            if let Some(list) = snippets.get(&(row.source_id.0, row.frn)) {
+                row.snippets = list.clone();
+            }
+        }
+        self.session.snippets = snippets;
+        (self.session_id, self.session)
+    }
+}
+
 impl SessionManager {
     pub fn new(max_sessions: usize, ttl: Duration, clock: impl Clock + 'static) -> Self {
         Self {
@@ -191,11 +212,6 @@ impl SessionManager {
             .remove(&(owner.clone(), query_id));
     }
 
-    #[cfg(test)]
-    pub(crate) fn active_query_count(&self) -> usize {
-        self.active_queries.read().unwrap().len()
-    }
-
     pub fn cancel_query(&self, owner: &QueryOwner, query_id: u64) {
         let active = self.active_queries.read().unwrap();
         if let Some(token) = active.get(&(owner.clone(), query_id)) {
@@ -203,40 +219,12 @@ impl SessionManager {
         }
     }
 
-    #[cfg(test)]
-    pub fn create_session(
+    pub(crate) fn prepare_session(
         &self,
         owner: QueryOwner,
         rows: MatchSet,
         highlight_terms: &[String],
-        snippets: HashMap<(u32, u64), Vec<String>>,
-    ) -> u64 {
-        let (session_id, session) = self.build_session(owner, rows, highlight_terms, snippets);
-        self.insert_session(session_id, session);
-        session_id
-    }
-
-    pub fn create_session_with_page(
-        &self,
-        owner: QueryOwner,
-        rows: MatchSet,
-        highlight_terms: &[String],
-        snippets: HashMap<(u32, u64), Vec<String>>,
-        page: SessionPage<'_>,
-    ) -> Result<(u64, Vec<FileRowData>), RowsError> {
-        let (session_id, session) = self.build_session(owner, rows, highlight_terms, snippets);
-        let first_page = page_session(&session, page.offset, page.limit, page.sources)?;
-        self.insert_session(session_id, session);
-        Ok((session_id, first_page))
-    }
-
-    fn build_session(
-        &self,
-        owner: QueryOwner,
-        rows: MatchSet,
-        highlight_terms: &[String],
-        snippets: HashMap<(u32, u64), Vec<String>>,
-    ) -> (u64, QuerySession) {
+    ) -> PreparedSession {
         let session_id = self.next_session_id.fetch_add(1, Ordering::Relaxed);
         let now = self.clock.now_nanos();
         let pre_folded_terms: Vec<Vec<u8>> = highlight_terms
@@ -244,22 +232,31 @@ impl SessionManager {
             .map(|t| cairn_core::text_match::fold_query_bytes(t))
             .filter(|t| !t.is_empty())
             .collect();
-        (
+        PreparedSession {
             session_id,
-            QuerySession {
+            session: QuerySession {
                 owner,
                 pre_folded_terms,
                 rows,
-                snippets,
+                snippets: HashMap::new(),
                 created_nanos: now,
                 last_accessed_nanos: AtomicU64::new(now),
             },
-        )
+        }
     }
 
-    fn insert_session(&self, session_id: u64, session: QuerySession) {
+    pub(crate) fn first_page_for(
+        &self,
+        prepared: &PreparedSession,
+        page: SessionPage<'_>,
+    ) -> Result<Vec<FileRowData>, RowsError> {
+        page_session(&prepared.session, page.offset, page.limit, page.sources)
+    }
+
+    pub(crate) fn insert_session(&self, session_id: u64, session: QuerySession) {
         let mut lock = self.sessions.write().unwrap();
-        let now = session.created_nanos;
+        let now = self.clock.now_nanos();
+        session.last_accessed_nanos.store(now, Ordering::Relaxed);
         lock.retain(|_, s| {
             let last_accessed = s.last_accessed_nanos.load(Ordering::Relaxed);
             now.saturating_sub(last_accessed) < self.ttl_nanos
@@ -443,9 +440,29 @@ fn rows_for_items(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::sync_engine::index_source::IndexSource;
     use cairn_core::property_store::RecordPropertyData;
     use cairn_ntfs::mft::ExtractedItem;
     use cairn_ntfs::usn::UsnChange;
+
+    impl SessionManager {
+        pub(crate) fn active_query_count(&self) -> usize {
+            self.active_queries.read().unwrap().len()
+        }
+
+        fn create_session(
+            &self,
+            owner: QueryOwner,
+            rows: MatchSet,
+            highlight_terms: &[String],
+            snippets: HashMap<(u32, u64), Vec<String>>,
+        ) -> u64 {
+            let prepared = self.prepare_session(owner, rows, highlight_terms);
+            let (session_id, session) = prepared.finish(snippets, &mut []);
+            self.insert_session(session_id, session);
+            session_id
+        }
+    }
 
     fn volume_with(name: &str) -> VolumeIndex {
         let mut vol = VolumeIndex::new('C');
@@ -813,7 +830,11 @@ mod tests {
         let sessions = SessionManager::default();
         let vol = volume_with("notes.txt");
         let client = owner(7);
-        let session_id = create_items(&sessions, client.clone(), vec![item(vol.generation())]);
+        let session_id = create_items(
+            &sessions,
+            client.clone(),
+            vec![item(vol.stamp().generation)],
+        );
         let volumes = HashMap::from([('C', vol)]);
 
         let rows = get_rows(&sessions, &client, session_id, 0, 10, &volumes)
@@ -827,7 +848,11 @@ mod tests {
         let sessions = SessionManager::default();
         let vol = volume_with("notes.txt");
         let client = owner(7);
-        let session_id = create_items(&sessions, client.clone(), vec![item(vol.generation())]);
+        let session_id = create_items(
+            &sessions,
+            client.clone(),
+            vec![item(vol.stamp().generation)],
+        );
         let mut volumes = HashMap::from([('C', vol)]);
 
         volumes.get_mut(&'C').unwrap().clear();
@@ -889,7 +914,7 @@ mod tests {
             },
         );
         let vol = volume_with("notes.txt");
-        let generation = vol.generation();
+        let generation = vol.stamp().generation;
         let volumes = HashMap::from([('C', vol)]);
 
         let client = owner(7);
@@ -921,7 +946,7 @@ mod tests {
             },
         );
         let vol = volume_with("notes.txt");
-        let generation = vol.generation();
+        let generation = vol.stamp().generation;
         let volumes = HashMap::from([('C', vol)]);
 
         let client = owner(7);
@@ -952,7 +977,7 @@ mod tests {
             },
         ));
         let vol = volume_with("notes.txt");
-        let generation = vol.generation();
+        let generation = vol.stamp().generation;
         let volumes = std::sync::Arc::new(HashMap::from([('C', vol)]));
 
         let client = owner(7);
@@ -978,6 +1003,40 @@ mod tests {
         assert!(get_rows(&sessions, &client, s1, 0, 10, &volumes).is_ok());
         assert_eq!(
             get_rows(&sessions, &client, s2, 0, 10, &volumes),
+            Err(RowsError::UnknownSession)
+        );
+    }
+
+    #[test]
+    fn insert_session_samples_fresh_clock_for_ttl_and_lru() {
+        let clock = TestClock::new();
+        let sessions = SessionManager::new(
+            2,
+            Duration::from_secs(300),
+            TestClock {
+                now_nanos: clock.now_nanos.clone(),
+            },
+        );
+        let vol = volume_with("notes.txt");
+        let generation = vol.stamp().generation;
+        let volumes = HashMap::from([('C', vol)]);
+        let client = owner(8);
+
+        let prepared =
+            sessions.prepare_session(client.clone(), MatchSet::Items(vec![item(generation)]), &[]);
+        clock.advance(Duration::from_secs(10));
+        let older = create_items(&sessions, client.clone(), vec![item(generation)]);
+        clock.advance(Duration::from_secs(10));
+        let (prepared_id, prepared_session) = prepared.finish(HashMap::new(), &mut []);
+        sessions.insert_session(prepared_id, prepared_session);
+
+        let _third = create_items(&sessions, client.clone(), vec![item(generation)]);
+        assert!(
+            get_rows(&sessions, &client, prepared_id, 0, 10, &volumes).is_ok(),
+            "session inserted later must carry fresh last_accessed_nanos"
+        );
+        assert_eq!(
+            get_rows(&sessions, &client, older, 0, 10, &volumes),
             Err(RowsError::UnknownSession)
         );
     }
@@ -1049,7 +1108,7 @@ mod tests {
     fn the_last_connection_release_frees_only_that_clients_sessions() {
         let sessions = SessionManager::default();
         let vol = volume_with("notes.txt");
-        let generation = vol.generation();
+        let generation = vol.stamp().generation;
         let volumes = HashMap::from([('C', vol)]);
         let mine = owner(7);
         let other = owner(8);
@@ -1128,7 +1187,7 @@ mod tests {
                 (name == "report.mp4").then_some((i as u32, rec.frn, rec.modified_ts))
             })
             .expect("indexed report.mp4");
-        let generation = source.generation();
+        let generation = source.stamp().generation;
 
         let mut props = PropertySideTables::new(true);
         let expected_props = RecordPropertyData {

@@ -164,7 +164,7 @@ fn execute_cli(
     report_degraded_notice(err, degraded.as_ref());
 
     if args.json {
-        let mut buf = BufWriter::new(out);
+        let mut buf: Vec<u8> = Vec::new();
         if let Err(error) = buf
             .write_all(b"[")
             .map_err(|e| CliStreamError::Io(e.into()))
@@ -196,7 +196,12 @@ fn execute_cli(
                 } else {
                     b"]\n".as_slice()
                 };
-                if let Err(error) = buf.write_all(tail).and_then(|()| buf.flush()) {
+                if let Err(error) = buf
+                    .write_all(tail)
+                    .map_err(std::io::Error::other)
+                    .and_then(|()| out.write_all(&buf))
+                    .and_then(|()| out.flush())
+                {
                     return handle_stream_error(err, CliStreamError::Io(Box::new(error)));
                 }
                 ExitCode::SUCCESS
@@ -237,7 +242,11 @@ fn execute_cli(
             Err(error) => return handle_stream_error(err, error),
         };
         if let Err(error) = writer.flush() {
-            let _ = writeln!(err, "Failed to export CSV: {error}");
+            let _ = writeln!(
+                err,
+                "Failed to export CSV: {}",
+                sanitize_terminal(&error.to_string())
+            );
             return ExitCode::from(1);
         }
         return write_io_result(

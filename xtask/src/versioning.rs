@@ -15,11 +15,17 @@ pub fn normalize_path(path: &Path) -> PathBuf {
     for component in path.components() {
         match component {
             Component::CurDir => {}
-            Component::ParentDir => {
-                if !normalized.pop() {
-                    normalized.push(component.as_os_str());
+            Component::ParentDir => match normalized.components().next_back() {
+                Some(Component::Normal(_)) => {
+                    normalized.pop();
                 }
-            }
+                Some(Component::RootDir | Component::Prefix(_)) => {}
+                _ => {
+                    if !normalized.has_root() {
+                        normalized.push(component.as_os_str());
+                    }
+                }
+            },
             component => normalized.push(component.as_os_str()),
         }
     }
@@ -327,8 +333,10 @@ mod normalize_path_tests {
     #[test]
     fn normalize_path_parent_overflow_behavior() {
         assert_eq!(normalize_path(Path::new("../a")), Path::new("../a"));
-        assert_eq!(normalize_path(Path::new("../../a")), Path::new("a"));
-        assert_eq!(normalize_path(Path::new("../..")), Path::new(""));
+        assert_eq!(normalize_path(Path::new("../../a")), Path::new("../../a"));
+        assert_eq!(normalize_path(Path::new("../..")), Path::new("../.."));
+        assert_eq!(normalize_path(Path::new("a/../../b")), Path::new("../b"));
+        assert_eq!(normalize_path(Path::new("/../a")), Path::new("/a"));
         assert_eq!(normalize_path(Path::new("a/../b")), Path::new("b"));
         assert_eq!(normalize_path(Path::new("..")), Path::new(".."));
         assert_eq!(normalize_path(Path::new("/a/../b")), Path::new("/b"));

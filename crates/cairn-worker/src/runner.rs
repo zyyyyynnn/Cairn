@@ -60,23 +60,29 @@ struct WorkerCli {
     clear: bool,
 }
 
+enum IndexOneOutcome {
+    Indexed,
+    ExtractFailed(crate::extractor::ExtractError),
+}
+
 fn extract_and_index(
     writer: &ContentWriter,
     task: &ContentIndexTask,
     max_bytes: usize,
-) -> Result<(), String> {
-    let body = crate::extractor::extract_file_text(Path::new(&task.path), max_bytes)
-        .map_err(|err| err.to_string())?;
-    writer
-        .index_document_deferred(
-            task.volume_id,
-            task.frn,
-            task.size,
-            task.modified_ts,
-            &task.path,
-            &body,
-        )
-        .map_err(|err| err.to_string())
+) -> Result<IndexOneOutcome, cairn_content::ContentIndexError> {
+    let body = match crate::extractor::extract_file_text(Path::new(&task.path), max_bytes) {
+        Ok(body) => body,
+        Err(err) => return Ok(IndexOneOutcome::ExtractFailed(err)),
+    };
+    writer.index_document_deferred(
+        task.volume_id,
+        task.frn,
+        task.size,
+        task.modified_ts,
+        &task.path,
+        &body,
+    )?;
+    Ok(IndexOneOutcome::Indexed)
 }
 
 fn for_each_non_empty_line<R: BufRead, E>(
@@ -125,9 +131,9 @@ fn apply_batches<RB: BufRead, RD: BufRead>(
     if let Some(batch_reader) = batch {
         for_each_non_empty_line(batch_reader, |line| {
             let task: ContentIndexTask = serde_json::from_str(line)?;
-            match extract_and_index(writer, &task, max_bytes) {
-                Ok(()) => processed += 1,
-                Err(err) => {
+            match extract_and_index(writer, &task, max_bytes)? {
+                IndexOneOutcome::Indexed => processed += 1,
+                IndexOneOutcome::ExtractFailed(err) => {
                     failed += 1;
                     info!("Skipped {}: {err}", task.path);
                 }
@@ -588,5 +594,66 @@ mod tests {
         assert_eq!(args.max_bytes, 42);
         assert!(args.clear);
         assert!(!args.extract_properties);
+    }
+
+    #[test]
+    fn extract_only_failures_preserve_existing_index_without_empty_commit() {
+        use cairn_content::ContentSearcher;
+        use std::io::Cursor;
+
+        let temp = tempfile::tempdir().expect("tempdir");
+        let idx_dir = temp.path().join("idx");
+        let doc = temp.path().join("kept.txt");
+        std::fs::write(&doc, "original searchable payload").expect("write doc");
+
+        let seed = ContentIndexTask {
+            volume_id: 1,
+            frn: 77,
+            size: 27,
+            modified_ts: 100,
+            path: doc.to_string_lossy().into_owned(),
+        };
+        let mut out = Vec::new();
+        run_worker(
+            &idx_dir,
+            Some(Cursor::new(
+                format!("{}\n", serde_json::to_string(&seed).unwrap()).into_bytes(),
+            )),
+            None::<Cursor<&[u8]>>,
+            false,
+            1024 * 1024,
+            &mut out,
+        )
+        .expect("seed index");
+
+        let missing = ContentIndexTask {
+            volume_id: 1,
+            frn: 77,
+            size: 27,
+            modified_ts: 200,
+            path: temp
+                .path()
+                .join("missing.txt")
+                .to_string_lossy()
+                .into_owned(),
+        };
+        out.clear();
+        run_worker(
+            &idx_dir,
+            Some(Cursor::new(
+                format!("{}\n", serde_json::to_string(&missing).unwrap()).into_bytes(),
+            )),
+            None::<Cursor<&[u8]>>,
+            false,
+            1024 * 1024,
+            &mut out,
+        )
+        .expect("missing file skips extraction without losing old doc");
+        let summary: WorkerBatchSummary = serde_json::from_slice(&out).expect("summary");
+        assert_eq!(summary.processed, 0);
+        assert_eq!(summary.failed, 1);
+
+        let searcher = ContentSearcher::open(&idx_dir).expect("open searcher");
+        assert_eq!(searcher.search_all_frns("original").unwrap(), [(1, 77)]);
     }
 }

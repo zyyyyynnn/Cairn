@@ -71,21 +71,32 @@ impl Messages {
         let bundle = self.bundle(language);
         let pattern = bundle.get_message(key)?.value()?;
         let mut errors = Vec::new();
-        Some(
-            bundle
-                .format_pattern(pattern, args, &mut errors)
-                .to_string(),
-        )
+        let formatted = bundle
+            .format_pattern(pattern, args, &mut errors)
+            .to_string();
+        debug_assert!(
+            args.is_none() || errors.is_empty(),
+            "formatting {key} for {language} produced fluent errors: {errors:?}"
+        );
+        Some(formatted)
     }
 }
 
 fn bundle(language: &str, source: &str) -> FluentBundle<FluentResource> {
     let identifier: LanguageIdentifier = language.parse().expect("supported locale identifier");
-    let resource = FluentResource::try_new(source.to_string()).expect("valid Fluent resource");
+    let resource = match FluentResource::try_new(source.to_string()) {
+        Ok(resource) => resource,
+        Err((_, errors)) => {
+            tracing::warn!(
+                "failed to parse {language} locale resources: {errors:?}; falling back to an empty bundle"
+            );
+            FluentResource::try_new(String::new()).expect("empty Fluent resource is valid")
+        }
+    };
     let mut bundle = FluentBundle::new(vec![identifier]);
-    bundle
-        .add_resource(resource)
-        .expect("one resource per bundle");
+    if let Err(errors) = bundle.add_resource(resource) {
+        tracing::warn!("failed to add {language} locale resources: {errors:?}");
+    }
     bundle
 }
 

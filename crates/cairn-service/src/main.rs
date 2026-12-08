@@ -82,7 +82,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     } else {
         #[cfg(windows)]
         {
-            service::run_service_with_layout(layout_result.ok())?;
+            service::run_service_with_layout(layout_result)?;
         }
     }
 

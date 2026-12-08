@@ -6,7 +6,7 @@
 //! item attribute access, bidirectional counter ratchets and exemption validation.
 
 use std::collections::{BTreeMap, BTreeSet};
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::thread;
 
 use syn::{Attribute, Item};
@@ -53,9 +53,66 @@ where
     })
 }
 
+pub(crate) struct WorkspaceInventory {
+    rust_files: Vec<PathBuf>,
+    contents: BTreeMap<PathBuf, Result<std::sync::Arc<String>, String>>,
+}
+
+impl WorkspaceInventory {
+    pub(crate) fn collect(workspace: &Path) -> Result<Self, String> {
+        let mut rust_files: Vec<PathBuf> = crate::hygiene_check::collect_rust_files(workspace)?
+            .into_iter()
+            .map(|file| xtask::versioning::normalize_path(&file))
+            .collect();
+        rust_files.sort();
+        rust_files.dedup();
+        let entries = parallel_try_map(&rust_files, |file| {
+            let text =
+                std::fs::read_to_string(file).map_err(|err| format!("{}: {err}", file.display()));
+            Ok((file.clone(), text.map(std::sync::Arc::new)))
+        })?;
+        Ok(Self {
+            rust_files,
+            contents: entries.into_iter().collect(),
+        })
+    }
+
+    pub(crate) fn empty() -> Self {
+        Self {
+            rust_files: Vec::new(),
+            contents: BTreeMap::new(),
+        }
+    }
+
+    pub(crate) fn rust_files(&self) -> &[PathBuf] {
+        &self.rust_files
+    }
+
+    pub(crate) fn text(&self, path: &Path) -> Result<std::sync::Arc<String>, String> {
+        let normalized = xtask::versioning::normalize_path(path);
+        match self.contents.get(&normalized) {
+            Some(Ok(text)) => Ok(text.clone()),
+            Some(Err(error)) => Err(error.clone()),
+            None => Err(format!("{}: not in workspace inventory", path.display())),
+        }
+    }
+
+    pub(crate) fn files_under(&self, dir: &Path) -> Vec<PathBuf> {
+        let normalized = xtask::versioning::normalize_path(dir);
+        self.rust_files
+            .iter()
+            .filter(|file| file.starts_with(&normalized))
+            .cloned()
+            .collect()
+    }
+}
+
 pub(crate) fn normalize_rel(workspace: &Path, path: &Path) -> String {
-    path.strip_prefix(workspace)
-        .unwrap_or(path)
+    let norm_workspace = xtask::versioning::normalize_path(workspace);
+    let norm_path = xtask::versioning::normalize_path(path);
+    norm_path
+        .strip_prefix(&norm_workspace)
+        .unwrap_or(&norm_path)
         .to_string_lossy()
         .replace('\\', "/")
 }
@@ -366,5 +423,107 @@ mod tests {
         })
         .expect_err("error propagates");
         assert_eq!(err, "boom at 37");
+    }
+
+    #[test]
+    fn inventory_collects_sorted_files_contents_and_prefixes() {
+        let temp = tempfile::tempdir().expect("tempdir");
+        std::fs::create_dir_all(temp.path().join("crates/demo/src/sub")).expect("dirs");
+        std::fs::write(
+            temp.path().join("Cargo.toml"),
+            "[workspace]\nmembers = [\"crates/demo\"]\n",
+        )
+        .expect("manifest");
+        std::fs::write(
+            temp.path().join("crates/demo/Cargo.toml"),
+            "[package]\nname = \"demo\"\nversion = \"0.1.0\"\n",
+        )
+        .expect("demo manifest");
+        std::fs::write(
+            temp.path().join("crates/demo/src/lib.rs"),
+            "pub fn a() {}\n",
+        )
+        .expect("lib");
+        std::fs::write(
+            temp.path().join("crates/demo/src/sub/mod.rs"),
+            "pub fn b() {}\n",
+        )
+        .expect("mod");
+        let inventory = WorkspaceInventory::collect(temp.path()).expect("collect");
+        let rels: Vec<String> = inventory
+            .rust_files()
+            .iter()
+            .map(|file| normalize_rel(temp.path(), file))
+            .collect();
+        assert_eq!(
+            rels,
+            vec!["crates/demo/src/lib.rs", "crates/demo/src/sub/mod.rs"]
+        );
+        assert_eq!(
+            &*inventory
+                .text(&temp.path().join("crates/demo/src/lib.rs"))
+                .expect("text"),
+            "pub fn a() {}\n"
+        );
+        assert_eq!(
+            inventory
+                .files_under(&temp.path().join("crates/demo/src/sub"))
+                .len(),
+            1
+        );
+        assert!(
+            inventory
+                .text(&temp.path().join("crates/demo/src/missing.rs"))
+                .is_err()
+        );
+    }
+
+    #[test]
+    fn inventory_collects_without_workspace_manifest() {
+        let temp = tempfile::tempdir().expect("tempdir");
+        std::fs::create_dir_all(temp.path().join("src")).expect("dirs");
+        std::fs::write(temp.path().join("src/a.rs"), "pub fn a() {}\n").expect("a");
+        let inventory = WorkspaceInventory::collect(temp.path()).expect("collect");
+        let rels: Vec<String> = inventory
+            .rust_files()
+            .iter()
+            .map(|file| normalize_rel(temp.path(), file))
+            .collect();
+        assert_eq!(rels, vec!["src/a.rs"]);
+    }
+
+    #[test]
+    fn inventory_normalizes_dot_and_relative_dot_subdir_paths() {
+        let dot_inventory = WorkspaceInventory::collect(Path::new(".")).expect("collect dot");
+        assert!(
+            !dot_inventory.files_under(Path::new("src")).is_empty(),
+            "files_under without leading ./ must match entries collected from `.`"
+        );
+        assert!(
+            dot_inventory
+                .text(Path::new("./src/gate_common.rs"))
+                .is_ok(),
+            "text lookup with leading ./ must match normalized inventory keys"
+        );
+        assert!(
+            dot_inventory.text(Path::new("src/gate_common.rs")).is_ok(),
+            "text lookup without leading ./ must match normalized inventory keys"
+        );
+        let sub_inventory =
+            WorkspaceInventory::collect(Path::new("./src")).expect("collect dotted subdir");
+        assert!(
+            !sub_inventory
+                .files_under(Path::new("src/hygiene_check"))
+                .is_empty(),
+            "files_under must match entries collected from `./src`"
+        );
+        assert_eq!(
+            normalize_rel(Path::new("."), Path::new("./src/gate_common.rs")),
+            "src/gate_common.rs"
+        );
+        assert_eq!(
+            normalize_rel(Path::new("./src"), Path::new("src/gate_common.rs")),
+            "gate_common.rs"
+        );
     }
 }

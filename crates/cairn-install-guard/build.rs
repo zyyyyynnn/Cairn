@@ -5,7 +5,7 @@
 include!("../../crates/shared/build_winres.rs");
 
 fn main() {
-    let root = workspace_root(2);
+    let root = workspace_root();
     let icon = icon_path(&root);
     emit_rerun_directives(&icon, &root.join("crates/shared/build_winres.rs"));
 

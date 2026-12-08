@@ -56,6 +56,39 @@ impl PresortedIndices {
         *self = Self::default();
     }
 
+    pub fn column_slice(&self, col: SortColumn) -> Option<&[u32]> {
+        let slice = match col {
+            SortColumn::Name => &self.by_name,
+            SortColumn::Size => &self.by_size,
+            SortColumn::DateModified => &self.by_date_modified,
+            SortColumn::DateCreated => &self.by_date_created,
+            SortColumn::Extension => &self.by_extension,
+            SortColumn::Path => &self.by_path,
+            SortColumn::Length
+            | SortColumn::Author
+            | SortColumn::Tags
+            | SortColumn::Dimensions
+            | SortColumn::Framerate => return None,
+        };
+        (!slice.is_empty()).then_some(slice.as_slice())
+    }
+
+    pub fn column_mut(&mut self, col: SortColumn) -> Option<&mut Vec<u32>> {
+        match col {
+            SortColumn::Name => Some(&mut self.by_name),
+            SortColumn::Size => Some(&mut self.by_size),
+            SortColumn::DateModified => Some(&mut self.by_date_modified),
+            SortColumn::DateCreated => Some(&mut self.by_date_created),
+            SortColumn::Extension => Some(&mut self.by_extension),
+            SortColumn::Path => Some(&mut self.by_path),
+            SortColumn::Length
+            | SortColumn::Author
+            | SortColumn::Tags
+            | SortColumn::Dimensions
+            | SortColumn::Framerate => None,
+        }
+    }
+
     /// Returns allocated backing bytes across all built presorted columns.
     pub fn allocated_bytes(&self) -> usize {
         (self.by_name.capacity()
@@ -152,18 +185,8 @@ impl PresortedIndices {
         if !col.supports_presorted() {
             return;
         }
-        let base = match col {
-            SortColumn::Name => &mut self.by_name,
-            SortColumn::Size => &mut self.by_size,
-            SortColumn::DateModified => &mut self.by_date_modified,
-            SortColumn::DateCreated => &mut self.by_date_created,
-            SortColumn::Extension => &mut self.by_extension,
-            SortColumn::Path => &mut self.by_path,
-            SortColumn::Length
-            | SortColumn::Author
-            | SortColumn::Tags
-            | SortColumn::Dimensions
-            | SortColumn::Framerate => return,
+        let Some(base) = self.column_mut(col) else {
+            return;
         };
         changed.sort_unstable_by(|&a, &b| cmp_indices(col, a, b, ctx).then_with(|| a.cmp(&b)));
         let base_len = base.len();

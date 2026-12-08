@@ -3,7 +3,7 @@
 // SPDX-License-Identifier: Apache-2.0
 
 //! Deterministic cost-model benchmark. `--check` is a fixed 100k-fixture regression gate;
-//! SM-1/SM-2 acceptance at 4M records is measured per release. Sampling starts after an untimed
+//! Acceptance at 4M records is measured per release. Sampling starts after an untimed
 //! all-files query that builds the shared name order, matching GUI startup.
 
 use cairn_core::engine::CancellationToken;

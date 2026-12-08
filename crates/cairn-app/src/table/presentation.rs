@@ -203,24 +203,28 @@ pub(crate) fn format_optional_cell(row: &FileRowData, col: OptionalColumn) -> Sh
 
 #[cfg(test)]
 mod tests {
-    use std::sync::atomic::{AtomicUsize, Ordering};
-
     use super::*;
 
-    static UTC_CALLS: AtomicUsize = AtomicUsize::new(0);
+    thread_local! {
+        static UTC_CALLS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+    }
 
     fn counting_utc_local(unix_seconds: i64) -> Option<LocalDateTime> {
-        UTC_CALLS.fetch_add(1, Ordering::SeqCst);
+        UTC_CALLS.with(|calls| calls.set(calls.get() + 1));
         utc_local_datetime(unix_seconds)
     }
 
     fn utc_calls() -> usize {
-        UTC_CALLS.load(Ordering::SeqCst)
+        UTC_CALLS.with(std::cell::Cell::get)
+    }
+
+    fn reset_utc_calls() {
+        UTC_CALLS.with(|calls| calls.set(0));
     }
 
     #[test]
     fn minute_bucket_cache_reuses_same_minute_across_frames_and_bounds_entries() {
-        UTC_CALLS.store(0, Ordering::SeqCst);
+        reset_utc_calls();
         let mut cache = RowPresentationCache::with_capacity(counting_utc_local, 2);
 
         let ts_zero = cache.format_timestamp(0);

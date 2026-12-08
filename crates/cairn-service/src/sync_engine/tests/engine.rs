@@ -413,7 +413,7 @@ fn test_excluded_drives_filtering() {
     assert_eq!(summaries[0].drive_letter, 'C');
     assert!(
         !summaries.iter().any(|s| s.drive_letter == 'D'),
-        "Excluded drive D must not be initialized (IDX-01)"
+        "Excluded drive D must not be initialized"
     );
 
     let mut vol_d = VolumeIndex::new('D');
@@ -444,7 +444,7 @@ fn test_excluded_drives_filtering() {
     let summaries_after = engine.get_volume_summaries();
     assert!(
         summaries_after.is_empty(),
-        "Newly excluded drive C must be purged from memory (IDX-01)"
+        "Newly excluded drive C must be purged from memory"
     );
 
     let cancel = CancellationToken::new();

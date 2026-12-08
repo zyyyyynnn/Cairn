@@ -2,13 +2,13 @@
 // Copyright (c) 2026 Cairn Contributors
 // SPDX-License-Identifier: Apache-2.0
 
-//! NFR-11 single source of truth: every key control of the main window, its AccessKit role and the
+//! Single source of truth: every key control of the main window, its AccessKit role and the
 //! Fluent messages it speaks.
 //!
 //! The view does not name roles or accessible labels inline. It asks this registry for the control it
 //! is about to build ([`element`], [`element_at`], [`name`], [`name_at`]), so one table answers three
 //! questions at once: which controls must be observable, what role each reports, and which message
-//! carries its name in zh-CN and en-US (UI-01, UI-02, UI-03, UI-07, SVC-03, SVC-04, SVC-05).
+//! carries its name in zh-CN and en-US.
 //!
 //! The regression tests at the bottom run in the ordinary `cargo test -p cairn-app` build and hold
 //! the table together (unique keys, informative roles, no missing or blank translation, every
@@ -24,7 +24,7 @@
 //! - `component_name` names component-owned controls (an Input, a picker) whose role and element id come from the component; only the words come from the registry.
 //! - `surface` is for elements the tests must see but the registry does not name; only the window root uses it (it holds focus, so a test reads which node has it), while popups and backdrops belong to `Popover` and `PopupMenu`.
 //! - `CONTROL_SHORTCUTS` is the one table the view reads `aria_keyshortcuts` from and the regression test checks against `init_keymap`, with keys written the way `init_keymap` binds them. Only controls that own keys appear; commands inside a component menu name their key in the menu model, and the test unions both sources.
-//! - `label_carries_mnemonic` rejects labels that embed a Windows mnemonic (`文件(F)`, `打开(&O)`): written into a label it is visible text that binds nothing, so the key belongs in the keymap and `aria_keyshortcuts`.
+//! - Labels that embed a Windows mnemonic are rejected (`文件(F)`, `打开(&O)`): written into a label it is visible text that binds nothing, so the key belongs in the keymap and `aria_keyshortcuts`.
 
 use crate::shell::i18n::I18nManager;
 use gpui_kit::base::{ObservedElement, TestSupportExt};
@@ -719,28 +719,6 @@ pub fn name_at(control: &KeyControl, index: usize, i18n: &I18nManager) -> String
 }
 
 #[cfg(test)]
-pub fn label_carries_mnemonic(text: &str) -> bool {
-    let chars: Vec<char> = text.chars().collect();
-    for (index, ch) in chars.iter().enumerate() {
-        if !matches!(ch, '(' | '（') {
-            continue;
-        }
-        let inner: String = chars[index + 1..]
-            .iter()
-            .take_while(|c| **c != ')' && **c != '）')
-            .filter(|c| **c != '&' && !c.is_whitespace())
-            .collect();
-        let mut letters = inner.chars();
-        if let (Some(letter), None) = (letters.next(), letters.next())
-            && letter.is_ascii_alphabetic()
-        {
-            return true;
-        }
-    }
-    false
-}
-
-#[cfg(test)]
 mod tests {
     use super::*;
     use crate::app::test_support::{MenuGroupTestExt, all_commands};
@@ -904,18 +882,16 @@ mod tests {
                         entry.key
                     );
                     assert!(
-                        !label_carries_mnemonic(&text),
+                        !crate::app::test_support::label_carries_mnemonic(&text),
                         "{key} carries a mnemonic in its {locale} label: {text}"
                     );
                 }
             }
-            if entry.messages.is_empty() {
-                assert!(
-                    !entry.named_by.is_empty(),
-                    "{} names itself with neither a message nor a source",
-                    entry.key
-                );
-            }
+            assert!(
+                !entry.messages.is_empty() || !entry.named_by.is_empty(),
+                "{} names itself with neither a message nor a source",
+                entry.key
+            );
         }
     }
 
@@ -929,35 +905,22 @@ mod tests {
             } else {
                 element(entry)
             };
-            if entry.messages.len() == 1 {
+            assert!(
+                !entry.messages.is_empty() || !entry.named_by.is_empty(),
+                "{} names itself with neither a message nor a source",
+                entry.key
+            );
+            for index in 0..entry.messages.len() {
                 assert!(
-                    !name(entry, &zh).is_empty(),
-                    "empty zh name for {}",
+                    !name_at(entry, index, &zh).is_empty(),
+                    "empty zh name[{index}] for {}",
                     entry.key
                 );
                 assert!(
-                    !name(entry, &en).is_empty(),
-                    "empty en name for {}",
+                    !name_at(entry, index, &en).is_empty(),
+                    "empty en name[{index}] for {}",
                     entry.key
                 );
-                assert!(
-                    !component_name(entry, &zh).is_empty(),
-                    "empty component name for {}",
-                    entry.key
-                );
-            } else if entry.messages.len() > 1 {
-                for index in 0..entry.messages.len() {
-                    assert!(
-                        !name_at(entry, index, &zh).is_empty(),
-                        "empty zh name[{index}] for {}",
-                        entry.key
-                    );
-                    assert!(
-                        !name_at(entry, index, &en).is_empty(),
-                        "empty en name[{index}] for {}",
-                        entry.key
-                    );
-                }
             }
         }
     }

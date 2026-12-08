@@ -6,7 +6,7 @@ use super::folder_source::FolderSource;
 use super::path_exclusions::PathExclusions;
 use super::search::*;
 use super::volume_index::BitSet;
-use super::volume_index::presort::{orders_for, supports_presorted_column};
+use super::volume_index::presort::orders_for;
 use super::*;
 use crate::session::{QueryOwner, RowsError, SessionManager, SourceTables};
 use cairn_content::{CONTENT_RESULT_TOP_K, ContentSearcher};
@@ -24,6 +24,8 @@ pub(crate) struct SessionScopedQuery<'a> {
     pub owner: &'a QueryOwner,
     pub first_page_limit: usize,
 }
+
+type SnippetRequest = (Arc<ContentSearcher>, Vec<(u64, u64)>, Vec<String>);
 
 impl MultiVolumeEngine {
     /// Evaluates metadata and optional content search uniformly across active NTFS volumes and
@@ -70,7 +72,7 @@ impl MultiVolumeEngine {
         let folder_view_scope = if query_expr.is_empty()
             && content_queries.is_empty()
             && applied_sort.keys.len() == 1
-            && supports_presorted_column(applied_sort.primary().column)
+            && applied_sort.primary().column.supports_presorted()
         {
             source_scope.filter(|scope| scope.drive_letter().is_none())
         } else {
@@ -157,40 +159,83 @@ impl MultiVolumeEngine {
         source_scope: Option<SourceId>,
         scoped: SessionScopedQuery<'_>,
     ) -> Result<SessionQueryOutcome, RowsError> {
-        let prepared = self.prepare_search(raw_query, defaults, sort_spec, cancel, source_scope);
-        self.with_sources_for_rows(|tables| {
-            let outcome = match prepared {
-                Ok(prepared) => self.execute_prepared_search(prepared, &tables, cancel),
-                Err(empty) => *empty,
+        let prepared =
+            match self.prepare_search(raw_query, defaults, sort_spec, cancel, source_scope) {
+                Err(empty) => {
+                    let SearchOutcome {
+                        rows,
+                        total: total_matches,
+                        highlight_terms,
+                        snippets,
+                        total_bytes,
+                        applied_sort,
+                        degraded,
+                    } = *empty;
+                    let prepared_session = scoped.sessions.prepare_session(
+                        scoped.owner.clone(),
+                        rows,
+                        &highlight_terms,
+                    );
+                    let (session_id, session) = prepared_session.finish(snippets, &mut []);
+                    if !cancel.is_cancelled() {
+                        scoped.sessions.insert_session(session_id, session);
+                    }
+                    return Ok(SessionQueryOutcome {
+                        session_id,
+                        total_matches,
+                        total_bytes,
+                        applied_sort,
+                        degraded,
+                        first_page: Vec::new(),
+                    });
+                }
+                Ok(prepared) => prepared,
             };
-            let SearchOutcome {
-                rows,
-                total: total_matches,
-                highlight_terms,
-                snippets,
-                total_bytes,
-                applied_sort,
-                degraded,
-            } = outcome;
-            let (session_id, first_page) = scoped.sessions.create_session_with_page(
-                scoped.owner.clone(),
-                rows,
-                &highlight_terms,
-                snippets,
-                crate::session::SessionPage {
-                    sources: &tables,
-                    offset: 0,
-                    limit: scoped.first_page_limit,
-                },
-            )?;
-            Ok(SessionQueryOutcome {
-                session_id,
-                total_matches,
-                total_bytes,
-                applied_sort,
-                degraded,
-                first_page,
-            })
+        let (prepared_session, mut first_page, snippet_request, meta) = self
+            .with_sources_for_rows(|tables| {
+                let (outcome, snippet_request) =
+                    self.execute_prepared_search_pending(prepared, &tables, cancel);
+                let SearchOutcome {
+                    rows,
+                    total: total_matches,
+                    highlight_terms,
+                    total_bytes,
+                    applied_sort,
+                    degraded,
+                    ..
+                } = outcome;
+                let prepared_session =
+                    scoped
+                        .sessions
+                        .prepare_session(scoped.owner.clone(), rows, &highlight_terms);
+                let first_page = scoped.sessions.first_page_for(
+                    &prepared_session,
+                    crate::session::SessionPage {
+                        sources: &tables,
+                        offset: 0,
+                        limit: scoped.first_page_limit,
+                    },
+                )?;
+                Ok((
+                    prepared_session,
+                    first_page,
+                    snippet_request,
+                    (total_matches, total_bytes, applied_sort, degraded),
+                ))
+            })?;
+        let (total_matches, total_bytes, applied_sort, degraded) = meta;
+        let snippets = compute_snippets(snippet_request, cancel);
+        let (session_id, session) = prepared_session.finish(snippets, &mut first_page);
+        if !cancel.is_cancelled() {
+            scoped.sessions.insert_session(session_id, session);
+        }
+        Ok(SessionQueryOutcome {
+            session_id,
+            total_matches,
+            total_bytes,
+            applied_sort,
+            degraded,
+            first_page,
         })
     }
 
@@ -200,6 +245,18 @@ impl MultiVolumeEngine {
         tables: &SourceTables<'_>,
         cancel: &CancellationToken,
     ) -> SearchOutcome {
+        let (mut outcome, snippet_request) =
+            self.execute_prepared_search_pending(prepared, tables, cancel);
+        outcome.snippets = compute_snippets(snippet_request, cancel);
+        outcome
+    }
+
+    fn execute_prepared_search_pending(
+        &self,
+        prepared: PreparedSearch,
+        tables: &SourceTables<'_>,
+        cancel: &CancellationToken,
+    ) -> (SearchOutcome, Option<SnippetRequest>) {
         let PreparedSearch {
             excluded_drives,
             excluded_paths,
@@ -212,7 +269,6 @@ impl MultiVolumeEngine {
             content_plan,
             source_scope,
         } = prepared;
-        type SnippetRequest = (Arc<ContentSearcher>, Vec<(u64, u64)>, Vec<String>);
         let mut snippet_request: Option<SnippetRequest> = None;
         let mut all_results = Vec::new();
         let mut total_bytes = 0u64;
@@ -254,13 +310,16 @@ impl MultiVolumeEngine {
                     .presorted_order(applied_sort.primary().column)
                     .is_some()
             {
-                return Self::all_files_outcome(
-                    volume,
-                    applied_sort,
-                    exclusions,
-                    cancel,
-                    highlight_terms,
-                    degraded,
+                return (
+                    Self::all_files_outcome(
+                        volume,
+                        applied_sort,
+                        exclusions,
+                        cancel,
+                        highlight_terms,
+                        degraded,
+                    ),
+                    None,
                 );
             }
         }
@@ -275,12 +334,15 @@ impl MultiVolumeEngine {
                 .presorted_order(applied_sort.primary().column)
                 .is_some()
         {
-            return Self::folder_all_files_outcome(
-                folder,
-                applied_sort,
-                cancel,
-                highlight_terms,
-                degraded,
+            return (
+                Self::folder_all_files_outcome(
+                    folder,
+                    applied_sort,
+                    cancel,
+                    highlight_terms,
+                    degraded,
+                ),
+                None,
             );
         }
 
@@ -300,7 +362,10 @@ impl MultiVolumeEngine {
 
         for src in &sources {
             if cancel.is_cancelled() {
-                return SearchOutcome::empty(highlight_terms, applied_sort, degraded);
+                return (
+                    SearchOutcome::empty(highlight_terms, applied_sort, degraded),
+                    None,
+                );
             }
             let sid = src.view.source_id;
             let generation = src.view.generation;
@@ -312,7 +377,10 @@ impl MultiVolumeEngine {
                     };
                     let bits = hit_bitset_for_source(src, frns, cancel);
                     if cancel.is_cancelled() {
-                        return SearchOutcome::empty(highlight_terms, applied_sort, degraded);
+                        return (
+                            SearchOutcome::empty(highlight_terms, applied_sort, degraded),
+                            None,
+                        );
                     }
                     let resolver = |_term: &str, idx: u32| bits.contains(idx as usize);
                     let policy = QueryPolicy {
@@ -337,7 +405,10 @@ impl MultiVolumeEngine {
                         })
                         .unwrap_or_default();
                     if cancel.is_cancelled() {
-                        return SearchOutcome::empty(highlight_terms, applied_sort, degraded);
+                        return (
+                            SearchOutcome::empty(highlight_terms, applied_sort, degraded),
+                            None,
+                        );
                     }
                     let resolver = |term: &str, idx: u32| {
                         term_index.get(term).is_some_and(|&slot| {
@@ -367,7 +438,10 @@ impl MultiVolumeEngine {
             let Some(src_bytes) =
                 filter_unique_source_matches(&src.view, &mut matched, &exclusions, cancel)
             else {
-                return SearchOutcome::empty(highlight_terms, applied_sort, degraded);
+                return (
+                    SearchOutcome::empty(highlight_terms, applied_sort, degraded),
+                    None,
+                );
             };
             total_bytes = total_bytes.saturating_add(src_bytes);
             all_results.reserve(matched.len());
@@ -401,7 +475,10 @@ impl MultiVolumeEngine {
         }
 
         if cancel.is_cancelled() {
-            return SearchOutcome::empty(highlight_terms, applied_sort, degraded);
+            return (
+                SearchOutcome::empty(highlight_terms, applied_sort, degraded),
+                None,
+            );
         }
 
         if let Some((searcher, _, snippet_terms)) = content_plan
@@ -424,33 +501,122 @@ impl MultiVolumeEngine {
             }
         }
 
-        let mut snippets = HashMap::new();
-        if let Some((searcher, keys, snippet_terms)) = snippet_request
-            && !cancel.is_cancelled()
-        {
-            match searcher.snippets_for_keys(&keys, &snippet_terms) {
-                Ok(by_key) => {
-                    for ((vol_id, frn), list) in by_key {
-                        if let Ok(sid) = u32::try_from(vol_id) {
-                            snippets.insert((sid, frn), list);
-                        }
+        let total = all_results.len();
+        (
+            SearchOutcome {
+                rows: MatchSet::Items(all_results),
+                total,
+                highlight_terms,
+                snippets: HashMap::new(),
+                total_bytes,
+                applied_sort,
+                degraded,
+            },
+            snippet_request,
+        )
+    }
+}
+
+fn compute_snippets(
+    request: Option<SnippetRequest>,
+    cancel: &CancellationToken,
+) -> HashMap<(u32, u64), Vec<String>> {
+    let mut snippets = HashMap::new();
+    if let Some((searcher, keys, snippet_terms)) = request
+        && !cancel.is_cancelled()
+    {
+        match searcher.snippets_for_keys(&keys, &snippet_terms) {
+            Ok(by_key) => {
+                for ((vol_id, frn), list) in by_key {
+                    if let Ok(sid) = u32::try_from(vol_id) {
+                        snippets.insert((sid, frn), list);
                     }
                 }
-                Err(err) => {
-                    tracing::warn!("snippet extraction failed: {err}");
-                }
+            }
+            Err(err) => {
+                tracing::warn!("snippet extraction failed: {err}");
             }
         }
+    }
+    snippets
+}
 
-        let total = all_results.len();
-        SearchOutcome {
-            rows: MatchSet::Items(all_results),
-            total,
-            highlight_terms,
-            snippets,
-            total_bytes,
-            applied_sort,
-            degraded,
-        }
+#[cfg(test)]
+mod tests {
+    use super::SessionScopedQuery;
+    use crate::session::{DEFAULT_SESSION_TTL, QueryOwner, RowsError, SessionManager, SystemClock};
+    use crate::sync_engine::{MultiVolumeEngine, VolumeIndex};
+    use cairn_core::engine::CancellationToken;
+    use cairn_core::sort::SortSpec;
+    use cairn_core::syntax::QueryDefaults;
+    use cairn_ntfs::mft::ExtractedItem;
+
+    #[test]
+    fn cancelled_session_query_does_not_insert_or_evict_active_sessions() {
+        let engine = MultiVolumeEngine::new();
+        let mut vol = VolumeIndex::new('C');
+        vol.ingest_items(vec![ExtractedItem {
+            frn: 10,
+            parent_frn: 5,
+            name: "alpha.txt".to_string(),
+            is_dir: false,
+            size: 16,
+            created_ts: 1,
+            modified_ts: 1,
+            flags: 0,
+            is_reparse_point: false,
+        }]);
+        engine.volumes.write().unwrap().insert('C', vol);
+
+        let sessions = SessionManager::new(1, DEFAULT_SESSION_TTL, SystemClock::new());
+        let owner = QueryOwner::default();
+        let live_cancel = CancellationToken::new();
+        let live = engine
+            .execute_search_session_scoped(
+                "alpha",
+                &QueryDefaults::default(),
+                &SortSpec::default(),
+                &live_cancel,
+                None,
+                SessionScopedQuery {
+                    sessions: &sessions,
+                    owner: &owner,
+                    first_page_limit: 10,
+                },
+            )
+            .expect("live query succeeds");
+
+        let cancelled = CancellationToken::new();
+        cancelled.cancel();
+        let skipped = engine
+            .execute_search_session_scoped(
+                "alpha",
+                &QueryDefaults::default(),
+                &SortSpec::default(),
+                &cancelled,
+                None,
+                SessionScopedQuery {
+                    sessions: &sessions,
+                    owner: &owner,
+                    first_page_limit: 10,
+                },
+            )
+            .expect("cancelled query returns cleanly");
+
+        assert!(
+            engine
+                .with_sources_for_rows(|tables| {
+                    sessions.get_rows_multi(&owner, live.session_id, 0, 10, &tables)
+                })
+                .is_ok(),
+            "active session must not be evicted by a cancelled query"
+        );
+        assert_eq!(
+            engine.with_sources_for_rows(|tables| {
+                sessions.get_rows_multi(&owner, skipped.session_id, 0, 10, &tables)
+            }),
+            Err(RowsError::UnknownSession),
+            "cancelled query must not be stored in SessionManager"
+        );
     }
 }

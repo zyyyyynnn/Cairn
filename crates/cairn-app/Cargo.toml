@@ -14,7 +14,7 @@ path = "src/main.rs"
 [dependencies]
 cairn-client.workspace = true
 cairn-core.workspace = true
-cairn-protocol.workspace = true
+cairn-protocol = { workspace = true, features = ["framed"] }
 cairn-ui.workspace = true
 gpui-kit.workspace = true
 raw-window-handle.workspace = true
@@ -30,6 +30,7 @@ semver.workspace = true
 sha2.workspace = true
 
 [dev-dependencies]
+syn.workspace = true
 gpui-pre = { workspace = true, features = ["test-support"] }
 tempfile.workspace = true
 tokio = { workspace = true, features = ["macros"] }
@@ -37,11 +38,9 @@ tokio = { workspace = true, features = ["macros"] }
 [target.'cfg(windows)'.build-dependencies]
 winresource.workspace = true
 
-[dependencies.windows]
-workspace = true
-features = [
+[target.'cfg(windows)'.dependencies]
+windows = { workspace = true, features = [
     "Win32_Foundation",
-    "Win32_Graphics_Gdi",
     "Win32_Networking_WinHttp",
     "Win32_UI_Shell",
     "Win32_UI_Shell_Common",
@@ -58,9 +57,7 @@ features = [
     "Win32_System_Threading",
     "Win32_System_Registry",
     "Win32_Storage_FileSystem",
-]
-
-[target.'cfg(windows)'.dependencies]
+] }
 tray-icon = { workspace = true }
 global-hotkey = { workspace = true }
 

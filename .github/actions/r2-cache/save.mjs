@@ -25,6 +25,7 @@ const TARGET_EXCLUDES = [
   "target/tmp",
   "target/nextest",
   "target/*/incremental",
+  "target/*/*/incremental",
   "target/.rustc_info.json",
 ];
 

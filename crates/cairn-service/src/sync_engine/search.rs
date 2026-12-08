@@ -3,9 +3,8 @@
 // SPDX-License-Identifier: Apache-2.0
 
 use super::folder_source::FolderSource;
-use super::index_source::IndexSource;
+use super::index_source::{IndexSource, SourceStamp};
 use super::path_exclusions::PathExclusions;
-use super::volume_index::presort::supports_presorted_column;
 use super::volume_index::{BitSet, SUBTREE_EXCLUDED, calculate_matched_bytes_for_records};
 use super::{MultiVolumeEngine, VolumeIndex};
 use crate::exclusion::{ExclusionPath, ExclusionRules};
@@ -48,9 +47,8 @@ pub enum AllFilesOrigin {
 }
 
 struct SourceSnapshot<'a> {
-    generation: u64,
+    stamp: SourceStamp,
     presorted_version: u64,
-    exclusion_epoch: u64,
     column: Option<&'a [u32]>,
     filter: VisibilityFilter<'a>,
 }
@@ -61,9 +59,8 @@ pub struct AllFilesView {
     pub(crate) origin: AllFilesOrigin,
     pub(crate) sort_by: SortColumn,
     pub(crate) sort_asc: bool,
-    pub(crate) generation: u64,
+    pub(crate) stamp: SourceStamp,
     pub(crate) presorted_version: u64,
-    pub(crate) exclusion_epoch: u64,
     pub(crate) exclusions: PathExclusions,
     block_prefix: OnceLock<Box<[u32]>>,
 }
@@ -241,9 +238,8 @@ impl AllFilesView {
             },
             sort_by,
             sort_asc,
-            generation: volume.generation(),
+            stamp: volume.stamp(),
             presorted_version: volume.presorted_version(),
-            exclusion_epoch: volume.exclusion_epoch(),
             exclusions,
             block_prefix: OnceLock::new(),
         }
@@ -255,9 +251,8 @@ impl AllFilesView {
             origin: AllFilesOrigin::Folder,
             sort_by,
             sort_asc,
-            generation: folder.generation(),
+            stamp: folder.stamp(),
             presorted_version: folder.presorted_version(),
-            exclusion_epoch: folder.exclusion_epoch(),
             exclusions: PathExclusions::new(&HashMap::new(), &[]),
             block_prefix: OnceLock::new(),
         }
@@ -313,9 +308,8 @@ impl AllFilesView {
             || false,
             visit,
             SourceSnapshot {
-                generation: folder.generation(),
+                stamp: folder.stamp(),
                 presorted_version: folder.presorted_version(),
-                exclusion_epoch: folder.exclusion_epoch(),
                 column: folder.presorted_order_snapshot(self.sort_by),
                 filter: VisibilityFilter::for_folder(folder),
             },
@@ -336,9 +330,8 @@ impl AllFilesView {
             stop,
             visit,
             SourceSnapshot {
-                generation: volume.generation(),
+                stamp: volume.stamp(),
                 presorted_version: volume.presorted_version(),
-                exclusion_epoch: volume.exclusion_epoch(),
                 column: volume.presorted_order_snapshot(self.sort_by),
                 filter: VisibilityFilter::new(self, volume),
             },
@@ -354,16 +347,12 @@ impl AllFilesView {
         snapshot: SourceSnapshot<'_>,
     ) -> bool {
         let SourceSnapshot {
-            generation,
+            stamp,
             presorted_version,
-            exclusion_epoch,
             column,
             filter,
         } = snapshot;
-        if generation != self.generation
-            || presorted_version != self.presorted_version
-            || exclusion_epoch != self.exclusion_epoch
-        {
+        if stamp != self.stamp || presorted_version != self.presorted_version {
             return false;
         }
         let Some(column) = column else {
@@ -588,7 +577,7 @@ impl MultiVolumeEngine {
                         items.push(SearchResultItem {
                             source_id: view.source_id,
                             record_idx: idx,
-                            generation: view.generation,
+                            generation: view.stamp.generation,
                         });
                     });
                     if visible { items } else { Default::default() }
@@ -601,7 +590,7 @@ impl MultiVolumeEngine {
                         items.push(SearchResultItem {
                             source_id: view.source_id,
                             record_idx: idx,
-                            generation: view.generation,
+                            generation: view.stamp.generation,
                         });
                     });
                     if visible { items } else { Default::default() }
@@ -737,8 +726,7 @@ impl MultiVolumeEngine {
         drive_scope: Option<char>,
         applied_sort: &SortSpec,
     ) -> Option<char> {
-        if applied_sort.keys.len() != 1 || !supports_presorted_column(applied_sort.primary().column)
-        {
+        if applied_sort.keys.len() != 1 || !applied_sort.primary().column.supports_presorted() {
             return None;
         }
         let excluded_drives = self.config.read().unwrap().excluded_drives.clone();

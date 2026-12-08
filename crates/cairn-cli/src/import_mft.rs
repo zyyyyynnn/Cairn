@@ -2,12 +2,12 @@
 // Copyright (c) 2026 Cairn Contributors
 // SPDX-License-Identifier: Apache-2.0
 
-//! Offline `$MFT` import (IDX-10): parse an image file, build the compact record set, and
+//! Offline `$MFT` import: parse an image file, build the compact record set, and
 //! report or export the result. The command runs entirely locally and never contacts the
 //! service, so verifying a standalone `$MFT` extract needs neither the installed service
 //! nor administrator rights.
 
-use crate::format::{write_io_result, write_json_output};
+use crate::format::{sanitize_terminal, write_io_result, write_json_output};
 use cairn_core::DirectorySizeIndex;
 use cairn_core::arena::NamePool;
 use cairn_core::frn_index::FrnLookup;
@@ -62,7 +62,12 @@ pub(super) fn run_import(
     let scanned = match scan_mft_from_file(image, MftScanOptions::default()) {
         Ok(scanned) => scanned,
         Err(error) => {
-            let _ = writeln!(err, "Error reading {}: {error}", image.display());
+            let _ = writeln!(
+                err,
+                "Error reading {}: {}",
+                sanitize_terminal(&image.display().to_string()),
+                sanitize_terminal(&error.to_string())
+            );
             return ExitCode::from(1);
         }
     };
@@ -72,7 +77,12 @@ pub(super) fn run_import(
     if let Some(csv_path) = export_csv
         && let Err(error) = export_records_csv(&imported, csv_path)
     {
-        let _ = writeln!(err, "Error writing {}: {error}", csv_path.display());
+        let _ = writeln!(
+            err,
+            "Error writing {}: {}",
+            sanitize_terminal(&csv_path.display().to_string()),
+            sanitize_terminal(&error.to_string())
+        );
         return ExitCode::from(1);
     }
 
@@ -213,7 +223,11 @@ fn write_stats_report(
 ) -> ExitCode {
     let written = (|| -> std::io::Result<()> {
         let mut buf = BufWriter::new(out);
-        writeln!(buf, "Image: {}", image.display())?;
+        writeln!(
+            buf,
+            "Image: {}",
+            sanitize_terminal(&image.display().to_string())
+        )?;
         writeln!(
             buf,
             "Extracted items: {} (unique FRNs {})",

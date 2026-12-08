@@ -2,12 +2,14 @@
 // Copyright (c) 2026 Cairn Contributors
 // SPDX-License-Identifier: Apache-2.0
 
-//! What one exclusion rule means, and how a path answers it (IDX-09).
+//! What one exclusion rule means, and how a path answers it.
 //!
 //! A rule is read once and then answers two questions: does this whole path fall under it, and
 //! does this single path segment fall under it. Both answers come from the same rule, so the
 //! fast path that decides a whole volume and the full-path check that decides one match cannot
-//! disagree about what a rule excludes.
+//! disagree about what a rule excludes. Candidates whose spelling mixes separators
+//! or case beyond the folded forms generated for absolute prefixes remain outside
+//! dual-form coverage.
 
 use cairn_core::engine::glob_match;
 use cairn_core::path_cache::{canonical_path, lexical_normalize_path};
@@ -51,37 +53,51 @@ pub enum ExclusionRule {
     AbsolutePrefix(Vec<String>),
 }
 
+enum LexicalExclusionRule {
+    Segments(Vec<String>),
+    Glob(String),
+    AbsolutePrefix(String),
+}
+
+fn parse_lexical_rule(rule: &str) -> Option<LexicalExclusionRule> {
+    let trimmed = rule.trim();
+    if trimmed.is_empty() {
+        return None;
+    }
+    let normalized = trimmed.replace('/', "\\");
+    if normalized.contains('*') || normalized.contains('?') {
+        return Some(LexicalExclusionRule::Glob(normalized));
+    }
+    let cleaned = normalized.trim_end_matches('\\');
+    if cleaned.is_empty() {
+        return None;
+    }
+    if cleaned.len() >= 2 && cleaned.as_bytes()[1] == b':' {
+        if cleaned.len() > 2 && cleaned.as_bytes()[2] != b'\\' {
+            return None;
+        }
+        return Some(LexicalExclusionRule::AbsolutePrefix(cleaned.to_string()));
+    }
+    let segments: Vec<String> = cleaned
+        .split('\\')
+        .filter(|segment| !segment.is_empty())
+        .map(str::to_ascii_lowercase)
+        .collect();
+    if segments.is_empty() {
+        return None;
+    }
+    Some(LexicalExclusionRule::Segments(segments))
+}
+
 impl ExclusionRule {
     pub fn parse(rule: &str) -> Option<Self> {
-        let trimmed = rule.trim();
-        if trimmed.is_empty() {
-            return None;
+        match parse_lexical_rule(rule)? {
+            LexicalExclusionRule::Glob(pattern) => Some(ExclusionRule::Glob(pattern)),
+            LexicalExclusionRule::AbsolutePrefix(cleaned) => Some(ExclusionRule::AbsolutePrefix(
+                folded_forms(std::path::Path::new(&cleaned)),
+            )),
+            LexicalExclusionRule::Segments(segments) => Some(ExclusionRule::Segments(segments)),
         }
-        let normalized = trimmed.replace('/', "\\");
-        if normalized.contains('*') || normalized.contains('?') {
-            return Some(ExclusionRule::Glob(normalized));
-        }
-        let cleaned = normalized.trim_end_matches('\\');
-        if cleaned.is_empty() {
-            return None;
-        }
-        if cleaned.len() >= 2 && cleaned.as_bytes()[1] == b':' {
-            if cleaned.len() > 2 && cleaned.as_bytes()[2] != b'\\' {
-                return None;
-            }
-            return Some(ExclusionRule::AbsolutePrefix(folded_forms(
-                std::path::Path::new(&cleaned),
-            )));
-        }
-        let segments: Vec<String> = cleaned
-            .split('\\')
-            .filter(|segment| !segment.is_empty())
-            .map(str::to_ascii_lowercase)
-            .collect();
-        if segments.is_empty() {
-            return None;
-        }
-        Some(ExclusionRule::Segments(segments))
     }
 
     pub fn single_segment(&self) -> Option<&str> {
@@ -155,33 +171,13 @@ impl ExclusionRules {
     }
 
     pub fn uses_full_path(rules: &[String]) -> bool {
-        for rule in rules {
-            let trimmed = rule.trim();
-            if trimmed.is_empty() {
-                continue;
-            }
-            let cleaned = trimmed.trim_end_matches(['\\', '/']);
-            if cleaned.is_empty() {
-                continue;
-            }
-            if trimmed.contains('*') || trimmed.contains('?') {
-                return true;
-            }
-            if cleaned.len() >= 2 && cleaned.as_bytes()[1] == b':' {
-                if cleaned.len() > 2 && !matches!(cleaned.as_bytes()[2], b'\\' | b'/') {
-                    continue;
-                }
-                return true;
-            }
-            let segments = cleaned
-                .split(['\\', '/'])
-                .filter(|segment| !segment.is_empty())
-                .count();
-            if segments != 1 {
-                return true;
-            }
-        }
-        false
+        rules
+            .iter()
+            .filter_map(|rule| parse_lexical_rule(rule))
+            .any(|rule| match rule {
+                LexicalExclusionRule::Glob(_) | LexicalExclusionRule::AbsolutePrefix(_) => true,
+                LexicalExclusionRule::Segments(segments) => segments.len() != 1,
+            })
     }
 
     pub fn is_empty(&self) -> bool {
@@ -309,6 +305,42 @@ mod tests {
         assert_eq!(single_segment_of(r"target\debug"), None);
         assert_eq!(single_segment_of("*.tmp"), None);
         assert_eq!(single_segment_of(r"C:\Users"), None);
+    }
+
+    #[test]
+    fn a_mixed_rule_set_falls_back_to_the_full_path_check() {
+        let rules = vec![
+            "node_modules".to_string(),
+            r"target\debug".to_string(),
+            "*.tmp".to_string(),
+            r"C:\Users".to_string(),
+        ];
+        let parsed = ExclusionRules::parse(&rules);
+
+        assert!(
+            parsed.single_segments().is_none(),
+            "a rule set that mixes segment, path, pattern and prefix rules cannot use the fast path"
+        );
+
+        for (path, expected) in [
+            (r"C:\proj\node_modules\a.txt", true),
+            (r"C:\proj\node_modules_cache\a.txt", false),
+            (r"C:\proj\target\debug\a.txt", true),
+            (r"C:\proj\a.tmp", true),
+            (r"C:\Users\alice\a.txt", true),
+        ] {
+            assert_eq!(
+                parsed.excludes(&ExclusionPath::new(path)),
+                expected,
+                "{path}"
+            );
+        }
+
+        let bare = ExclusionRules::parse(&["node_modules".to_string()]);
+        assert_eq!(
+            bare.single_segments(),
+            Some(vec!["node_modules".to_string()])
+        );
     }
 
     #[cfg(windows)]

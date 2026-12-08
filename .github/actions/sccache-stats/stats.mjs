@@ -7,8 +7,10 @@ for (const name of names) {
   if (result.error) {
     if (result.error.code !== "ENOENT") {
       console.log(`::warning::sccache stats unavailable: ${result.error.message}`);
+      break;
     }
     continue;
   }
   console.log(`::warning::sccache --show-stats exited with ${result.status}`);
+  break;
 }

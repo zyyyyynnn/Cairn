@@ -161,48 +161,84 @@ fn parse_duration_ms(s: &str) -> Option<u64> {
     }
 
     let lower = trimmed.to_ascii_lowercase();
-    if let Some(num) = lower.strip_suffix("ms") {
-        let v: f64 = num.trim().parse().ok()?;
-        return finite_scaled_u64(v, 1.0);
-    }
-
-    if lower.contains(['h', 'm', 's']) {
-        let mut total_ms = 0.0f64;
-        let mut num_start = 0usize;
-        let bytes = lower.as_bytes();
-        let mut i = 0usize;
-        while i < bytes.len() {
-            let ch = bytes[i];
-            if matches!(ch, b'h' | b'm' | b's') {
-                let num_slice = lower[num_start..i].trim();
-                let val: f64 = num_slice.parse().ok()?;
-                if val < 0.0 || !val.is_finite() {
-                    return None;
+    let bytes = lower.as_bytes();
+    let mut total_ms = 0.0f64;
+    let mut pos = 0usize;
+    let mut tokens = 0usize;
+    let mut prev_rank: Option<u8> = None;
+    while pos < bytes.len() {
+        while pos < bytes.len() && bytes[pos].is_ascii_whitespace() {
+            pos += 1;
+        }
+        if pos >= bytes.len() {
+            break;
+        }
+        let num_start = pos;
+        if matches!(bytes[pos], b'+' | b'-') {
+            pos += 1;
+        }
+        let mut seen_digit = false;
+        while pos < bytes.len() && (bytes[pos].is_ascii_digit() || bytes[pos] == b'.') {
+            seen_digit |= bytes[pos].is_ascii_digit();
+            pos += 1;
+        }
+        if !seen_digit {
+            return None;
+        }
+        if pos < bytes.len() && bytes[pos] == b'e' {
+            let mut exp = pos + 1;
+            if exp < bytes.len() && matches!(bytes[exp], b'+' | b'-') {
+                exp += 1;
+            }
+            if exp < bytes.len() && bytes[exp].is_ascii_digit() {
+                pos = exp;
+                while pos < bytes.len() && bytes[pos].is_ascii_digit() {
+                    pos += 1;
                 }
-                let unit_ms = match ch {
-                    b'h' => 3_600_000.0,
-                    b'm' => 60_000.0,
-                    b's' => 1_000.0,
-                    _ => unreachable!(),
-                };
-                total_ms += val * unit_ms;
-                i += 1;
-                while i < bytes.len() && bytes[i].is_ascii_alphabetic() {
-                    i += 1;
-                }
-                num_start = i;
-            } else {
-                i += 1;
             }
         }
-        if num_start == bytes.len() {
-            return finite_scaled_u64(total_ms, 1.0);
+        let num_end = pos;
+        let val: f64 = lower[num_start..num_end].parse().ok()?;
+        if !val.is_finite() || val < 0.0 {
+            return None;
         }
+        while pos < bytes.len() && bytes[pos].is_ascii_whitespace() {
+            pos += 1;
+        }
+        let unit_start = pos;
+        while pos < bytes.len() && bytes[pos].is_ascii_alphabetic() {
+            pos += 1;
+        }
+        if unit_start == pos {
+            if tokens == 0 && lower[pos..].trim().is_empty() {
+                return finite_scaled_u64(val, 1000.0);
+            }
+            return None;
+        }
+        let (unit_ms, rank) = match &lower[unit_start..pos] {
+            "h" | "hr" | "hrs" | "hour" | "hours" => (3_600_000.0, 3u8),
+            "m" | "min" | "mins" | "minute" | "minutes" => (60_000.0, 2u8),
+            "s" | "sec" | "secs" | "second" | "seconds" => (1_000.0, 1u8),
+            "ms" => (1.0, 0u8),
+            _ => return None,
+        };
+        if rank == 0 && tokens > 0 {
+            return None;
+        }
+        if prev_rank.is_some_and(|prev| rank >= prev) {
+            return None;
+        }
+        prev_rank = Some(rank);
+        total_ms += val * unit_ms;
+        if !total_ms.is_finite() {
+            return None;
+        }
+        tokens += 1;
+    }
+    if tokens == 0 {
         return None;
     }
-
-    let bare_secs: f64 = lower.parse().ok()?;
-    finite_scaled_u64(bare_secs, 1000.0)
+    finite_scaled_u64(total_ms, 1.0)
 }
 
 pub(crate) fn parse_framerate_filter(s: &str) -> Option<SizeFilter> {
@@ -351,7 +387,7 @@ impl DimensionsFilter {
     }
 }
 
-/// Duplicate / uniqueness mode (`QRY-10`).
+/// Duplicate / uniqueness mode.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum DupeMode {
     Name,
@@ -446,7 +482,22 @@ impl DateFilter {
             });
         }
 
-        if let Some((left, right)) = trimmed.split_once('-')
+        let (cmp_op, rest) = split_cmp_op(trimmed);
+        if let Some((start, end)) = parse_date_span(rest, now_sec) {
+            return Some(Self {
+                op: match cmp_op {
+                    "!=" => DateOp::Neq(start, end),
+                    ">=" => DateOp::Gt(start),
+                    ">" => DateOp::Gt(end),
+                    "<=" => DateOp::Lt(end),
+                    "<" => DateOp::Lt(start),
+                    _ => DateOp::Range(start, end),
+                },
+            });
+        }
+
+        if cmp_op.is_empty()
+            && let Some((left, right)) = rest.split_once('-')
             && !left.is_empty()
             && !right.is_empty()
             && let (Some((min, _)), Some((_, max))) = (
@@ -459,18 +510,7 @@ impl DateFilter {
             });
         }
 
-        let (cmp_op, rest) = split_cmp_op(trimmed);
-        let (start, end) = parse_date_span(rest, now_sec)?;
-        Some(Self {
-            op: match cmp_op {
-                "!=" => DateOp::Neq(start, end),
-                ">=" => DateOp::Gt(start),
-                ">" => DateOp::Gt(end),
-                "<=" => DateOp::Lt(end),
-                "<" => DateOp::Lt(start),
-                _ => DateOp::Range(start, end),
-            },
-        })
+        None
     }
 }
 
@@ -571,7 +611,10 @@ fn parse_date_span(s: &str, now_sec: i64) -> Option<(i64, i64)> {
     }
 
     if let Some((m_str, y_str)) = s.split_once('/')
-        && let (Ok(m), Ok(y)) = (m_str.trim().parse::<i64>(), y_str.trim().parse::<i64>())
+        && let (Some(m), Some(y)) = (
+            parse_ascii_digits(m_str.trim()),
+            parse_ascii_digits(y_str.trim()),
+        )
         && (1..=12).contains(&m)
         && (1601..=9999).contains(&y)
     {
@@ -579,30 +622,43 @@ fn parse_date_span(s: &str, now_sec: i64) -> Option<(i64, i64)> {
         return Some((start, month_end_timestamp(y, m)));
     }
 
+    if s.len() == 7 && s.as_bytes()[4] == b'-' {
+        let year = parse_ascii_digits(&s[0..4])?;
+        let month = parse_ascii_digits(&s[5..7])?;
+        if (1601..=9999).contains(&year) && (1..=12).contains(&month) {
+            let start = ymd_to_timestamp(year, month, 1);
+            return Some((start, month_end_timestamp(year, month)));
+        }
+    }
+
     if s.len() == 10 && s.as_bytes()[4] == b'-' && s.as_bytes()[7] == b'-' {
-        let year: i64 = s[0..4].parse().ok()?;
-        let month: i64 = s[5..7].parse().ok()?;
-        let day: i64 = s[8..10].parse().ok()?;
-        if (1601..=9999).contains(&year) && (1..=12).contains(&month) && (1..=31).contains(&day) {
+        let year = parse_ascii_digits(&s[0..4])?;
+        let month = parse_ascii_digits(&s[5..7])?;
+        let day = parse_ascii_digits(&s[8..10])?;
+        if (1601..=9999).contains(&year)
+            && days_in_month(year, month).is_some_and(|max_day| (1..=max_day).contains(&day))
+        {
             let start = ymd_to_timestamp(year, month, day);
             return Some((start, start + 86400));
         }
     }
 
-    if s.len() == 6 && s.chars().all(|c| c.is_ascii_digit()) {
-        let yy: i64 = s[0..2].parse().ok()?;
-        let month: i64 = s[2..4].parse().ok()?;
-        let day: i64 = s[4..6].parse().ok()?;
-        if (1..=12).contains(&month) && (1..=31).contains(&day) {
-            let year = if yy >= 70 { 1900 + yy } else { 2000 + yy };
+    if s.len() == 6
+        && let (Some(yy), Some(month), Some(day)) = (
+            parse_ascii_digits(&s[0..2]),
+            parse_ascii_digits(&s[2..4]),
+            parse_ascii_digits(&s[4..6]),
+        )
+    {
+        let year = if yy >= 70 { 1900 + yy } else { 2000 + yy };
+        if days_in_month(year, month).is_some_and(|max_day| (1..=max_day).contains(&day)) {
             let start = ymd_to_timestamp(year, month, day);
             return Some((start, start + 86400));
         }
     }
 
     if s.len() == 4
-        && s.chars().all(|c| c.is_ascii_digit())
-        && let Ok(year) = s.parse::<i64>()
+        && let Some(year) = parse_ascii_digits(&s)
         && (1601..=9999).contains(&year)
     {
         let start = ymd_to_timestamp(year, 1, 1);
@@ -611,8 +667,7 @@ fn parse_date_span(s: &str, now_sec: i64) -> Option<(i64, i64)> {
     }
 
     if s.len() == 2
-        && s.chars().all(|c| c.is_ascii_digit())
-        && let Ok(yy) = s.parse::<i64>()
+        && let Some(yy) = parse_ascii_digits(&s)
     {
         let year = if yy >= 70 { 1900 + yy } else { 2000 + yy };
         let start = ymd_to_timestamp(year, 1, 1);
@@ -621,6 +676,21 @@ fn parse_date_span(s: &str, now_sec: i64) -> Option<(i64, i64)> {
     }
 
     None
+}
+
+fn parse_ascii_digits(s: &str) -> Option<i64> {
+    (!s.is_empty() && s.bytes().all(|b| b.is_ascii_digit()))
+        .then(|| s.parse().ok())
+        .flatten()
+}
+
+fn days_in_month(year: i64, month: i64) -> Option<i64> {
+    match month {
+        1 | 3 | 5 | 7 | 8 | 10 | 12 => Some(31),
+        4 | 6 | 9 | 11 => Some(30),
+        2 => Some(if is_leap_year(year) { 29 } else { 28 }),
+        _ => None,
+    }
 }
 
 fn is_leap_year(year: i64) -> bool {
@@ -809,5 +879,36 @@ mod tests {
             ymd_to_timestamp(1900, 3, 1) - ymd_to_timestamp(1900, 2, 28),
             86400
         );
+    }
+
+    #[test]
+    fn duration_units_use_an_explicit_vocabulary() {
+        assert_eq!(parse_duration_ms("500ms"), Some(500));
+        assert_eq!(parse_duration_ms("2m"), Some(120_000));
+        assert_eq!(parse_duration_ms("1h30m15s"), Some(5_415_000));
+        assert_eq!(parse_duration_ms("1hour30minutes"), Some(5_400_000));
+        assert_eq!(parse_duration_ms("90"), Some(90_000));
+        assert_eq!(parse_duration_ms("1m500ms"), None);
+        assert_eq!(parse_duration_ms("1x"), None);
+        assert_eq!(parse_duration_ms("1sfoo"), None);
+        assert_eq!(parse_duration_ms("1m1m"), None);
+        assert_eq!(parse_duration_ms("30s1m"), None);
+        assert_eq!(parse_duration_ms("1w"), None);
+    }
+
+    #[test]
+    fn date_parsing_validates_days_and_year_month_first() {
+        assert!(DateFilter::parse("2026-02-31").is_none());
+        assert!(DateFilter::parse("2025-02-29").is_none());
+        assert!(DateFilter::parse("2024-02-29").is_some());
+        assert!(DateFilter::parse("260231").is_none());
+        assert!(DateFilter::parse("2025-+1").is_none());
+        assert!(DateFilter::parse("2025-01-+1").is_none());
+        assert!(DateFilter::parse("+1/2025").is_none());
+
+        let january = DateFilter::parse("2025-01").unwrap();
+        assert!(january.matches(ymd_to_timestamp(2025, 1, 15)));
+        assert!(!january.matches(ymd_to_timestamp(2025, 2, 1)));
+        assert!(!january.matches(ymd_to_timestamp(2024, 12, 31)));
     }
 }

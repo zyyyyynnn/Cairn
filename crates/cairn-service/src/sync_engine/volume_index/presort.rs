@@ -2,7 +2,7 @@
 // Copyright (c) 2026 Cairn Contributors
 // SPDX-License-Identifier: Apache-2.0
 
-use super::super::index_source::IndexSource;
+use super::super::index_source::{IndexSource, SourceStamp};
 use super::*;
 use crate::sync_engine::folder_source::FolderSource;
 use cairn_core::query::single_ascending_column;
@@ -18,10 +18,6 @@ fn collect_order<'a>(
     }
 }
 
-pub(in crate::sync_engine) fn supports_presorted_column(col: SortColumn) -> bool {
-    col.supports_presorted()
-}
-
 pub(in crate::sync_engine) fn orders_for<'a>(
     sort: &SortSpec,
     single_source: bool,
@@ -31,7 +27,7 @@ pub(in crate::sync_engine) fn orders_for<'a>(
     let Some(column) = single_ascending_column(sort) else {
         return HashMap::new();
     };
-    if !single_source || !supports_presorted_column(column) {
+    if !single_source || !column.supports_presorted() {
         return HashMap::new();
     }
     let mut orders = HashMap::new();
@@ -47,6 +43,10 @@ pub(in crate::sync_engine) fn orders_for<'a>(
 impl super::super::index_source::IndexSource for VolumeIndex {
     fn view(&self) -> SourceView<'_> {
         VolumeIndex::view(self)
+    }
+
+    fn stamp(&self) -> SourceStamp {
+        self.stamp
     }
 
     fn presorted_order(&self, col: SortColumn) -> Option<&[u32]> {
@@ -108,16 +108,7 @@ impl PresortedCache {
     }
 
     pub(in crate::sync_engine) fn column_slice(&self, col: SortColumn) -> Option<&[u32]> {
-        let slice = match col {
-            SortColumn::Name => &self.indices.by_name,
-            SortColumn::Size => &self.indices.by_size,
-            SortColumn::DateModified => &self.indices.by_date_modified,
-            SortColumn::DateCreated => &self.indices.by_date_created,
-            SortColumn::Extension => &self.indices.by_extension,
-            SortColumn::Path => &self.indices.by_path,
-            _ => return None,
-        };
-        (!slice.is_empty()).then_some(slice.as_slice())
+        self.indices.column_slice(col)
     }
 
     pub(in crate::sync_engine) fn order_snapshot(&self, sort_by: SortColumn) -> Option<&[u32]> {
@@ -142,7 +133,7 @@ impl PresortedCache {
         record_count: usize,
         col: SortColumn,
     ) -> bool {
-        if record_count == 0 || !supports_presorted_column(col) {
+        if record_count == 0 || !col.supports_presorted() {
             return false;
         }
         self.column != Some(col)
@@ -150,11 +141,7 @@ impl PresortedCache {
             || (col == SortColumn::Path && self.path_stale)
     }
 
-    pub(in crate::sync_engine) fn mark_appended(
-        &mut self,
-        record_count: usize,
-        indices: impl IntoIterator<Item = u32>,
-    ) {
+    fn mark_appended(&mut self, record_count: usize, indices: impl IntoIterator<Item = u32>) {
         if self.column.is_none() {
             return;
         }
@@ -193,9 +180,11 @@ impl PresortedCache {
         }
     }
 
-    pub(in crate::sync_engine) fn mark_path_stale(&mut self) {
+    fn mark_path_stale(&mut self) {
         self.path_stale = true;
-        self.bump_version();
+        if self.column == Some(SortColumn::Path) {
+            self.bump_version();
+        }
     }
 
     pub(in crate::sync_engine) fn ensure_column(
@@ -206,7 +195,7 @@ impl PresortedCache {
         path_cache: &DirectoryPathCache,
         root: &Arc<str>,
     ) {
-        if records.is_empty() || !supports_presorted_column(col) {
+        if records.is_empty() || !col.supports_presorted() {
             return;
         }
         let built = self.column == Some(col) && self.column_slice(col).is_some();
@@ -250,36 +239,79 @@ impl PresortedCache {
     }
 }
 
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(crate) struct PresortedChange {
+    pub appended: bool,
+    pub names: bool,
+    pub sizes: bool,
+    pub dates: bool,
+    pub path: bool,
+}
+
+impl PresortedChange {
+    pub(crate) const APPENDED: Self = Self {
+        appended: true,
+        names: false,
+        sizes: false,
+        dates: false,
+        path: false,
+    };
+    pub(crate) const SIZES: Self = Self {
+        appended: false,
+        names: false,
+        sizes: true,
+        dates: false,
+        path: false,
+    };
+}
+
+pub(in crate::sync_engine) fn apply_presorted_change(
+    cache: &mut PresortedCache,
+    record_count: usize,
+    indices: impl IntoIterator<Item = u32>,
+    change: PresortedChange,
+) {
+    if change.appended && (change.names || change.sizes || change.dates) {
+        let indices: Vec<u32> = indices.into_iter().collect();
+        cache.mark_appended(record_count, indices.iter().copied());
+        cache.mark_repositioned(
+            record_count,
+            indices,
+            change.names,
+            change.sizes,
+            change.dates,
+        );
+    } else if change.appended {
+        cache.mark_appended(record_count, indices);
+    } else if change.names || change.sizes || change.dates {
+        cache.mark_repositioned(
+            record_count,
+            indices,
+            change.names,
+            change.sizes,
+            change.dates,
+        );
+    }
+    if change.path {
+        cache.mark_path_stale();
+    }
+}
+
 impl VolumeIndex {
     pub fn needs_presorted_column(&self, col: SortColumn) -> bool {
         self.presorted.needs_column(self.records.len(), col)
     }
 
-    pub fn mark_presorted_dirty(&mut self) {
+    pub(crate) fn reset_presorted(&mut self) {
         self.presorted.reset(true);
     }
 
-    pub fn mark_presorted_appended(&mut self, indices: impl IntoIterator<Item = u32>) {
-        self.presorted.mark_appended(self.records.len(), indices);
-    }
-
-    pub fn mark_presorted_names_changed(&mut self, indices: impl IntoIterator<Item = u32>) {
-        self.presorted
-            .mark_repositioned(self.records.len(), indices, true, true, true);
-    }
-
-    pub fn mark_presorted_sizes_changed(&mut self, indices: impl IntoIterator<Item = u32>) {
-        self.presorted
-            .mark_repositioned(self.records.len(), indices, false, true, false);
-    }
-
-    pub fn mark_presorted_dates_changed(&mut self, indices: impl IntoIterator<Item = u32>) {
-        self.presorted
-            .mark_repositioned(self.records.len(), indices, false, false, true);
-    }
-
-    pub fn mark_presorted_path_stale(&mut self) {
-        self.presorted.mark_path_stale();
+    pub(crate) fn note_presorted_changed(
+        &mut self,
+        indices: impl IntoIterator<Item = u32>,
+        change: PresortedChange,
+    ) {
+        apply_presorted_change(&mut self.presorted, self.records.len(), indices, change);
     }
 
     pub fn presorted_order_snapshot(&self, sort_by: SortColumn) -> Option<&[u32]> {
@@ -356,10 +388,10 @@ mod tests {
 
     #[test]
     fn date_created_and_extension_are_supported_and_match_full_sort() {
-        assert!(supports_presorted_column(SortColumn::DateCreated));
-        assert!(supports_presorted_column(SortColumn::Extension));
-        assert!(!supports_presorted_column(SortColumn::Length));
-        assert!(!supports_presorted_column(SortColumn::Author));
+        assert!(SortColumn::DateCreated.supports_presorted());
+        assert!(SortColumn::Extension.supports_presorted());
+        assert!(!SortColumn::Length.supports_presorted());
+        assert!(!SortColumn::Author.supports_presorted());
 
         let (records, arena) = fixture();
         let path_cache = DirectoryPathCache::new();
@@ -474,5 +506,23 @@ mod tests {
             cache.order(SortColumn::Extension),
             Some(full_sort(&records, &arena, &path_cache, &root, SortColumn::Extension).as_slice())
         );
+    }
+
+    #[test]
+    fn mark_path_stale_only_bumps_version_when_path_column_is_cached() {
+        let (records, arena) = fixture();
+        let path_cache = DirectoryPathCache::new();
+        let root = cairn_core::path_cache::root_path_for_drive('C');
+        let mut cache = PresortedCache::default();
+
+        cache.ensure_column(SortColumn::Name, &records, &arena, &path_cache, &root);
+        let name_version = cache.version;
+        cache.mark_path_stale();
+        assert_eq!(cache.version, name_version);
+
+        cache.ensure_column(SortColumn::Path, &records, &arena, &path_cache, &root);
+        let path_version = cache.version;
+        cache.mark_path_stale();
+        assert!(cache.version > path_version);
     }
 }

@@ -9,7 +9,8 @@ use std::path::{Path, PathBuf};
 
 use crate::platform::handles::OwnedHkey;
 use windows_sys::Win32::Foundation::{
-    ERROR_FILE_NOT_FOUND, ERROR_MORE_DATA, ERROR_NO_MORE_ITEMS, ERROR_PATH_NOT_FOUND, ERROR_SUCCESS,
+    ERROR_FILE_NOT_FOUND, ERROR_INVALID_PARAMETER, ERROR_MORE_DATA, ERROR_NO_MORE_ITEMS,
+    ERROR_PATH_NOT_FOUND, ERROR_SUCCESS,
 };
 use windows_sys::Win32::System::Registry::{
     HKEY, HKEY_CURRENT_USER, HKEY_LOCAL_MACHINE, HKEY_USERS, KEY_READ, KEY_SET_VALUE,
@@ -20,11 +21,6 @@ use windows_sys::Win32::System::Registry::{
 use windows_sys::Win32::UI::WindowsAndMessaging::{
     HWND_BROADCAST, SMTO_ABORTIFHUNG, SendMessageTimeoutW, WM_SETTINGCHANGE,
 };
-
-pub(crate) fn wide(value: &std::ffi::OsStr) -> Vec<u16> {
-    use std::os::windows::ffi::OsStrExt;
-    value.encode_wide().chain(std::iter::once(0)).collect()
-}
 
 /// # Safety
 ///
@@ -77,13 +73,21 @@ pub(crate) fn subkeys(base: &str, view: REG_SAM_FLAGS) -> Result<Vec<String>, u3
     Ok(names)
 }
 
+const MAX_REGISTRY_STRING_BYTES: usize = 256 * 1024;
+
 pub(crate) fn read_hklm_string(
     subkey: &str,
     value: &str,
     flags: REG_ROUTINE_FLAGS,
 ) -> Result<Option<String>, u32> {
-    let subkey_wide = wide(std::ffi::OsStr::new(subkey));
-    let value_wide = wide(std::ffi::OsStr::new(value));
+    let Some(subkey_wide) = crate::win32_wide::to_wide_os_nul_checked(std::ffi::OsStr::new(subkey))
+    else {
+        return Err(ERROR_INVALID_PARAMETER);
+    };
+    let Some(value_wide) = crate::win32_wide::to_wide_os_nul_checked(std::ffi::OsStr::new(value))
+    else {
+        return Err(ERROR_INVALID_PARAMETER);
+    };
     let mut size = 0u32;
     // SAFETY: both paths are null-terminated, and a null data buffer asks the API for the
     // required byte count in `size`.
@@ -108,28 +112,38 @@ pub(crate) fn read_hklm_string(
         return Ok(Some(String::new()));
     }
 
-    let mut buffer = vec![0u16; (size as usize).div_ceil(2)];
-    let mut written = size;
-    // SAFETY: `buffer` owns the reported byte capacity, and `written` bounds the write.
-    let status = unsafe {
-        RegGetValueW(
-            HKEY_LOCAL_MACHINE,
-            subkey_wide.as_ptr(),
-            value_wide.as_ptr(),
-            flags,
-            std::ptr::null_mut(),
-            buffer.as_mut_ptr().cast(),
-            &raw mut written,
-        )
-    };
-    if status == ERROR_FILE_NOT_FOUND || status == ERROR_PATH_NOT_FOUND {
-        return Ok(None);
+    for _ in 0..4 {
+        if size as usize > MAX_REGISTRY_STRING_BYTES {
+            return Err(ERROR_MORE_DATA);
+        }
+        let mut buffer = vec![0u16; (size as usize).div_ceil(size_of::<u16>()).max(1)];
+        let mut written = (buffer.len() * size_of::<u16>()) as u32;
+        // SAFETY: `buffer` owns `written` bytes of writable allocation matching `&raw mut written`.
+        let status = unsafe {
+            RegGetValueW(
+                HKEY_LOCAL_MACHINE,
+                subkey_wide.as_ptr(),
+                value_wide.as_ptr(),
+                flags,
+                std::ptr::null_mut(),
+                buffer.as_mut_ptr().cast(),
+                &raw mut written,
+            )
+        };
+        if status == ERROR_FILE_NOT_FOUND || status == ERROR_PATH_NOT_FOUND {
+            return Ok(None);
+        }
+        if status == ERROR_SUCCESS {
+            let length = (written as usize / size_of::<u16>()).min(buffer.len());
+            let text = String::from_utf16_lossy(&buffer[..length]);
+            return Ok(Some(text.trim_end_matches('\0').to_string()));
+        }
+        if status != ERROR_MORE_DATA || written <= size {
+            return Err(status);
+        }
+        size = written;
     }
-    if status != ERROR_SUCCESS {
-        return Err(status);
-    }
-    let length = (written as usize / 2).saturating_sub(1).min(buffer.len());
-    Ok(Some(String::from_utf16_lossy(&buffer[..length])))
+    Err(ERROR_MORE_DATA)
 }
 
 pub(crate) fn optional_subkey_value(
@@ -189,7 +203,8 @@ fn is_local_profile(path: &Path) -> bool {
 const ENVIRONMENT_KEY: &str = r"SYSTEM\CurrentControlSet\Control\Session Manager\Environment";
 
 pub(crate) fn remove_hklm_key_tree(subkey: &str) -> Result<(), String> {
-    let subkey = wide(OsStr::new(subkey));
+    let subkey = crate::win32_wide::to_wide_os_nul_checked(OsStr::new(subkey))
+        .ok_or_else(|| "registry path contains an embedded NUL".to_string())?;
     // SAFETY: `subkey` is a null-terminated registry path under `HKEY_LOCAL_MACHINE`.
     let status = unsafe { RegDeleteTreeW(HKEY_LOCAL_MACHINE, subkey.as_ptr()) };
     if status == ERROR_SUCCESS || status == ERROR_FILE_NOT_FOUND {
@@ -228,19 +243,33 @@ pub(crate) fn remove_machine_path_entry(install_dir: &Path) -> Result<(), String
         if status != ERROR_SUCCESS {
             return Err(format!("RegQueryValueExW failed: {status:?}"));
         }
-        let mut buffer = vec![0u16; (size as usize / 2).max(1)];
+        let mut buffer = Vec::new();
         let mut read = size;
-        // SAFETY: `buffer` has at least `read` bytes of writable allocation matching `&mut read`.
-        let status = unsafe {
-            RegQueryValueExW(
-                opened.raw(),
-                windows_sys::core::w!("Path"),
-                std::ptr::null(),
-                &raw mut value_type,
-                buffer.as_mut_ptr().cast(),
-                &raw mut read,
-            )
-        };
+        let mut status = ERROR_MORE_DATA;
+        for _ in 0..4 {
+            if size as usize > MAX_REGISTRY_STRING_BYTES {
+                return Err(format!(
+                    "RegQueryValueExW value exceeds {MAX_REGISTRY_STRING_BYTES} bytes"
+                ));
+            }
+            buffer = vec![0u16; (size as usize).div_ceil(size_of::<u16>()).max(1)];
+            read = (buffer.len() * size_of::<u16>()) as u32;
+            // SAFETY: `buffer` owns `read` bytes of writable allocation matching `&raw mut read`.
+            status = unsafe {
+                RegQueryValueExW(
+                    opened.raw(),
+                    windows_sys::core::w!("Path"),
+                    std::ptr::null(),
+                    &raw mut value_type,
+                    buffer.as_mut_ptr().cast(),
+                    &raw mut read,
+                )
+            };
+            if status != ERROR_MORE_DATA || read <= size {
+                break;
+            }
+            size = read;
+        }
         if status != ERROR_SUCCESS {
             return Err(format!("RegQueryValueExW failed: {status:?}"));
         }
@@ -256,7 +285,8 @@ pub(crate) fn remove_machine_path_entry(install_dir: &Path) -> Result<(), String
         } else {
             REG_SZ
         };
-        let replacement = wide(OsStr::new(&replacement));
+        let replacement = crate::win32_wide::to_wide_os_nul_checked(OsStr::new(&replacement))
+            .ok_or_else(|| "PATH value contains an embedded NUL".to_string())?;
         // SAFETY: `replacement` is a contiguous initialized `[u16]` slice, valid to view as `len * 2` bytes.
         let bytes = unsafe {
             std::slice::from_raw_parts(
@@ -309,7 +339,9 @@ fn path_without_entry(current: &str, install_dir: &Path) -> Option<String> {
 }
 
 fn broadcast_environment_change() {
-    let environment = wide(std::ffi::OsStr::new("Environment"));
+    let environment =
+        crate::win32_wide::to_wide_os_nul_checked(std::ffi::OsStr::new("Environment"))
+            .expect("static environment key name contains no NUL");
     // SAFETY: `environment` is null-terminated and outlives the synchronous `SendMessageTimeoutW` broadcast.
     unsafe {
         let _ = SendMessageTimeoutW(
@@ -324,17 +356,15 @@ fn broadcast_environment_change() {
     }
 }
 
-const RUN_KEY: &str = r"Software\Microsoft\Windows\CurrentVersion\Run";
-
 pub(crate) fn remove_autostart_values_for(profiles: &[(String, PathBuf)]) -> Vec<String> {
     let mut failures = Vec::new();
     for (sid, _) in profiles {
-        let subkey = format!(r"{sid}\{RUN_KEY}");
+        let subkey = format!(r"{sid}\{}", crate::identity::AUTOSTART_RUN_KEY);
         if let Err(error) = remove_run_value(HKEY_USERS, &subkey) {
             failures.push(format!("autostart value for {sid}: {error}"));
         }
     }
-    if let Err(error) = remove_run_value(HKEY_CURRENT_USER, RUN_KEY) {
+    if let Err(error) = remove_run_value(HKEY_CURRENT_USER, crate::identity::AUTOSTART_RUN_KEY) {
         failures.push(format!("autostart value: {error}"));
     }
     failures
@@ -346,8 +376,13 @@ fn remove_run_value(root: HKEY, subkey: &str) -> Result<(), String> {
         Err(ERROR_FILE_NOT_FOUND) => return Ok(()),
         Err(code) => return Err(format!("RegOpenKeyExW failed: {code:?}")),
     };
-    // SAFETY: `key` is an open registry key with `KEY_SET_VALUE` permission and static wide literal "Cairn".
-    let deleted = unsafe { RegDeleteValueW(key.raw(), windows_sys::core::w!("Cairn")) };
+    let value_name = crate::win32_wide::to_wide_os_nul_checked(OsStr::new(
+        crate::identity::AUTOSTART_VALUE_NAME,
+    ))
+    .ok_or_else(|| "autostart value name contains an embedded NUL".to_string())?;
+    // SAFETY: `key` is an open registry key with `KEY_SET_VALUE` permission and
+    // `value_name` is null-terminated for the call.
+    let deleted = unsafe { RegDeleteValueW(key.raw(), value_name.as_ptr()) };
     if deleted != ERROR_SUCCESS && deleted != ERROR_FILE_NOT_FOUND {
         return Err(format!("RegDeleteValueW failed: {deleted:?}"));
     }

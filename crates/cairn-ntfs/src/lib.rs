@@ -19,7 +19,7 @@ pub use attribute::ATTR_ATTRIBUTE_LIST;
 pub use file_id::directory_file_id;
 pub use mft::{ExtractedItem, FRN_RECORD_NUMBER_MASK, MftError};
 pub use mft_reader::{
-    BlockReader, MftScanOptions, MftScanResult, MftScanStats, SliceBlockReader, scan_mft_from_file,
+    BlockReader, MftScanOptions, MftScanResult, MftScanStats, scan_mft_from_file,
     scan_mft_from_reader,
 };
 pub use usn::{

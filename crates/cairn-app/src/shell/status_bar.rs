@@ -2,8 +2,7 @@
 // Copyright (c) 2026 Cairn Contributors
 // SPDX-License-Identifier: Apache-2.0
 
-//! Index status model: the volume states that decide when the index is still loading (UI-01,
-//! IDX-07). The presented result set's count and bytes live with the results
+//! Index status model: the volume states that decide when the index is still loading. The presented result set's count and bytes live with the results
 //! ([`crate::app::ResultSummary`]); the status band composes both.
 
 use cairn_protocol::status::{VolumeState, VolumeStatusSummary};

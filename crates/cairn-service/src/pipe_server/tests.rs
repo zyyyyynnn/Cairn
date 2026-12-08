@@ -65,6 +65,19 @@ fn denial(payload: ResponsePayload) -> (u32, String) {
     }
 }
 
+impl PipeServer {
+    fn with_pipe_name(
+        engine: Arc<MultiVolumeEngine>,
+        sessions: Arc<SessionManager>,
+        pipe_name: impl Into<String>,
+    ) -> Self {
+        Self {
+            pipe_name: pipe_name.into(),
+            ..Self::new(engine, sessions)
+        }
+    }
+}
+
 #[test]
 fn index_configuration_requests_are_accepted_from_a_standard_user_caller() {
     for req in [
@@ -798,7 +811,7 @@ fn slow_query_does_not_block_concurrent_hello_or_status_on_single_worker_runtime
     let deadline = Instant::now() + std::time::Duration::from_secs(2);
     while sessions_probe.active_query_count() == 0 {
         assert!(Instant::now() < deadline, "server never started the query");
-        std::thread::sleep(std::time::Duration::from_millis(1));
+        std::thread::yield_now();
     }
 
     let (done_tx, done_rx) = std::sync::mpsc::channel::<()>();
@@ -1066,13 +1079,11 @@ fn rejected_hello_does_not_mark_connection_authenticated() {
             };
 
             let mut client = None;
-            for _ in 0..40 {
+            let connect_deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+            while client.is_none() && std::time::Instant::now() < connect_deadline {
                 match tokio::net::windows::named_pipe::ClientOptions::new().open(&pipe_name) {
-                    Ok(c) => {
-                        client = Some(c);
-                        break;
-                    }
-                    Err(_) => tokio::time::sleep(std::time::Duration::from_millis(25)).await,
+                    Ok(c) => client = Some(c),
+                    Err(_) => tokio::task::yield_now().await,
                 }
             }
             let mut client = client.expect("connect test client");

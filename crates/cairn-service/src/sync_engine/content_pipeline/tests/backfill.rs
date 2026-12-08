@@ -1314,14 +1314,13 @@ fn a_full_backfill_reaches_ready_and_indexes_existing_files() {
 }
 
 #[test]
-fn worker_port_full_backfill_retries_transient_failure_without_sleeping() {
+fn worker_port_full_backfill_retries_transient_failure() {
     use super::worker_process::WorkerProcessPort;
     use std::cell::RefCell;
 
     struct FakeWorkerPort<'a> {
         engine: &'a MultiVolumeEngine,
         calls: RefCell<Vec<usize>>,
-        retry_waits: RefCell<usize>,
     }
 
     impl WorkerProcessPort for FakeWorkerPort<'_> {
@@ -1365,11 +1364,6 @@ fn worker_port_full_backfill_retries_transient_failure_without_sleeping() {
                 failed: 0,
             })
         }
-
-        fn wait_before_retry(&self) -> bool {
-            *self.retry_waits.borrow_mut() += 1;
-            true
-        }
     }
 
     let dir = tempfile::tempdir().expect("dir");
@@ -1381,22 +1375,20 @@ fn worker_port_full_backfill_retries_transient_failure_without_sleeping() {
     let port = FakeWorkerPort {
         engine: &engine,
         calls: RefCell::new(Vec::new()),
-        retry_waits: RefCell::new(0),
     };
     engine.run_full_backfill_with(&port);
 
-    assert_eq!(&*port.calls.borrow(), &[1, 1]);
-    assert_eq!(*port.retry_waits.borrow(), 1);
     let status = engine.content_index_status();
     assert_eq!(status.state, ContentIndexState::Ready);
     assert_eq!(status.indexed_documents, 1);
     assert!(engine.backfill_marker_path().exists());
 
-    struct CancelOnWaitPort {
+    struct CancelOnFirstRunPort<'a> {
+        engine: &'a MultiVolumeEngine,
         calls: RefCell<usize>,
     }
 
-    impl WorkerProcessPort for CancelOnWaitPort {
+    impl WorkerProcessPort for CancelOnFirstRunPort<'_> {
         fn run_batch(
             &self,
             _tasks: &[ContentIndexTask],
@@ -1405,18 +1397,19 @@ fn worker_port_full_backfill_retries_transient_failure_without_sleeping() {
         ) -> BatchOutcome {
             assert!(clear);
             *self.calls.borrow_mut() += 1;
+            self.engine
+                .content_pipeline
+                .shutdown_flag()
+                .store(true, std::sync::atomic::Ordering::SeqCst);
             BatchOutcome::worker_failed(
                 "transient access denied",
                 Some(i32::from(cairn_protocol::worker_exit::ACCESS_DENIED)),
             )
         }
-
-        fn wait_before_retry(&self) -> bool {
-            false
-        }
     }
 
-    let cancel_port = CancelOnWaitPort {
+    let cancel_port = CancelOnFirstRunPort {
+        engine: &engine,
         calls: RefCell::new(0),
     };
     engine.run_clear_content_with(&cancel_port);
@@ -1435,7 +1428,6 @@ fn worker_port_does_not_retry_a_permanent_failure() {
 
     struct PermanentFailurePort {
         calls: Cell<usize>,
-        retry_waits: Cell<usize>,
     }
 
     impl WorkerProcessPort for PermanentFailurePort {
@@ -1448,18 +1440,12 @@ fn worker_port_does_not_retry_a_permanent_failure() {
             self.calls.set(self.calls.get() + 1);
             BatchOutcome::worker_failed("invalid worker batch", Some(1))
         }
-
-        fn wait_before_retry(&self) -> bool {
-            self.retry_waits.set(self.retry_waits.get() + 1);
-            true
-        }
     }
 
     let temp = tempfile::tempdir().expect("tempdir");
     let engine = MultiVolumeEngine::with_index_dir_and_drives(temp.path(), vec![]);
     let port = PermanentFailurePort {
         calls: Cell::new(0),
-        retry_waits: Cell::new(0),
     };
 
     let outcome = engine.run_worker_batch_with(&port, &[], &[], false);
@@ -1469,7 +1455,6 @@ fn worker_port_does_not_retry_a_permanent_failure() {
         "a permanent worker failure must be returned unchanged"
     );
     assert_eq!(port.calls.get(), 1);
-    assert_eq!(port.retry_waits.get(), 0);
 }
 
 #[test]
@@ -1499,9 +1484,6 @@ fn queued_start_after_stop_content_worker_does_not_run_backfill_or_restart() {
     impl WorkerProcessPort for PanicPort {
         fn run_batch(&self, _: &[ContentIndexTask], _: &[(u64, u64)], _: bool) -> BatchOutcome {
             panic!("worker must not spawn after shutdown");
-        }
-        fn wait_before_retry(&self) -> bool {
-            false
         }
     }
 

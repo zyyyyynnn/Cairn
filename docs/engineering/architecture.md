@@ -21,9 +21,10 @@ graph TD
     SetupBin[cairn-setup-bin 安装/卸载入口] --> Setup[cairn-setup 安装逻辑]
     InstallGuard[cairn-install-guard MSI 目录守卫] --> Setup
     Setup --> UI
-    Setup --> Protocol
     Client --> Protocol
     Protocol --> Core
+    Content --> Core
+    Protocol --> Tokio
 
     Service[CairnService.exe Windows服务] --> Core
     Service --> NTFS[cairn-ntfs 裸卷MFT与USN]
@@ -36,6 +37,8 @@ graph TD
 
     NTFS --> Core
 ```
+- **framed 与 content 边**：protocol 的 `framed` 特性引入 tokio，worker 构建不启用该特性以保持无异步运行时；content 对 core 的依赖仅用于共享常量（如重解析点属性标志）。
+- **共享源边界**：同一身份与格式化原语经文本包含在多 crate 间共享，站点清单由 hygiene 门固化（新增站点须先登记并记录边界决策），以守住 xtask 打包闭包仅 setup 的既定边界；逐 crate 打包能力缺失为已记录取舍。身份常量的规范路径为 protocol 的 identity 模块（setup 的 PRODUCT_* 为其领域别名）。
 
 - **依赖边界**：`cairn-service` 与 `cairn-content` 对 `cairn-worker` 及第三方解析库（`lopdf`、`zip`、`quick-xml`、`chardetng`、`encoding_rs`）保持零直接与零传递依赖，由 `xtask check-hygiene` 校验。
 - **Worker 调度**：`sync_engine/worker_runner.rs` 使用 `BELOW_NORMAL_PRIORITY_CLASS`、Job Object（`JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE`）、超时与 64 KiB 输出截断，`content_pipeline` 与 `property_pipeline` 通过 `WorkerProvider`（生产用 `AdjacentWorkerProvider`）隔离调用 `CairnWorker.exe`；Worker 读文件前校验祖先与末段重解析点并限制 MP4 容器深度。
@@ -89,7 +92,7 @@ flowchart TD
 | 握手与取消 | `Hello`、`Cancel` |
 | 查询与状态 | `Query`、`GetRows`、`GetStatus` |
 | 配置 | `GetConfig`、`SetConfig`、`ReloadConfig` |
-| 索引维护 | `Rescan` |
+| 索引维护 | `Rescan`、`WaitForIndexChange` |
 | 内容索引 | `GetContentIndexStatus`、`CancelContentIndex`、`ClearContentIndex` |
 | 文件夹源 | `GetSources`、`AddFolderSource`、`RemoveFolderSource`、`RescanSource` |
 | 属性索引 | `GetPropertyIndexStatus`、`SetPropertyIndexEnabled` |
@@ -114,7 +117,7 @@ flowchart TD
 | --- | --- | --- |
 | 开发语言 | Rust nightly（锁定于 `rust-toolchain.toml`） | 内存安全、零成本抽象与高性能并发 |
 | 桌面 GUI | `gpui-kit`（基于 GPUI） | GPU 加速渲染、声明式 UI 与 AccessKit 无障碍（IME 与布局约束见 [frontend.md](frontend.md)） |
-| Windows API | `windows-sys` / `windows` | 引擎与基础 crate 以 `windows-sys` 轻量 FFI 为主；`cairn-app` 与 `cairn-setup` 保留 `windows` 强类型 Win32 / COM 封装 |
+| Windows API | `windows-sys` / `windows` | 引擎与基础 crate 以 `windows-sys` 轻量 FFI 为主；仅 `cairn-app` 保留 `windows` 强类型 Win32 / COM 封装；`cairn-setup` 与其余基础 crate 使用 `windows-sys` |
 | 服务宿主 | `windows-service` | 官方 SCM 集成 |
 | 全文检索 | `tantivy` | Rust 原生搜索引擎，无 JVM 依赖 |
 | 并发计算 | `rayon` | 细粒度数据并行与任务窃取线程池 |

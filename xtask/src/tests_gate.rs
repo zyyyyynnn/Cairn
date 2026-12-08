@@ -21,15 +21,11 @@ use syn::{
 use crate::gate_common::{
     check_exemptions, is_standalone_test_file, item_attrs, normalize_rel, zero_baseline_ratchet,
 };
-use crate::hygiene_check::collect_rust_files;
 use crate::visibility::has_cfg_test;
 
 const THEME_REL: &str = "crates/cairn-ui/src/theme.rs";
 
-const SILENT_SKIP_EXEMPTIONS: &[(&str, &str)] = &[(
-    "crates/cairn-service/src/security.rs",
-    "an_existing_but_unlistable_tree_is_enforced_rather_than_failed_to_create",
-)];
+const SILENT_SKIP_EXEMPTIONS: &[(&str, &str)] = &[];
 
 const BARE_IS_ERR_BASELINE: &[(&str, usize)] = &[
     ("crates/cairn-app/src/shell/bin_commands.rs", 1),
@@ -37,27 +33,19 @@ const BARE_IS_ERR_BASELINE: &[(&str, usize)] = &[
     ("crates/cairn-app/src/shell/settings.rs", 1),
     ("crates/cairn-cli/src/tests.rs", 3),
     ("crates/cairn-ntfs/src/boot_sector.rs", 5),
-    ("crates/cairn-ntfs/src/mft_reader.rs", 2),
+    ("crates/cairn-ntfs/src/mft_reader/mod.rs", 2),
     ("crates/cairn-ntfs/src/runlist.rs", 4),
     ("crates/cairn-protocol/src/codec.rs", 1),
-    ("crates/cairn-service/src/caller_auth.rs", 3),
     ("crates/cairn-service/src/config.rs", 4),
-    ("crates/cairn-service/src/persistence.rs", 2),
+    ("crates/cairn-service/src/persistence.rs", 1),
     ("crates/cairn-service/src/sync_engine/tests/engine.rs", 1),
     ("crates/cairn-service/tests/platform_seam.rs", 1),
     ("crates/cairn-setup/src/platform.rs", 2),
 ];
 
-const TEST_SLEEP_BASELINE: &[(&str, usize)] = &[
-    ("crates/cairn-service/src/pipe_server/tests.rs", 2),
-    ("crates/cairn-service/src/sync_engine/worker_runner.rs", 1),
-];
+const TEST_SLEEP_BASELINE: &[(&str, usize)] = &[];
 
-const CONDITIONAL_ASSERT_BASELINE: &[(&str, usize)] = &[
-    ("crates/cairn-app/src/shell/accessibility.rs", 6),
-    ("crates/cairn-core/src/property_store.rs", 1),
-    ("crates/cairn-service/src/security.rs", 3),
-];
+const CONDITIONAL_ASSERT_BASELINE: &[(&str, usize)] = &[];
 
 #[derive(Default)]
 struct FileScan {
@@ -702,26 +690,9 @@ impl<'ast> Visit<'ast> for DocFenceVisitor {
     }
 }
 
-fn collect_crate_rs_files(dir: &Path, out: &mut Vec<std::path::PathBuf>) -> Result<(), String> {
-    let entries = fs::read_dir(dir).map_err(|err| format!("{}: {err}", dir.display()))?;
-    for entry in entries {
-        let entry = entry.map_err(|err| format!("{}: {err}", dir.display()))?;
-        let path = entry.path();
-        let file_type = entry
-            .file_type()
-            .map_err(|err| format!("{}: {err}", path.display()))?;
-        if file_type.is_dir() {
-            collect_crate_rs_files(&path, out)?;
-        } else if file_type.is_file() && path.extension().and_then(|ext| ext.to_str()) == Some("rs")
-        {
-            out.push(path);
-        }
-    }
-    Ok(())
-}
-
 fn check_crate_doctests_and_entrypoints(
     workspace: &Path,
+    inventory: &crate::gate_common::WorkspaceInventory,
     prescanned_doctests: &BTreeMap<String, Vec<usize>>,
     failures: &mut Vec<String>,
 ) -> Result<(), String> {
@@ -747,9 +718,7 @@ fn check_crate_doctests_and_entrypoints(
         if doctest_disabled {
             let src_dir = crate_dir.join("src");
             if src_dir.is_dir() {
-                let mut rs_files = Vec::new();
-                collect_crate_rs_files(&src_dir, &mut rs_files)?;
-                rs_files.sort();
+                let rs_files = inventory.files_under(&src_dir);
                 let bin_dir = src_dir.join("bin");
                 let main_rs = src_dir.join("main.rs");
                 for rs_file in rs_files {
@@ -760,8 +729,7 @@ fn check_crate_doctests_and_entrypoints(
                     let lines = if let Some(cached) = prescanned_doctests.get(&rel_file) {
                         cached.clone()
                     } else {
-                        let source = fs::read_to_string(&rs_file)
-                            .map_err(|err| format!("{rel_file}: {err}"))?;
+                        let source = inventory.text(&rs_file)?;
                         let syntax = syn::parse_file(&source)
                             .map_err(|err| format!("{rel_file}: unable to parse Rust: {err}"))?;
                         let mut visitor = DocFenceVisitor { lines: Vec::new() };
@@ -780,20 +748,18 @@ fn check_crate_doctests_and_entrypoints(
         let tests_dir = crate_dir.join("tests");
         if tests_dir.is_dir() {
             let mut entrypoints = Vec::new();
-            let entries =
-                fs::read_dir(&tests_dir).map_err(|err| format!("{crate_rel}/tests: {err}"))?;
-            for entry in entries {
-                let entry = entry.map_err(|err| format!("{crate_rel}/tests: {err}"))?;
-                let path = entry.path();
-                let file_type = entry
-                    .file_type()
-                    .map_err(|err| format!("{}: {err}", path.display()))?;
-                if file_type.is_file()
-                    && path.extension().and_then(|ext| ext.to_str()) == Some("rs")
-                {
-                    entrypoints.push(entry.file_name().to_string_lossy().into_owned());
-                } else if file_type.is_dir() && path.join("main.rs").is_file() {
-                    entrypoints.push(format!("{}/main.rs", entry.file_name().to_string_lossy()));
+            for path in inventory.files_under(&tests_dir) {
+                let Ok(rel) = path.strip_prefix(&tests_dir) else {
+                    continue;
+                };
+                let parts: Vec<_> = rel.components().collect();
+                if parts.len() == 1 {
+                    entrypoints.push(parts[0].as_os_str().to_string_lossy().into_owned());
+                } else if parts.len() == 2 && parts[1].as_os_str() == "main.rs" {
+                    entrypoints.push(format!(
+                        "{}/main.rs",
+                        parts[0].as_os_str().to_string_lossy()
+                    ));
                 }
             }
             entrypoints.sort();
@@ -809,10 +775,11 @@ fn check_crate_doctests_and_entrypoints(
     Ok(())
 }
 
-pub(crate) fn check_tests_summary(workspace: &Path) -> Result<String, String> {
-    let mut files = collect_rust_files(workspace)?;
-    files.sort();
-    files.dedup();
+pub(crate) fn check_tests_with_inventory(
+    workspace: &Path,
+    inventory: &crate::gate_common::WorkspaceInventory,
+) -> Result<String, String> {
+    let files = inventory.rust_files().to_vec();
     let crate_files: Vec<(std::path::PathBuf, String)> = files
         .into_iter()
         .filter_map(|file| {
@@ -821,7 +788,7 @@ pub(crate) fn check_tests_summary(workspace: &Path) -> Result<String, String> {
         })
         .collect();
     let scanned_files = crate::gate_common::parallel_try_map(&crate_files, |(file, rel)| {
-        let source = fs::read_to_string(file).map_err(|err| format!("{rel}: {err}"))?;
+        let source = inventory.text(file)?;
         let scan = scan_source(rel, &source)?;
         Ok((rel.clone(), scan))
     })?;
@@ -835,7 +802,12 @@ pub(crate) fn check_tests_summary(workspace: &Path) -> Result<String, String> {
         report.failures.extend(scan.failures);
         report.doctest_lines.insert(rel, scan.doctest_lines);
     }
-    check_crate_doctests_and_entrypoints(workspace, &report.doctest_lines, &mut report.failures)?;
+    check_crate_doctests_and_entrypoints(
+        workspace,
+        inventory,
+        &report.doctest_lines,
+        &mut report.failures,
+    )?;
     report.failures.extend(zero_baseline_ratchet(
         "bare is_err assertion",
         "rewrite as `let err = ...expect_err(...); assert!(matches!(err, ...));`",
@@ -1031,34 +1003,21 @@ mod tests {
         assert_eq!(scanned.failures.len(), 1);
         assert!(scanned.failures[0].contains("silent skip"));
 
-        let (exempt_rel, exempt_name) = SILENT_SKIP_EXEMPTIONS[0];
-        let exempt = format!(
-            "#[cfg(test)]\nmod tests {{\n    #[test]\n    fn {exempt_name}() {{\n        eprintln!(\"check not exercised\");\n        return;\n    }}\n}}\n"
-        );
-        let scanned = scan(exempt_rel, &exempt);
+        let guarded = "#[cfg(test)]\nmod tests {\n    fn is_ci() -> bool { true }\n    #[test]\n    fn t() {\n        if is_ci() { panic!(\"missing fixture\"); }\n        eprintln!(\"skipping in the sandbox\");\n        return;\n    }\n}\n";
+        let scanned = scan("crates/demo/src/lib.rs", guarded);
         assert!(scanned.failures.is_empty());
-        assert!(
-            scanned
-                .exemptions
-                .contains(&(exempt_rel.to_string(), exempt_name.to_string()))
-        );
+        assert!(scanned.exemptions.is_empty());
     }
 
     #[test]
     fn stale_or_duplicate_exemptions_are_rejected() {
-        let errors = check_exemptions(
-            "silent-skip exemption",
-            SILENT_SKIP_EXEMPTIONS,
-            &BTreeSet::new(),
-        );
+        let stale: &[(&str, &str)] = &[("crates/demo/src/lib.rs", "unused_skip")];
+        let errors = check_exemptions("silent-skip exemption", stale, &BTreeSet::new());
         assert_eq!(errors.len(), 1);
         assert!(errors[0].contains("stale"));
 
-        let (exempt_rel, exempt_name) = SILENT_SKIP_EXEMPTIONS[0];
-        let guarded = format!(
-            "#[cfg(test)]\nmod tests {{\n    fn is_ci() -> bool {{ true }}\n    #[test]\n    fn {exempt_name}() {{\n        if is_ci() {{ panic!(\"missing fixture\"); }}\n        eprintln!(\"not exercised\");\n        return;\n    }}\n}}\n"
-        );
-        let scanned = scan(exempt_rel, &guarded);
+        let guarded = "#[cfg(test)]\nmod tests {\n    fn is_ci() -> bool { true }\n    #[test]\n    fn guarded_skip() {\n        if is_ci() { panic!(\"missing fixture\"); }\n        eprintln!(\"not exercised\");\n        return;\n    }\n}\n";
+        let scanned = scan("crates/demo/src/lib.rs", guarded);
         assert!(scanned.failures.is_empty());
         assert!(
             scanned.exemptions.is_empty(),
@@ -1126,8 +1085,15 @@ mod tests {
 
         let empty_cache = BTreeMap::new();
         let mut ok_failures = Vec::new();
-        check_crate_doctests_and_entrypoints(temp.path(), &empty_cache, &mut ok_failures)
-            .expect("run check");
+        let inventory =
+            crate::gate_common::WorkspaceInventory::collect(temp.path()).expect("inventory");
+        check_crate_doctests_and_entrypoints(
+            temp.path(),
+            &inventory,
+            &empty_cache,
+            &mut ok_failures,
+        )
+        .expect("run check");
         assert!(
             ok_failures.is_empty(),
             "unexpected failures: {ok_failures:?}"
@@ -1141,7 +1107,9 @@ mod tests {
         fs::write(demo.join("tests/suite/main.rs"), "#[test]\nfn b() {}\n").expect("suite main");
 
         let mut failures = Vec::new();
-        check_crate_doctests_and_entrypoints(temp.path(), &empty_cache, &mut failures)
+        let inventory =
+            crate::gate_common::WorkspaceInventory::collect(temp.path()).expect("inventory");
+        check_crate_doctests_and_entrypoints(temp.path(), &inventory, &empty_cache, &mut failures)
             .expect("run check");
         assert!(
             failures.iter().any(|msg| msg.contains("doctest = false")),
@@ -1152,6 +1120,30 @@ mod tests {
                 .iter()
                 .any(|msg| msg.contains("integration test targets")),
             "expected integration entrypoint failure: {failures:?}"
+        );
+
+        let dotted_root = temp.path().join(".");
+        let mut dotted_failures = Vec::new();
+        let dotted_inventory =
+            crate::gate_common::WorkspaceInventory::collect(&dotted_root).expect("dotted inv");
+        check_crate_doctests_and_entrypoints(
+            &dotted_root,
+            &dotted_inventory,
+            &empty_cache,
+            &mut dotted_failures,
+        )
+        .expect("run dotted check");
+        assert!(
+            dotted_failures
+                .iter()
+                .any(|msg| msg.contains("doctest = false")),
+            "expected doctest failure under dotted workspace path: {dotted_failures:?}"
+        );
+        assert!(
+            dotted_failures
+                .iter()
+                .any(|msg| msg.contains("integration test targets")),
+            "expected integration entrypoint failure under dotted workspace path: {dotted_failures:?}"
         );
     }
 }

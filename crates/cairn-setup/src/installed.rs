@@ -26,7 +26,7 @@ use windows_sys::Win32::System::Registry::{
 
 use crate::model::{InstalledProduct, default_install_dir};
 use crate::msi::LegacyUninstall;
-use crate::registry::{optional_subkey_value, read_hklm_string, subkeys, wide};
+use crate::registry::{optional_subkey_value, read_hklm_string, subkeys};
 use crate::{ARP_REGISTRY_KEY, PRODUCT_REGISTRY_KEY};
 
 const UNINSTALL_KEYS: [&str; 2] = [
@@ -162,11 +162,11 @@ fn resolve(
     })
 }
 
-pub(crate) fn upgrade_code_guid() -> String {
+fn upgrade_code_guid() -> String {
     format!("{{{}}}", crate::MSI_UPGRADE_CODE)
 }
 
-pub(crate) fn all_products_are_expected(current: &[String], expected: &[String]) -> bool {
+fn all_products_are_expected(current: &[String], expected: &[String]) -> bool {
     current.iter().all(|code| expected.contains(code))
 }
 
@@ -189,7 +189,11 @@ pub(crate) fn remove_registration_if_unexpected(
 }
 
 pub fn find_product_codes_checked() -> Result<Vec<String>, u32> {
-    let upgrade = wide(std::ffi::OsStr::new(&upgrade_code_guid()));
+    let Some(upgrade) =
+        crate::win32_wide::to_wide_os_nul_checked(std::ffi::OsStr::new(&upgrade_code_guid()))
+    else {
+        return Err(windows_sys::Win32::Foundation::ERROR_INVALID_PARAMETER);
+    };
     let mut codes = Vec::new();
     let mut index = 0u32;
     loop {
@@ -287,12 +291,14 @@ pub fn legacy_burn_uninstallers() -> Result<Vec<LegacyUninstall>, u32> {
     Ok(found)
 }
 
+const MAX_MSI_PROPERTY_CHARS: usize = 65_536;
+
 fn product_info(product_code: &str, attribute: ProductAttribute) -> Option<String> {
     let attribute = match attribute {
         ProductAttribute::Version => INSTALLPROPERTY_VERSIONSTRING,
         ProductAttribute::InstallLocation => INSTALLPROPERTY_INSTALLLOCATION,
     };
-    let product = wide(std::ffi::OsStr::new(product_code));
+    let product = crate::win32_wide::to_wide_os_nul_checked(std::ffi::OsStr::new(product_code))?;
     let mut length = 0u32;
     // SAFETY: `product` and `attribute` are null-terminated; passing `None` buffer queries required length into `length`.
     let status = unsafe {
@@ -306,22 +312,33 @@ fn product_info(product_code: &str, attribute: ProductAttribute) -> Option<Strin
     if status != ERROR_SUCCESS && status != ERROR_MORE_DATA {
         return None;
     }
-    let mut buffer = vec![0u16; length as usize + 1];
-    let mut length = buffer.len() as u32;
-    // SAFETY: `buffer` has capacity `length` UTF-16 code units matching the `length` pointer passed to MsiGetProductInfoW.
-    let status = unsafe {
-        MsiGetProductInfoW(
-            product.as_ptr(),
-            attribute,
-            buffer.as_mut_ptr(),
-            &raw mut length,
-        )
-    };
-    if status != ERROR_SUCCESS {
-        return None;
+    let mut required = length;
+    for _ in 0..4 {
+        let capacity = (required as usize).checked_add(1)?;
+        if capacity > MAX_MSI_PROPERTY_CHARS {
+            return None;
+        }
+        let mut buffer = vec![0u16; capacity];
+        let mut length = buffer.len() as u32;
+        // SAFETY: `buffer` has capacity `length` UTF-16 code units matching the `length` pointer passed to MsiGetProductInfoW.
+        let status = unsafe {
+            MsiGetProductInfoW(
+                product.as_ptr(),
+                attribute,
+                buffer.as_mut_ptr(),
+                &raw mut length,
+            )
+        };
+        if status == ERROR_SUCCESS {
+            let length = (length as usize).min(buffer.len());
+            return Some(String::from_utf16_lossy(&buffer[..length]));
+        }
+        if status != ERROR_MORE_DATA || length <= required {
+            return None;
+        }
+        required = length;
     }
-    let length = (length as usize).min(buffer.len());
-    Some(String::from_utf16_lossy(&buffer[..length]))
+    None
 }
 
 fn utf16_until_nul(buffer: &[u16]) -> String {

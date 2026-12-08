@@ -34,12 +34,11 @@ fn schedule_scroll_commit(
     let view = view.clone();
     let metrics = ViewportMetrics::for_window(window);
     cx.defer(move |cx| {
-        let changed = handle.take_offset_changed();
-        let dragging = handle.is_dragging();
-        if changed {
+        let events = handle.take_events();
+        if events.offset_changed || events.drag_ended {
             view.update(cx, |this, cx| this.commit_vertical_scroll(metrics, cx));
         }
-        if !dragging {
+        if !events.dragging {
             view.update(cx, CairnApp::maybe_schedule_live_refresh);
         }
     });
@@ -68,10 +67,7 @@ fn scrollbar_sync_listeners(
                         schedule_scroll_commit(&move_handle, &move_view, window, cx);
                     } else {
                         move_handle.reset_drag();
-                        let flush_view = move_view.clone();
-                        cx.defer(move |cx| {
-                            flush_view.update(cx, CairnApp::maybe_schedule_live_refresh);
-                        });
+                        schedule_scroll_commit(&move_handle, &move_view, window, cx);
                     }
                 }
             });

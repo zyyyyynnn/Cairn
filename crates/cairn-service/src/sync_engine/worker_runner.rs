@@ -118,6 +118,10 @@ impl RunningWorker {
     fn terminate(&mut self) {
         self.process.terminate();
     }
+
+    fn finish_after_exit(self) {
+        self.process.finish_after_exit();
+    }
 }
 
 #[cfg(not(windows))]
@@ -204,6 +208,7 @@ pub(super) fn run_bounded_worker(
         }
         match running.process.poll_exit() {
             Ok(Some(exit_code)) => {
+                running.finish_after_exit();
                 let stdout = join_reader(stdout_reader);
                 let stderr = join_reader(stderr_reader);
                 if exit_code != 0 {
@@ -462,7 +467,7 @@ mod tests {
         std::thread::spawn(move || {
             let deadline = Instant::now() + Duration::from_secs(10);
             while !ready_trigger.exists() && Instant::now() < deadline {
-                std::thread::sleep(Duration::from_millis(1));
+                std::thread::yield_now();
             }
             if ready_trigger.exists() {
                 saw_ready_trigger.store(true, Ordering::SeqCst);
@@ -880,6 +885,38 @@ mod tests {
             other => {
                 panic!("expected Failed with exit code 42 under isolated launch, got {other:?}")
             }
+        }
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn normal_exit_terminates_grandchild_holding_inherited_stdout() {
+        let system_root = std::env::var("SystemRoot")
+            .ok()
+            .filter(|root| std::path::Path::new(root).is_absolute())
+            .unwrap_or_else(|| r"C:\Windows".to_string());
+        let cmd_path = PathBuf::from(&system_root).join("System32").join("cmd.exe");
+        let started = Instant::now();
+        let outcome = run_bounded_worker(
+            &cmd_path,
+            &[
+                OsString::from("/C"),
+                OsString::from("echo done & start /B ping -n 30 127.0.0.1"),
+            ],
+            Duration::from_secs(10),
+            Duration::from_millis(25),
+            &AtomicBool::new(false),
+            None,
+        );
+        match outcome {
+            WorkerProcessOutcome::Completed { stdout, .. } => {
+                assert!(stdout.contains("done"), "missing worker stdout: {stdout}");
+                assert!(
+                    started.elapsed() < Duration::from_secs(5),
+                    "normal exit must terminate job grandchildren instead of waiting for pipe EOF"
+                );
+            }
+            other => panic!("expected Completed without hanging on grandchild pipe, got {other:?}"),
         }
     }
 }
