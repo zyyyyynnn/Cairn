@@ -15,8 +15,17 @@ use std::time::{Duration, Instant};
 
 pub(super) const LIVE_REFRESH_COALESCE: Duration = Duration::from_millis(100);
 pub(super) const LIVE_REFRESH_MIN_INTERVAL: Duration = Duration::from_millis(300);
-pub(super) const STATUS_MAX_CONSECUTIVE_FAILURES: u32 = 3;
-pub(super) const STATUS_MAX_CONNECT_FAILURES: u32 = 40;
+pub(super) const WATCH_MAX_CONSECUTIVE_FAILURES: u32 = 3;
+pub(super) const WATCH_MAX_CONNECT_FAILURES: u32 = 40;
+pub(super) const WATCH_RETRY_BASE: Duration = Duration::from_millis(250);
+pub(super) const WATCH_RETRY_MAX: Duration = Duration::from_secs(2);
+
+pub(super) fn backoff_delay(failures: u32) -> Duration {
+    let shift = failures.saturating_sub(1).min(3);
+    WATCH_RETRY_BASE
+        .saturating_mul(1u32 << shift)
+        .min(WATCH_RETRY_MAX)
+}
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum WatchFailure {
@@ -26,10 +35,58 @@ pub(super) enum WatchFailure {
 
 pub(super) fn failure_is_terminal(kind: WatchFailure, consecutive_failures: u32) -> bool {
     let limit = match kind {
-        WatchFailure::Connect => STATUS_MAX_CONNECT_FAILURES,
-        WatchFailure::Request => STATUS_MAX_CONSECUTIVE_FAILURES,
+        WatchFailure::Connect => WATCH_MAX_CONNECT_FAILURES,
+        WatchFailure::Request => WATCH_MAX_CONSECUTIVE_FAILURES,
     };
     consecutive_failures >= limit
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum WatchRetryDecision {
+    Retry(Duration),
+    Terminal,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(super) struct WatchRetryPolicy {
+    connect_failures: u32,
+    request_failures: u32,
+    throttled: u32,
+}
+
+impl WatchRetryPolicy {
+    pub(super) fn on_connected(&mut self) {
+        self.connect_failures = 0;
+    }
+
+    pub(super) fn on_response_ok(&mut self) {
+        self.connect_failures = 0;
+        self.request_failures = 0;
+        self.throttled = 0;
+    }
+
+    pub(super) fn on_connect_failure(&mut self) -> WatchRetryDecision {
+        self.connect_failures = self.connect_failures.saturating_add(1);
+        if failure_is_terminal(WatchFailure::Connect, self.connect_failures) {
+            WatchRetryDecision::Terminal
+        } else {
+            WatchRetryDecision::Retry(backoff_delay(self.connect_failures))
+        }
+    }
+
+    pub(super) fn on_request_failure(&mut self) -> WatchRetryDecision {
+        self.request_failures = self.request_failures.saturating_add(1);
+        if failure_is_terminal(WatchFailure::Request, self.request_failures) {
+            WatchRetryDecision::Terminal
+        } else {
+            WatchRetryDecision::Retry(backoff_delay(self.request_failures))
+        }
+    }
+
+    pub(super) fn on_throttled(&mut self) -> Duration {
+        self.throttled = self.throttled.saturating_add(1);
+        backoff_delay(self.throttled)
+    }
 }
 
 pub(crate) fn volume_status_visibility_changed(
@@ -65,6 +122,7 @@ pub(crate) struct LiveIndexTracker {
     synced_cursor: Option<IndexCursor>,
     was_loading: bool,
     last_refresh_at: Option<Instant>,
+    timer_armed: bool,
 }
 
 impl LiveIndexTracker {
@@ -84,11 +142,17 @@ impl LiveIndexTracker {
         )
     }
 
+    pub(crate) fn set_timer_armed(&mut self, armed: bool) {
+        self.timer_armed = armed;
+    }
+
     pub(crate) fn note_background_refresh_dispatched(&mut self, now: Instant) {
+        self.timer_armed = false;
         self.last_refresh_at = Some(now);
     }
 
     pub(crate) fn note_query_applied(&mut self, cursor: IndexCursor) {
+        self.timer_armed = false;
         if cursor != IndexCursor::ZERO {
             self.synced_cursor = Some(cursor);
         }
@@ -99,7 +163,6 @@ impl LiveIndexTracker {
         cursor: IndexCursor,
         now_loading: bool,
         ctx: RefreshContext,
-        timer_armed: bool,
         now: Instant,
     ) -> LiveRefreshAction {
         let settled_from_load = self.was_loading && !now_loading;
@@ -107,24 +170,24 @@ impl LiveIndexTracker {
         if cursor != IndexCursor::ZERO {
             self.observed_cursor = Some(cursor);
         }
-        self.plan_if_stale(now_loading, ctx, timer_armed, now, settled_from_load)
+        self.plan_if_stale(now_loading, ctx, now, settled_from_load)
     }
 
     pub(crate) fn plan_pending(
         &mut self,
         now_loading: bool,
         ctx: RefreshContext,
-        timer_armed: bool,
         now: Instant,
     ) -> LiveRefreshAction {
-        self.plan_if_stale(now_loading, ctx, timer_armed, now, false)
+        self.plan_if_stale(now_loading, ctx, now, false)
     }
 
     pub(crate) fn on_timer_fired(
-        &self,
+        &mut self,
         now_loading: bool,
         ctx: RefreshContext,
     ) -> LiveRefreshAction {
+        self.timer_armed = false;
         if !self.is_stale()
             || now_loading
             || !ctx.table_visible
@@ -140,7 +203,6 @@ impl LiveIndexTracker {
         &self,
         now_loading: bool,
         ctx: RefreshContext,
-        timer_armed: bool,
         now: Instant,
         immediate: bool,
     ) -> LiveRefreshAction {
@@ -155,7 +217,7 @@ impl LiveIndexTracker {
         if immediate {
             return LiveRefreshAction::RefreshNow;
         }
-        if timer_armed {
+        if self.timer_armed {
             return LiveRefreshAction::None;
         }
         let since_last = self
@@ -173,7 +235,8 @@ impl LiveIndexTracker {
 mod tests {
     use super::{
         LIVE_REFRESH_COALESCE, LIVE_REFRESH_MIN_INTERVAL, LiveIndexTracker, LiveRefreshAction,
-        RefreshContext, WatchFailure, failure_is_terminal, volume_status_visibility_changed,
+        RefreshContext, WatchFailure, WatchRetryDecision, WatchRetryPolicy, failure_is_terminal,
+        volume_status_visibility_changed,
     };
     use cairn_protocol::message::IndexCursor;
     use cairn_protocol::status::{VolumeState, VolumeStatusSummary};
@@ -198,7 +261,7 @@ mod tests {
 
         tracker.note_query_applied(cursor(10, 1));
         assert_eq!(
-            tracker.on_cursor_observed(cursor(10, 1), false, ready_ctx(), false, t0),
+            tracker.on_cursor_observed(cursor(10, 1), false, ready_ctx(), t0),
             LiveRefreshAction::None,
             "matching baseline cursor must not schedule a redundant refresh"
         );
@@ -206,7 +269,7 @@ mod tests {
         let mut lagged = LiveIndexTracker::default();
         lagged.note_query_applied(cursor(10, 1));
         assert_eq!(
-            lagged.on_cursor_observed(cursor(10, 2), false, ready_ctx(), false, t0),
+            lagged.on_cursor_observed(cursor(10, 2), false, ready_ctx(), t0),
             LiveRefreshAction::Schedule(LIVE_REFRESH_COALESCE),
             "a mutation that occurred before watch connected must not be swallowed as baseline"
         );
@@ -218,21 +281,21 @@ mod tests {
         let t0 = Instant::now();
 
         assert_eq!(
-            tracker.on_cursor_observed(cursor(10, 2), false, ready_ctx(), false, t0),
+            tracker.on_cursor_observed(cursor(10, 2), false, ready_ctx(), t0),
             LiveRefreshAction::None,
             "do not refresh before the initial query establishes synced_cursor"
         );
 
         tracker.note_query_applied(cursor(10, 1));
         assert_eq!(
-            tracker.plan_pending(false, ready_ctx(), false, t0),
+            tracker.plan_pending(false, ready_ctx(), t0),
             LiveRefreshAction::Schedule(LIVE_REFRESH_COALESCE),
             "an initial query that ran before cursor 2 must refresh immediately on completion"
         );
 
         tracker.note_query_applied(cursor(10, 2));
         assert_eq!(
-            tracker.plan_pending(false, ready_ctx(), false, t0),
+            tracker.plan_pending(false, ready_ctx(), t0),
             LiveRefreshAction::None
         );
     }
@@ -243,12 +306,12 @@ mod tests {
         let t0 = Instant::now();
         tracker.note_query_applied(cursor(10, 5));
         assert_eq!(
-            tracker.on_cursor_observed(cursor(10, 5), false, ready_ctx(), false, t0),
+            tracker.on_cursor_observed(cursor(10, 5), false, ready_ctx(), t0),
             LiveRefreshAction::None
         );
 
         assert_eq!(
-            tracker.on_cursor_observed(cursor(11, 5), false, ready_ctx(), false, t0),
+            tracker.on_cursor_observed(cursor(11, 5), false, ready_ctx(), t0),
             LiveRefreshAction::Schedule(LIVE_REFRESH_COALESCE),
             "a new service epoch with the same revision number must still refresh"
         );
@@ -261,11 +324,12 @@ mod tests {
         tracker.note_query_applied(cursor(1, 10));
 
         assert_eq!(
-            tracker.on_cursor_observed(cursor(1, 11), false, ready_ctx(), false, t0),
+            tracker.on_cursor_observed(cursor(1, 11), false, ready_ctx(), t0),
             LiveRefreshAction::Schedule(LIVE_REFRESH_COALESCE)
         );
+        tracker.set_timer_armed(true);
         assert_eq!(
-            tracker.on_cursor_observed(cursor(1, 12), false, ready_ctx(), true, t0),
+            tracker.on_cursor_observed(cursor(1, 12), false, ready_ctx(), t0),
             LiveRefreshAction::None,
             "an already-armed timer coalesces bursts without rescheduling"
         );
@@ -280,7 +344,7 @@ mod tests {
 
         let t2 = t1 + Duration::from_millis(40);
         assert_eq!(
-            tracker.on_cursor_observed(cursor(1, 13), false, ready_ctx(), false, t2),
+            tracker.on_cursor_observed(cursor(1, 13), false, ready_ctx(), t2),
             LiveRefreshAction::Schedule(LIVE_REFRESH_MIN_INTERVAL - Duration::from_millis(40))
         );
 
@@ -295,7 +359,7 @@ mod tests {
         );
         assert!(tracker.is_stale());
         assert_eq!(
-            tracker.plan_pending(false, ready_ctx(), false, t2 + LIVE_REFRESH_MIN_INTERVAL),
+            tracker.plan_pending(false, ready_ctx(), t2 + LIVE_REFRESH_MIN_INTERVAL),
             LiveRefreshAction::Schedule(LIVE_REFRESH_COALESCE)
         );
     }
@@ -308,11 +372,11 @@ mod tests {
         tracker.note_query_applied(cursor(1, 3));
 
         assert_eq!(
-            tracker.on_cursor_observed(cursor(1, 4), true, ready_ctx(), false, t0),
+            tracker.on_cursor_observed(cursor(1, 4), true, ready_ctx(), t0),
             LiveRefreshAction::None
         );
         assert_eq!(
-            tracker.on_cursor_observed(cursor(1, 5), false, ready_ctx(), false, t0),
+            tracker.on_cursor_observed(cursor(1, 5), false, ready_ctx(), t0),
             LiveRefreshAction::RefreshNow
         );
     }
@@ -326,6 +390,60 @@ mod tests {
     }
 
     #[test]
+    #[test]
+    fn watch_retry_policy_separates_connect_and_request_budgets() {
+        let mut policy = WatchRetryPolicy::default();
+        assert_eq!(
+            policy.on_connect_failure(),
+            WatchRetryDecision::Retry(Duration::from_millis(250))
+        );
+        assert_eq!(
+            policy.on_connect_failure(),
+            WatchRetryDecision::Retry(Duration::from_millis(500))
+        );
+        policy.on_connected();
+        assert_eq!(
+            policy.on_connect_failure(),
+            WatchRetryDecision::Retry(Duration::from_millis(250))
+        );
+        assert_eq!(
+            policy.on_request_failure(),
+            WatchRetryDecision::Retry(Duration::from_millis(250))
+        );
+        assert_eq!(
+            policy.on_request_failure(),
+            WatchRetryDecision::Retry(Duration::from_millis(500))
+        );
+        assert_eq!(policy.on_request_failure(), WatchRetryDecision::Terminal);
+        policy.on_response_ok();
+        assert_eq!(
+            policy.on_request_failure(),
+            WatchRetryDecision::Retry(Duration::from_millis(250))
+        );
+    }
+
+    #[test]
+    fn watch_retry_policy_connect_budget_is_terminal_at_the_limit() {
+        let mut policy = WatchRetryPolicy::default();
+        for _ in 1..40 {
+            assert!(matches!(
+                policy.on_connect_failure(),
+                WatchRetryDecision::Retry(_)
+            ));
+        }
+        assert_eq!(policy.on_connect_failure(), WatchRetryDecision::Terminal);
+    }
+
+    #[test]
+    fn watch_retry_policy_throttle_backoff_caps_without_terminating() {
+        let mut policy = WatchRetryPolicy::default();
+        assert_eq!(policy.on_throttled(), Duration::from_millis(250));
+        assert_eq!(policy.on_throttled(), Duration::from_millis(500));
+        assert_eq!(policy.on_throttled(), Duration::from_millis(1000));
+        assert_eq!(policy.on_throttled(), Duration::from_millis(2000));
+        assert_eq!(policy.on_throttled(), Duration::from_millis(2000));
+    }
+
     fn volume_status_visibility_ignores_indexed_count_churn() {
         let before = vec![VolumeStatusSummary {
             drive_letter: 'C',

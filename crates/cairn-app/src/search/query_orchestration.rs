@@ -632,7 +632,7 @@ impl CairnApp {
                         this.reconcile_index_watch(cx);
                         let payload_changed =
                             this.apply_query_payload(reset_scroll, envelope.payload, cx);
-                        this.maybe_schedule_live_refresh(cx);
+                        this.finish_live_refresh(cx);
                         should_notify = reset_scroll
                             || !was_connected
                             || volume_changed
@@ -650,7 +650,7 @@ impl CairnApp {
                                 this.service.connection.mark_connected();
                                 this.reconcile_index_watch(cx);
                                 this.apply_query_error(reset_scroll, code, cx);
-                                this.maybe_schedule_live_refresh(cx);
+                                this.finish_live_refresh(cx);
                             }
                             None => {
                                 this.note_service_error(&e);
