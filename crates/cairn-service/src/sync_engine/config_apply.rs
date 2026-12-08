@@ -125,14 +125,19 @@ impl MultiVolumeEngine {
                 }
             }
         };
-        let (previous_enabled, property_scope_changed, applied) = match outcome {
+        let (config_changed, previous_enabled, property_scope_changed, applied) = match outcome {
             ConfigApplyOutcome::Changed {
                 previous_content_enabled,
                 property_scope_changed,
                 applied,
-            } => (previous_content_enabled, property_scope_changed, applied),
+            } => (
+                true,
+                previous_content_enabled,
+                property_scope_changed,
+                applied,
+            ),
             ConfigApplyOutcome::Unchanged { applied } => {
-                (applied.content_index_enabled, false, applied)
+                (false, applied.content_index_enabled, false, applied)
             }
         };
         self.apply_content_switch(previous_enabled, applied.content_index_enabled);
@@ -143,6 +148,9 @@ impl MultiVolumeEngine {
         }
         self.retain_indexed_volumes(&applied);
         self.sync_folder_sources_from_config(&applied.folder_sources, &applied.excluded_paths);
+        if config_changed {
+            self.bump_index_revision();
+        }
         self.property_pipeline.wake();
         self.config_changed.notify_waiters();
         Ok(())

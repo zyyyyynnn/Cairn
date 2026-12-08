@@ -93,15 +93,23 @@ impl MultiVolumeEngine {
             previous
         };
         self.set_cached_summary_status(drive, VolumeState::Rebuilding);
+        if previous.0 != VolumeState::Rebuilding {
+            self.bump_index_revision();
+        }
         Some(previous)
     }
 
     #[cfg(windows)]
     pub(super) fn restore_volume_status(&self, drive: char, status: VolumeState) {
+        let mut changed = false;
         if let Some(volume) = self.volumes.write().unwrap().get_mut(&drive) {
+            changed = volume.status.state() != status;
             volume.status.restore(status);
         }
         self.set_cached_summary_status(drive, status);
+        if changed {
+            self.bump_index_revision();
+        }
     }
 
     #[cfg(windows)]
@@ -193,10 +201,13 @@ impl MultiVolumeEngine {
                                     vol.status
                                 );
                             }
+                            drop(lock);
+                            self.bump_index_revision();
                             Ok(count)
                         }
                         Ok(ScannedVolumeOutcome::Invalidated) => {
                             persistence::remove_volume_index(&self.index_dir, drive);
+                            self.bump_index_revision();
                             Err(format!(
                                 "volume {drive}: full scan could not be reconciled with its USN journal"
                             ))
@@ -205,6 +216,7 @@ impl MultiVolumeEngine {
                             if !had_baseline {
                                 persistence::remove_volume_index(&self.index_dir, drive);
                             }
+                            self.bump_index_revision();
                             Err(err)
                         }
                     }
@@ -241,14 +253,20 @@ impl MultiVolumeEngine {
     }
 
     pub fn update_volume<F: FnOnce(&mut VolumeIndex)>(&self, drive: char, update: F) -> bool {
-        let mut lock = self.volumes.write().unwrap();
-        match lock.get_mut(&drive) {
-            Some(volume) => {
-                update(volume);
-                true
+        let updated = {
+            let mut lock = self.volumes.write().unwrap();
+            match lock.get_mut(&drive) {
+                Some(volume) => {
+                    update(volume);
+                    true
+                }
+                None => false,
             }
-            None => false,
+        };
+        if updated {
+            self.bump_index_revision();
         }
+        updated
     }
 
     pub fn add_volume(&self, mut vol: VolumeIndex) {
@@ -269,6 +287,7 @@ impl MultiVolumeEngine {
         }
         lock.insert(drive_letter, vol);
         drop(lock);
+        self.bump_index_revision();
         if let Some(source_id) = SourceId::for_drive(drive_letter) {
             self.property_refresh_handles()
                 .enqueue_source_and_wake(source_id);
@@ -317,6 +336,7 @@ impl MultiVolumeEngine {
     pub fn poll_usn_changes(self: &std::sync::Arc<Self>) {
         let mut property_sources: Vec<SourceId> = Vec::new();
         let mut property_changes: Vec<(SourceId, Vec<u64>)> = Vec::new();
+        let mut index_changed = false;
         #[cfg(windows)]
         {
             const USN_READ_BUF_BYTES: usize = 512 * 1024;
@@ -348,6 +368,7 @@ impl MultiVolumeEngine {
                             drive
                         );
                         vol.status.set(VolumeState::Offline);
+                        index_changed = true;
                     }
                     continue;
                 }
@@ -380,6 +401,7 @@ impl MultiVolumeEngine {
                                 code
                             );
                             vol.status.set(VolumeState::Offline);
+                            index_changed = true;
                         }
                         continue;
                     }
@@ -393,8 +415,11 @@ impl MultiVolumeEngine {
                             if is_device_offline_win32_error(code) =>
                         {
                             let mut lock = self.volumes.write().unwrap();
-                            if let Some(vol) = lock.get_mut(&drive) {
+                            if let Some(vol) = lock.get_mut(&drive)
+                                && vol.status.state() != VolumeState::Offline
+                            {
                                 vol.status.set(VolumeState::Offline);
+                                index_changed = true;
                             }
                             continue;
                         }
@@ -412,6 +437,7 @@ impl MultiVolumeEngine {
                             && vol.can_accept_live_usn()
                         {
                             let previous_usn = vol.last_usn;
+                            let previous_state = vol.status.state();
                             vol.journal_id = active_jid;
                             vol.last_usn = next_usn;
                             if !changes.is_empty() {
@@ -431,11 +457,13 @@ impl MultiVolumeEngine {
                                     (false, Vec::new())
                                 };
                                 let mut journal = self.index_journal.lock().unwrap();
-                                vol.apply_usn_changes_with_journal(
+                                if vol.apply_usn_changes_with_journal(
                                     changes,
                                     Some(&mut *journal),
                                     super::unix_now_secs(),
-                                );
+                                ) {
+                                    index_changed = true;
+                                }
                                 vol.clear_path_cache();
                                 if let Some(source_id) = SourceId::for_drive(drive) {
                                     if needs_source_refresh {
@@ -448,6 +476,9 @@ impl MultiVolumeEngine {
                             if is_live_poll_trackable(vol.status.state()) {
                                 vol.status.reconcile_poll(previous_usn, next_usn, tail_usn);
                             }
+                            if vol.status.state() != previous_state {
+                                index_changed = true;
+                            }
                         }
                     }
                     Err(cairn_ntfs::usn::UsnError::UnsupportedRecordVersion(version)) => {
@@ -457,6 +488,9 @@ impl MultiVolumeEngine {
                         );
                         let mut lock = self.volumes.write().unwrap();
                         if let Some(vol) = lock.get_mut(&drive) {
+                            if vol.status.state() != VolumeState::Offline {
+                                index_changed = true;
+                            }
                             vol.status.set(VolumeState::Offline);
                             vol.usn_parse_failed = true;
                         }
@@ -469,6 +503,9 @@ impl MultiVolumeEngine {
                         );
                         let mut lock = self.volumes.write().unwrap();
                         if let Some(vol) = lock.get_mut(&drive) {
+                            if vol.status.state() != VolumeState::Offline {
+                                index_changed = true;
+                            }
                             vol.status.set(VolumeState::Offline);
                             vol.usn_parse_failed = true;
                         }
@@ -487,6 +524,7 @@ impl MultiVolumeEngine {
                                 code
                             );
                             vol.status.set(VolumeState::Offline);
+                            index_changed = true;
                         }
                     }
                     Err(e) => {
@@ -496,7 +534,10 @@ impl MultiVolumeEngine {
             }
         }
         self.ensure_property_runtime();
-        self.process_pending_data_changes();
+        let metadata_changed = self.process_pending_data_changes_inner();
+        if index_changed || metadata_changed {
+            self.bump_index_revision();
+        }
         self.property_refresh_handles()
             .enqueue_batch_and_wake(&property_sources, &property_changes);
     }

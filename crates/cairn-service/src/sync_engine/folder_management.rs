@@ -144,6 +144,7 @@ impl MultiVolumeEngine {
             self.property_pipeline.clear_sources(&removed_ids);
         }
 
+        let mut added_any = false;
         for (root_path, display) in desired {
             let key = display.to_ascii_lowercase();
             if present_keys.contains(&key) {
@@ -174,9 +175,13 @@ impl MultiVolumeEngine {
                 folder_source::release_scan(&self.folder_scanning, sid);
                 continue;
             }
+            added_any = true;
             self.start_folder_watcher_for(sid, root_path);
             self.folder_scan_context()
                 .spawn_reserved_scan(sid, unix_now_secs());
+        }
+        if !removed_ids.is_empty() || added_any {
+            self.bump_index_revision();
         }
         self.notify_folder_source_changed();
     }
@@ -187,6 +192,7 @@ impl MultiVolumeEngine {
             property_handles: self.property_refresh_handles(),
             scanning: Arc::clone(&self.folder_scanning),
             journal: Arc::clone(&self.index_journal),
+            index_change: Arc::clone(&self.index_change),
             #[cfg(any(test, feature = "test-support"))]
             status_sync: Arc::clone(&self.folder_status_sync),
         }
@@ -267,6 +273,7 @@ impl MultiVolumeEngine {
                             "folder watcher stopped; source is now snapshot-only"
                         );
                         drop(folders);
+                        scan_ctx.bump_index_revision();
                         scan_ctx.notify_status_changed();
                         return;
                     }
@@ -282,11 +289,15 @@ impl MultiVolumeEngine {
                             unix_now_secs(),
                         )
                     };
+                    let mutated = outcome.mutated || !outcome.changed_records.is_empty();
                     if !outcome.changed_records.is_empty() {
                         scan_ctx
                             .property_handles
                             .enqueue_records_and_wake(source_id, outcome.changed_records);
                         scan_ctx.mark_property_refreshed(source_id);
+                    }
+                    if mutated {
+                        scan_ctx.bump_index_revision();
                     }
                     if outcome.needs_rescan {
                         scan_ctx.reserve_and_spawn_scan(source_id, unix_now_secs());

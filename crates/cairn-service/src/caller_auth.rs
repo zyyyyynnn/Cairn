@@ -68,7 +68,8 @@ fn access_class(req: &ClientRequest) -> AccessClass {
         | ClientRequest::GetContentIndexStatus
         | ClientRequest::GetSources
         | ClientRequest::GetPropertyIndexStatus
-        | ClientRequest::GetIndexJournal { .. } => AccessClass::Read,
+        | ClientRequest::GetIndexJournal { .. }
+        | ClientRequest::WaitForIndexChange { .. } => AccessClass::Read,
         ClientRequest::Rescan { .. }
         | ClientRequest::SetConfig { .. }
         | ClientRequest::ReloadConfig

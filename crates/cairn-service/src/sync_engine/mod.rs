@@ -12,7 +12,7 @@ use cairn_protocol::status::{
 };
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, RwLock};
 #[cfg(any(test, feature = "test-support"))]
 use std::time::{Duration, Instant};
@@ -152,6 +152,35 @@ impl WorkerProvider for FixedWorkerProvider {
     }
 }
 
+#[derive(Debug)]
+pub(crate) struct IndexChangeSignal {
+    revision: AtomicU64,
+    notify: Notify,
+}
+
+impl IndexChangeSignal {
+    pub(crate) fn new() -> Self {
+        Self {
+            revision: AtomicU64::new(1),
+            notify: Notify::new(),
+        }
+    }
+
+    pub(crate) fn revision(&self) -> u64 {
+        self.revision.load(Ordering::SeqCst)
+    }
+
+    pub(crate) fn bump(&self) -> u64 {
+        let next = self.revision.fetch_add(1, Ordering::SeqCst).wrapping_add(1);
+        self.notify.notify_waiters();
+        next
+    }
+
+    pub(crate) fn notified(&self) -> tokio::sync::futures::Notified<'_> {
+        self.notify.notified()
+    }
+}
+
 pub struct MultiVolumeEngine {
     // See docs/engineering/indexing.md#3-并发内存与流式查询.
     persist_lock: Mutex<()>,
@@ -162,6 +191,7 @@ pub struct MultiVolumeEngine {
     folder_scanning: Arc<Mutex<HashSet<SourceId>>>,
     #[cfg(any(test, feature = "test-support"))]
     folder_status_sync: Arc<FolderStatusSync>,
+    index_change: Arc<IndexChangeSignal>,
     config_changed: Arc<Notify>,
     next_folder_source_id: AtomicU32,
     property_pipeline: property_pipeline::PropertyPipeline,
@@ -201,6 +231,18 @@ impl MultiVolumeEngine {
 
     pub(crate) fn config_change_notify(&self) -> Arc<Notify> {
         Arc::clone(&self.config_changed)
+    }
+
+    pub fn index_revision(&self) -> u64 {
+        self.index_change.revision()
+    }
+
+    pub(crate) fn index_change_signal(&self) -> Arc<IndexChangeSignal> {
+        Arc::clone(&self.index_change)
+    }
+
+    pub(crate) fn bump_index_revision(&self) -> u64 {
+        self.index_change.bump()
     }
 
     /// Releases query-only caches when the last client connection leaves. The index and journal
@@ -574,6 +616,7 @@ impl MultiVolumeEngine {
             folder_scanning: Arc::new(Mutex::new(HashSet::new())),
             #[cfg(any(test, feature = "test-support"))]
             folder_status_sync: Arc::new(FolderStatusSync::default()),
+            index_change: Arc::new(IndexChangeSignal::new()),
             config_changed: Arc::new(Notify::new()),
             next_folder_source_id: AtomicU32::new(FOLDER_SOURCE_ID_BASE),
             property_pipeline: property_pipeline::PropertyPipeline::new(property_enabled),

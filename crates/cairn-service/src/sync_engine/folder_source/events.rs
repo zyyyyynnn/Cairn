@@ -34,6 +34,7 @@ impl FolderSource {
                 self.pending_events.extend_from_slice(events);
             }
             return FolderApplyOutcome {
+                mutated: false,
                 needs_rescan: false,
                 changed_records: Vec::new(),
             };
@@ -57,6 +58,7 @@ impl FolderSource {
                 });
             }
             return FolderApplyOutcome {
+                mutated: false,
                 needs_rescan: true,
                 changed_records: Vec::new(),
             };
@@ -71,6 +73,7 @@ impl FolderSource {
                     self.pending_content_changes
                         .extend(changed_records.iter().copied());
                     return FolderApplyOutcome {
+                        mutated: table_changed,
                         needs_rescan: true,
                         changed_records,
                     };
@@ -185,6 +188,7 @@ impl FolderSource {
         self.pending_content_changes
             .extend(changed_records.iter().copied());
         FolderApplyOutcome {
+            mutated: table_changed,
             needs_rescan,
             changed_records,
         }

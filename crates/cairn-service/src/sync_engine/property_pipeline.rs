@@ -255,7 +255,7 @@ impl PropertyPipeline {
         &self,
         generation: u64,
         planned: PlannedPropertyRefresh,
-    ) -> Option<Vec<PropertyExtractTask>> {
+    ) -> Option<(Vec<PropertyExtractTask>, bool)> {
         let mut tasks = planned.tasks;
         let mut tables = self.tables.write().unwrap();
         if !tables.is_enabled()
@@ -277,7 +277,8 @@ impl PropertyPipeline {
                 removed_any = true;
             }
         }
-        if structure_changed || removed_any {
+        let mutated = structure_changed || removed_any;
+        if mutated {
             tables.compact_strings();
         }
         tasks.retain(|task| {
@@ -285,7 +286,7 @@ impl PropertyPipeline {
                 .get(task.source_id, task.record_key, task.modified_ts)
                 .is_none()
         });
-        Some(tasks)
+        Some((tasks, mutated))
     }
 
     fn finish_status(
@@ -323,17 +324,18 @@ impl PropertyPipeline {
         generation: u64,
         results: &[PropertyExtractResult],
         is_current_record: impl Fn(&PropertyExtractResult) -> bool,
-    ) -> (bool, u64) {
+    ) -> (bool, bool, u64) {
         let mut tables = self.tables.write().unwrap();
         if !tables.is_enabled()
             || self.stopped.load(Ordering::SeqCst)
             || self.generation.load(Ordering::SeqCst) != generation
         {
-            return (false, 0);
+            return (false, false, 0);
         }
         let mut stale = 0u64;
         let mut unreadable = 0u64;
         let mut removed_any = false;
+        let mut upserted_any = false;
         for item in results {
             if !is_current_record(item) {
                 stale += 1;
@@ -342,12 +344,14 @@ impl PropertyPipeline {
             match &item.extraction {
                 cairn_protocol::status::PropertyExtraction::Failed { .. } => unreadable += 1,
                 cairn_protocol::status::PropertyExtraction::Found { properties } => {
-                    if !tables.upsert(
+                    if tables.upsert(
                         item.source_id,
                         item.record_key,
                         properties,
                         item.modified_ts,
                     ) {
+                        upserted_any = true;
+                    } else {
                         removed_any = true;
                     }
                 }
@@ -364,7 +368,7 @@ impl PropertyPipeline {
         if stale > 0 {
             tracing::debug!(stale, "property results dropped for records that changed");
         }
-        (true, unreadable)
+        (true, upserted_any || removed_any, unreadable)
     }
 }
 
@@ -565,12 +569,15 @@ impl MultiVolumeEngine {
         };
         let full_pass = requests.is_full();
         let planned = self.plan_property_refresh_with_scope(&requests);
-        let Some(tasks) = self
+        let Some((tasks, pruned)) = self
             .property_pipeline
             .prepare_extraction_tasks(generation, planned)
         else {
             return Ok(self.property_index_status());
         };
+        if pruned {
+            self.bump_index_revision();
+        }
 
         let total = tasks.len() as u64;
         if total > 0 {
@@ -824,7 +831,7 @@ impl MultiVolumeEngine {
         }
         let volumes = self.volumes.read().unwrap();
         let folders = self.folder_sources.read().unwrap();
-        let (committed, unreadable) =
+        let (committed, mutated, unreadable) =
             self.property_pipeline
                 .commit_results_if_current(generation, results, |item| {
                     result_record_is_current(&volumes, &folders, item)
@@ -832,6 +839,9 @@ impl MultiVolumeEngine {
         drop((folders, volumes));
         if committed {
             self.advance_property_progress(chunk_len, total, generation);
+            if mutated {
+                self.bump_index_revision();
+            }
         }
         unreadable
     }
@@ -926,11 +936,12 @@ mod tests {
             },
         ];
 
-        let (committed, unreadable) =
+        let (committed, mutated, unreadable) =
             engine
                 .property_pipeline
                 .commit_results_if_current(generation, &results, |_| true);
         assert!(committed);
+        assert!(mutated);
         assert_eq!(unreadable, 1);
 
         let tables = engine.property_pipeline.tables.read().unwrap();
@@ -1119,7 +1130,7 @@ mod tests {
             engine
                 .property_pipeline
                 .commit_results_if_current(gen_before, &[], |_| true),
-            (false, 0),
+            (false, false, 0),
             "a stale generation must not commit into the refreshed property tables"
         );
 

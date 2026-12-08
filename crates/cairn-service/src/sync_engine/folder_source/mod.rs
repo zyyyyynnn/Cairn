@@ -59,9 +59,10 @@ pub enum FolderWatchEvent {
     WatchFailed,
 }
 
-/// Result of applying one watcher batch: whether the source needs a full rescan, and which record
-/// keys changed so the property pipeline can refresh exactly those records.
+/// Result of applying one watcher batch: whether any indexed record mutated, whether the source
+/// needs a full rescan, and which record keys changed so the property pipeline can refresh them.
 pub struct FolderApplyOutcome {
+    pub mutated: bool,
     pub needs_rescan: bool,
     pub changed_records: Vec<u64>,
 }
@@ -655,6 +656,7 @@ pub(super) struct FolderScanContext {
     pub property_handles: PropertyRefreshHandles,
     pub scanning: Arc<Mutex<HashSet<SourceId>>>,
     pub journal: Arc<Mutex<IndexJournal>>,
+    pub index_change: Arc<super::IndexChangeSignal>,
     #[cfg(any(test, feature = "test-support"))]
     pub status_sync: Arc<super::FolderStatusSync>,
 }
@@ -663,6 +665,10 @@ impl FolderScanContext {
     pub(super) fn notify_status_changed(&self) {
         #[cfg(any(test, feature = "test-support"))]
         self.status_sync.notify();
+    }
+
+    pub(super) fn bump_index_revision(&self) {
+        self.index_change.bump();
     }
 
     pub(super) fn mark_property_refreshed(&self, source_id: SourceId) {
@@ -737,6 +743,7 @@ impl FolderScanContext {
                     }
                 };
                 drop(scan_guard);
+                thread_ctx.bump_index_revision();
                 if needs_rescan {
                     thread_ctx.reserve_and_spawn_scan(source_id, now_unix);
                 }
@@ -750,6 +757,7 @@ impl FolderScanContext {
                 source.status.set(VolumeState::SnapshotMode);
             }
             drop(folders);
+            self.bump_index_revision();
             self.notify_status_changed();
             return false;
         }

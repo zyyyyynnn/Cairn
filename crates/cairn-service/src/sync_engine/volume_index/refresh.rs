@@ -5,20 +5,22 @@
 use super::*;
 
 impl VolumeIndex {
-    pub fn apply_refreshed_metadata(&mut self, update: RefreshedRecordMetadata) {
+    pub fn apply_refreshed_metadata(&mut self, update: RefreshedRecordMetadata) -> bool {
         let Some(record) = self.records.get_mut(update.index as usize) else {
-            return;
+            return false;
         };
         if record.frn != update.frn || record.is_tombstone() {
-            return;
+            return false;
         }
         let was_dir = record.is_dir();
         let old_size = record.size;
         let refreshed_flags = flags_from_win32_attributes(update.win32_attributes);
         let is_dir = (refreshed_flags & FLAG_DIRECTORY) != 0;
         let flags = (record.flags & !FLAG_INDEXED_ATTRIBUTES_MASK) | refreshed_flags;
+        let flags_changed = record.flags != flags;
         let modified_changed = record.modified_ts != update.modified_ts;
         let created_changed = record.created_ts != update.created_ts;
+        let size_changed = !is_dir && old_size != update.size;
         record.flags = flags;
         record.created_ts = update.created_ts;
         record.modified_ts = update.modified_ts;
@@ -40,6 +42,7 @@ impl VolumeIndex {
         } else if !is_dir {
             self.update_file_size(update.index, update.size);
         }
+        flags_changed || modified_changed || created_changed || kind_changed || size_changed
     }
 
     pub fn ingest_items(&mut self, items: Vec<ExtractedItem>) {
@@ -252,7 +255,7 @@ impl VolumeIndex {
     }
 
     pub fn apply_usn_changes(&mut self, changes: impl IntoIterator<Item = UsnChange>) {
-        self.apply_usn_changes_with_journal(changes, None, 0);
+        let _ = self.apply_usn_changes_with_journal(changes, None, 0);
     }
 
     pub fn apply_usn_changes_with_journal(
@@ -260,11 +263,13 @@ impl VolumeIndex {
         changes: impl IntoIterator<Item = UsnChange>,
         mut journal: Option<&mut IndexJournal>,
         now_unix: i64,
-    ) {
+    ) -> bool {
+        let mut changed = false;
         for change in changes {
-            self.apply_usn_change_inner(change, journal.as_deref_mut(), now_unix);
+            changed |= self.apply_usn_change_inner(change, journal.as_deref_mut(), now_unix);
         }
         self.ensure_directory_sizes();
+        changed
     }
 
     fn record_journal_event(
@@ -296,15 +301,15 @@ impl VolumeIndex {
         change: UsnChange,
         mut journal: Option<&mut IndexJournal>,
         now_unix: i64,
-    ) {
+    ) -> bool {
         match change {
             UsnChange::Deleted { frn } => {
                 self.pending_renames.remove(&frn);
                 if self.excluded_frns.remove(&frn) {
-                    return;
+                    return false;
                 }
                 let Some(indices) = self.frn_to_idx.get(frn) else {
-                    return;
+                    return false;
                 };
                 let deleted_path = journal.as_ref().map(|_| {
                     self.path_cache.get_full_path(
@@ -334,6 +339,7 @@ impl VolumeIndex {
                         now_unix,
                     );
                 }
+                true
             }
             UsnChange::Created {
                 frn,
@@ -349,17 +355,17 @@ impl VolumeIndex {
                 }
 
                 if self.excluded_frns.contains(&frn) {
-                    return;
+                    return false;
                 }
                 if self.excluded_frns.contains(&parent_frn) {
                     if flags & FLAG_DIRECTORY != 0 {
                         self.excluded_frns.insert(frn);
                     }
-                    return;
+                    return false;
                 }
 
                 if self.has_live_record_at(frn, parent_frn, &name) {
-                    return;
+                    return false;
                 }
 
                 let (name_offset, name_len, ext_offset) = self.arena.insert(&name);
@@ -404,6 +410,7 @@ impl VolumeIndex {
                 if !is_dir {
                     self.pending_data_changes.insert(frn);
                 }
+                true
             }
             UsnChange::Renamed {
                 frn,
@@ -414,17 +421,18 @@ impl VolumeIndex {
             } => {
                 if self.excluded_frns.contains(&frn) {
                     self.pending_renames.remove(&frn);
-                    return;
+                    return false;
                 }
                 if self.excluded_frns.contains(&parent_frn) {
                     self.pending_renames.remove(&frn);
                     if is_new_name && is_dir {
                         self.excluded_frns.insert(frn);
                     }
-                    return;
+                    return false;
                 }
                 if !is_new_name {
                     self.pending_renames.insert(frn, (parent_frn, name));
+                    false
                 } else {
                     let old_info = self.pending_renames.remove(&frn);
                     let target_idx = self.frn_to_idx.get(frn).and_then(|indices| {
@@ -513,6 +521,9 @@ impl VolumeIndex {
                         {
                             self.exclusion_epoch = self.exclusion_epoch.wrapping_add(1);
                         }
+                        true
+                    } else {
+                        false
                     }
                 }
             }
@@ -522,11 +533,13 @@ impl VolumeIndex {
                 attributes,
             } => {
                 if self.excluded_frns.contains(&frn) {
-                    return;
+                    return false;
                 }
                 let mapped = flags_from_win32_attributes(attributes);
                 let mut kind_changed = false;
+                let mut matched = false;
                 if let Some(indices) = self.frn_to_idx.get(frn) {
+                    matched = !indices.is_empty();
                     for &idx in indices {
                         let record = &mut self.records[idx as usize];
                         record.modified_ts = ts;
@@ -574,10 +587,11 @@ impl VolumeIndex {
                     self.mark_directory_sizes_dirty();
                 }
                 self.pending_data_changes.insert(frn);
+                matched
             }
             UsnChange::DataChanged { frn } => {
                 if self.excluded_frns.contains(&frn) {
-                    return;
+                    return false;
                 }
                 if journal.is_some()
                     && let Some(idx) = self.first_record_index_for_frn(frn)
@@ -598,6 +612,7 @@ impl VolumeIndex {
                     );
                 }
                 self.pending_data_changes.insert(frn);
+                false
             }
         }
     }

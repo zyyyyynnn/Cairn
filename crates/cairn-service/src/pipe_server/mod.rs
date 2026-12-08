@@ -25,12 +25,13 @@ use cairn_protocol::message::{
 };
 use serde::Serialize;
 use std::sync::Arc;
-use std::time::Instant;
+use std::time::{Duration, Instant};
 use tokio::net::windows::named_pipe::{NamedPipeServer, ServerOptions};
 use tokio::sync::Semaphore;
 use tracing::{error, info, warn};
 
 const MAX_ACTIVE_CLIENTS: usize = 64;
+const MAX_WAIT_FOR_INDEX_CHANGE_MS: u32 = 25_000;
 
 pub struct PipeServer {
     engine: Arc<MultiVolumeEngine>,
@@ -247,6 +248,43 @@ async fn read_frame_chunk_with_timeout(
     }
 }
 
+async fn wait_for_index_change_or_disconnect(
+    stream: &mut FramedPipeStream<NamedPipeServer>,
+    temp_buf: &mut [u8],
+    engine: &MultiVolumeEngine,
+    since_revision: u64,
+    timeout: Duration,
+) -> Result<bool, std::io::Error> {
+    let signal = engine.index_change_signal();
+    let notified = signal.notified();
+    tokio::pin!(notified);
+    notified.as_mut().enable();
+    if signal.revision() != since_revision || timeout.is_zero() {
+        return Ok(false);
+    }
+
+    let sleep = tokio::time::sleep(timeout);
+    tokio::pin!(sleep);
+    if !stream.has_buffered_read_bytes() {
+        tokio::select! {
+            _ = &mut notified => return Ok(false),
+            _ = &mut sleep => return Ok(false),
+            read = stream.read_more(temp_buf) => {
+                match read {
+                    Ok(0) => return Ok(true),
+                    Ok(_) => {}
+                    Err(err) if is_pipe_closed_error(&err) => return Ok(true),
+                    Err(err) => return Err(err),
+                }
+            }
+        }
+    }
+    tokio::select! {
+        _ = &mut notified => Ok(false),
+        _ = &mut sleep => Ok(false),
+    }
+}
+
 async fn handle_client(
     pipe: NamedPipeServer,
     engine: Arc<MultiVolumeEngine>,
@@ -304,60 +342,95 @@ async fn handle_client(
                 frame_started = false;
                 frame_deadline = None;
 
-                let (resp_payload, volumes) =
-                    if !hello_done && !matches!(req, ClientRequest::Hello { .. }) {
-                        (
-                            ResponsePayload::Error {
-                                code: ERROR_CODE_HANDSHAKE_REQUIRED,
-                                message: "protocol negotiation missing: send Hello first"
-                                    .to_string(),
-                            },
-                            Vec::new(),
-                        )
+                let (resp_payload, volumes) = if !hello_done
+                    && !matches!(req, ClientRequest::Hello { .. })
+                {
+                    (
+                        ResponsePayload::Error {
+                            code: ERROR_CODE_HANDSHAKE_REQUIRED,
+                            message: "protocol negotiation missing: send Hello first".to_string(),
+                        },
+                        Vec::new(),
+                    )
+                } else if let ClientRequest::WaitForIndexChange {
+                    since_revision,
+                    timeout_ms,
+                } = req
+                {
+                    let admin_only_query = engine.admin_only_query();
+                    if let Err((code, message)) = authorize(&req, caller, admin_only_query) {
+                        warn!("denied {code} from {caller:?}: {message}");
+                        (ResponsePayload::Error { code, message }, Vec::new())
                     } else {
-                        let _heavy_permit = if is_heavy_request(&req) {
+                        let wait = Duration::from_millis(u64::from(
+                            timeout_ms.min(MAX_WAIT_FOR_INDEX_CHANGE_MS),
+                        ));
+                        let disconnected = wait_for_index_change_or_disconnect(
+                            &mut stream,
+                            &mut temp_buf,
+                            &engine,
+                            since_revision,
+                            wait,
+                        )
+                        .await?;
+                        if disconnected {
+                            return Ok(());
+                        }
+                        let admin_only_query = engine.admin_only_query();
+                        if let Err((code, message)) = authorize(&req, caller, admin_only_query) {
+                            warn!("denied {code} from {caller:?}: {message}");
+                            (ResponsePayload::Error { code, message }, Vec::new())
+                        } else {
+                            let revision = engine.index_revision();
+                            let volumes = engine.get_volume_summaries();
+                            (ResponsePayload::IndexRevision { revision }, volumes)
+                        }
+                    }
+                } else {
+                    let _heavy_permit =
+                        if is_heavy_request(&req) {
                             Some(heavy_tasks.clone().acquire_owned().await.map_err(|_| {
                                 std::io::Error::other("heavy request limiter closed")
                             })?)
                         } else {
                             None
                         };
-                        let admin_only_query = engine.admin_only_query();
-                        let engine_blocking = Arc::clone(&engine);
-                        let sessions_blocking = Arc::clone(&sessions);
-                        let owner_blocking = owner.clone();
-                        tokio::task::spawn_blocking(move || {
-                            let resp_payload = process_request(
-                                req,
-                                &engine_blocking,
-                                &sessions_blocking,
-                                caller,
-                                &owner_blocking,
-                                admin_only_query,
-                                protocol_version,
-                            );
-                            let omit_volumes = matches!(
-                                resp_payload,
-                                ResponsePayload::Error {
-                                    code: ERROR_CODE_HANDSHAKE_REQUIRED
-                                        | ERROR_CODE_PROTOCOL_VERSION_MISMATCH
-                                        | cairn_protocol::message::ERROR_CODE_UNAUTHORIZED
-                                        | cairn_protocol::message::ERROR_CODE_ADMIN_ONLY_QUERY,
-                                    ..
-                                }
-                            );
-                            let volumes = if omit_volumes {
-                                Vec::new()
-                            } else if matches!(&resp_payload, ResponsePayload::QueryResult { .. }) {
-                                engine_blocking.get_volume_summaries_fresh()
-                            } else {
-                                engine_blocking.get_volume_summaries()
-                            };
-                            (resp_payload, volumes)
-                        })
-                        .await
-                        .map_err(|err| format!("blocking request task failed: {err}"))?
-                    };
+                    let admin_only_query = engine.admin_only_query();
+                    let engine_blocking = Arc::clone(&engine);
+                    let sessions_blocking = Arc::clone(&sessions);
+                    let owner_blocking = owner.clone();
+                    tokio::task::spawn_blocking(move || {
+                        let resp_payload = process_request(
+                            req,
+                            &engine_blocking,
+                            &sessions_blocking,
+                            caller,
+                            &owner_blocking,
+                            admin_only_query,
+                            protocol_version,
+                        );
+                        let omit_volumes = matches!(
+                            resp_payload,
+                            ResponsePayload::Error {
+                                code: ERROR_CODE_HANDSHAKE_REQUIRED
+                                    | ERROR_CODE_PROTOCOL_VERSION_MISMATCH
+                                    | cairn_protocol::message::ERROR_CODE_UNAUTHORIZED
+                                    | cairn_protocol::message::ERROR_CODE_ADMIN_ONLY_QUERY,
+                                ..
+                            }
+                        );
+                        let volumes = if omit_volumes {
+                            Vec::new()
+                        } else if matches!(&resp_payload, ResponsePayload::QueryResult { .. }) {
+                            engine_blocking.get_volume_summaries_fresh()
+                        } else {
+                            engine_blocking.get_volume_summaries()
+                        };
+                        (resp_payload, volumes)
+                    })
+                    .await
+                    .map_err(|err| format!("blocking request task failed: {err}"))?
+                };
                 if matches!(resp_payload, ResponsePayload::HelloAck { .. }) {
                     hello_done = true;
                 }
@@ -766,6 +839,9 @@ fn process_request(
                 },
             }
         }
+        ClientRequest::WaitForIndexChange { .. } => ResponsePayload::IndexRevision {
+            revision: engine.index_revision(),
+        },
     }
 }
 
