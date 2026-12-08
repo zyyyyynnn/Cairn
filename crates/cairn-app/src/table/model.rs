@@ -3,13 +3,13 @@
 // SPDX-License-Identifier: Apache-2.0
 
 //! Result table model: the fetched row window, selection, sort, and the viewport state that drives
-//! windowed rendering (UI-02).
+//! windowed rendering.
 //!
 //! The table owns viewport state only. Rendering a row stays with the view, and the view asks
 //! [`visible_range`] which absolute row indices the current scroll position actually requires. The
 //! scroll extent is the server-reported `total_rows`, so the scrollbar reflects the whole result set
 //! even while a smaller window has arrived; indices outside [`TableState::loaded_range`] render as
-//! loading placeholders and are fetched through the QRY-07 `(offset, limit)` contract.
+//! loading placeholders and are fetched through the `(offset, limit)` contract.
 //!
 //! Row indices handed to this type are always *absolute* positions in the result set, never
 //! positions inside `rows`, so selection and keyboard navigation keep working when the fetched
@@ -346,7 +346,8 @@ impl TableState {
             rows.truncate(MAX_LOADED_ROWS);
         }
         let fresh_page_end = rows.len().min(total_rows);
-        let needs_revalidate = self.rows_offset != 0 || total_rows > fresh_page_end;
+        let stale_loaded_end = self.rows.len().min(total_rows);
+        let needs_revalidate = self.rows_offset != 0 || stale_loaded_end > fresh_page_end;
 
         if !needs_revalidate
             && self.rows_offset == 0
@@ -401,7 +402,7 @@ impl TableState {
         self.selected_indices.clear();
         self.focused_idx = None;
         self.selection_anchor = None;
-        self.revalidate = self.rows_offset != 0 || total_rows > self.fresh_page_end;
+        self.revalidate = needs_revalidate;
 
         if let Some(mut snapshot) = snapshot {
             if self.rows_offset == 0 && self.fresh_page_end > 0 {

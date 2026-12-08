@@ -912,6 +912,36 @@ fn a_background_refresh_preserves_selection_across_unchanged_and_shifted_rows() 
 }
 
 #[test]
+fn an_unchanged_first_page_of_a_larger_result_set_needs_no_revalidation() {
+    let mut table = table(200, 500);
+    let identical: Vec<FileRowData> = (0..200).map(|i| row(&format!("file{i}.rs"))).collect();
+    assert!(
+        !table.refresh_rows(identical, 500),
+        "the same loaded first page must report no change even though total exceeds the page"
+    );
+    assert!(
+        !table.needs_revalidation(),
+        "no stale tail exists beyond the fresh page, so no revalidation page is owed"
+    );
+    assert_eq!(table.loaded_range(), 0..200);
+}
+
+#[test]
+fn a_shrunk_total_replaces_the_loaded_window_without_a_stale_tail() {
+    let mut table = table(400, 400);
+    let fresh: Vec<FileRowData> = (0..150).map(|i| row(&format!("new{i}.rs"))).collect();
+    assert!(table.refresh_rows(fresh, 150));
+    assert!(
+        !table.needs_revalidation(),
+        "the fresh page covers the whole shrunk result set"
+    );
+    assert_eq!(table.loaded_range(), 0..150);
+    assert_eq!(table.total_rows(), 150);
+    assert_eq!(table.row(149).map(|r| r.name.as_str()), Some("new149.rs"));
+    assert!(table.row(150).is_none());
+}
+
+#[test]
 fn a_deep_window_refresh_restores_selection_when_revalidation_page_lands() {
     let mut table = table(0, 1_000_000);
     table.apply_page(

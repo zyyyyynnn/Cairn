@@ -11,10 +11,25 @@ use gpui_kit::gpui::{Bounds, Pixels, Point, ScrollHandle, Size};
 use std::cell::Cell;
 use std::rc::Rc;
 
+#[derive(Clone, Copy, Default, PartialEq, Eq)]
+enum DragState {
+    #[default]
+    Idle,
+    Dragging,
+    Ended,
+}
+
 #[derive(Clone, Copy, Default)]
 struct ScrollbarSyncState {
-    dragging: bool,
+    drag: DragState,
     offset_changed: bool,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(crate) struct ScrollEvents {
+    pub(crate) offset_changed: bool,
+    pub(crate) drag_ended: bool,
+    pub(crate) dragging: bool,
 }
 
 #[derive(Clone)]
@@ -45,20 +60,33 @@ impl ScrollbarSyncHandle {
     }
 
     pub(crate) fn is_dragging(&self) -> bool {
-        self.state.get().dragging
+        self.state.get().drag == DragState::Dragging
     }
 
-    pub(crate) fn take_offset_changed(&self) -> bool {
+    pub(crate) fn take_events(&self) -> ScrollEvents {
         let mut state = self.state.get();
-        let changed = state.offset_changed;
+        let events = ScrollEvents {
+            offset_changed: state.offset_changed,
+            drag_ended: state.drag == DragState::Ended,
+            dragging: state.drag == DragState::Dragging,
+        };
         state.offset_changed = false;
+        if state.drag == DragState::Ended {
+            state.drag = DragState::Idle;
+        }
         self.state.set(state);
-        changed
+        events
     }
 
     pub(crate) fn reset_drag(&self) {
+        self.finish_drag();
+    }
+
+    fn finish_drag(&self) {
         let mut state = self.state.get();
-        state.dragging = false;
+        if state.drag == DragState::Dragging {
+            state.drag = DragState::Ended;
+        }
         self.state.set(state);
     }
 }
@@ -87,14 +115,12 @@ impl ScrollbarHandle for ScrollbarSyncHandle {
 
     fn start_drag(&self) {
         let mut state = self.state.get();
-        state.dragging = true;
+        state.drag = DragState::Dragging;
         self.state.set(state);
     }
 
     fn end_drag(&self) {
-        let mut state = self.state.get();
-        state.dragging = false;
-        self.state.set(state);
+        self.finish_drag();
     }
 }
 
@@ -111,15 +137,15 @@ mod tests {
 
         scroll.sync.set_offset(point(px(0.0), px(-40.0)));
         assert_eq!(handle.offset(), Point::new(px(0.0), px(-40.0)));
-        assert!(scroll.sync.take_offset_changed());
+        assert!(scroll.sync.take_events().offset_changed);
         assert!(
-            !scroll.sync.take_offset_changed(),
+            !scroll.sync.take_events().offset_changed,
             "one offset change is consumed by one commit"
         );
 
         scroll.sync.set_offset(point(px(0.0), px(-40.0)));
         assert!(
-            !scroll.sync.take_offset_changed(),
+            !scroll.sync.take_events().offset_changed,
             "writing the current offset changes nothing"
         );
 
@@ -128,6 +154,14 @@ mod tests {
         assert!(
             !scroll.sync.is_dragging(),
             "a drag whose release was missed still ends"
+        );
+        assert!(
+            scroll.sync.take_events().drag_ended,
+            "ending a drag is reported once so the deferred commit can run"
+        );
+        assert!(
+            !scroll.sync.take_events().drag_ended,
+            "a consumed drag end is not reported twice"
         );
     }
 }
