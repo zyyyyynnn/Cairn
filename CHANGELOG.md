@@ -13,6 +13,14 @@ All notable user-facing changes to Cairn are documented in this file.
 - Harden worker startup isolation: the extraction worker now launches with a privilege-stripped token inside its kill-on-close Job Object, failing closed with no unisolated fallback.
 - Live refresh: the results table now updates automatically when the index changes, preserving scroll, selection, and focus, instead of staying stale until a manual refresh.
 
+### Bug fixes
+
+- Prevent content-indexing batches from committing partial deletions on indexing errors, and terminate lingering worker child processes on normal exit so indexing runs cannot hang waiting on inherited pipe handles.
+- Guard extended-property string compaction, multi-run NTFS extent reads, and MP4 metadata extraction against truncated data, dangling references, and malformed signed date filters.
+- Fix search session cancellation and TTL tracking, preserve authoritative settings on configuration revision conflicts, and continue hardening remaining data directories if an earlier directory step fails.
+- Fix desktop results-table refresh when result counts shrink past the current scroll offset, guard asynchronous content-action refreshes, and fall back cleanly when a locale bundle is corrupt.
+- Fix registry PATH cleanup buffer sizing during uninstall and preserve staged installer payloads if moving into place fails.
+
 ## [0.1.2] - 2026-12-05
 
 ### Improvements
