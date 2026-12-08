@@ -697,7 +697,7 @@ mod tests {
                     "{key} would render its raw id in {locale}"
                 );
                 assert!(
-                    !crate::shell::accessibility::label_carries_mnemonic(&text),
+                    !crate::app::test_support::label_carries_mnemonic(&text),
                     "{key} would show a mnemonic character as visible text: {text}"
                 );
             }

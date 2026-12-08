@@ -28,7 +28,6 @@ impl MultiVolumeEngine {
         }
     }
 
-    #[cfg(any(test, feature = "test-support"))]
     pub fn wait_for_folder_source_snapshot(
         &self,
         mut predicate: impl FnMut(&FolderSourceSnapshot) -> bool,
@@ -59,7 +58,6 @@ impl MultiVolumeEngine {
     }
 
     pub(crate) fn notify_folder_source_changed(&self) {
-        #[cfg(any(test, feature = "test-support"))]
         self.folder_status_sync.notify();
     }
 
@@ -196,7 +194,6 @@ impl MultiVolumeEngine {
             on_index_changed: Arc::new(move || {
                 index_change.bump();
             }),
-            #[cfg(any(test, feature = "test-support"))]
             status_sync: Arc::clone(&self.folder_status_sync),
         }
     }

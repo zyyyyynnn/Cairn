@@ -56,6 +56,16 @@ pub(super) fn wait_for_content_status(
     }
 }
 
+impl MultiVolumeEngine {
+    pub(super) fn content_searcher(&self) -> Option<Arc<ContentSearcher>> {
+        self.content_pipeline.searcher()
+    }
+
+    pub(super) fn backfill_marker_path(&self) -> std::path::PathBuf {
+        self.content_pipeline.backfill_marker_path()
+    }
+}
+
 pub(super) fn volume_with_files(files: &[(&[&str], u16)]) -> (VolumeIndex, Vec<u64>) {
     let mut items = Vec::new();
     let mut directories: HashMap<String, u64> = HashMap::new();

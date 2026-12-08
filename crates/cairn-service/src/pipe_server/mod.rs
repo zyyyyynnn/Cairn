@@ -74,18 +74,6 @@ impl PipeServer {
         }
     }
 
-    #[cfg(test)]
-    pub fn with_pipe_name(
-        engine: Arc<MultiVolumeEngine>,
-        sessions: Arc<SessionManager>,
-        pipe_name: impl Into<String>,
-    ) -> Self {
-        Self {
-            pipe_name: pipe_name.into(),
-            ..Self::new(engine, sessions)
-        }
-    }
-
     pub async fn run(&self) -> Result<(), Box<dyn std::error::Error>> {
         self.engine.ensure_content_runtime();
         self.engine.ensure_property_runtime();

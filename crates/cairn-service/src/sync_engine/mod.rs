@@ -15,7 +15,6 @@ use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, RwLock};
-#[cfg(any(test, feature = "test-support"))]
 use std::time::{Duration, Instant};
 use std::time::{SystemTime, UNIX_EPOCH};
 use tokio::sync::Notify;
@@ -42,20 +41,17 @@ fn invalidate_cached_volume(vol: &mut VolumeIndex, index_dir: &Path, drive: char
     persistence::remove_volume_index(index_dir, drive);
 }
 
-#[cfg(any(test, feature = "test-support"))]
 #[derive(Default)]
 pub(super) struct FolderStatusState {
     pub generation: u64,
 }
 
-#[cfg(any(test, feature = "test-support"))]
 #[derive(Default)]
 pub(super) struct FolderStatusSync {
     pub changed: Mutex<FolderStatusState>,
     pub ready: std::sync::Condvar,
 }
 
-#[cfg(any(test, feature = "test-support"))]
 impl FolderStatusSync {
     pub fn notify(&self) {
         let mut changed = self.changed.lock().unwrap();
@@ -237,7 +233,6 @@ pub struct MultiVolumeEngine {
     folder_sources: Arc<RwLock<HashMap<SourceId, folder_source::FolderSource>>>,
     folder_watchers: Mutex<HashMap<SourceId, folder_source::FolderWatcherHandle>>,
     folder_scanning: Arc<Mutex<HashSet<SourceId>>>,
-    #[cfg(any(test, feature = "test-support"))]
     folder_status_sync: Arc<FolderStatusSync>,
     index_change: Arc<IndexChangeSignal>,
     config_changed: Arc<Notify>,
@@ -666,7 +661,6 @@ impl MultiVolumeEngine {
             folder_sources: Arc::new(RwLock::new(HashMap::new())),
             folder_watchers: Mutex::new(HashMap::new()),
             folder_scanning: Arc::new(Mutex::new(HashSet::new())),
-            #[cfg(any(test, feature = "test-support"))]
             folder_status_sync: Arc::new(FolderStatusSync::default()),
             index_change: Arc::new(IndexChangeSignal::new()),
             config_changed: Arc::new(Notify::new()),

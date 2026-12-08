@@ -1007,7 +1007,6 @@ dependencies = [
  "cairn-core",
  "cairn-ntfs",
  "cairn-protocol",
- "cairn-service",
  "clap",
  "crc32fast",
  "memchr",

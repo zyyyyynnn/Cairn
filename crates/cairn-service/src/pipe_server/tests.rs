@@ -65,6 +65,19 @@ fn denial(payload: ResponsePayload) -> (u32, String) {
     }
 }
 
+impl PipeServer {
+    fn with_pipe_name(
+        engine: Arc<MultiVolumeEngine>,
+        sessions: Arc<SessionManager>,
+        pipe_name: impl Into<String>,
+    ) -> Self {
+        Self {
+            pipe_name: pipe_name.into(),
+            ..Self::new(engine, sessions)
+        }
+    }
+}
+
 #[test]
 fn index_configuration_requests_are_accepted_from_a_standard_user_caller() {
     for req in [

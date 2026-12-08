@@ -688,13 +688,11 @@ pub(super) struct FolderScanContext {
     pub scanning: Arc<Mutex<HashSet<SourceId>>>,
     pub journal: Arc<Mutex<IndexJournal>>,
     pub on_index_changed: Arc<dyn Fn() + Send + Sync>,
-    #[cfg(any(test, feature = "test-support"))]
     pub status_sync: Arc<super::FolderStatusSync>,
 }
 
 impl FolderScanContext {
     pub(super) fn notify_status_changed(&self) {
-        #[cfg(any(test, feature = "test-support"))]
         self.status_sync.notify();
     }
 

@@ -191,29 +191,11 @@ impl SessionManager {
             .remove(&(owner.clone(), query_id));
     }
 
-    #[cfg(test)]
-    pub(crate) fn active_query_count(&self) -> usize {
-        self.active_queries.read().unwrap().len()
-    }
-
     pub fn cancel_query(&self, owner: &QueryOwner, query_id: u64) {
         let active = self.active_queries.read().unwrap();
         if let Some(token) = active.get(&(owner.clone(), query_id)) {
             token.cancel();
         }
-    }
-
-    #[cfg(test)]
-    pub fn create_session(
-        &self,
-        owner: QueryOwner,
-        rows: MatchSet,
-        highlight_terms: &[String],
-        snippets: HashMap<(u32, u64), Vec<String>>,
-    ) -> u64 {
-        let (session_id, session) = self.build_session(owner, rows, highlight_terms, snippets);
-        self.insert_session(session_id, session);
-        session_id
     }
 
     pub fn create_session_with_page(
@@ -446,6 +428,24 @@ mod tests {
     use cairn_core::property_store::RecordPropertyData;
     use cairn_ntfs::mft::ExtractedItem;
     use cairn_ntfs::usn::UsnChange;
+
+    impl SessionManager {
+        pub(crate) fn active_query_count(&self) -> usize {
+            self.active_queries.read().unwrap().len()
+        }
+
+        fn create_session(
+            &self,
+            owner: QueryOwner,
+            rows: MatchSet,
+            highlight_terms: &[String],
+            snippets: HashMap<(u32, u64), Vec<String>>,
+        ) -> u64 {
+            let (session_id, session) = self.build_session(owner, rows, highlight_terms, snippets);
+            self.insert_session(session_id, session);
+            session_id
+        }
+    }
 
     fn volume_with(name: &str) -> VolumeIndex {
         let mut vol = VolumeIndex::new('C');

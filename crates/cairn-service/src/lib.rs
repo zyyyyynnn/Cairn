@@ -5,10 +5,7 @@
 //! `cairn-service` library: Engine lifecycle, persistence, IPC pipe server, and security.
 
 pub(crate) mod caller_auth;
-#[cfg(feature = "test-support")]
 pub mod config;
-#[cfg(not(feature = "test-support"))]
-pub(crate) mod config;
 pub(crate) mod exclusion;
 pub(crate) mod filetime;
 pub mod persistence;

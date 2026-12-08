@@ -24,7 +24,7 @@
 //! - `component_name` names component-owned controls (an Input, a picker) whose role and element id come from the component; only the words come from the registry.
 //! - `surface` is for elements the tests must see but the registry does not name; only the window root uses it (it holds focus, so a test reads which node has it), while popups and backdrops belong to `Popover` and `PopupMenu`.
 //! - `CONTROL_SHORTCUTS` is the one table the view reads `aria_keyshortcuts` from and the regression test checks against `init_keymap`, with keys written the way `init_keymap` binds them. Only controls that own keys appear; commands inside a component menu name their key in the menu model, and the test unions both sources.
-//! - `label_carries_mnemonic` rejects labels that embed a Windows mnemonic (`文件(F)`, `打开(&O)`): written into a label it is visible text that binds nothing, so the key belongs in the keymap and `aria_keyshortcuts`.
+//! - Labels that embed a Windows mnemonic are rejected (`文件(F)`, `打开(&O)`): written into a label it is visible text that binds nothing, so the key belongs in the keymap and `aria_keyshortcuts`.
 
 use crate::shell::i18n::I18nManager;
 use gpui_kit::base::{ObservedElement, TestSupportExt};
@@ -719,28 +719,6 @@ pub fn name_at(control: &KeyControl, index: usize, i18n: &I18nManager) -> String
 }
 
 #[cfg(test)]
-pub fn label_carries_mnemonic(text: &str) -> bool {
-    let chars: Vec<char> = text.chars().collect();
-    for (index, ch) in chars.iter().enumerate() {
-        if !matches!(ch, '(' | '（') {
-            continue;
-        }
-        let inner: String = chars[index + 1..]
-            .iter()
-            .take_while(|c| **c != ')' && **c != '）')
-            .filter(|c| **c != '&' && !c.is_whitespace())
-            .collect();
-        let mut letters = inner.chars();
-        if let (Some(letter), None) = (letters.next(), letters.next())
-            && letter.is_ascii_alphabetic()
-        {
-            return true;
-        }
-    }
-    false
-}
-
-#[cfg(test)]
 mod tests {
     use super::*;
     use crate::app::test_support::{MenuGroupTestExt, all_commands};
@@ -904,7 +882,7 @@ mod tests {
                         entry.key
                     );
                     assert!(
-                        !label_carries_mnemonic(&text),
+                        !crate::app::test_support::label_carries_mnemonic(&text),
                         "{key} carries a mnemonic in its {locale} label: {text}"
                     );
                 }
