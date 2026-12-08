@@ -141,11 +141,7 @@ impl PresortedCache {
             || (col == SortColumn::Path && self.path_stale)
     }
 
-    pub(in crate::sync_engine) fn mark_appended(
-        &mut self,
-        record_count: usize,
-        indices: impl IntoIterator<Item = u32>,
-    ) {
+    fn mark_appended(&mut self, record_count: usize, indices: impl IntoIterator<Item = u32>) {
         if self.column.is_none() {
             return;
         }
@@ -184,7 +180,7 @@ impl PresortedCache {
         }
     }
 
-    pub(in crate::sync_engine) fn mark_path_stale(&mut self) {
+    fn mark_path_stale(&mut self) {
         self.path_stale = true;
         self.bump_version();
     }

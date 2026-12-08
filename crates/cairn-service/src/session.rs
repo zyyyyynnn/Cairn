@@ -110,6 +110,27 @@ pub(crate) struct SessionPage<'a> {
     pub limit: usize,
 }
 
+pub(crate) struct PreparedSession {
+    session_id: u64,
+    session: QuerySession,
+}
+
+impl PreparedSession {
+    pub(crate) fn finish(
+        mut self,
+        snippets: HashMap<(u32, u64), Vec<String>>,
+        first_page: &mut [FileRowData],
+    ) -> (u64, QuerySession) {
+        for row in first_page.iter_mut() {
+            if let Some(list) = snippets.get(&(row.source_id.0, row.frn)) {
+                row.snippets = list.clone();
+            }
+        }
+        self.session.snippets = snippets;
+        (self.session_id, self.session)
+    }
+}
+
 impl SessionManager {
     pub fn new(max_sessions: usize, ttl: Duration, clock: impl Clock + 'static) -> Self {
         Self {
@@ -198,27 +219,12 @@ impl SessionManager {
         }
     }
 
-    pub fn create_session_with_page(
+    pub(crate) fn prepare_session(
         &self,
         owner: QueryOwner,
         rows: MatchSet,
         highlight_terms: &[String],
-        snippets: HashMap<(u32, u64), Vec<String>>,
-        page: SessionPage<'_>,
-    ) -> Result<(u64, Vec<FileRowData>), RowsError> {
-        let (session_id, session) = self.build_session(owner, rows, highlight_terms, snippets);
-        let first_page = page_session(&session, page.offset, page.limit, page.sources)?;
-        self.insert_session(session_id, session);
-        Ok((session_id, first_page))
-    }
-
-    fn build_session(
-        &self,
-        owner: QueryOwner,
-        rows: MatchSet,
-        highlight_terms: &[String],
-        snippets: HashMap<(u32, u64), Vec<String>>,
-    ) -> (u64, QuerySession) {
+    ) -> PreparedSession {
         let session_id = self.next_session_id.fetch_add(1, Ordering::Relaxed);
         let now = self.clock.now_nanos();
         let pre_folded_terms: Vec<Vec<u8>> = highlight_terms
@@ -226,20 +232,28 @@ impl SessionManager {
             .map(|t| cairn_core::text_match::fold_query_bytes(t))
             .filter(|t| !t.is_empty())
             .collect();
-        (
+        PreparedSession {
             session_id,
-            QuerySession {
+            session: QuerySession {
                 owner,
                 pre_folded_terms,
                 rows,
-                snippets,
+                snippets: HashMap::new(),
                 created_nanos: now,
                 last_accessed_nanos: AtomicU64::new(now),
             },
-        )
+        }
     }
 
-    fn insert_session(&self, session_id: u64, session: QuerySession) {
+    pub(crate) fn first_page_for(
+        &self,
+        prepared: &PreparedSession,
+        page: SessionPage<'_>,
+    ) -> Result<Vec<FileRowData>, RowsError> {
+        page_session(&prepared.session, page.offset, page.limit, page.sources)
+    }
+
+    pub(crate) fn insert_session(&self, session_id: u64, session: QuerySession) {
         let mut lock = self.sessions.write().unwrap();
         let now = session.created_nanos;
         lock.retain(|_, s| {
@@ -442,7 +456,8 @@ mod tests {
             highlight_terms: &[String],
             snippets: HashMap<(u32, u64), Vec<String>>,
         ) -> u64 {
-            let (session_id, session) = self.build_session(owner, rows, highlight_terms, snippets);
+            let prepared = self.prepare_session(owner, rows, highlight_terms);
+            let (session_id, session) = prepared.finish(snippets, &mut []);
             self.insert_session(session_id, session);
             session_id
         }
