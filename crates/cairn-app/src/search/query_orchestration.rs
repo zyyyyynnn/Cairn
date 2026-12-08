@@ -9,10 +9,11 @@
 //! - `QueryRejection` is stated by the results band: the refusal belongs to the query, not to a content-index state the query never reached.
 
 use crate::app::{CairnApp, HighlightSpan, layout};
-use crate::search::coordinator::{MonotonicClock, SearchCommand, SearchPlan, ServiceTransport};
+use crate::search::coordinator::{SearchCommand, SearchPlan, ServiceTransport};
 use crate::service::ipc_tasks::get_tokio_runtime;
 use gpui_kit::gpui::{AsyncApp, Context, Pixels, Point, Window};
 use std::ops::Range;
+use std::time::Instant;
 
 #[derive(Clone, Copy)]
 pub(crate) struct ViewportMetrics {
@@ -357,7 +358,7 @@ impl CairnApp {
         let plan =
             self.query
                 .coordinator
-                .schedule_text_edit(command, &MonotonicClock, &mut transport);
+                .schedule_text_edit(command, Instant::now(), &mut transport);
         self.apply_coordinator_dispatch(transport, false, cx);
         if let SearchPlan::Debounced { token, delay } = plan {
             cx.spawn(async move |this, cx| {
@@ -378,7 +379,7 @@ impl CairnApp {
         if self
             .query
             .coordinator
-            .flush_debounced(token, &MonotonicClock, &mut transport)
+            .flush_debounced(token, Instant::now(), &mut transport)
             .is_some()
         {
             self.apply_coordinator_dispatch(transport, false, cx);
@@ -534,7 +535,7 @@ impl CairnApp {
         let mut transport = QueuedTransport::default();
         self.query
             .coordinator
-            .dispatch_immediate(command, &MonotonicClock, &mut transport);
+            .dispatch_immediate(command, Instant::now(), &mut transport);
         self.apply_coordinator_dispatch(transport, is_live_background, cx);
     }
 
@@ -559,6 +560,7 @@ impl CairnApp {
         cx: &mut Context<'_, Self>,
     ) {
         if !is_live_background {
+            self.note_user_query_dispatched();
             self.query.cancel_in_flight_page();
             self.query.rejection = None;
             self.query.degraded = None;
@@ -609,6 +611,10 @@ impl CairnApp {
                     Err(e) => {
                         this.query.coordinator.abort_waiting_on_error(qid);
                         tracing::warn!("Cairn query response task lost: {e}");
+                        if is_live_background {
+                            this.note_background_refresh_failed();
+                        }
+                        this.note_table_empty(cx);
                         this.maybe_schedule_live_refresh(cx);
                         cx.notify();
                         return;
@@ -622,13 +628,19 @@ impl CairnApp {
                             return;
                         };
                         let was_connected = this.service.connection.is_connected();
-                        let volume_changed =
-                            crate::service::live_refresh::volume_status_visibility_changed(
+                        let payload_is_error = matches!(
+                            envelope.payload,
+                            cairn_protocol::message::ResponsePayload::Error { .. }
+                        );
+                        let volume_changed = !payload_is_error
+                            && crate::service::live_refresh::volume_status_visibility_changed(
                                 &this.service.status.volumes,
                                 &envelope.volumes,
                             );
                         this.service.connection.mark_connected();
-                        this.apply_volume_statuses(envelope.volumes, cx);
+                        if !payload_is_error {
+                            this.apply_volume_statuses(envelope.volumes, cx);
+                        }
                         this.reconcile_index_watch(cx);
                         let payload_changed =
                             this.apply_query_payload(reset_scroll, envelope.payload, cx);
@@ -645,6 +657,9 @@ impl CairnApp {
                             this.maybe_schedule_live_refresh(cx);
                             return;
                         };
+                        if is_live_background {
+                            this.note_background_refresh_failed();
+                        }
                         match e.server_protocol_code() {
                             Some(code) => {
                                 this.service.connection.mark_connected();
@@ -654,6 +669,7 @@ impl CairnApp {
                             }
                             None => {
                                 this.note_service_error(&e);
+                                this.note_table_empty(cx);
                                 if this.service.connection.is_connected() {
                                     this.maybe_schedule_live_refresh(cx);
                                 }
@@ -773,6 +789,9 @@ impl CairnApp {
         self.query.rejection = QueryRejection::from_error_code(code);
         self.query.degraded = None;
         self.results.snippet_preview = None;
+        if self.query.rejection.is_none() {
+            self.note_table_empty(cx);
+        }
         if self.query.rejection.is_some() {
             self.results.has_presented_results = true;
             if reset_scroll && self.table_reveal.is_initial() {
@@ -896,21 +915,30 @@ impl CairnApp {
 
 fn row_matches_joined_path(parent: &str, name: &str, joined: &str) -> bool {
     if parent.is_empty() {
-        return joined == name;
+        return joined.eq_ignore_ascii_case(name);
     }
-    let Some(rest) = joined.strip_prefix(parent) else {
-        return false;
-    };
-    if parent.ends_with('\\') || parent.ends_with('/') {
-        rest == name
-    } else {
-        rest.strip_prefix('\\').is_some_and(|tail| tail == name)
-    }
+    let candidate = crate::app::join_row_path(parent, name);
+    candidate.eq_ignore_ascii_case(joined)
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn joined_path_matching_ignores_drive_and_name_case() {
+        assert!(row_matches_joined_path(
+            r"C:\Work",
+            "Notes.TXT",
+            r"c:\work\notes.txt"
+        ));
+        assert!(row_matches_joined_path("", "Notes.TXT", "notes.txt"));
+        assert!(!row_matches_joined_path(
+            r"C:\Work",
+            "Notes.TXT",
+            r"C:\Work\other.txt"
+        ));
+    }
 
     #[test]
     fn test_split_name_highlights_empty_and_no_match() {
