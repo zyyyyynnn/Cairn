@@ -2,7 +2,7 @@
 // Copyright (c) 2026 Cairn Contributors
 // SPDX-License-Identifier: Apache-2.0
 
-//! What one exclusion rule means, and how a path answers it (IDX-09).
+//! What one exclusion rule means, and how a path answers it.
 //!
 //! A rule is read once and then answers two questions: does this whole path fall under it, and
 //! does this single path segment fall under it. Both answers come from the same rule, so the
@@ -291,6 +291,42 @@ mod tests {
         assert_eq!(single_segment_of(r"target\debug"), None);
         assert_eq!(single_segment_of("*.tmp"), None);
         assert_eq!(single_segment_of(r"C:\Users"), None);
+    }
+
+    #[test]
+    fn a_mixed_rule_set_falls_back_to_the_full_path_check() {
+        let rules = vec![
+            "node_modules".to_string(),
+            r"target\debug".to_string(),
+            "*.tmp".to_string(),
+            r"C:\Users".to_string(),
+        ];
+        let parsed = ExclusionRules::parse(&rules);
+
+        assert!(
+            parsed.single_segments().is_none(),
+            "a rule set that mixes segment, path, pattern and prefix rules cannot use the fast path"
+        );
+
+        for (path, expected) in [
+            (r"C:\proj\node_modules\a.txt", true),
+            (r"C:\proj\node_modules_cache\a.txt", false),
+            (r"C:\proj\target\debug\a.txt", true),
+            (r"C:\proj\a.tmp", true),
+            (r"C:\Users\alice\a.txt", true),
+        ] {
+            assert_eq!(
+                parsed.excludes(&ExclusionPath::new(path)),
+                expected,
+                "{path}"
+            );
+        }
+
+        let bare = ExclusionRules::parse(&["node_modules".to_string()]);
+        assert_eq!(
+            bare.single_segments(),
+            Some(vec!["node_modules".to_string()])
+        );
     }
 
     #[cfg(windows)]

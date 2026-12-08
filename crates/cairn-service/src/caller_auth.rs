@@ -5,8 +5,7 @@
 //! Caller authentication and request authorization for pipe connections.
 //!
 //! The service runs as `LocalSystem` and indexes files the caller has no access to, so every request
-//! must be attributed to a real OS identity rather than to a self-reported field (SPEC SVC-02,
-//! SVC-05).
+//! must be attributed to a real OS identity rather than to a self-reported field.
 //!
 //! Identity is derived exclusively from the access token of the connected pipe client:
 //! `GetNamedPipeClientProcessId` -> `ImpersonateNamedPipeClient` -> `OpenThreadToken` ->
@@ -102,7 +101,7 @@ pub fn authorize(
                 return Err((
                     ERROR_CODE_ADMIN_ONLY_QUERY,
                     format!(
-                        "administrators-only query mode is enabled and the caller is {caller:?} (SPEC SVC-05)"
+                        "administrators-only query mode is enabled and the caller is {caller:?}"
                     ),
                 ));
             }
@@ -545,24 +544,45 @@ mod tests {
     }
 
     #[test]
+    fn admin_only_query_mode_denies_configuration_changes_to_standard_users() {
+        for req in [
+            ClientRequest::ReloadConfig,
+            ClientRequest::ClearContentIndex,
+            ClientRequest::Rescan { volume_id: None },
+            ClientRequest::SetConfig {
+                config_toml: "content_index_enabled = true".to_string(),
+                expected_revision: 0,
+            },
+        ] {
+            let denied = authorize(&req, CallerAuthorization::StandardUser, true)
+                .expect_err("admin-only query mode keeps configuration administrative");
+            assert_eq!(denied.0, ERROR_CODE_ADMIN_ONLY_QUERY, "{req:?}");
+            assert!(authorize(&req, CallerAuthorization::Administrator, true).is_ok());
+        }
+    }
+
+    #[test]
     fn admin_only_query_switch_gates_reads_for_standard_users_only() {
-        assert!(authorize(&query(), CallerAuthorization::StandardUser, true).is_err());
-        assert!(
+        assert!(matches!(
+            authorize(&query(), CallerAuthorization::StandardUser, true),
+            Err((ERROR_CODE_ADMIN_ONLY_QUERY, _))
+        ));
+        assert!(matches!(
             authorize(
                 &ClientRequest::GetConfig,
                 CallerAuthorization::StandardUser,
                 true
-            )
-            .is_err()
-        );
-        assert!(
+            ),
+            Err((ERROR_CODE_ADMIN_ONLY_QUERY, _))
+        ));
+        assert!(matches!(
             authorize(
                 &ClientRequest::GetStatus,
                 CallerAuthorization::StandardUser,
                 true
-            )
-            .is_err()
-        );
+            ),
+            Err((ERROR_CODE_ADMIN_ONLY_QUERY, _))
+        ));
         assert!(authorize(&query(), CallerAuthorization::StandardUser, false).is_ok());
         assert!(
             authorize(

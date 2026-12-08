@@ -5,7 +5,7 @@
 //! Fluent i18n bundle manager with embedded zh-CN and en-US locales.
 //!
 //! ## Design notes
-//! - `try_text` exists because `get_text` falls back to the key id: the NFR-11 registry test must see a missing or blank message as no accessible name.
+//! - `try_text` exists because `get_text` falls back to the key id: the accessibility registry test must see a missing or blank message as no accessible name.
 
 use cairn_ui::i18n::Messages;
 use fluent_bundle::FluentArgs;
@@ -20,7 +20,7 @@ const EN_US_SOURCE: &str = include_str!("../../locales/en-US.ftl");
 pub struct I18nManager {
     is_zh: AtomicBool,
     revision: AtomicU64,
-    pub(crate) messages: Messages,
+    messages: Messages,
 }
 
 impl Default for I18nManager {
@@ -42,7 +42,7 @@ impl I18nManager {
         let next_zh = lang.starts_with("zh");
         let prev_zh = self.is_zh.swap(next_zh, Ordering::AcqRel);
         if prev_zh != next_zh {
-            self.revision.fetch_add(1, Ordering::Relaxed);
+            self.revision.fetch_add(1, Ordering::Release);
         }
     }
 
@@ -121,6 +121,23 @@ impl StaticLabelCache {
 mod tests {
     use super::{I18nManager, StaticLabelCache};
     use std::cell::Cell;
+
+    #[test]
+    fn switching_to_the_same_locale_does_not_bump_revision() {
+        let i18n = I18nManager::new("zh-CN");
+        let _ = i18n.get_text("app_title");
+        let rev0 = i18n.revision();
+
+        i18n.set_language("zh-TW");
+        assert_eq!(i18n.revision(), rev0);
+        i18n.set_language("zh-CN");
+        assert_eq!(i18n.revision(), rev0);
+
+        i18n.set_language("en-US");
+        assert_eq!(i18n.revision(), rev0 + 1);
+        i18n.set_language("en-GB");
+        assert_eq!(i18n.revision(), rev0 + 1);
+    }
 
     #[test]
     fn static_label_cache_reuses_entries_until_language_revision_changes() {
