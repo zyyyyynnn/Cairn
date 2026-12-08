@@ -73,7 +73,7 @@ impl ClientError {
     }
 
     /// `true` when the service is reachable and healthy but speaks another protocol version, so a
-    /// frontend can distinguish "service not running" from "service needs updating" (SVC-03, SVC-04).
+    /// frontend can distinguish "service not running" from "service needs updating".
     pub fn is_protocol_incompatible(&self) -> bool {
         matches!(
             self,
@@ -81,7 +81,7 @@ impl ClientError {
         )
     }
 
-    /// `true` when the connected Windows account lacks the rights the request needs (SVC-05).
+    /// `true` when the connected Windows account lacks the rights the request needs.
     pub fn is_unauthorized(&self) -> bool {
         matches!(self, ClientError::Unauthorized { .. })
     }
@@ -147,7 +147,8 @@ impl CairnClient {
                         server_protocol_version: 0,
                         caller_is_admin: false,
                     };
-                    client.hello().await?;
+                    let remaining = deadline.saturating_duration_since(Instant::now());
+                    client.hello_with_timeout(remaining).await?;
                     return Ok(client);
                 }
                 Err(e) => {
@@ -190,7 +191,7 @@ impl CairnClient {
 
     /// Whether the service classified *this process* as administrator or SYSTEM, derived from the
     /// access token on the server side. The service gates `admin_only_query` and other privileged
-    /// requests on this identity (SVC-02, SVC-05).
+    /// requests on this identity.
     pub fn caller_is_admin(&self) -> bool {
         self.caller_is_admin
     }
@@ -201,13 +202,19 @@ impl CairnClient {
         self.poisoned
     }
 
-    pub(crate) async fn hello(&mut self) -> Result<Envelope<ResponsePayload>, ClientError> {
+    pub(crate) async fn hello_with_timeout(
+        &mut self,
+        timeout: Duration,
+    ) -> Result<Envelope<ResponsePayload>, ClientError> {
         let pid = std::process::id();
         let resp = self
-            .send_request(&ClientRequest::Hello {
-                client_protocol_version: PROTOCOL_VERSION as u32,
-                pid,
-            })
+            .send_request_with_timeout(
+                &ClientRequest::Hello {
+                    client_protocol_version: PROTOCOL_VERSION as u32,
+                    pid,
+                },
+                timeout,
+            )
             .await?;
 
         match &resp.payload {
@@ -511,19 +518,6 @@ impl CairnClient {
         })
     }
 
-    /// Requests reloading configuration from `%ProgramData%\Cairn\service.toml`.
-    ///
-    /// Any authenticated local caller may ask; when `admin_only_query` is active the service
-    /// refuses standard users, and the refusal arrives as [`ClientError::Unauthorized`]. A reload
-    /// that is allowed but cannot read the file reports `Ok((false, message))`.
-    pub async fn reload_service_config(&mut self) -> Result<(bool, String), ClientError> {
-        let envelope = self.send_request(&ClientRequest::ReloadConfig).await?;
-        match envelope.payload {
-            ResponsePayload::ReloadConfigAck { success, message } => Ok((success, message)),
-            _ => Err(ClientError::UnexpectedResponse),
-        }
-    }
-
     /// Submits a full service configuration to the service.
     ///
     /// Index configuration is a local-user operation: the service validates the document, persists
@@ -548,12 +542,6 @@ impl CairnClient {
             ResponsePayload::SetConfigAck { success, message } => Ok((success, message)),
             _ => Err(ClientError::UnexpectedResponse),
         }
-    }
-
-    /// Overrides the deadline for one request exchange: the request write and flush, then the
-    /// response read.
-    pub fn set_io_timeout(&mut self, timeout: Duration) {
-        self.io_timeout = timeout;
     }
 
     pub(crate) fn expect_variant(
@@ -1004,7 +992,11 @@ mod tests {
             server_protocol_version: 999,
             caller_is_admin: false,
         };
-        let task = tokio::spawn(async move { client.hello().await });
+        let task = tokio::spawn(async move {
+            client
+                .hello_with_timeout(CairnClient::DEFAULT_IO_TIMEOUT)
+                .await
+        });
         answer_one_request(&mut server, reply).await;
 
         let error = task
@@ -1081,7 +1073,11 @@ mod tests {
             code: ERROR_CODE_PROTOCOL_VERSION_MISMATCH,
             message: "Incompatible protocol version: client=2, server=1".to_string(),
         };
-        let task = tokio::spawn(async move { client.hello().await });
+        let task = tokio::spawn(async move {
+            client
+                .hello_with_timeout(CairnClient::DEFAULT_IO_TIMEOUT)
+                .await
+        });
         answer_one_request(&mut server, reply).await;
 
         let error = task
@@ -1108,7 +1104,8 @@ mod tests {
             code: ERROR_CODE_UNAUTHORIZED,
             message: "StandardUser may not change service configuration (SVC-05)".to_string(),
         };
-        let task = tokio::spawn(async move { client.reload_service_config().await });
+        let task =
+            tokio::spawn(async move { client.send_request(&ClientRequest::ReloadConfig).await });
         answer_one_request(&mut server, reply).await;
 
         let error = task
@@ -1134,7 +1131,9 @@ mod tests {
         };
         let task = tokio::spawn(async move {
             let mut client = client;
-            client.hello().await?;
+            client
+                .hello_with_timeout(CairnClient::DEFAULT_IO_TIMEOUT)
+                .await?;
             Ok::<_, ClientError>(client)
         });
         answer_one_request(&mut server, reply).await;
@@ -1196,7 +1195,13 @@ mod tests {
         let defaults = QueryDefaults::default();
         let sort = SortSpec::default();
         let results: Vec<(&str, Result<(), ClientError>)> = vec![
-            ("hello", client.hello().await.map(|_| ())),
+            (
+                "hello",
+                client
+                    .hello_with_timeout(CairnClient::DEFAULT_IO_TIMEOUT)
+                    .await
+                    .map(|_| ()),
+            ),
             (
                 "query",
                 client
@@ -1247,8 +1252,11 @@ mod tests {
             ),
             ("get_config", client.get_config().await.map(|_| ())),
             (
-                "reload_service_config",
-                client.reload_service_config().await.map(|_| ()),
+                "reload_config",
+                client
+                    .send_request(&ClientRequest::ReloadConfig)
+                    .await
+                    .map(|_| ()),
             ),
             (
                 "submit_service_config",
@@ -1413,7 +1421,7 @@ mod tests {
         let (mut server, mut client) =
             stub_pipe_pair(r"\\.\pipe\cairn.client.stub.cancelled_request").await;
         server.connect().await.expect("stub connect");
-        client.set_io_timeout(Duration::from_secs(30));
+        client.io_timeout = Duration::from_secs(30);
 
         let payload = "x".repeat(1024 * 1024);
         let mut pending = Box::pin(client.submit_service_config(&payload, 0));
@@ -1447,7 +1455,7 @@ mod tests {
         let (server, mut client) =
             stub_pipe_pair(r"\\.\pipe\cairn.client.stub.write_deadline").await;
         server.connect().await.expect("stub connect");
-        client.set_io_timeout(Duration::from_millis(150));
+        client.io_timeout = Duration::from_millis(150);
 
         let unanswered = client
             .submit_service_config(&"x".repeat(1024 * 1024), 0)

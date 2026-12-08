@@ -50,11 +50,12 @@ pub(super) fn write_json_output(
     out: &mut impl Write,
     err: &mut impl Write,
 ) -> ExitCode {
-    let mut buf = BufWriter::new(out);
-    let result = serde_json::to_writer_pretty(&mut buf, value)
+    let mut encoded = Vec::new();
+    let result = serde_json::to_writer_pretty(&mut encoded, value)
         .map_err(std::io::Error::other)
-        .and_then(|()| buf.write_all(b"\n"))
-        .and_then(|()| buf.flush());
+        .and_then(|()| encoded.write_all(b"\n"))
+        .and_then(|()| out.write_all(&encoded))
+        .and_then(|()| out.flush());
     write_io_result(result, err)
 }
 
