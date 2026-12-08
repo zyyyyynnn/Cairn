@@ -710,7 +710,7 @@ impl CairnApp {
                 true
             } else {
                 let changed = self.results.table.refresh_rows(first_page, total_matches);
-                if changed && !self.results.table.needs_revalidation() {
+                if changed {
                     self.prune_stale_snippet_preview();
                 }
                 changed
@@ -738,10 +738,20 @@ impl CairnApp {
         else {
             return;
         };
-        let still_present = self
-            .results
-            .table
-            .loaded_range()
+        let check_range = if !self.results.table.needs_revalidation() {
+            self.results.table.loaded_range()
+        } else {
+            let fresh_top = self.results.table.fresh_top_end();
+            if fresh_top > 0
+                && self.results.table.scroll_top <= 0.0
+                && self.results.table.loaded_range().start == 0
+            {
+                0..fresh_top
+            } else {
+                return;
+            }
+        };
+        let still_present = check_range
             .filter_map(|ix| self.results.table.row(ix))
             .any(|row| {
                 !row.snippets.is_empty()

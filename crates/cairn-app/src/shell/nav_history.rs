@@ -162,8 +162,8 @@ impl CairnApp {
             .update_current_text(&self.query.search_input.text);
     }
 
-    pub(crate) fn prepare_for_index_location(&mut self) {
-        self.close_group();
+    pub(crate) fn prepare_for_index_location(&mut self, cx: &mut Context<'_, Self>) {
+        self.close_group(cx);
         if self.location_profile().is_local_listing {
             self.query.search_input.clear();
         } else {
@@ -177,7 +177,7 @@ impl CairnApp {
         window: &mut Window,
         cx: &mut Context<'_, Self>,
     ) {
-        self.close_group();
+        self.close_group(cx);
         self.recycle_bin.leave();
         let current = self.nav_history.current().clone();
         self.apply_nav_state(&current, cx);
@@ -191,7 +191,7 @@ impl CairnApp {
                 if !self.nav_history.can_go_back() {
                     return;
                 }
-                self.close_group();
+                self.close_group(cx);
                 self.update_current_nav_state_text();
                 if let Some(state) = self.nav_history.go_back() {
                     self.apply_nav_state(&state, cx);
@@ -204,7 +204,7 @@ impl CairnApp {
         if self.active_location().is_recycle_bin() || !self.nav_history.can_go_forward() {
             return;
         }
-        self.close_group();
+        self.close_group(cx);
         self.update_current_nav_state_text();
         if let Some(state) = self.nav_history.go_forward() {
             self.apply_nav_state(&state, cx);
@@ -361,7 +361,7 @@ mod tests {
 
                         this.open_recycle_bin(window, cx);
                         this.query.search_input.set_text("local only");
-                        this.prepare_for_index_location();
+                        this.prepare_for_index_location(cx);
                         assert!(this.active_location().is_index());
                         assert!(this.query.search_input.text.is_empty());
                     });

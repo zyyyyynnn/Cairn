@@ -417,7 +417,7 @@ mod visibility_tests {
                     .update(cx, |_, window, cx| {
                         app.update(cx, |this, cx| {
                             this.update_state = state;
-                            this.close_group();
+                            this.close_group(cx);
                             this.show_group(MenuGroup::Help, window, cx);
                         });
                         window.draw(cx).clear(cx);

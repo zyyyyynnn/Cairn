@@ -71,7 +71,7 @@ impl CairnApp {
             .as_ref()
             .is_some_and(|menu| menu.group == group)
         {
-            self.close_group();
+            self.close_group(cx);
             self.query.search_focus.focus(window, cx);
             cx.notify();
         } else {
@@ -123,15 +123,20 @@ impl CairnApp {
                 .as_ref()
                 .is_some_and(|menu| menu.group == group)
             {
-                self.close_group();
+                self.close_group(cx);
             }
             self.query.search_focus.focus(window, cx);
             cx.notify();
         }
     }
 
-    pub fn close_group(&mut self) {
-        self.open_group_menu = None;
+    pub fn close_group(&mut self, cx: &mut Context<'_, Self>) -> bool {
+        if self.open_group_menu.take().is_some() {
+            self.maybe_schedule_live_refresh(cx);
+            true
+        } else {
+            false
+        }
     }
 
     pub fn close_group_and_restore_focus(
@@ -139,11 +144,8 @@ impl CairnApp {
         window: &mut Window,
         cx: &mut Context<'_, Self>,
     ) {
-        if self.open_group_menu.take().is_some() {
-            if self.rename.draft.is_none() {
-                self.query.search_focus.focus(window, cx);
-            }
-            self.maybe_schedule_live_refresh(cx);
+        if self.close_group(cx) && self.rename.draft.is_none() {
+            self.query.search_focus.focus(window, cx);
         }
         cx.notify();
     }
@@ -443,7 +445,7 @@ impl CairnApp {
         }
         match command {
             GroupCommand::ClearQuery => {
-                self.close_group();
+                self.close_group(cx);
                 self.clear_query_and_scope(window, cx);
             }
             GroupCommand::EmptyRecycleBin => self.empty_bin(window, cx),
@@ -465,15 +467,15 @@ impl CairnApp {
             }
             GroupCommand::SetCloseAction(action) => self.set_close_action(action, cx),
             GroupCommand::OpenIndexJournal => {
-                self.close_group();
+                self.close_group(cx);
                 self.open_index_journal_dialog(window, cx);
             }
             GroupCommand::ManageFolderSources => {
-                self.close_group();
+                self.close_group(cx);
                 self.open_folder_sources_dialog(window, cx);
             }
             GroupCommand::RescanAll => {
-                self.close_group();
+                self.close_group(cx);
                 self.rescan_all(cx);
             }
             GroupCommand::ToggleContentSearch => {
@@ -490,7 +492,7 @@ impl CairnApp {
             }
             GroupCommand::PropertyIndexStatus | GroupCommand::PropertyIndexUsage => {}
             GroupCommand::ClearContentSearch => {
-                self.close_group();
+                self.close_group(cx);
                 let title = self.i18n.get_text("index_clear");
                 let description = self.i18n.get_text("index_clear_description");
                 let ok = self.i18n.get_text("index_clear_confirm_action");
@@ -513,7 +515,7 @@ impl CairnApp {
                 self.activate_update_command(window, cx);
             }
             GroupCommand::About => {
-                self.close_group();
+                self.close_group(cx);
                 if let Err(err) = open_url(crate::shell::update::REPOSITORY_URL) {
                     tracing::warn!("Failed to open repository URL: {err}");
                 }

@@ -123,7 +123,7 @@ impl CairnApp {
     }
 
     pub(super) fn release_background_state(&mut self, cx: &mut Context<'_, Self>) {
-        self.close_group();
+        self.close_group(cx);
         let cancels = self.take_in_flight_query_cancels().unwrap_or_default();
         self.query.clear_foreground();
         self.results.clear_foreground();
@@ -149,7 +149,7 @@ impl CairnApp {
         }
         self.lifecycle = WindowLifecycle::Exiting;
         self.stop_index_watch();
-        self.close_group();
+        self.close_group(cx);
         let cancels = self.take_in_flight_query_cancels().unwrap_or_default();
         let pending_disconnect = self.tray_disconnect.take();
         let session = self.service.session.clone();
@@ -210,7 +210,7 @@ impl CairnApp {
         self.show_from_tray(window, cx);
         let modal_active = window.has_active_dialog(cx) || window.has_active_sheet(cx);
         if modal_active {
-            self.close_group();
+            self.close_group(cx);
             cx.notify();
         } else {
             self.close_group_and_restore_focus(window, cx);

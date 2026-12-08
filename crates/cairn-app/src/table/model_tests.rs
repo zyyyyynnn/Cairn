@@ -1008,7 +1008,7 @@ fn mixed_first_page_and_deep_window_selection_survives_refresh_and_revalidation(
 
     table.note_page_request(0);
     let mut revalidated = vec![inserted];
-    revalidated.extend(initial);
+    revalidated.extend(initial.clone());
     table.apply_page(0, revalidated);
     assert_eq!(
         table.selected_indices,
@@ -1016,6 +1016,52 @@ fn mixed_first_page_and_deep_window_selection_survives_refresh_and_revalidation(
         "revalidation must restore both the first-page and deep-window selected rows"
     );
     assert_eq!(table.focused_idx, Some(8));
+
+    let mut deep_split = TableState {
+        viewport_height: VIEWPORT,
+        ..Default::default()
+    };
+    deep_split.set_rows(initial.clone(), 30);
+    deep_split.select_row(1, false);
+    deep_split.toggle_row(7);
+    assert!(
+        deep_split.refresh_rows(
+            std::iter::once(FileRowData {
+                frn: 999,
+                source_id: cairn_protocol::message::SourceId(2),
+                name: "000_new.rs".to_string(),
+                path: r"C:\work".to_string(),
+                ..Default::default()
+            })
+            .chain(initial[0..3].iter().cloned())
+            .collect(),
+            31,
+        )
+    );
+    deep_split.note_page_request(5);
+    deep_split.apply_page(5, initial[4..10].to_vec());
+    assert_eq!(
+        deep_split.selected_indices,
+        std::collections::HashSet::from([8]),
+        "deep revalidation page restores its in-range row while keeping off-window items pending"
+    );
+    deep_split.apply_page(
+        0,
+        std::iter::once(FileRowData {
+            frn: 999,
+            source_id: cairn_protocol::message::SourceId(2),
+            name: "000_new.rs".to_string(),
+            path: r"C:\work".to_string(),
+            ..Default::default()
+        })
+        .chain(initial[0..4].iter().cloned())
+        .collect(),
+    );
+    assert_eq!(
+        deep_split.selected_indices,
+        std::collections::HashSet::from([2, 8]),
+        "scrolling back to the top page restores the remaining pending selection"
+    );
 }
 
 #[test]
@@ -1048,6 +1094,29 @@ fn case_only_rename_and_duplicate_identities_preserve_exact_selection() {
     );
     assert_eq!(table.focused_idx, Some(1));
 
+    let hardlink_a = FileRowData {
+        frn: 77,
+        source_id: cairn_protocol::message::SourceId(2),
+        name: "same.txt".to_string(),
+        path: r"C:\dir_a".to_string(),
+        ..Default::default()
+    };
+    let hardlink_b = FileRowData {
+        frn: 77,
+        source_id: cairn_protocol::message::SourceId(2),
+        name: "same.txt".to_string(),
+        path: r"C:\dir_b".to_string(),
+        ..Default::default()
+    };
+    table.set_rows(vec![hardlink_a.clone(), hardlink_b.clone()], 2);
+    table.select_row(1, false);
+    assert!(table.refresh_rows(vec![row("000.txt"), hardlink_a, hardlink_b], 3));
+    assert_eq!(
+        table.selected_indices,
+        std::collections::HashSet::from([2]),
+        "NTFS hard links sharing (source_id, frn) must be disambiguated by path"
+    );
+
     let dup_a = row("dup.txt");
     let dup_b = row("dup.txt");
     table.set_rows(vec![dup_a.clone(), dup_b.clone()], 2);
@@ -1062,7 +1131,7 @@ fn case_only_rename_and_duplicate_identities_preserve_exact_selection() {
 }
 
 #[test]
-fn user_selection_before_revalidation_prevents_stale_snapshot_resurrection() {
+fn user_selection_before_revalidation_remaps_by_identity_and_empty_page_clears_state() {
     let mut table = table(0, 500);
     table.apply_page(
         200,
@@ -1074,13 +1143,20 @@ fn user_selection_before_revalidation_prevents_stale_snapshot_resurrection() {
 
     table.select_row(210, false);
     table.note_page_request(200);
-    table.apply_page(
-        200,
-        (200..250).map(|i| row(&format!("old{i}.rs"))).collect(),
-    );
+    let mut shifted: Vec<FileRowData> = vec![row("inserted.rs")];
+    shifted.extend((200..249).map(|i| row(&format!("old{i}.rs"))));
+    table.apply_page(200, shifted);
     assert_eq!(
         table.selected_indices,
-        std::collections::HashSet::from([210]),
-        "an explicit user selection before revalidation must not be overwritten by the stale snapshot"
+        std::collections::HashSet::from([211]),
+        "a user selection made before revalidation must follow the newly chosen row rather than stale index or discarded snapshot"
+    );
+
+    assert!(table.refresh_rows(vec![], 501));
+    table.note_page_request(200);
+    table.apply_page(200, vec![]);
+    assert!(
+        table.selected_indices.is_empty() && table.focused_idx.is_none() && table.scroll_top == 0.0,
+        "an empty revalidation page must clear selection, focus, and scroll"
     );
 }

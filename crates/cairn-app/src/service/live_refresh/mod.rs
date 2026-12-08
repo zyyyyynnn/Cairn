@@ -19,7 +19,9 @@ use self::tracker::{WatchFailure, failure_is_terminal};
 use crate::app::CairnApp;
 use crate::search::ResultSetChange;
 use cairn_client::client::ClientError;
-use cairn_protocol::message::{IndexCursor, MAX_WAIT_FOR_INDEX_CHANGE_MS, ResponsePayload};
+use cairn_protocol::message::{
+    ERROR_CODE_TOO_MANY_WATCHERS, IndexCursor, MAX_WAIT_FOR_INDEX_CHANGE_MS, ResponsePayload,
+};
 use cairn_protocol::status::VolumeStatusSummary;
 use gpui_kit::gpui::{AsyncApp, Context, Task};
 use std::sync::Arc;
@@ -69,8 +71,50 @@ impl LiveRefreshController {
         self.generation
     }
 
-    fn timer_armed(&self) -> bool {
-        self.timer.is_some()
+    fn note_background_refresh_dispatched(&mut self, now: Instant) {
+        self.timer = None;
+        self.tracker.note_background_refresh_dispatched(now);
+    }
+
+    fn note_query_applied(&mut self, cursor: IndexCursor) {
+        self.timer = None;
+        self.tracker.note_query_applied(cursor);
+    }
+
+    fn on_cursor_observed(
+        &mut self,
+        cursor: IndexCursor,
+        now_loading: bool,
+        ctx: RefreshContext,
+        now: Instant,
+    ) -> LiveRefreshAction {
+        let timer_armed = self.timer.is_some();
+        self.tracker
+            .on_cursor_observed(cursor, now_loading, ctx, timer_armed, now)
+    }
+
+    fn plan_pending(
+        &mut self,
+        now_loading: bool,
+        ctx: RefreshContext,
+        now: Instant,
+    ) -> LiveRefreshAction {
+        let timer_armed = self.timer.is_some();
+        self.tracker
+            .plan_pending(now_loading, ctx, timer_armed, now)
+    }
+
+    fn on_timer_fired(&mut self, now_loading: bool, ctx: RefreshContext) -> LiveRefreshAction {
+        self.timer = None;
+        self.tracker.on_timer_fired(now_loading, ctx)
+    }
+
+    fn clear_timer(&mut self) {
+        self.timer = None;
+    }
+
+    fn set_timer(&mut self, task: Task<()>) {
+        self.timer = Some(task);
     }
 }
 
@@ -115,16 +159,13 @@ impl CairnApp {
     }
 
     pub(crate) fn note_background_refresh_dispatched(&mut self) {
-        self.service.live_refresh.timer = None;
         self.service
             .live_refresh
-            .tracker
             .note_background_refresh_dispatched(Instant::now());
     }
 
     pub(crate) fn note_query_cursor_applied(&mut self, cursor: IndexCursor) {
-        self.service.live_refresh.timer = None;
-        self.service.live_refresh.tracker.note_query_applied(cursor);
+        self.service.live_refresh.note_query_applied(cursor);
     }
 
     pub(crate) fn reconcile_index_watch(&mut self, cx: &mut Context<'_, Self>) {
@@ -147,7 +188,8 @@ impl CairnApp {
         let watch_task = runtime.spawn(async move {
             let mut client: Option<cairn_client::client::CairnClient> = None;
             let mut since = IndexCursor::ZERO;
-            let mut consecutive_failures = 0u32;
+            let mut consecutive_connect_failures = 0u32;
+            let mut consecutive_request_failures = 0u32;
 
             loop {
                 if client.is_none() {
@@ -155,19 +197,22 @@ impl CairnApp {
                         Ok(connected) => {
                             client = Some(connected);
                             since = IndexCursor::ZERO;
-                            consecutive_failures = 0;
+                            consecutive_connect_failures = 0;
                         }
                         Err(error) => {
                             if error.is_protocol_incompatible() || error.is_unauthorized() {
                                 let _ = tx.send(Some(Arc::new(WatchUpdate::Error(error))));
                                 break;
                             }
-                            consecutive_failures += 1;
-                            if failure_is_terminal(WatchFailure::Connect, consecutive_failures) {
+                            consecutive_connect_failures += 1;
+                            if failure_is_terminal(
+                                WatchFailure::Connect,
+                                consecutive_connect_failures,
+                            ) {
                                 let _ = tx.send(Some(Arc::new(WatchUpdate::Error(error))));
                                 break;
                             }
-                            tokio::time::sleep(backoff_delay(consecutive_failures)).await;
+                            tokio::time::sleep(backoff_delay(consecutive_connect_failures)).await;
                             continue;
                         }
                     }
@@ -181,7 +226,8 @@ impl CairnApp {
 
                 match outcome {
                     Ok(envelope) => {
-                        consecutive_failures = 0;
+                        consecutive_connect_failures = 0;
+                        consecutive_request_failures = 0;
                         let ResponsePayload::IndexRevision { cursor } = envelope.payload else {
                             let _ = tx.send(Some(Arc::new(WatchUpdate::Error(
                                 ClientError::UnexpectedResponse,
@@ -206,14 +252,19 @@ impl CairnApp {
                             let _ = tx.send(Some(Arc::new(WatchUpdate::Error(error))));
                             break;
                         }
-                        consecutive_failures += 1;
-                        if !matches!(error, ClientError::Timeout)
-                            && failure_is_terminal(WatchFailure::Request, consecutive_failures)
+                        if matches!(error, ClientError::Timeout)
+                            || error.server_protocol_code() == Some(ERROR_CODE_TOO_MANY_WATCHERS)
+                        {
+                            tokio::time::sleep(backoff_delay(1)).await;
+                            continue;
+                        }
+                        consecutive_request_failures += 1;
+                        if failure_is_terminal(WatchFailure::Request, consecutive_request_failures)
                         {
                             let _ = tx.send(Some(Arc::new(WatchUpdate::Error(error))));
                             break;
                         }
-                        tokio::time::sleep(backoff_delay(consecutive_failures)).await;
+                        tokio::time::sleep(backoff_delay(consecutive_request_failures)).await;
                     }
                 }
             }
@@ -244,12 +295,10 @@ impl CairnApp {
                                     this.refresh_sources(cx);
                                 }
                                 let ctx = this.live_refresh_context();
-                                let timer_armed = this.service.live_refresh.timer_armed();
-                                let action = this.service.live_refresh.tracker.on_cursor_observed(
+                                let action = this.service.live_refresh.on_cursor_observed(
                                     *cursor,
                                     this.service.status.is_any_loading(),
                                     ctx,
-                                    timer_armed,
                                     Instant::now(),
                                 );
                                 this.apply_live_refresh_action(action, cx);
@@ -290,15 +339,14 @@ impl CairnApp {
     }
 
     pub(crate) fn maybe_schedule_live_refresh(&mut self, cx: &mut Context<'_, Self>) {
+        self.reconcile_index_watch(cx);
         if !self.should_watch_index() {
             return;
         }
         let ctx = self.live_refresh_context();
-        let timer_armed = self.service.live_refresh.timer_armed();
-        let action = self.service.live_refresh.tracker.plan_pending(
+        let action = self.service.live_refresh.plan_pending(
             self.service.status.is_any_loading(),
             ctx,
-            timer_armed,
             Instant::now(),
         );
         self.apply_live_refresh_action(action, cx);
@@ -308,28 +356,27 @@ impl CairnApp {
         match action {
             LiveRefreshAction::None => {}
             LiveRefreshAction::RefreshNow => {
-                self.service.live_refresh.timer = None;
+                self.service.live_refresh.clear_timer();
                 self.run_live_background_refresh(cx);
             }
             LiveRefreshAction::Schedule(delay) => {
-                self.service.live_refresh.timer = Some(cx.spawn(async move |this, cx| {
+                let task = cx.spawn(async move |this, cx| {
                     cx.background_executor().timer(delay).await;
                     let _ = this.update(cx, |this: &mut CairnApp, cx| {
-                        this.service.live_refresh.timer = None;
-                        if !this.should_watch_index() {
-                            return;
-                        }
                         let ctx = this.live_refresh_context();
                         let next = this
                             .service
                             .live_refresh
-                            .tracker
                             .on_timer_fired(this.service.status.is_any_loading(), ctx);
+                        if !this.should_watch_index() {
+                            return;
+                        }
                         if next == LiveRefreshAction::RefreshNow {
                             this.run_live_background_refresh(cx);
                         }
                     });
-                }));
+                });
+                self.service.live_refresh.set_timer(task);
             }
         }
     }

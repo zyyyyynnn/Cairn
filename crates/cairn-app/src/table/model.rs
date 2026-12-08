@@ -70,6 +70,8 @@ enum RowKey {
     Indexed {
         source_id: SourceId,
         frn: u64,
+        path_lower: String,
+        name_lower: String,
     },
     LocalPath {
         path_lower: String,
@@ -79,15 +81,19 @@ enum RowKey {
 
 impl RowKey {
     fn of(row: &FileRowData) -> Self {
+        let path_lower = row.path.to_lowercase();
+        let name_lower = row.name.to_lowercase();
         if row.frn != 0 {
             Self::Indexed {
                 source_id: row.source_id,
                 frn: row.frn,
+                path_lower,
+                name_lower,
             }
         } else {
             Self::LocalPath {
-                path_lower: row.path.to_lowercase(),
-                name_lower: row.name.to_lowercase(),
+                path_lower,
+                name_lower,
             }
         }
     }
@@ -102,9 +108,25 @@ struct RowOccurrence {
 #[derive(Clone, Debug)]
 struct SelectionSnapshot {
     generation: u64,
+    indexed_frns: HashSet<(SourceId, u64)>,
+    has_local: bool,
     selected: HashSet<RowOccurrence>,
     focused: Option<RowOccurrence>,
     anchor: Option<RowOccurrence>,
+}
+
+impl SelectionSnapshot {
+    fn is_empty(&self) -> bool {
+        self.selected.is_empty() && self.focused.is_none() && self.anchor.is_none()
+    }
+
+    fn may_match_row(&self, row: &FileRowData) -> bool {
+        if row.frn != 0 {
+            self.indexed_frns.contains(&(row.source_id, row.frn))
+        } else {
+            self.has_local
+        }
+    }
 }
 
 #[derive(Debug, Default)]
@@ -161,6 +183,14 @@ impl TableState {
         self.revalidate
     }
 
+    pub fn fresh_top_end(&self) -> usize {
+        if self.rows_offset == 0 {
+            self.fresh_page_end
+        } else {
+            0
+        }
+    }
+
     fn capture_selection(&self, generation: u64) -> Option<SelectionSnapshot> {
         if self.selected_indices.is_empty()
             && self.focused_idx.is_none()
@@ -169,6 +199,8 @@ impl TableState {
             return None;
         }
         let mut counts: HashMap<RowKey, usize> = HashMap::new();
+        let mut indexed_frns = HashSet::new();
+        let mut has_local = false;
         let mut selected = HashSet::new();
         let mut focused = None;
         let mut anchor = None;
@@ -186,6 +218,11 @@ impl TableState {
             let is_focused = self.focused_idx == Some(ix);
             let is_anchor = self.selection_anchor == Some(ix);
             if is_selected || is_focused || is_anchor {
+                if row.frn != 0 {
+                    indexed_frns.insert((row.source_id, row.frn));
+                } else {
+                    has_local = true;
+                }
                 let occ = RowOccurrence { key, rank };
                 if is_selected {
                     selected.insert(occ.clone());
@@ -203,36 +240,60 @@ impl TableState {
         }
         Some(SelectionSnapshot {
             generation,
+            indexed_frns,
+            has_local,
             selected,
             focused,
             anchor,
         })
     }
 
-    fn restore_selection_in(&mut self, snapshot: &SelectionSnapshot, range: Range<usize>) {
-        self.selected_indices.clear();
-        self.focused_idx = None;
-        self.selection_anchor = None;
+    fn restore_selection_in(
+        &mut self,
+        snapshot: &mut SelectionSnapshot,
+        range: Range<usize>,
+        replace_existing: bool,
+        consume_matched: bool,
+    ) {
+        if replace_existing {
+            self.selected_indices.clear();
+            self.focused_idx = None;
+            self.selection_anchor = None;
+        }
 
         let mut counts: HashMap<RowKey, usize> = HashMap::new();
         for ix in range {
             let Some(row) = self.row(ix) else {
                 continue;
             };
+            if !snapshot.may_match_row(row) {
+                continue;
+            }
             let key = RowKey::of(row);
             let rank = *counts
                 .entry(key.clone())
                 .and_modify(|c| *c += 1)
                 .or_insert(0);
             let occ = RowOccurrence { key, rank };
-            if snapshot.selected.contains(&occ) {
+            let matched_selected = if consume_matched {
+                snapshot.selected.remove(&occ)
+            } else {
+                snapshot.selected.contains(&occ)
+            };
+            if matched_selected {
                 self.selected_indices.insert(ix);
             }
             if self.focused_idx.is_none() && snapshot.focused.as_ref() == Some(&occ) {
                 self.focused_idx = Some(ix);
+                if consume_matched {
+                    snapshot.focused = None;
+                }
             }
             if self.selection_anchor.is_none() && snapshot.anchor.as_ref() == Some(&occ) {
                 self.selection_anchor = Some(ix);
+                if consume_matched {
+                    snapshot.anchor = None;
+                }
             }
         }
 
@@ -310,9 +371,9 @@ impl TableState {
         self.selection_anchor = None;
         self.revalidate = self.rows_offset != 0 || total_rows > self.fresh_page_end;
 
-        if let Some(snapshot) = snapshot {
+        if let Some(mut snapshot) = snapshot {
             if self.rows_offset == 0 && self.fresh_page_end > 0 {
-                self.restore_selection_in(&snapshot, 0..self.fresh_page_end);
+                self.restore_selection_in(&mut snapshot, 0..self.fresh_page_end, true, false);
             }
             if self.revalidate {
                 self.pending_selection = Some(snapshot);
@@ -328,10 +389,18 @@ impl TableState {
             }
             self.revalidate = false;
             self.revalidate_offset = None;
+            let snapshot = self
+                .pending_selection
+                .take()
+                .filter(|s| s.generation == self.refresh_generation)
+                .or_else(|| self.capture_selection(self.refresh_generation));
+            self.selected_indices.clear();
+            self.focused_idx = None;
+            self.selection_anchor = None;
             if page.is_empty() {
                 self.rows.clear();
                 self.rows_offset = 0;
-                self.pending_selection = None;
+                self.scroll_top = 0.0;
                 self.empty_page_offsets.insert(offset);
                 return;
             }
@@ -343,11 +412,12 @@ impl TableState {
                 .retain(|&off| off < offset || off >= offset + page.len());
             self.rows = VecDeque::from(page);
             self.rows_offset = offset;
-            if let Some(snapshot) = self.pending_selection.take()
-                && snapshot.generation == self.refresh_generation
-            {
+            if let Some(mut snapshot) = snapshot {
                 let range = offset..offset + self.rows.len();
-                self.restore_selection_in(&snapshot, range);
+                self.restore_selection_in(&mut snapshot, range, true, true);
+                if !snapshot.is_empty() {
+                    self.pending_selection = Some(snapshot);
+                }
             }
             return;
         }
@@ -362,6 +432,7 @@ impl TableState {
 
         let current_start = self.rows_offset;
         let current_end = self.rows_offset + self.rows.len();
+        let page_len = page.len();
 
         if self.rows.is_empty() {
             let mut page = page;
@@ -408,6 +479,21 @@ impl TableState {
             let max_keep = offset.saturating_add(MAX_LOADED_ROWS * 2);
             self.empty_page_offsets
                 .retain(|&off| off >= min_keep && off <= max_keep);
+        }
+
+        if let Some(mut snapshot) = self
+            .pending_selection
+            .take()
+            .filter(|s| s.generation == self.refresh_generation)
+        {
+            let loaded = self.loaded_range();
+            let applied = offset.max(loaded.start)..offset.saturating_add(page_len).min(loaded.end);
+            if !applied.is_empty() {
+                self.restore_selection_in(&mut snapshot, applied, false, true);
+            }
+            if !snapshot.is_empty() {
+                self.pending_selection = Some(snapshot);
+            }
         }
     }
 

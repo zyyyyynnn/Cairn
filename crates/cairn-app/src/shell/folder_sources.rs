@@ -360,7 +360,7 @@ impl CairnApp {
         {
             return;
         }
-        self.prepare_for_index_location();
+        self.prepare_for_index_location(cx);
         self.query.source_scope = if self.query.source_scope == Some(source_id) {
             None
         } else {
@@ -376,7 +376,7 @@ impl CairnApp {
         window: &mut Window,
         cx: &mut Context<'_, Self>,
     ) {
-        self.close_group();
+        self.close_group(cx);
         self.refresh_sources(cx);
         let app = cx.entity();
         let placeholder = self.i18n.get_text("folder_sources_path_placeholder");
