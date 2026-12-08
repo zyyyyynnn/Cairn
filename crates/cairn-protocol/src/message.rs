@@ -25,11 +25,11 @@ pub const PROTOCOL_VERSION: u16 = 3;
 /// Requests asking for a longer timeout are clamped to this bound.
 pub const MAX_WAIT_FOR_INDEX_CHANGE_MS: u32 = 25_000;
 
-/// Epoch-qualified monotonic index cursor returned by query and change-watch replies.
+/// Engine-instance scoped cursor returned by query and change-watch replies.
 ///
-/// Each service engine instance assigns a fresh nonzero `epoch` and advances a nonzero `revision`
-/// on every committed index mutation (skipping `0` on wrap). Clients compare cursors by full
-/// equality so a service restart that resets `revision` cannot collide with a pre-restart cursor.
+/// Each service engine instance generates a random nonzero `epoch` from OS entropy and advances a
+/// nonzero `revision` on every committed index mutation (wrapping `u64::MAX -> 1`, never `0`).
+/// Clients must compare cursors for full equality rather than ordering across epochs.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub struct IndexCursor {
     pub epoch: u64,
@@ -70,6 +70,9 @@ pub const ERROR_CODE_INVALID_REQUEST: u32 = 417;
 /// configuration and resubmit against the fresh revision. `409` already means protocol version
 /// mismatch, so the stale-revision precondition carries its own code.
 pub const ERROR_CODE_CONFIG_REVISION_CONFLICT: u32 = 412;
+/// All concurrent `WaitForIndexChange` slots are occupied; the caller should close the watch
+/// connection and retry after backoff so short-request client capacity stays reserved.
+pub const ERROR_CODE_TOO_MANY_WATCHERS: u32 = 429;
 
 /// Upper bound on multi-key sort clauses accepted from a client.
 pub const MAX_SORT_KEYS: usize = 8;

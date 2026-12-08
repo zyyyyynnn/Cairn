@@ -229,6 +229,17 @@ pub(crate) fn spawn_folder_watcher(
 
                 let events = parse_notify_buffer(&root_path, &buffer[..bytes_returned as usize]);
                 if !events.is_empty() {
+                    if !pending.is_empty()
+                        && pending.len().saturating_add(events.len()) > FOLDER_CHANGE_BUFFER_CAP
+                    {
+                        on_events(std::mem::take(&mut pending));
+                        batch_started = None;
+                    }
+                    if events.len() >= FOLDER_CHANGE_BUFFER_CAP {
+                        on_events(events);
+                        batch_started = None;
+                        continue;
+                    }
                     if batch_started.is_none() {
                         batch_started = Some(std::time::Instant::now());
                     }

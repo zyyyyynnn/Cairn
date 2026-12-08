@@ -572,7 +572,7 @@ impl FolderSource {
                         rec.created_ts != created_ts || rec.modified_ts != modified_ts;
                     let flags_changed = rec.flags != flags;
                     if !name_changed && !size_changed && !dates_changed && !flags_changed {
-                        return Some(LiveUpsertOutcome::Unchanged);
+                        return Some(LiveUpsertOutcome::Unchanged { frn });
                     }
                     let new_name = if name_changed {
                         Some(self.arena.insert(&name))
@@ -640,7 +640,7 @@ impl FolderSource {
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum LiveUpsertOutcome {
-    Unchanged,
+    Unchanged { frn: u64 },
     Changed { frn: u64, kind: JournalChangeKind },
 }
 
@@ -1446,8 +1446,13 @@ mod tests {
         let noop_modify =
             source.apply_folder_events(&[FolderWatchEvent::Modified(file.clone())], None, 2);
         assert!(
-            !noop_modify.mutated && noop_modify.changed_records.is_empty(),
-            "re-delivering Modified with identical metadata must not trigger a live refresh"
+            !noop_modify.mutated,
+            "re-delivering Modified with identical metadata must not trigger a live table refresh"
+        );
+        assert_eq!(
+            noop_modify.changed_records.len(),
+            1,
+            "identical-metadata Modified still queues content/property re-check for same-size rewrites"
         );
 
         let untracked_remove = source.apply_folder_events(

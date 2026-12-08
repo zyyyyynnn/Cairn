@@ -98,7 +98,9 @@ impl FolderSource {
                                 });
                             }
                         }
-                        Some(LiveUpsertOutcome::Unchanged) => {}
+                        Some(LiveUpsertOutcome::Unchanged { frn }) => {
+                            changed_records.push(frn);
+                        }
                         None => {
                             if (self.relative_key(path).is_some()
                                 && path.exists()
@@ -174,7 +176,9 @@ impl FolderSource {
                                 needs_rescan = true;
                             }
                         }
-                        Some(LiveUpsertOutcome::Unchanged) => {}
+                        Some(LiveUpsertOutcome::Unchanged { frn }) => {
+                            changed_records.push(frn);
+                        }
                         None => {
                             if self
                                 .removal_key(new_path, raw_new_path)

@@ -21,8 +21,8 @@ use cairn_protocol::framed::{BASE_IO_TIMEOUT, FramedPipeStream};
 use cairn_protocol::message::{
     ClientRequest, ERROR_CODE_CONFIG_REVISION_CONFLICT, ERROR_CODE_HANDSHAKE_REQUIRED,
     ERROR_CODE_INVALID_REQUEST, ERROR_CODE_PROTOCOL_VERSION_MISMATCH, ERROR_CODE_QUERY_TOO_COMPLEX,
-    ERROR_CODE_SESSION_EXPIRED, Envelope, IndexCursor, MAX_SORT_KEYS, MAX_WAIT_FOR_INDEX_CHANGE_MS,
-    PIPE_NAME, PROTOCOL_VERSION, ResponsePayload,
+    ERROR_CODE_SESSION_EXPIRED, ERROR_CODE_TOO_MANY_WATCHERS, Envelope, IndexCursor, MAX_SORT_KEYS,
+    MAX_WAIT_FOR_INDEX_CHANGE_MS, PIPE_NAME, PROTOCOL_VERSION, ResponsePayload,
 };
 use serde::Serialize;
 use std::sync::Arc;
@@ -339,37 +339,53 @@ async fn handle_client(
                 frame_started = false;
                 frame_deadline = None;
 
-                let (resp_payload, volumes) =
-                    if !hello_done && !matches!(req, ClientRequest::Hello { .. }) {
+                let (resp_payload, volumes) = if !hello_done
+                    && !matches!(req, ClientRequest::Hello { .. })
+                {
+                    (
+                        ResponsePayload::Error {
+                            code: ERROR_CODE_HANDSHAKE_REQUIRED,
+                            message: "protocol negotiation missing: send Hello first".to_string(),
+                        },
+                        Vec::new(),
+                    )
+                } else {
+                    let mut watch_limit_exceeded = false;
+                    if let ClientRequest::WaitForIndexChange { since, timeout_ms } = &req
+                        && authorize(&req, caller, engine.admin_only_query()).is_ok()
+                    {
+                        match watch_waiters.clone().try_acquire_owned() {
+                            Ok(_watch_permit) => {
+                                let wait = Duration::from_millis(u64::from(
+                                    (*timeout_ms).min(MAX_WAIT_FOR_INDEX_CHANGE_MS),
+                                ));
+                                let disconnected = wait_for_index_change_or_disconnect(
+                                    &mut stream,
+                                    &mut temp_buf,
+                                    &engine,
+                                    *since,
+                                    wait,
+                                )
+                                .await?;
+                                if disconnected {
+                                    return Ok(());
+                                }
+                            }
+                            Err(_) => {
+                                watch_limit_exceeded = true;
+                            }
+                        }
+                    }
+
+                    if watch_limit_exceeded {
                         (
                             ResponsePayload::Error {
-                                code: ERROR_CODE_HANDSHAKE_REQUIRED,
-                                message: "protocol negotiation missing: send Hello first"
-                                    .to_string(),
+                                code: ERROR_CODE_TOO_MANY_WATCHERS,
+                                message: "too many concurrent index watchers".to_string(),
                             },
                             Vec::new(),
                         )
                     } else {
-                        if let ClientRequest::WaitForIndexChange { since, timeout_ms } = &req
-                            && authorize(&req, caller, engine.admin_only_query()).is_ok()
-                            && let Ok(_watch_permit) = watch_waiters.clone().try_acquire_owned()
-                        {
-                            let wait = Duration::from_millis(u64::from(
-                                (*timeout_ms).min(MAX_WAIT_FOR_INDEX_CHANGE_MS),
-                            ));
-                            let disconnected = wait_for_index_change_or_disconnect(
-                                &mut stream,
-                                &mut temp_buf,
-                                &engine,
-                                *since,
-                                wait,
-                            )
-                            .await?;
-                            if disconnected {
-                                return Ok(());
-                            }
-                        }
-
                         let _heavy_permit = if is_heavy_request(&req) {
                             Some(heavy_tasks.clone().acquire_owned().await.map_err(|_| {
                                 std::io::Error::other("heavy request limiter closed")
@@ -382,6 +398,27 @@ async fn handle_client(
                         let sessions_blocking = Arc::clone(&sessions);
                         let owner_blocking = owner.clone();
                         tokio::task::spawn_blocking(move || {
+                            if matches!(req, ClientRequest::WaitForIndexChange { .. }) {
+                                if let Err((code, message)) =
+                                    authorize(&req, caller, admin_only_query)
+                                {
+                                    warn!("denied {code} from {caller:?}: {message}");
+                                    return (ResponsePayload::Error { code, message }, Vec::new());
+                                }
+                                let (cursor, volumes) = {
+                                    let mut attempts = 0u8;
+                                    loop {
+                                        let before = engine_blocking.index_cursor();
+                                        let summaries = engine_blocking.get_volume_summaries();
+                                        if engine_blocking.index_cursor() == before || attempts >= 2
+                                        {
+                                            break (before, summaries);
+                                        }
+                                        attempts += 1;
+                                    }
+                                };
+                                return (ResponsePayload::IndexRevision { cursor }, volumes);
+                            }
                             let resp_payload = process_request(
                                 req,
                                 &engine_blocking,
@@ -396,6 +433,7 @@ async fn handle_client(
                                 ResponsePayload::Error {
                                     code: ERROR_CODE_HANDSHAKE_REQUIRED
                                         | ERROR_CODE_PROTOCOL_VERSION_MISMATCH
+                                        | ERROR_CODE_TOO_MANY_WATCHERS
                                         | cairn_protocol::message::ERROR_CODE_UNAUTHORIZED
                                         | cairn_protocol::message::ERROR_CODE_ADMIN_ONLY_QUERY,
                                     ..
@@ -412,7 +450,8 @@ async fn handle_client(
                         })
                         .await
                         .map_err(|err| format!("blocking request task failed: {err}"))?
-                    };
+                    }
+                };
                 if matches!(resp_payload, ResponsePayload::HelloAck { .. }) {
                     hello_done = true;
                 }

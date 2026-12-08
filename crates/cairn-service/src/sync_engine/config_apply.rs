@@ -48,16 +48,15 @@ enum ConfigApplyOutcome {
 }
 
 fn config_affects_query_results(previous: &ServiceConfig, next: &ServiceConfig) -> bool {
-    previous.excluded_drives != next.excluded_drives
-        || previous.excluded_paths != next.excluded_paths
-        || previous.content_excluded_paths != next.content_excluded_paths
-        || previous.content_index_enabled != next.content_index_enabled
-        || previous.content_index_extensions != next.content_index_extensions
-        || previous.content_index_max_bytes != next.content_index_max_bytes
-        || previous.admin_only_query != next.admin_only_query
-        || previous.folder_sources != next.folder_sources
-        || previous.property_index_enabled != next.property_index_enabled
-        || previous.quick_filter_extensions != next.quick_filter_extensions
+    let mut prev_norm = previous.clone();
+    let mut next_norm = next.clone();
+    prev_norm.revision = 0;
+    next_norm.revision = 0;
+    prev_norm.index_journal_enabled = false;
+    next_norm.index_journal_enabled = false;
+    prev_norm.folder_rescan_interval_secs = 0;
+    next_norm.folder_rescan_interval_secs = 0;
+    prev_norm != next_norm
 }
 
 impl MultiVolumeEngine {

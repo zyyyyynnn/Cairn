@@ -292,14 +292,13 @@ impl MultiVolumeEngine {
                             unix_now_secs(),
                         )
                     };
-                    let mutated = outcome.mutated || !outcome.changed_records.is_empty();
                     if !outcome.changed_records.is_empty() {
                         scan_ctx
                             .property_handles
                             .enqueue_records_and_wake(source_id, outcome.changed_records);
                         scan_ctx.mark_property_refreshed(source_id);
                     }
-                    if mutated {
+                    if outcome.mutated {
                         scan_ctx.bump_index_revision();
                     }
                     if outcome.needs_rescan {

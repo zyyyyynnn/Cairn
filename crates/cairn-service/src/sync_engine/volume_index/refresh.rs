@@ -563,7 +563,7 @@ impl VolumeIndex {
                         }
                     }
                 }
-                if let Some(indices) = self.frn_to_idx.get(frn) {
+                if changed && let Some(indices) = self.frn_to_idx.get(frn) {
                     let affected: Vec<u32> = indices.to_vec();
                     let modified_idx = affected.first().copied();
                     self.mark_presorted_dates_changed(affected.iter().copied());

@@ -1643,6 +1643,77 @@ fn wait_for_index_change_enforces_auth_and_releases_client_on_disconnect() {
             );
             drop((released, drained));
 
+            let saturated = server
+                .watch_waiters
+                .clone()
+                .acquire_many_owned(MAX_WATCH_WAITERS as u32)
+                .await
+                .unwrap();
+            let overflow_pipe = loop {
+                use windows_sys::Win32::Storage::FileSystem::{
+                    SECURITY_IMPERSONATION, SECURITY_SQOS_PRESENT,
+                };
+                match tokio::net::windows::named_pipe::ClientOptions::new()
+                    .security_qos_flags(SECURITY_IMPERSONATION | SECURITY_SQOS_PRESENT)
+                    .open(&pipe_name)
+                {
+                    Ok(c) => break c,
+                    Err(_) => tokio::task::yield_now().await,
+                }
+            };
+            let mut overflow_stream = FramedPipeStream::new(overflow_pipe);
+            overflow_stream
+                .write_frame(
+                    PROTOCOL_VERSION,
+                    &ClientRequest::Hello {
+                        client_protocol_version: u32::from(PROTOCOL_VERSION),
+                        pid: std::process::id(),
+                    },
+                )
+                .await
+                .unwrap();
+            loop {
+                if overflow_stream
+                    .try_decode::<Envelope<ResponsePayload>>()
+                    .unwrap()
+                    .is_some()
+                {
+                    break;
+                }
+                assert!(overflow_stream.read_more(&mut buf).await.unwrap() > 0);
+            }
+            overflow_stream
+                .write_frame(
+                    PROTOCOL_VERSION,
+                    &ClientRequest::WaitForIndexChange {
+                        since: engine.index_cursor(),
+                        timeout_ms: MAX_WAIT_FOR_INDEX_CHANGE_MS,
+                    },
+                )
+                .await
+                .unwrap();
+            let overflow_reply = loop {
+                if let Some(env) = overflow_stream
+                    .try_decode::<Envelope<ResponsePayload>>()
+                    .unwrap()
+                {
+                    break env;
+                }
+                assert!(overflow_stream.read_more(&mut buf).await.unwrap() > 0);
+            };
+            assert!(
+                matches!(
+                    overflow_reply.payload,
+                    ResponsePayload::Error {
+                        code: ERROR_CODE_TOO_MANY_WATCHERS,
+                        ..
+                    }
+                ),
+                "saturated watch pool must return ERROR_CODE_TOO_MANY_WATCHERS instead of an unchanged cursor: {:?}",
+                overflow_reply.payload
+            );
+            drop((overflow_stream, saturated));
+
             srv_task.abort();
             engine.stop_content_worker();
             engine.stop_property_extraction();

@@ -161,15 +161,13 @@ pub(crate) struct IndexChangeSignal {
 }
 
 fn next_signal_epoch() -> u64 {
+    use std::collections::hash_map::RandomState;
+    use std::hash::{BuildHasher, Hasher};
+
     static NEXT_INSTANCE: AtomicU64 = AtomicU64::new(1);
     let seq = NEXT_INSTANCE.fetch_add(1, Ordering::Relaxed);
-    let nanos = SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .map_or(0u64, |d| d.as_nanos() as u64);
-    let pid = u64::from(std::process::id());
-    let mixed = nanos.wrapping_mul(0x9E37_79B9_7F4A_7C15)
-        ^ pid.rotate_left(17)
-        ^ seq.wrapping_mul(0xBF58_476D_1CE4_E5B9);
+    let os_random = RandomState::new().build_hasher().finish();
+    let mixed = os_random ^ seq.wrapping_mul(0x9E37_79B9_7F4A_7C15);
     if mixed == 0 { 1 } else { mixed }
 }
 

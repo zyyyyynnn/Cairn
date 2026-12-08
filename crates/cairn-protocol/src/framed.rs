@@ -109,10 +109,8 @@ impl<S: AsyncRead + AsyncWrite + Unpin> FramedPipeStream<S> {
         let mut ready = std::pin::pin!(ready);
         loop {
             if self.read_buf.len() >= max_buffered_bytes {
-                return Err(std::io::Error::new(
-                    std::io::ErrorKind::InvalidData,
-                    "pipelined read buffer exceeded limit during wait",
-                ));
+                ready.await;
+                return Ok(false);
             }
             enum Step {
                 Ready,

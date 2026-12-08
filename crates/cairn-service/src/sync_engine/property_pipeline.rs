@@ -636,10 +636,6 @@ impl MultiVolumeEngine {
                 run.last_bump_at = std::time::Instant::now();
             }
         }
-        if run.pending_index_bump {
-            self.bump_index_revision();
-            run.pending_index_bump = false;
-        }
 
         let updated = self.property_pipeline.finish_status(
             generation,
@@ -648,11 +644,22 @@ impl MultiVolumeEngine {
             run.launch_failures,
             full_pass,
         );
-        if let Some(reason) = run.fatal_error {
+        let fatal_errored = if let Some(reason) = run.fatal_error {
             self.property_pipeline
                 .update_status_if_current(generation, |_, status| {
                     status.state = ContentIndexState::Error(reason);
-                });
+                })
+        } else {
+            false
+        };
+        let status_errored = fatal_errored
+            || (updated
+                && matches!(
+                    self.property_index_status().state,
+                    ContentIndexState::Error(_)
+                ));
+        if run.pending_index_bump || status_errored {
+            self.bump_index_revision();
         }
         if updated && run.failed > 0 {
             tracing::warn!(
@@ -679,16 +686,23 @@ impl MultiVolumeEngine {
         }
         let generation = self.property_pipeline.generation.load(Ordering::SeqCst);
         let Ok(worker_exe) = self.worker_path() else {
-            let tables = self.property_pipeline.tables.read().unwrap();
-            let mut refresh = self.property_pipeline.refresh.lock().unwrap();
-            let mut status = self.property_pipeline.status.write().unwrap();
-            if !self.property_pipeline.stopped.load(Ordering::SeqCst)
-                && self.property_pipeline.generation.load(Ordering::SeqCst) == generation
-                && tables.is_enabled()
+            let mut set_error = false;
             {
-                refresh.clear();
-                status.state =
-                    ContentIndexState::Error("CairnWorker executable not found".to_string());
+                let tables = self.property_pipeline.tables.read().unwrap();
+                let mut refresh = self.property_pipeline.refresh.lock().unwrap();
+                let mut status = self.property_pipeline.status.write().unwrap();
+                if !self.property_pipeline.stopped.load(Ordering::SeqCst)
+                    && self.property_pipeline.generation.load(Ordering::SeqCst) == generation
+                    && tables.is_enabled()
+                {
+                    refresh.clear();
+                    status.state =
+                        ContentIndexState::Error("CairnWorker executable not found".to_string());
+                    set_error = true;
+                }
+            }
+            if set_error {
+                self.bump_index_revision();
             }
             return;
         };
