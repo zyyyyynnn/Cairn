@@ -621,14 +621,15 @@ impl SetupApp {
             }
         };
 
+        let mut payload_cleanup = crate::fs_cleanup::CleanupGuard::new(payload_dir.clone());
         let log = match platform::install_log_path() {
             Ok(log) => log,
             Err(error) => {
-                drop(crate::fs_cleanup::remove_tree(&payload_dir));
                 self.fail_staging(error, cx);
                 return;
             }
         };
+        payload_cleanup.disarm();
         let request = msi::InstallRequest {
             msi,
             install_dir: install_dir.clone(),

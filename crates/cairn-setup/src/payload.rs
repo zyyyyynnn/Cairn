@@ -97,7 +97,7 @@ pub fn append_payload(exe: &Path, msi: &Path) -> Result<(), PayloadError> {
     Ok(())
 }
 
-pub(crate) fn has_payload(exe: &Path) -> Result<bool, PayloadError> {
+fn has_payload(exe: &Path) -> Result<bool, PayloadError> {
     let logical_len = logical_end_at(exe)?;
     if logical_len < FOOTER_LEN {
         return Ok(false);

@@ -23,7 +23,7 @@ use std::time::{SystemTime, UNIX_EPOCH};
 
 use crate::fs_cleanup::{OwnedHandle, query_utf16_path};
 use crate::identity::SERVICE_NAME;
-use crate::registry::{pwstr_to_string, user_profiles, wide};
+use crate::registry::{pwstr_to_string, user_profiles};
 
 pub(crate) use crate::fs_cleanup::remove_dir_tree_safe;
 
@@ -63,7 +63,8 @@ impl Drop for MsiExecutionLock {
 }
 
 pub fn acquire_msi_execution(timeout_ms: u32) -> Option<MsiExecutionLock> {
-    let name = wide(OsStr::new(r"Global\_MSIExecute"));
+    let name = crate::win32_wide::to_wide_os_nul_checked(OsStr::new(r"Global\_MSIExecute"))
+        .expect("static mutex name contains no NUL");
     // SAFETY: `name` is null-terminated and lives for the `CreateMutexW` call.
     let handle = unsafe { CreateMutexW(std::ptr::null(), 0, name.as_ptr()) };
     if handle.is_null() {
@@ -86,7 +87,9 @@ pub enum InstanceLock {
 }
 
 pub fn acquire_instance(mutex_name: &str, window_titles: &[&str]) -> InstanceLock {
-    let name = wide(OsStr::new(mutex_name));
+    let Some(name) = crate::win32_wide::to_wide_os_nul_checked(OsStr::new(mutex_name)) else {
+        return InstanceLock::Unavailable;
+    };
     // SAFETY: `name` is null-terminated and lives for the `CreateMutexW` call.
     let handle = unsafe { CreateMutexW(std::ptr::null(), 1, name.as_ptr()) };
     if handle.is_null() {
@@ -239,7 +242,7 @@ pub fn browse_for_folder(title: &str) -> Option<PathBuf> {
         {
             return None;
         }
-        let title_wide = wide(OsStr::new(title));
+        let title_wide = crate::win32_wide::to_wide_os_nul_checked(OsStr::new(title))?;
         let set_title: unsafe extern "system" fn(*mut std::ffi::c_void, *const u16) -> i32 =
             dialog.vtable_slot(17);
         if set_title(dialog.0, title_wide.as_ptr()) < 0 {
@@ -292,7 +295,7 @@ pub fn explorer_executable() -> PathBuf {
     windows_directory().join("explorer.exe")
 }
 
-pub(crate) fn windows_directory() -> PathBuf {
+fn windows_directory() -> PathBuf {
     query_utf16_path(|pointer, capacity| {
         // SAFETY: `pointer` is writable for `capacity` UTF-16 code units.
         unsafe { GetWindowsDirectoryW(pointer, capacity) }
@@ -776,18 +779,15 @@ mod tests {
         std::fs::create_dir_all(target.join("nested")).unwrap();
         std::fs::write(target.join("nested").join("data.bin"), b"ok").unwrap();
 
-        let wide_root = super::wide(root.as_os_str());
-        let mut short_buf = vec![0u16; 32_768];
-        // SAFETY: `wide_root` is NUL-terminated and `short_buf` is writable.
-        let short_len = unsafe {
-            GetShortPathNameW(
-                wide_root.as_ptr(),
-                short_buf.as_mut_ptr(),
-                short_buf.len() as u32,
-            )
-        };
-        assert!(short_len > 0, "GetShortPathNameW failed");
-        let short_root = PathBuf::from(String::from_utf16_lossy(&short_buf[..short_len as usize]));
+        let wide_root = crate::win32_wide::to_wide_os_nul_checked(root.as_os_str())
+            .expect("temporary path contains no NUL");
+        // SAFETY: `wide_root` is NUL-terminated and the query buffer is writable.
+        let short_units = super::query_utf16_path(|pointer, capacity| unsafe {
+            GetShortPathNameW(wide_root.as_ptr(), pointer, capacity)
+        })
+        .expect("GetShortPathNameW failed");
+        let short_root =
+            PathBuf::from(String::from_utf16(&short_units).expect("short path is valid UTF-16"));
         let short_target = short_root
             .join("AppData")
             .join("Local")

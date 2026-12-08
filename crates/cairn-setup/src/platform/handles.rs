@@ -22,7 +22,10 @@ impl OwnedHkey {
     }
 
     pub(crate) fn open(root: HKEY, subkey: &str, access: REG_SAM_FLAGS) -> Result<Self, u32> {
-        let subkey_wide = crate::registry::wide(OsStr::new(subkey));
+        let Some(subkey_wide) = crate::win32_wide::to_wide_os_nul_checked(OsStr::new(subkey))
+        else {
+            return Err(windows_sys::Win32::Foundation::ERROR_INVALID_PARAMETER);
+        };
         let mut key: HKEY = std::ptr::null_mut();
         // SAFETY: `subkey_wide` is null-terminated and lives for the call; `key` receives the opened handle.
         let status = unsafe { RegOpenKeyExW(root, subkey_wide.as_ptr(), 0, access, &raw mut key) };

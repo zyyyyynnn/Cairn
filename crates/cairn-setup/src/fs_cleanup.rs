@@ -19,9 +19,10 @@ use windows_sys::Win32::Security::{
     PROTECTED_DACL_SECURITY_INFORMATION, PSID,
 };
 #[cfg(all(windows, feature = "gui"))]
-use windows_sys::Win32::Storage::FileSystem::{
-    BY_HANDLE_FILE_INFORMATION, GetFileInformationByHandle,
-};
+use windows_sys::Win32::Storage::FileSystem::BY_HANDLE_FILE_INFORMATION;
+#[cfg(all(windows, feature = "gui"))]
+use windows_sys::Win32::Storage::FileSystem::GetFileInformationByHandle;
+#[cfg(windows)]
 use windows_sys::Win32::Storage::FileSystem::{
     CreateFileW, DELETE, FILE_ATTRIBUTE_DIRECTORY, FILE_ATTRIBUTE_REPARSE_POINT,
     FILE_ATTRIBUTE_TAG_INFO, FILE_DISPOSITION_FLAG_DELETE,
@@ -33,26 +34,18 @@ use windows_sys::Win32::Storage::FileSystem::{
     VOLUME_NAME_DOS,
 };
 
-pub(crate) fn query_utf16_path<F>(mut query: F) -> std::io::Result<Vec<u16>>
+#[cfg(windows)]
+pub(crate) fn query_utf16_path<F>(query: F) -> std::io::Result<Vec<u16>>
 where
     F: FnMut(*mut u16, u32) -> u32,
 {
-    let mut buffer = vec![0u16; 260];
-    loop {
-        let length = query(buffer.as_mut_ptr(), buffer.len() as u32) as usize;
-        if length == 0 {
-            return Err(std::io::Error::last_os_error());
-        }
-        if length < buffer.len() {
-            buffer.truncate(length);
-            return Ok(buffer);
-        }
-        buffer.resize(length + 1, 0);
-    }
+    crate::win32_path::call_wide_path_api(query)
 }
 
+#[cfg(windows)]
 pub(crate) struct OwnedHandle(HANDLE);
 
+#[cfg(windows)]
 impl OwnedHandle {
     #[cfg(feature = "gui")]
     pub(crate) fn from_raw(handle: HANDLE) -> Self {
@@ -77,7 +70,13 @@ impl OwnedHandle {
                 )
             }
         })?;
-        let actual = crate::win32_path::normalized_dos_path(&String::from_utf16_lossy(&buffer));
+        let actual_text = String::from_utf16(&buffer).map_err(|_| {
+            std::io::Error::new(
+                std::io::ErrorKind::InvalidData,
+                "cleanup handle path is not valid UTF-16",
+            )
+        })?;
+        let actual = crate::win32_path::normalized_dos_path(&actual_text);
         if actual != crate::win32_path::expand_long_dos_path(expected)? {
             return Err(std::io::Error::new(
                 std::io::ErrorKind::InvalidInput,
@@ -180,6 +179,7 @@ impl OwnedHandle {
     }
 }
 
+#[cfg(windows)]
 impl Drop for OwnedHandle {
     fn drop(&mut self) {
         if !self.0.is_null() && self.0 != INVALID_HANDLE_VALUE {
@@ -191,12 +191,18 @@ impl Drop for OwnedHandle {
     }
 }
 
+#[cfg(windows)]
 pub(crate) fn open_handle(
     path: &Path,
     access: u32,
     share_mode: u32,
 ) -> std::io::Result<OwnedHandle> {
-    let wide_path = crate::win32_wide::to_wide_path_nul(path);
+    let wide_path = crate::win32_wide::to_wide_path_nul_checked(path).ok_or_else(|| {
+        std::io::Error::new(
+            std::io::ErrorKind::InvalidInput,
+            format!("path contains an embedded NUL: {}", path.display()),
+        )
+    })?;
     // SAFETY: `wide_path` is null-terminated and null security attributes select the defaults;
     // the returned handle is owned by the guard.
     let handle = unsafe {
@@ -216,6 +222,7 @@ pub(crate) fn open_handle(
     Ok(OwnedHandle(handle))
 }
 
+#[cfg(windows)]
 pub(crate) fn open_cleanup_handle(path: &Path) -> std::io::Result<OwnedHandle> {
     open_handle(
         path,
@@ -224,7 +231,8 @@ pub(crate) fn open_cleanup_handle(path: &Path) -> std::io::Result<OwnedHandle> {
     )
 }
 
-pub(crate) fn remove_opened_tree(
+#[cfg(windows)]
+fn remove_opened_tree(
     handle: OwnedHandle,
     path: &Path,
     allow_reparse: bool,
@@ -248,9 +256,22 @@ pub(crate) fn remove_opened_tree(
         return handle.delete(false);
     }
     for entry in std::fs::read_dir(path)? {
-        let child = entry?;
-        let child_handle = open_cleanup_handle(&child.path())?;
-        remove_opened_tree(child_handle, &child.path(), true)?;
+        let child = match entry {
+            Ok(child) => child,
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => continue,
+            Err(error) => return Err(error),
+        };
+        let child_path = child.path();
+        let child_handle = match open_cleanup_handle(&child_path) {
+            Ok(handle) => handle,
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => continue,
+            Err(error) => return Err(error),
+        };
+        match remove_opened_tree(child_handle, &child_path, true) {
+            Ok(()) => {}
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+            Err(error) => return Err(error),
+        }
     }
     handle.delete(true)
 }
@@ -270,7 +291,7 @@ pub(crate) fn remove_dir_tree_safe(expected_root: &Path, target: &Path) -> std::
 }
 
 pub(crate) fn remove_tree(path: &Path) -> std::io::Result<()> {
-    remove_tree_inner(path, true)
+    remove_tree_inner(path, false)
 }
 
 fn remove_tree_inner(path: &Path, allow_reparse: bool) -> std::io::Result<()> {
