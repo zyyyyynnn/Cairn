@@ -20,25 +20,6 @@ pub mod property_extract;
 pub mod runner;
 
 #[cfg(windows)]
-pub(crate) fn call_wide_path_api<F>(mut call: F) -> std::io::Result<Vec<u16>>
-where
-    F: FnMut(*mut u16, u32) -> u32,
-{
-    let mut buf = vec![0u16; 32_768];
-    loop {
-        let len = call(buf.as_mut_ptr(), buf.len() as u32);
-        if len == 0 {
-            return Err(std::io::Error::last_os_error());
-        }
-        if (len as usize) < buf.len() {
-            buf.truncate(len as usize);
-            return Ok(buf);
-        }
-        buf.resize(len as usize + 1, 0);
-    }
-}
-
-#[cfg(windows)]
 pub(crate) fn validate_opened_path(
     file: &std::fs::File,
     path: &std::path::Path,
@@ -52,7 +33,7 @@ pub(crate) fn validate_opened_path(
     let handle = file.as_raw_handle();
     // SAFETY: `handle` remains owned by `file` for the call, and the buffer passed to the
     // closure is writable for its full length.
-    let actual_units = call_wide_path_api(|buf_ptr, buf_len| unsafe {
+    let actual_units = crate::win32_path::call_wide_path_api(|buf_ptr, buf_len| unsafe {
         GetFinalPathNameByHandleW(
             handle,
             buf_ptr,
@@ -60,7 +41,13 @@ pub(crate) fn validate_opened_path(
             FILE_NAME_NORMALIZED | VOLUME_NAME_DOS,
         )
     })?;
-    let actual = crate::win32_path::normalized_dos_path(&String::from_utf16_lossy(&actual_units));
+    let actual_text = String::from_utf16(&actual_units).map_err(|_| {
+        std::io::Error::new(
+            std::io::ErrorKind::InvalidData,
+            "opened path is not valid UTF-16",
+        )
+    })?;
+    let actual = crate::win32_path::normalized_dos_path(&actual_text);
     if actual != expected {
         return Err(std::io::Error::new(
             std::io::ErrorKind::InvalidInput,
@@ -95,13 +82,17 @@ mod test_support {
     pub(crate) fn short_path_for_test(path: &std::path::Path) -> std::path::PathBuf {
         use windows_sys::Win32::Storage::FileSystem::GetShortPathNameW;
 
-        let raw_wide: Vec<u16> = crate::win32_wide::to_wide_path_nul(path);
+        let Some(raw_wide) = crate::win32_wide::to_wide_path_nul_checked(path) else {
+            return path.to_path_buf();
+        };
         // SAFETY: `raw_wide` is NUL-terminated and the buffer passed to the closure is writable
         // for its full length.
-        match crate::call_wide_path_api(|buf_ptr, buf_len| unsafe {
+        match crate::win32_path::call_wide_path_api(|buf_ptr, buf_len| unsafe {
             GetShortPathNameW(raw_wide.as_ptr(), buf_ptr, buf_len)
         }) {
-            Ok(units) => std::path::PathBuf::from(String::from_utf16_lossy(&units)),
+            Ok(units) => String::from_utf16(&units)
+                .map(std::path::PathBuf::from)
+                .unwrap_or_else(|_| path.to_path_buf()),
             Err(_) => path.to_path_buf(),
         }
     }
