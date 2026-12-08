@@ -77,11 +77,11 @@ fn quiet_setup_with_discovery(
         && legacy.is_empty()
         && (product.is_same_build(package_code.as_deref()) || product.is_newer_than_package())
     {
-        let cleanup_failed = crate::fs_cleanup::remove_tree(&payload_dir).is_err();
+        drop(crate::fs_cleanup::remove_tree(&payload_dir));
         if restart_app {
             relaunch(&product.install_dir);
         }
-        return if cleanup_failed { EXIT_ERROR } else { EXIT_OK };
+        return EXIT_OK;
     }
 
     let install_dir = installed
@@ -102,8 +102,8 @@ fn quiet_setup_with_discovery(
         legacy,
     };
     let result = msi::run_install(&request, None);
-    let cleanup_failed = crate::fs_cleanup::remove_tree(&payload_dir).is_err();
-    let code = exit_code(result.as_ref().err(), result.as_ref().ok(), cleanup_failed);
+    drop(crate::fs_cleanup::remove_tree(&payload_dir));
+    let code = exit_code(result.as_ref().err(), result.as_ref().ok(), false);
     if restart_app {
         relaunch(&app_dir);
     }
