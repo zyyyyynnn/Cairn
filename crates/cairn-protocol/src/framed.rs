@@ -12,6 +12,7 @@ use crate::codec::{
 };
 use serde::Serialize;
 use serde::de::DeserializeOwned;
+use std::future::Future;
 use std::time::Duration;
 use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt};
 
@@ -68,10 +69,6 @@ impl<S> FramedPipeStream<S> {
         }
     }
 
-    pub fn has_buffered_read_bytes(&self) -> bool {
-        !self.read_buf.is_empty()
-    }
-
     fn shrink_read_buf_to_baseline(&mut self) {
         if self.read_buf.capacity() > READ_BUF_BASELINE && self.read_buf.len() <= READ_BUF_BASELINE
         {
@@ -91,6 +88,57 @@ impl<S: AsyncRead + AsyncWrite + Unpin> FramedPipeStream<S> {
         let n = self.inner.read(temp_buf).await?;
         self.read_buf.extend_from_slice(&temp_buf[..n]);
         Ok(n)
+    }
+
+    /// Waits for `ready` while continuously monitoring the underlying stream for peer disconnect.
+    ///
+    /// Returns `Ok(true)` if the peer closed the connection before `ready` completed, or `Ok(false)`
+    /// once `ready` fires. Any pipelined request bytes arriving during the wait remain queued in
+    /// the frame read buffer up to `max_buffered_bytes`.
+    pub async fn wait_until_or_disconnect<F, C>(
+        &mut self,
+        temp_buf: &mut [u8],
+        max_buffered_bytes: usize,
+        ready: F,
+        is_closed_err: C,
+    ) -> std::io::Result<bool>
+    where
+        F: Future<Output = ()>,
+        C: Fn(&std::io::Error) -> bool,
+    {
+        let mut ready = std::pin::pin!(ready);
+        loop {
+            if self.read_buf.len() >= max_buffered_bytes {
+                return Err(std::io::Error::new(
+                    std::io::ErrorKind::InvalidData,
+                    "pipelined read buffer exceeded limit during wait",
+                ));
+            }
+            enum Step {
+                Ready,
+                Read(std::io::Result<usize>),
+            }
+            let step = {
+                let mut read_fut = std::pin::pin!(self.inner.read(temp_buf));
+                std::future::poll_fn(|cx| {
+                    if ready.as_mut().poll(cx).is_ready() {
+                        return std::task::Poll::Ready(Step::Ready);
+                    }
+                    match read_fut.as_mut().poll(cx) {
+                        std::task::Poll::Ready(res) => std::task::Poll::Ready(Step::Read(res)),
+                        std::task::Poll::Pending => std::task::Poll::Pending,
+                    }
+                })
+                .await
+            };
+            match step {
+                Step::Ready => return Ok(false),
+                Step::Read(Ok(0)) => return Ok(true),
+                Step::Read(Ok(n)) => self.read_buf.extend_from_slice(&temp_buf[..n]),
+                Step::Read(Err(err)) if is_closed_err(&err) => return Ok(true),
+                Step::Read(Err(err)) => return Err(err),
+            }
+        }
     }
 
     pub fn stage_frame<T: Serialize>(

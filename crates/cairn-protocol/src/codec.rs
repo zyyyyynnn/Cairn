@@ -262,6 +262,11 @@ mod tests {
                 dimensions: Some((1920, 1080)),
                 framerate_mfps: Some(29_970),
             }),
+            source_id: SourceId(2),
+        };
+        let cursor = crate::message::IndexCursor {
+            epoch: 7,
+            revision: 11,
         };
         let payload = ResponsePayload::QueryResult {
             query_id: 9,
@@ -273,6 +278,7 @@ mod tests {
             degraded: Some(QueryDegradedReason::PropertyIndexDisabled {
                 requested: vec![PropertyKind::Length],
             }),
+            index_cursor: cursor,
         };
         let encoded = encode_frame(&payload).expect("encode query result");
         let (_, decoded) = try_decode_frame::<ResponsePayload>(&encoded)
@@ -283,6 +289,7 @@ mod tests {
                 first_page,
                 applied_sort,
                 degraded,
+                index_cursor,
                 ..
             } => {
                 assert_eq!(first_page, vec![row]);
@@ -293,6 +300,7 @@ mod tests {
                         requested: vec![PropertyKind::Length],
                     })
                 );
+                assert_eq!(index_cursor, cursor);
             }
             other => panic!("unexpected payload: {other:?}"),
         }
@@ -461,10 +469,10 @@ mod wire_layout {
     }
 
     #[test]
-    fn protocol_version_2_carries_config_revision_fields_at_the_end_of_the_payload() {
+    fn protocol_carries_config_revision_and_index_cursor_fields_at_the_end_of_the_payload() {
         assert_eq!(
-            PROTOCOL_VERSION, 2,
-            "config revision fields changed the wire layout"
+            PROTOCOL_VERSION, 3,
+            "index cursor and source identity fields bumped the wire protocol"
         );
 
         let toml: &[u8] = b"a = 1";
@@ -487,6 +495,25 @@ mod wire_layout {
         })
         .expect("encode config_result");
         assert_eq!(&result[HEADER_SIZE..], config_payload.as_slice());
+
+        let wait = encode_frame(&ClientRequest::WaitForIndexChange {
+            since: crate::message::IndexCursor {
+                epoch: 5,
+                revision: 9,
+            },
+            timeout_ms: 100,
+        })
+        .expect("encode wait");
+        assert_eq!(&wait[HEADER_SIZE..], &[20u8, 5, 9, 100]);
+
+        let rev = encode_frame(&crate::message::ResponsePayload::IndexRevision {
+            cursor: crate::message::IndexCursor {
+                epoch: 5,
+                revision: 10,
+            },
+        })
+        .expect("encode index_revision");
+        assert_eq!(&rev[HEADER_SIZE..], &[19u8, 5, 10]);
     }
 
     #[test]

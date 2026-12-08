@@ -161,6 +161,7 @@ fn test_export_to_csv() {
             modified_ts: 1600000000,
             created_ts: 1500000000,
             is_dir: false,
+            source_id: cairn_protocol::message::SourceId(0),
         },
         cairn_protocol::message::FileRowData {
             flags: 0,
@@ -175,6 +176,7 @@ fn test_export_to_csv() {
             modified_ts: 1600000100,
             created_ts: 1500000100,
             is_dir: true,
+            source_id: cairn_protocol::message::SourceId(0),
         },
     ];
 
@@ -204,6 +206,7 @@ fn make_row(frn: u64, name: &str, path: &str, size: u64) -> cairn_protocol::mess
         modified_ts: 1700000000,
         created_ts: 1600000000,
         is_dir: false,
+        source_id: cairn_protocol::message::SourceId(0),
     }
 }
 
@@ -399,6 +402,7 @@ fn execute_cli_streams_paginated_json_and_csv_with_cjk_escaping() {
                 first_page: page1.clone(),
                 applied_sort: SortSpec::default(),
                 degraded: None,
+                index_cursor: cairn_protocol::message::IndexCursor::ZERO,
             },
         }),
         pages: vec![(2, page2.clone()), (5, page3.clone())],
@@ -473,6 +477,7 @@ fn single_row_transport() -> StubTransport {
                 first_page: vec![make_row(1, "alpha.txt", r"C:\dir\alpha.txt", 10)],
                 applied_sort: SortSpec::default(),
                 degraded: None,
+                index_cursor: cairn_protocol::message::IndexCursor::ZERO,
             },
         }),
         ..Default::default()
@@ -549,6 +554,7 @@ fn execute_cli_prints_snippets_properties_and_degraded_notice() {
                         requested: vec![cairn_protocol::message::PropertyKind::Author],
                     },
                 ),
+                index_cursor: cairn_protocol::message::IndexCursor::ZERO,
             },
         }),
         ..Default::default()
@@ -818,6 +824,7 @@ fn execute_cli_rejects_a_mismatched_query_echo() {
                 first_page: vec![],
                 applied_sort: SortSpec::default(),
                 degraded: None,
+                index_cursor: cairn_protocol::message::IndexCursor::ZERO,
             },
         }),
         ..Default::default()
@@ -847,6 +854,7 @@ fn execute_cli_rejects_mismatched_paging_echoes() {
                 first_page: vec![make_row(1, "a.txt", "C:\\a.txt", 1)],
                 applied_sort: SortSpec::default(),
                 degraded: None,
+                index_cursor: cairn_protocol::message::IndexCursor::ZERO,
             },
         }),
         pages: vec![(1, vec![make_row(2, "b.txt", "C:\\b.txt", 1)])],

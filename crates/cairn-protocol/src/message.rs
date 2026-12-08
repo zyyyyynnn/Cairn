@@ -19,7 +19,29 @@ use serde::{Deserialize, Serialize};
 /// Increment only when the frame payload layout or message semantics change. It is deliberately
 /// independent of the product version so a product release that does not touch the wire protocol
 /// keeps the same compatibility boundary (SPEC SVC-03).
-pub const PROTOCOL_VERSION: u16 = 2;
+pub const PROTOCOL_VERSION: u16 = 3;
+
+/// Maximum server-side wait duration honored by [`ClientRequest::WaitForIndexChange`].
+/// Requests asking for a longer timeout are clamped to this bound.
+pub const MAX_WAIT_FOR_INDEX_CHANGE_MS: u32 = 25_000;
+
+/// Epoch-qualified monotonic index cursor returned by query and change-watch replies.
+///
+/// Each service engine instance assigns a fresh nonzero `epoch` and advances a nonzero `revision`
+/// on every committed index mutation (skipping `0` on wrap). Clients compare cursors by full
+/// equality so a service restart that resets `revision` cannot collide with a pre-restart cursor.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub struct IndexCursor {
+    pub epoch: u64,
+    pub revision: u64,
+}
+
+impl IndexCursor {
+    pub const ZERO: Self = Self {
+        epoch: 0,
+        revision: 0,
+    };
+}
 
 pub const PIPE_NAME: &str = r"\\.\pipe\Cairn.Service";
 
@@ -129,10 +151,12 @@ pub enum ClientRequest {
     SetIndexJournalEnabled {
         enabled: bool,
     },
-    /// Waits until the service's monotonic index revision differs from `since_revision`, or until
-    /// `timeout_ms` elapses, then returns the current revision and volume status summaries.
+    /// Waits until the service's [`IndexCursor`] differs from `since`, or until `timeout_ms`
+    /// (clamped to [`MAX_WAIT_FOR_INDEX_CHANGE_MS`]) elapses, then returns the current cursor and
+    /// volume status summaries. Passing [`IndexCursor::ZERO`] returns immediately with the live
+    /// cursor.
     WaitForIndexChange {
-        since_revision: u64,
+        since: IndexCursor,
         timeout_ms: u32,
     },
 }
@@ -169,6 +193,8 @@ pub enum ResponsePayload {
         first_page: Vec<FileRowData>,
         applied_sort: SortSpec,
         degraded: Option<QueryDegradedReason>,
+        /// Lower-bound index cursor captured before evaluating this query.
+        index_cursor: IndexCursor,
     },
     RowsResult {
         session_id: u64,
@@ -232,9 +258,9 @@ pub enum ResponsePayload {
     IndexJournalStatus {
         status: IndexJournalStatus,
     },
-    /// Current monotonic index revision returned by `WaitForIndexChange`.
+    /// Current epoch-qualified index cursor returned by `WaitForIndexChange`.
     IndexRevision {
-        revision: u64,
+        cursor: IndexCursor,
     },
 }
 
@@ -252,6 +278,8 @@ pub struct FileRowData {
     pub path_highlights: Vec<(usize, usize)>,
     pub snippets: Vec<String>,
     pub properties: Option<RecordPropertyData>,
+    #[serde(default)]
+    pub source_id: SourceId,
 }
 
 #[cfg(test)]
@@ -325,6 +353,7 @@ mod tests {
                     first_page: Vec::new(),
                     applied_sort: SortSpec::default(),
                     degraded: None,
+                    index_cursor: IndexCursor::ZERO,
                 },
             ),
             (
@@ -421,7 +450,12 @@ mod tests {
             ),
             (
                 "index_revision",
-                ResponsePayload::IndexRevision { revision: 1 },
+                ResponsePayload::IndexRevision {
+                    cursor: IndexCursor {
+                        epoch: 1,
+                        revision: 1,
+                    },
+                },
             ),
         ]
     }
@@ -513,7 +547,7 @@ mod tests {
             (
                 "wait_for_index_change",
                 ClientRequest::WaitForIndexChange {
-                    since_revision: 0,
+                    since: IndexCursor::ZERO,
                     timeout_ms: 0,
                 },
             ),

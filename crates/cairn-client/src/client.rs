@@ -9,7 +9,8 @@ use cairn_protocol::framed::{BASE_IO_TIMEOUT, FramedPipeStream};
 use cairn_protocol::message::{
     ClientRequest, ERROR_CODE_ADMIN_ONLY_QUERY, ERROR_CODE_CONFIG_REVISION_CONFLICT,
     ERROR_CODE_HANDSHAKE_REQUIRED, ERROR_CODE_PROTOCOL_VERSION_MISMATCH, ERROR_CODE_UNAUTHORIZED,
-    Envelope, PIPE_NAME, PROTOCOL_VERSION, QueryDefaults, ResponsePayload, SortSpec, SourceId,
+    Envelope, IndexCursor, MAX_WAIT_FOR_INDEX_CHANGE_MS, PIPE_NAME, PROTOCOL_VERSION,
+    QueryDefaults, ResponsePayload, SortSpec, SourceId,
 };
 use std::time::{Duration, Instant};
 use thiserror::Error;
@@ -333,22 +334,23 @@ impl CairnClient {
         })
     }
 
-    /// Waits on this connection until the service's index revision differs from `since_revision`,
-    /// or until `timeout_ms` elapses. The call extends its read deadline by `timeout_ms` so the
-    /// transport does not time out while the server is parked waiting for changes.
+    /// Waits on this connection until the service's [`IndexCursor`] differs from `since`, or until
+    /// `timeout_ms` (clamped to [`MAX_WAIT_FOR_INDEX_CHANGE_MS`]) elapses. The call extends its
+    /// read deadline by the clamped wait window so transport timeout does not cut the wait short.
     pub async fn wait_for_index_change(
         &mut self,
-        since_revision: u64,
+        since: IndexCursor,
         timeout_ms: u32,
     ) -> Result<Envelope<ResponsePayload>, ClientError> {
+        let clamped_ms = timeout_ms.min(MAX_WAIT_FOR_INDEX_CHANGE_MS);
         let deadline = self
             .io_timeout
-            .saturating_add(Duration::from_millis(u64::from(timeout_ms)));
+            .saturating_add(Duration::from_millis(u64::from(clamped_ms)));
         let envelope = self
             .send_request_with_timeout(
                 &ClientRequest::WaitForIndexChange {
-                    since_revision,
-                    timeout_ms,
+                    since,
+                    timeout_ms: clamped_ms,
                 },
                 deadline,
             )
@@ -925,6 +927,7 @@ mod tests {
                 dimensions: Some((1920, 1080)),
                 framerate_mfps: Some(30_000),
             }),
+            source_id: SourceId(2),
         };
         let fallback_sort = SortSpec::default();
         let degraded_reason = QueryDegradedReason::PropertyIndexDisabled {
@@ -940,6 +943,7 @@ mod tests {
                 first_page: vec![sample_row.clone()],
                 applied_sort: fallback_sort.clone(),
                 degraded: Some(degraded_reason.clone()),
+                index_cursor: IndexCursor::ZERO,
             },
         })
         .expect("encode stub answer");
@@ -1346,6 +1350,7 @@ mod tests {
                         first_page: Vec::new(),
                         applied_sort: sort_spec,
                         degraded: None,
+                        index_cursor: IndexCursor::ZERO,
                     },
                     ClientRequest::GetRows {
                         session_id, offset, ..
@@ -1692,7 +1697,15 @@ mod tests {
             let session = crate::ServiceSession::for_pipe(pipe_name)
                 .with_io_timeout(Duration::from_millis(120));
             let mut client = session.connect_dedicated().await?;
-            client.wait_for_index_change(7, 500).await
+            client
+                .wait_for_index_change(
+                    IndexCursor {
+                        epoch: 3,
+                        revision: 7,
+                    },
+                    500,
+                )
+                .await
         });
 
         server_pipe.connect().await.unwrap();
@@ -1715,17 +1728,22 @@ mod tests {
                     server_protocol_version: PROTOCOL_VERSION as u32,
                     caller_is_admin: false,
                 },
-                (
-                    1,
-                    ClientRequest::WaitForIndexChange {
-                        since_revision,
-                        timeout_ms,
-                    },
-                ) => {
-                    assert_eq!(since_revision, 7);
+                (1, ClientRequest::WaitForIndexChange { since, timeout_ms }) => {
+                    assert_eq!(
+                        since,
+                        IndexCursor {
+                            epoch: 3,
+                            revision: 7,
+                        }
+                    );
                     assert_eq!(timeout_ms, 500);
                     tokio::time::sleep(Duration::from_millis(220)).await;
-                    ResponsePayload::IndexRevision { revision: 8 }
+                    ResponsePayload::IndexRevision {
+                        cursor: IndexCursor {
+                            epoch: 3,
+                            revision: 8,
+                        },
+                    }
                 }
                 other => panic!("unexpected request: {other:?}"),
             };
@@ -1744,7 +1762,12 @@ mod tests {
             .expect("long-poll reply after base io_timeout must succeed");
         assert!(matches!(
             envelope.payload,
-            ResponsePayload::IndexRevision { revision: 8 }
+            ResponsePayload::IndexRevision {
+                cursor: IndexCursor {
+                    epoch: 3,
+                    revision: 8,
+                }
+            }
         ));
     }
 }
