@@ -429,18 +429,48 @@ pub(crate) const INCLUDE_SITES: &[(&str, &str)] = &[
 ];
 
 pub(crate) fn include_paths_in(text: &str) -> Vec<String> {
-    let mut found = Vec::new();
-    for line in text.lines() {
-        let trimmed = line.trim();
-        if trimmed.starts_with("include!(")
-            && trimmed.contains("shared/")
-            && let Some(start) = trimmed.find('"')
-            && let Some(end) = trimmed[start + 1..].find('"')
-        {
-            found.push(trimmed[start + 1..start + 1 + end].to_string());
+    struct IncludeVisitor {
+        found: Vec<String>,
+    }
+
+    fn is_include_macro(path: &syn::Path) -> bool {
+        let idents: Vec<String> = path
+            .segments
+            .iter()
+            .map(|segment| segment.ident.to_string())
+            .collect();
+        matches!(idents.as_slice(), [single] if single == "include")
+            || matches!(
+                idents.as_slice(),
+                [prefix, name] if (prefix == "std" || prefix == "core") && name == "include"
+            )
+    }
+
+    impl<'ast> syn::visit::Visit<'ast> for IncludeVisitor {
+        fn visit_macro(&mut self, mac: &'ast syn::Macro) {
+            if is_include_macro(&mac.path) {
+                if let Ok(lit) = syn::parse2::<syn::LitStr>(mac.tokens.clone()) {
+                    let value = lit.value();
+                    if value.contains("shared/") {
+                        self.found.push(value);
+                    }
+                } else {
+                    let raw = mac.tokens.to_string();
+                    if raw.contains("shared/") {
+                        self.found.push(raw);
+                    }
+                }
+            }
+            syn::visit::visit_macro(self, mac);
         }
     }
-    found
+
+    let Ok(parsed) = syn::parse_file(text) else {
+        return Vec::new();
+    };
+    let mut visitor = IncludeVisitor { found: Vec::new() };
+    syn::visit::visit_file(&mut visitor, &parsed);
+    visitor.found
 }
 
 pub(crate) fn include_inventory_violations(
@@ -511,6 +541,23 @@ mod tests {
             scanned.code_lines[0].1.contains("let r ="),
             "code before the raw string stays: {:?}",
             scanned.code_lines[0].1
+        );
+    }
+
+    #[test]
+    fn include_paths_handles_multiline_std_include_and_ignores_comments() {
+        let source = concat!(
+            "// include!(\"../../shared/commented.rs\");\n",
+            "/* include!(\"../../shared/block_commented.rs\"); */\n",
+            "include!(\n    \"../../shared/multiline.rs\"\n);\n",
+            "std::include!(\"../../shared/qualified.rs\");\n",
+        );
+        assert_eq!(
+            super::include_paths_in(source),
+            vec![
+                "../../shared/multiline.rs".to_string(),
+                "../../shared/qualified.rs".to_string(),
+            ]
         );
     }
 }

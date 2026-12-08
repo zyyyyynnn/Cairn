@@ -1121,5 +1121,29 @@ mod tests {
                 .any(|msg| msg.contains("integration test targets")),
             "expected integration entrypoint failure: {failures:?}"
         );
+
+        let dotted_root = temp.path().join(".");
+        let mut dotted_failures = Vec::new();
+        let dotted_inventory =
+            crate::gate_common::WorkspaceInventory::collect(&dotted_root).expect("dotted inv");
+        check_crate_doctests_and_entrypoints(
+            &dotted_root,
+            &dotted_inventory,
+            &empty_cache,
+            &mut dotted_failures,
+        )
+        .expect("run dotted check");
+        assert!(
+            dotted_failures
+                .iter()
+                .any(|msg| msg.contains("doctest = false")),
+            "expected doctest failure under dotted workspace path: {dotted_failures:?}"
+        );
+        assert!(
+            dotted_failures
+                .iter()
+                .any(|msg| msg.contains("integration test targets")),
+            "expected integration entrypoint failure under dotted workspace path: {dotted_failures:?}"
+        );
     }
 }

@@ -61,64 +61,13 @@ fn check_with_baseline_inventory(
         let rel = normalize_rel(workspace, file);
         let standalone = is_standalone_test_file(&rel);
         let prod = (!standalone).then(|| production_lines(&parsed, count));
-        let standalone_public = (standalone && rel.split('/').any(|segment| segment == "src"))
-            .then(|| {
-                fn find_public(items: &[Item]) -> Option<String> {
-                    items.iter().find_map(|item| {
-                        if has_cfg_test(item_attrs(item)) {
-                            return None;
-                        }
-                        match item {
-                            Item::Const(i) if matches!(i.vis, syn::Visibility::Public(_)) => {
-                                Some(format!("pub const {}", i.ident))
-                            }
-                            Item::Enum(i) if matches!(i.vis, syn::Visibility::Public(_)) => {
-                                Some(format!("pub enum {}", i.ident))
-                            }
-                            Item::Fn(i) if matches!(i.vis, syn::Visibility::Public(_)) => {
-                                Some(format!("pub fn {}", i.sig.ident))
-                            }
-                            Item::Impl(i) => i.items.iter().find_map(|it| match it {
-                                ImplItem::Fn(f) if matches!(f.vis, syn::Visibility::Public(_)) => {
-                                    Some(format!("pub fn {}", f.sig.ident))
-                                }
-                                _ => None,
-                            }),
-                            Item::Mod(i) => match &i.content {
-                                Some((_, items)) => find_public(items),
-                                None if matches!(i.vis, syn::Visibility::Public(_)) => {
-                                    Some(format!("pub mod {}", i.ident))
-                                }
-                                None => None,
-                            },
-                            Item::Static(i) if matches!(i.vis, syn::Visibility::Public(_)) => {
-                                Some(format!("pub static {}", i.ident))
-                            }
-                            Item::Struct(i) if matches!(i.vis, syn::Visibility::Public(_)) => {
-                                Some(format!("pub struct {}", i.ident))
-                            }
-                            Item::Trait(i) if matches!(i.vis, syn::Visibility::Public(_)) => {
-                                Some(format!("pub trait {}", i.ident))
-                            }
-                            Item::TraitAlias(i) if matches!(i.vis, syn::Visibility::Public(_)) => {
-                                Some(format!("pub trait {}", i.ident))
-                            }
-                            Item::Type(i) if matches!(i.vis, syn::Visibility::Public(_)) => {
-                                Some(format!("pub type {}", i.ident))
-                            }
-                            Item::Union(i) if matches!(i.vis, syn::Visibility::Public(_)) => {
-                                Some(format!("pub union {}", i.ident))
-                            }
-                            Item::Use(i) if matches!(i.vis, syn::Visibility::Public(_)) => {
-                                Some("pub use".to_string())
-                            }
-                            _ => None,
-                        }
-                    })
-                }
-                find_public(&parsed.items)
-            })
-            .flatten();
+        let standalone_public = if standalone && rel.split('/').any(|segment| segment == "src") {
+            find_production_exposure(&parsed.items)
+        } else if !standalone && rel.split('/').any(|segment| segment == "src") {
+            find_ungated_test_module(&parsed.items)
+        } else {
+            None
+        };
         Ok((rel, count, prod, standalone_public))
     })?;
 
@@ -205,12 +154,8 @@ fn collect_test_ranges(items: &[Item], ranges: &mut Vec<(usize, usize)>) {
             }
             Item::Impl(item) => {
                 for impl_item in &item.items {
-                    let attrs = match impl_item {
-                        ImplItem::Const(i) => &i.attrs,
-                        ImplItem::Fn(f) => &f.attrs,
-                        ImplItem::Type(t) => &t.attrs,
-                        ImplItem::Macro(m) => &m.attrs,
-                        _ => continue,
+                    let Some(attrs) = impl_item_attrs(impl_item) else {
+                        continue;
                     };
                     if has_cfg_test(attrs) {
                         push_span(impl_item.span(), ranges);
@@ -234,6 +179,140 @@ fn collect_test_ranges(items: &[Item], ranges: &mut Vec<(usize, usize)>) {
             _ => {}
         }
     }
+}
+
+fn impl_item_attrs(item: &ImplItem) -> Option<&[syn::Attribute]> {
+    match item {
+        ImplItem::Const(i) => Some(&i.attrs),
+        ImplItem::Fn(f) => Some(&f.attrs),
+        ImplItem::Type(t) => Some(&t.attrs),
+        ImplItem::Macro(m) => Some(&m.attrs),
+        _ => None,
+    }
+}
+
+fn vis_label(vis: &syn::Visibility) -> Option<&'static str> {
+    match vis {
+        syn::Visibility::Public(_) => Some("pub"),
+        syn::Visibility::Restricted(_) => Some("pub(...)"),
+        syn::Visibility::Inherited => None,
+    }
+}
+
+fn has_macro_export(attrs: &[syn::Attribute]) -> bool {
+    attrs
+        .iter()
+        .any(|attr| attr.path().is_ident("macro_export"))
+}
+
+fn self_type_ident(ty: &syn::Type) -> Option<String> {
+    match ty {
+        syn::Type::Path(path) if path.qself.is_none() => {
+            path.path.segments.last().map(|seg| seg.ident.to_string())
+        }
+        syn::Type::Reference(reference) => self_type_ident(&reference.elem),
+        syn::Type::Group(group) => self_type_ident(&group.elem),
+        syn::Type::Paren(paren) => self_type_ident(&paren.elem),
+        _ => None,
+    }
+}
+
+fn find_ungated_test_module(items: &[Item]) -> Option<String> {
+    items.iter().find_map(|item| {
+        if has_cfg_test(item_attrs(item)) {
+            return None;
+        }
+        let Item::Mod(module) = item else {
+            return None;
+        };
+        match &module.content {
+            Some((_, inner)) => find_ungated_test_module(inner),
+            None => {
+                let name = module.ident.to_string();
+                let is_test_mod =
+                    name == "tests" || name.ends_with("_tests") || name.ends_with("_test");
+                is_test_mod.then(|| format!("ungated standalone test module `mod {name};`"))
+            }
+        }
+    })
+}
+
+fn find_production_exposure(items: &[Item]) -> Option<String> {
+    let local_types: std::collections::BTreeSet<String> = items
+        .iter()
+        .filter_map(|item| match item {
+            Item::Struct(i) => Some(i.ident.to_string()),
+            Item::Enum(i) => Some(i.ident.to_string()),
+            Item::Union(i) => Some(i.ident.to_string()),
+            Item::Type(i) => Some(i.ident.to_string()),
+            _ => None,
+        })
+        .collect();
+    items.iter().find_map(|item| {
+        if has_cfg_test(item_attrs(item)) {
+            return None;
+        }
+        match item {
+            Item::Const(i) => vis_label(&i.vis).map(|v| format!("{v} const {}", i.ident)),
+            Item::Enum(i) => vis_label(&i.vis).map(|v| format!("{v} enum {}", i.ident)),
+            Item::Fn(i) => vis_label(&i.vis).map(|v| format!("{v} fn {}", i.sig.ident)),
+            Item::Macro(i) if has_macro_export(&i.attrs) => {
+                let name = i
+                    .ident
+                    .as_ref()
+                    .map(ToString::to_string)
+                    .unwrap_or_else(|| "<macro>".to_string());
+                Some(format!("#[macro_export] {name}"))
+            }
+            Item::Impl(i) => {
+                if let Some((trait_path, _)) = &i.trait_ {
+                    let target_is_local =
+                        self_type_ident(&i.self_ty).is_some_and(|name| local_types.contains(&name));
+                    if !target_is_local {
+                        let trait_name = trait_path
+                            .segments
+                            .last()
+                            .map(|seg| seg.ident.to_string())
+                            .unwrap_or_else(|| "<trait>".to_string());
+                        return Some(format!("impl {trait_name}"));
+                    }
+                }
+                i.items.iter().find_map(|it| {
+                    if impl_item_attrs(it).is_some_and(has_cfg_test) {
+                        return None;
+                    }
+                    match it {
+                        ImplItem::Fn(f) => {
+                            vis_label(&f.vis).map(|v| format!("{v} fn {}", f.sig.ident))
+                        }
+                        ImplItem::Const(c) => {
+                            vis_label(&c.vis).map(|v| format!("{v} const {}", c.ident))
+                        }
+                        ImplItem::Type(t) => {
+                            vis_label(&t.vis).map(|v| format!("{v} type {}", t.ident))
+                        }
+                        _ => None,
+                    }
+                })
+            }
+            Item::Mod(i) => {
+                if let Some(v) = vis_label(&i.vis) {
+                    return Some(format!("{v} mod {}", i.ident));
+                }
+                i.content
+                    .as_ref()
+                    .and_then(|(_, inner)| find_production_exposure(inner))
+            }
+            Item::Static(i) => vis_label(&i.vis).map(|v| format!("{v} static {}", i.ident)),
+            Item::Struct(i) => vis_label(&i.vis).map(|v| format!("{v} struct {}", i.ident)),
+            Item::Trait(i) => vis_label(&i.vis).map(|v| format!("{v} trait {}", i.ident)),
+            Item::TraitAlias(i) => vis_label(&i.vis).map(|v| format!("{v} trait {}", i.ident)),
+            Item::Type(i) => vis_label(&i.vis).map(|v| format!("{v} type {}", i.ident)),
+            Item::Union(i) => vis_label(&i.vis).map(|v| format!("{v} union {}", i.ident)),
+            Item::Use(i) => vis_label(&i.vis).map(|v| format!("{v} use")),
+            _ => None,
+        }
+    })
 }
 
 fn collect_field_ranges(
@@ -383,6 +462,41 @@ mod tests {
             err.contains("exposes production item pub fn exposed"),
             "{err}"
         );
+
+        std::fs::write(
+            temp.path().join("crates/demo/src/exposed_tests.rs"),
+            "pub(crate) fn hidden_prod() {}\n",
+        )
+        .expect("write pub(crate) tests");
+        let err = check_with_baseline(temp.path(), &[]).expect_err("pub(crate) must fail");
+        assert!(
+            err.contains("exposes production item pub(...) fn hidden_prod"),
+            "{err}"
+        );
+
+        std::fs::write(
+            temp.path().join("crates/demo/src/exposed_tests.rs"),
+            "#[macro_export]\nmacro_rules! exported { () => {}; }\n",
+        )
+        .expect("write macro_export tests");
+        let err = check_with_baseline(temp.path(), &[]).expect_err("macro_export must fail");
+        assert!(err.contains("#[macro_export] exported"), "{err}");
+
+        std::fs::write(
+            temp.path().join("crates/demo/src/exposed_tests.rs"),
+            "impl std::fmt::Display for super::ProdType { fn fmt(&self, _: &mut std::fmt::Formatter<'_>) -> std::fmt::Result { Ok(()) } }\n",
+        )
+        .expect("write foreign trait impl");
+        let err = check_with_baseline(temp.path(), &[]).expect_err("foreign trait impl must fail");
+        assert!(err.contains("impl Display"), "{err}");
+
+        std::fs::write(
+            temp.path().join("crates/demo/src/exposed_tests.rs"),
+            "struct LocalDouble;\nimpl std::fmt::Display for LocalDouble { fn fmt(&self, _: &mut std::fmt::Formatter<'_>) -> std::fmt::Result { Ok(()) } }\nimpl super::ProdType { #[cfg(test)] pub fn helper() {} }\n",
+        )
+        .expect("write cfg(test) impl method and local double");
+        check_with_baseline(temp.path(), &[])
+            .expect("cfg(test) impl items and local test-double trait impls must pass");
     }
 
     #[test]

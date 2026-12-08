@@ -60,7 +60,12 @@ pub(crate) struct WorkspaceInventory {
 
 impl WorkspaceInventory {
     pub(crate) fn collect(workspace: &Path) -> Result<Self, String> {
-        let rust_files = crate::hygiene_check::collect_rust_files(workspace)?;
+        let mut rust_files: Vec<PathBuf> = crate::hygiene_check::collect_rust_files(workspace)?
+            .into_iter()
+            .map(|file| xtask::versioning::normalize_path(&file))
+            .collect();
+        rust_files.sort();
+        rust_files.dedup();
         let entries = parallel_try_map(&rust_files, |file| {
             let text =
                 std::fs::read_to_string(file).map_err(|err| format!("{}: {err}", file.display()));
@@ -84,7 +89,8 @@ impl WorkspaceInventory {
     }
 
     pub(crate) fn text(&self, path: &Path) -> Result<std::sync::Arc<String>, String> {
-        match self.contents.get(path) {
+        let normalized = xtask::versioning::normalize_path(path);
+        match self.contents.get(&normalized) {
             Some(Ok(text)) => Ok(text.clone()),
             Some(Err(error)) => Err(error.clone()),
             None => Err(format!("{}: not in workspace inventory", path.display())),
@@ -92,17 +98,21 @@ impl WorkspaceInventory {
     }
 
     pub(crate) fn files_under(&self, dir: &Path) -> Vec<PathBuf> {
+        let normalized = xtask::versioning::normalize_path(dir);
         self.rust_files
             .iter()
-            .filter(|file| file.starts_with(dir))
+            .filter(|file| file.starts_with(&normalized))
             .cloned()
             .collect()
     }
 }
 
 pub(crate) fn normalize_rel(workspace: &Path, path: &Path) -> String {
-    path.strip_prefix(workspace)
-        .unwrap_or(path)
+    let norm_workspace = xtask::versioning::normalize_path(workspace);
+    let norm_path = xtask::versioning::normalize_path(path);
+    norm_path
+        .strip_prefix(&norm_workspace)
+        .unwrap_or(&norm_path)
         .to_string_lossy()
         .replace('\\', "/")
 }
@@ -480,5 +490,40 @@ mod tests {
             .map(|file| normalize_rel(temp.path(), file))
             .collect();
         assert_eq!(rels, vec!["src/a.rs"]);
+    }
+
+    #[test]
+    fn inventory_normalizes_dot_and_relative_dot_subdir_paths() {
+        let dot_inventory = WorkspaceInventory::collect(Path::new(".")).expect("collect dot");
+        assert!(
+            !dot_inventory.files_under(Path::new("src")).is_empty(),
+            "files_under without leading ./ must match entries collected from `.`"
+        );
+        assert!(
+            dot_inventory
+                .text(Path::new("./src/gate_common.rs"))
+                .is_ok(),
+            "text lookup with leading ./ must match normalized inventory keys"
+        );
+        assert!(
+            dot_inventory.text(Path::new("src/gate_common.rs")).is_ok(),
+            "text lookup without leading ./ must match normalized inventory keys"
+        );
+        let sub_inventory =
+            WorkspaceInventory::collect(Path::new("./src")).expect("collect dotted subdir");
+        assert!(
+            !sub_inventory
+                .files_under(Path::new("src/hygiene_check"))
+                .is_empty(),
+            "files_under must match entries collected from `./src`"
+        );
+        assert_eq!(
+            normalize_rel(Path::new("."), Path::new("./src/gate_common.rs")),
+            "src/gate_common.rs"
+        );
+        assert_eq!(
+            normalize_rel(Path::new("./src"), Path::new("src/gate_common.rs")),
+            "gate_common.rs"
+        );
     }
 }

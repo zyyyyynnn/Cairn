@@ -205,8 +205,35 @@ pub(crate) fn runtime_test_name(qualified: &str) -> &str {
 
 pub(crate) fn extract_ci_ignored_test_filters(ci_yml: &str) -> Vec<(usize, String)> {
     fn clean(tok: &str) -> String {
-        tok.trim_matches(['\'', '"', ',', ';', '(', ')'])
+        tok.trim_matches(['\'', '"', ',', ';', '(', ')', '{', '}'])
             .to_string()
+    }
+    fn is_statement_separator(tok: &str) -> bool {
+        matches!(tok, ";" | "|" | "}" | "&&" | "||")
+    }
+    fn is_ps_switch_param(lower: &str) -> bool {
+        matches!(lower, "-verbose" | "-debug" | "-whatif" | "-confirm")
+    }
+    fn is_ps_value_param(lower: &str) -> bool {
+        matches!(
+            lower,
+            "-exe"
+                | "-erroraction"
+                | "-warningaction"
+                | "-informationaction"
+                | "-errorvariable"
+                | "-warningvariable"
+                | "-informationvariable"
+                | "-outvariable"
+                | "-outbuffer"
+                | "-pipelinevariable"
+        )
+    }
+    fn is_libtest_value_option(tok: &str) -> bool {
+        matches!(
+            tok,
+            "--test-threads" | "--format" | "--logfile" | "--skip" | "--color" | "-Z"
+        )
     }
     fn push_filter(filters: &mut Vec<(usize, String)>, line_no: usize, value: Option<String>) {
         match value {
@@ -221,40 +248,79 @@ pub(crate) fn extract_ci_ignored_test_filters(ci_yml: &str) -> Vec<(usize, Strin
             continue;
         }
         let line_no = line_idx + 1;
-        if trimmed.starts_with("function Invoke-IgnoredTest") {
-            continue;
-        }
-        if trimmed.contains("Invoke-IgnoredTest") {
-            let tokens: Vec<&str> = trimmed.split_whitespace().collect();
+        let tokens: Vec<&str> = trimmed.split_whitespace().collect();
+        if let Some(invoke_idx) = tokens
+            .iter()
+            .position(|tok| clean(tok).eq_ignore_ascii_case("invoke-ignoredtest"))
+        {
+            if invoke_idx > 0 && clean(tokens[invoke_idx - 1]).eq_ignore_ascii_case("function") {
+                continue;
+            }
+            let args = &tokens[invoke_idx + 1..];
             let mut named_value = false;
             let mut filter: Option<String> = None;
             let mut malformed = false;
             let mut positionals: Vec<String> = Vec::new();
-            for (idx, tok) in tokens.iter().enumerate() {
-                if idx == 0 {
+            for (idx, raw_tok) in args.iter().enumerate() {
+                if is_statement_separator(raw_tok) {
+                    break;
+                }
+                let ends_stmt = raw_tok.ends_with([';', '}']);
+                let cleaned = clean(raw_tok);
+                if cleaned.is_empty() || cleaned == "2>&1" || cleaned == "1>&2" {
+                    if ends_stmt {
+                        break;
+                    }
                     continue;
                 }
                 if named_value {
                     named_value = false;
+                    if ends_stmt {
+                        break;
+                    }
                     continue;
                 }
-                let cleaned = clean(tok);
-                if cleaned == "-Filter" {
+                let lower = cleaned.to_ascii_lowercase();
+                if lower == "-filter" {
                     if filter.is_some() {
                         malformed = true;
                     }
-                    match tokens.get(idx + 1) {
-                        Some(value) => filter = Some(clean(value)),
-                        None => malformed = true,
+                    match args.get(idx + 1) {
+                        Some(value) if !is_statement_separator(value) => {
+                            filter = Some(clean(value));
+                            named_value = true;
+                        }
+                        _ => malformed = true,
                     }
-                    named_value = true;
-                    continue;
+                } else if let Some(colon_val) = lower
+                    .strip_prefix("-filter:")
+                    .map(|_| &cleaned["-filter:".len()..])
+                {
+                    if filter.is_some() {
+                        malformed = true;
+                    }
+                    filter = Some(clean(colon_val));
+                } else if lower.starts_with('-') && lower.len() > 1 {
+                    if !lower.contains(':') && !is_ps_switch_param(&lower) {
+                        if is_ps_value_param(&lower) {
+                            if args
+                                .get(idx + 1)
+                                .is_some_and(|v| !is_statement_separator(v))
+                            {
+                                named_value = true;
+                            } else {
+                                malformed = true;
+                            }
+                        } else {
+                            malformed = true;
+                        }
+                    }
+                } else {
+                    positionals.push(cleaned);
                 }
-                if cleaned.starts_with('-') && cleaned.len() > 1 {
-                    named_value = true;
-                    continue;
+                if ends_stmt {
+                    break;
                 }
-                positionals.push(cleaned);
             }
             let chosen = if malformed {
                 None
@@ -273,7 +339,6 @@ pub(crate) fn extract_ci_ignored_test_filters(ci_yml: &str) -> Vec<(usize, Strin
             continue;
         }
         if trimmed.contains("--ignored") {
-            let tokens: Vec<&str> = trimmed.split_whitespace().collect();
             if tokens
                 .iter()
                 .any(|tok| tok.trim_matches(['@', '(', ')', ',', '\'', '"']) == "$Filter")
@@ -291,12 +356,44 @@ pub(crate) fn extract_ci_ignored_test_filters(ci_yml: &str) -> Vec<(usize, Strin
                 continue;
             };
             let mut positionals: Vec<String> = Vec::new();
-            for tok in &tokens[exe_idx + 1..] {
-                let cleaned = clean(tok);
-                if cleaned.is_empty() || cleaned.starts_with('-') || cleaned == "2>&1" {
+            let mut skip_value = false;
+            for raw_tok in &tokens[exe_idx + 1..] {
+                if is_statement_separator(raw_tok) {
+                    break;
+                }
+                let ends_stmt = raw_tok.ends_with([';', '}']);
+                let cleaned = clean(raw_tok);
+                if skip_value {
+                    skip_value = false;
+                    if ends_stmt {
+                        break;
+                    }
+                    continue;
+                }
+                if matches!(cleaned.as_str(), ">" | ">>" | "2>" | "1>") {
+                    skip_value = true;
+                    continue;
+                }
+                if cleaned.is_empty() || cleaned == "2>&1" || cleaned == "1>&2" {
+                    if ends_stmt {
+                        break;
+                    }
+                    continue;
+                }
+                if is_libtest_value_option(&cleaned) {
+                    skip_value = true;
+                    continue;
+                }
+                if cleaned.starts_with('-') {
+                    if ends_stmt {
+                        break;
+                    }
                     continue;
                 }
                 positionals.push(cleaned);
+                if ends_stmt {
+                    break;
+                }
             }
             if positionals.is_empty() || positionals.iter().any(|f| f.contains('$')) {
                 filters.push((line_no, String::new()));
@@ -541,5 +638,22 @@ mod extract_tests {
         ] {
             assert_eq!(filters(text), vec![(1, String::new())], "{text}");
         }
+    }
+
+    #[test]
+    fn non_leading_invoke_switches_case_insensitive_filter_and_valued_libtest_opts_parse() {
+        let text = concat!(
+            "if ($run) { Invoke-IgnoredTest -Verbose -Exe $bin -filter 'sub::a_test' }\n",
+            "& Invoke-IgnoredTest -Exe:$bin -Filter:'sub::b_test'\n",
+            "& pkg.exe --ignored --test-threads 1 --format json sub::c_test --exact\n",
+        );
+        assert_eq!(
+            filters(text),
+            vec![
+                (1, "sub::a_test".to_string()),
+                (2, "sub::b_test".to_string()),
+                (3, "sub::c_test".to_string()),
+            ]
+        );
     }
 }

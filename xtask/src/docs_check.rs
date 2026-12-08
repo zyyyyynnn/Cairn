@@ -177,56 +177,111 @@ fn resolve_link(workspace: &Path, source: &Path, target: &str) -> Option<PathBuf
     Some(base.join(target))
 }
 
+fn collect_error_code_consts(
+    items: &[syn::Item],
+    codes: &mut std::collections::BTreeMap<String, u32>,
+    violations: &mut Vec<String>,
+) {
+    for item in items {
+        match item {
+            syn::Item::Const(constant) if matches!(constant.vis, syn::Visibility::Public(_)) => {
+                let name = constant.ident.to_string();
+                if !name.starts_with("ERROR_CODE_") {
+                    continue;
+                }
+                let parsed = match constant.expr.as_ref() {
+                    syn::Expr::Lit(syn::ExprLit {
+                        lit: syn::Lit::Int(lit),
+                        ..
+                    }) => lit.base10_parse::<u32>().ok(),
+                    _ => None,
+                };
+                match parsed {
+                    Some(value) => {
+                        if codes.insert(name.clone(), value).is_some() {
+                            violations.push(format!("duplicate {name} definition in message.rs"));
+                        }
+                    }
+                    None => violations.push(format!(
+                        "{name} in message.rs must have an integer literal value"
+                    )),
+                }
+            }
+            syn::Item::Mod(module) => {
+                if let Some((_, inner)) = &module.content {
+                    collect_error_code_consts(inner, codes, violations);
+                }
+            }
+            _ => {}
+        }
+    }
+}
+
 fn error_code_parity_violations(workspace: &Path) -> Result<Vec<String>, String> {
     use std::collections::BTreeMap;
 
+    let mut violations = Vec::new();
     let message_path = workspace.join("crates/cairn-protocol/src/message.rs");
     let message_text = fs::read_to_string(&message_path)
         .map_err(|error| format!("{}: {error}", message_path.display()))?;
+    let parsed_message = syn::parse_file(&message_text)
+        .map_err(|error| format!("{}: unable to parse Rust: {error}", message_path.display()))?;
     let mut codes: BTreeMap<String, u32> = BTreeMap::new();
-    for line in message_text.lines() {
-        let Some(rest) = line.trim().strip_prefix("pub const ERROR_CODE_") else {
-            continue;
-        };
-        let Some((name, tail)) = rest.split_once(':') else {
-            continue;
-        };
-        let Some(value) = tail
-            .rsplit('=')
-            .next()
-            .and_then(|text| text.trim().trim_end_matches(';').trim().parse::<u32>().ok())
-        else {
-            continue;
-        };
-        codes.insert(format!("ERROR_CODE_{name}"), value);
-    }
+    collect_error_code_consts(&parsed_message.items, &mut codes, &mut violations);
 
     let doc_path = workspace.join("docs/engineering/ipc-security.md");
     let doc_text = fs::read_to_string(&doc_path)
         .map_err(|error| format!("{}: {error}", doc_path.display()))?;
     let mut registered: BTreeMap<String, u32> = BTreeMap::new();
-    for line in doc_text.lines() {
-        if !line.starts_with('|') || !line.contains("ERROR_CODE_") {
+    let mut in_fence = false;
+    for (line_idx, raw) in doc_text.lines().enumerate() {
+        let trimmed = raw.trim();
+        if trimmed.starts_with("```") || trimmed.starts_with("~~~") {
+            in_fence = !in_fence;
             continue;
         }
-        let cells: Vec<&str> = line.split('|').collect();
-        if cells.len() < 3 {
+        if in_fence || !trimmed.starts_with('|') || !trimmed.contains("ERROR_CODE_") {
             continue;
         }
-        let Ok(value) = cells[1].trim().parse::<u32>() else {
+        let cells: Vec<&str> = trimmed
+            .trim_matches('|')
+            .split('|')
+            .map(str::trim)
+            .collect();
+        if cells.len() < 2 {
+            violations.push(format!(
+                "docs/engineering/ipc-security.md:{}: malformed ERROR_CODE_ table row",
+                line_idx + 1
+            ));
+            continue;
+        }
+        let Ok(value) = cells[0].trim_matches('`').trim().parse::<u32>() else {
+            violations.push(format!(
+                "docs/engineering/ipc-security.md:{}: invalid numeric code `{}` in ERROR_CODE_ row",
+                line_idx + 1,
+                cells[0]
+            ));
             continue;
         };
-        let Some(name) = cells[2]
+        let Some(name) = cells[1]
             .split('`')
             .nth(1)
             .filter(|name| name.starts_with("ERROR_CODE_"))
         else {
+            violations.push(format!(
+                "docs/engineering/ipc-security.md:{}: missing backticked `ERROR_CODE_*` name",
+                line_idx + 1
+            ));
             continue;
         };
-        registered.insert(name.to_string(), value);
+        if registered.insert(name.to_string(), value).is_some() {
+            violations.push(format!(
+                "docs/engineering/ipc-security.md:{}: duplicate registration for {name}",
+                line_idx + 1
+            ));
+        }
     }
 
-    let mut violations = Vec::new();
     for (name, value) in &codes {
         match registered.get(name) {
             None => violations.push(format!(
@@ -328,5 +383,34 @@ mod tests {
         std::fs::write(temp.path().join("README.md"), "# readme\n").expect("readme");
         let error = check_docs_summary(temp.path()).expect_err("required pages must exist");
         assert!(error.contains("docs/SPEC.md"), "{error}");
+    }
+
+    #[test]
+    fn error_code_parity_parses_multiline_consts_backticked_codes_and_rejects_duplicates() {
+        let temp = tempfile::tempdir().expect("temp dir");
+        let message_path = temp.path().join("crates/cairn-protocol/src/message.rs");
+        let doc_path = temp.path().join("docs/engineering/ipc-security.md");
+        std::fs::create_dir_all(message_path.parent().expect("parent")).expect("parent");
+        std::fs::create_dir_all(doc_path.parent().expect("parent")).expect("parent");
+
+        std::fs::write(
+            &message_path,
+            "pub const ERROR_CODE_MULTI:\n    u32 = 400; // trailing comment\n",
+        )
+        .expect("write message");
+        std::fs::write(&doc_path, "| `400` | `ERROR_CODE_MULTI` | desc |\n").expect("write doc");
+        let violations = super::error_code_parity_violations(temp.path()).expect("parity");
+        assert!(violations.is_empty(), "{violations:?}");
+
+        std::fs::write(
+            &doc_path,
+            "| 400 | `ERROR_CODE_MULTI` | a |\n| 400 | `ERROR_CODE_MULTI` | b |\n",
+        )
+        .expect("write duplicate doc");
+        let violations = super::error_code_parity_violations(temp.path()).expect("parity");
+        assert!(
+            violations.iter().any(|v| v.contains("duplicate")),
+            "{violations:?}"
+        );
     }
 }
