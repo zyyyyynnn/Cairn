@@ -10,8 +10,7 @@
 //! truncation, so only a short read inside a record proves the stream was cut.
 
 use crate::attribute::{
-    ATTR_BITMAP, ATTR_DATA, AttributeListSource, NonResidentAttrExtent, parse_attribute_list,
-    parse_mft_control_attributes,
+    ATTR_BITMAP, ATTR_DATA, AttributeListSource, parse_attribute_list, parse_mft_control_attributes,
 };
 use crate::boot_sector::{BootSectorError, NtfsBootSector};
 use crate::fixup::{FixupError, RECORD_FLAG_IN_USE, apply_fixup};
@@ -27,6 +26,10 @@ use std::fs::File;
 use std::io::{Read, Seek, SeekFrom};
 use std::path::Path;
 
+mod extents;
+
+use extents::{parse_extents, read_non_resident_runs, resolve_extent_runs};
+
 const MAX_BITMAP_BYTES: usize = 256 * 1024 * 1024;
 const MAX_ATTRIBUTE_LIST_BYTES: usize = 16 * 1024 * 1024;
 const STANDALONE_DEFAULT_RECORD_SIZE: usize = 1024;
@@ -34,6 +37,22 @@ const STANDALONE_DEFAULT_SECTOR_SIZE: usize = 512;
 const LIVE_RECORD_RETRY_ATTEMPTS: usize = 2;
 /// Maximum number of corrupt records per scan allowed to trigger single-record retry reads.
 pub const MAX_SCAN_RECORD_RETRIES: usize = 64;
+
+pub(super) fn invalid_offset() -> VolumeError {
+    VolumeError::Runlist(RunlistError::InvalidOffset)
+}
+
+fn invalid_geometry() -> VolumeError {
+    VolumeError::BootSector(BootSectorError::InvalidGeometry)
+}
+
+pub(super) fn mul_offset(value: u64, factor: u64) -> Result<u64, VolumeError> {
+    value.checked_mul(factor).ok_or_else(invalid_offset)
+}
+
+pub(super) fn add_offset(value: u64, addend: u64) -> Result<u64, VolumeError> {
+    value.checked_add(addend).ok_or_else(invalid_offset)
+}
 
 /// Random-access block reader abstraction used across live volumes, offline images, and tests.
 pub trait BlockReader {
@@ -142,7 +161,7 @@ enum MftSourceLayout {
     },
 }
 
-fn read_at_exact_or_eof<R: BlockReader + ?Sized>(
+pub(super) fn read_at_exact_or_eof<R: BlockReader + ?Sized>(
     reader: &mut R,
     mut offset: u64,
     buf: &mut [u8],
@@ -154,7 +173,12 @@ fn read_at_exact_or_eof<R: BlockReader + ?Sized>(
             break;
         }
         total += n;
-        offset = offset.saturating_add(n as u64);
+        offset = offset.checked_add(n as u64).ok_or_else(|| {
+            std::io::Error::new(
+                std::io::ErrorKind::InvalidInput,
+                "block read offset overflow",
+            )
+        })?;
     }
     Ok(total)
 }
@@ -165,130 +189,41 @@ fn bitmap_has_bit(bits: &[u8], rec_num: u64) -> bool {
     byte_idx < bits.len() && (bits[byte_idx] & (1u8 << (rec_num % 8))) != 0
 }
 
+fn bitmap_zero_bits(bits: &[u8], start: u64, end: u64) -> u64 {
+    if end <= start {
+        return 0;
+    }
+    let covered_end = end.min((bits.len() as u64).saturating_mul(8));
+    let mut zeros = end.saturating_sub(covered_end.max(start));
+    if start >= covered_end {
+        return zeros;
+    }
+    let first_byte = (start / 8) as usize;
+    let last_byte = ((covered_end - 1) / 8) as usize;
+    for (offset, byte) in bits[first_byte..=last_byte].iter().enumerate() {
+        let idx = first_byte + offset;
+        let mut mask = !0u8;
+        if idx == first_byte {
+            mask &= !0u8 << (start % 8);
+        }
+        if idx == last_byte {
+            let rem = covered_end % 8;
+            if rem != 0 {
+                mask &= (1u8 << rem) - 1;
+            }
+        }
+        let included = byte & mask;
+        zeros += u64::from(included.count_zeros()) - u64::from(8 - mask.count_ones());
+    }
+    zeros
+}
+
 #[inline]
 fn should_parse_record(rec_num: u64, bitmap: Option<&[u8]>, skip_system_records: bool) -> bool {
     if skip_system_records && rec_num < 24 {
         return false;
     }
     bitmap.is_none_or(|bits| bitmap_has_bit(bits, rec_num))
-}
-
-struct ResolvedExtent {
-    lowest_vcn: u64,
-    cluster_count: u64,
-    real_size: u64,
-    runs: Vec<DataRun>,
-}
-
-fn parse_extents(extents: Vec<NonResidentAttrExtent>) -> Result<Vec<ResolvedExtent>, VolumeError> {
-    let mut resolved = Vec::with_capacity(extents.len());
-    for extent in extents {
-        let runs = parse_runlist(&extent.runlist_bytes, 0)?;
-        let cluster_count = runs
-            .iter()
-            .try_fold(0u64, |acc, run| acc.checked_add(run.cluster_count))
-            .ok_or(VolumeError::Runlist(RunlistError::InvalidOffset))?;
-        resolved.push(ResolvedExtent {
-            lowest_vcn: extent.lowest_vcn,
-            cluster_count,
-            real_size: extent.real_size,
-            runs,
-        });
-    }
-    resolved.sort_by_key(|extent| extent.lowest_vcn);
-    Ok(resolved)
-}
-
-fn resolve_extent_runs(
-    extents: &[ResolvedExtent],
-    stop_on_gap: bool,
-) -> Result<(Vec<DataRun>, Option<u64>), VolumeError> {
-    let mut merged = Vec::new();
-    let mut expected_vcn = 0u64;
-    let mut real_size = None;
-
-    for extent in extents {
-        if extent.lowest_vcn < expected_vcn {
-            return Err(VolumeError::Runlist(RunlistError::InvalidOffset));
-        }
-        if extent.lowest_vcn > expected_vcn {
-            if stop_on_gap {
-                break;
-            }
-            return Err(VolumeError::Runlist(RunlistError::InvalidOffset));
-        }
-        if extent.lowest_vcn == 0 {
-            real_size = Some(extent.real_size);
-        }
-        expected_vcn = expected_vcn
-            .checked_add(extent.cluster_count)
-            .ok_or(VolumeError::Runlist(RunlistError::InvalidOffset))?;
-        merged.extend_from_slice(&extent.runs);
-    }
-
-    Ok((merged, real_size))
-}
-
-fn read_non_resident_runs<R: BlockReader + ?Sized>(
-    reader: &mut R,
-    bytes_per_cluster: u64,
-    runs: &[DataRun],
-    declared_size: u64,
-    max_bytes: usize,
-    stream_name: &str,
-) -> Result<Vec<u8>, VolumeError> {
-    let target_len = usize::try_from(declared_size)
-        .ok()
-        .filter(|&len| len <= max_bytes)
-        .ok_or(VolumeError::Runlist(RunlistError::InvalidOffset))?;
-    let mut out = vec![0u8; target_len];
-
-    let cluster_len = usize::try_from(bytes_per_cluster).unwrap_or(4096).max(512);
-    let chunk_cap = ((64 * 1024) / cluster_len).max(1) * cluster_len;
-    let mut staging = vec![0u8; chunk_cap];
-    let mut written = 0usize;
-
-    for run in runs {
-        if written >= target_len {
-            break;
-        }
-        let run_bytes_total = run.cluster_count.saturating_mul(bytes_per_cluster);
-        let run_needed =
-            (target_len - written).min(usize::try_from(run_bytes_total).unwrap_or(usize::MAX));
-        match run.lcn {
-            None => {
-                written += run_needed;
-            }
-            Some(lcn) => {
-                let mut offset = lcn.saturating_mul(bytes_per_cluster);
-                let mut remaining_in_run = run_needed;
-                while remaining_in_run > 0 {
-                    let clusters_for_rem =
-                        (remaining_in_run.div_ceil(cluster_len) * cluster_len).min(chunk_cap);
-                    let read_bytes =
-                        read_at_exact_or_eof(reader, offset, &mut staging[..clusters_for_rem])?;
-                    if read_bytes == 0 {
-                        break;
-                    }
-                    let take = remaining_in_run.min(read_bytes);
-                    out[written..written + take].copy_from_slice(&staging[..take]);
-                    written += take;
-                    remaining_in_run -= take;
-                    offset = offset.saturating_add(read_bytes as u64);
-                }
-            }
-        }
-    }
-
-    if written < target_len {
-        return Err(std::io::Error::new(
-            std::io::ErrorKind::UnexpectedEof,
-            format!("non-resident {stream_name} read {written} of {target_len} bytes"),
-        )
-        .into());
-    }
-
-    Ok(out)
 }
 
 fn read_aligned_mft_record<R: BlockReader + ?Sized>(
@@ -300,16 +235,21 @@ fn read_aligned_mft_record<R: BlockReader + ?Sized>(
     let sector = sector_size.max(512) as u64;
     let aligned_offset = offset - (offset % sector);
     let delta = (offset - aligned_offset) as usize;
-    let aligned_len = (delta + rec_size).next_multiple_of(sector as usize);
+    let needed = delta.checked_add(rec_size).ok_or_else(invalid_geometry)?;
+    let sector_usize = sector as usize;
+    let aligned_len = needed
+        .div_ceil(sector_usize)
+        .checked_mul(sector_usize)
+        .ok_or_else(invalid_geometry)?;
     let mut aligned_buf = vec![0u8; aligned_len];
     let read_n = read_at_exact_or_eof(reader, aligned_offset, &mut aligned_buf)?;
-    if read_n < delta + rec_size {
+    if read_n < needed {
         return Err(VolumeError::TruncatedMftRecord {
             read: read_n.saturating_sub(delta),
             expected: rec_size,
         });
     }
-    Ok(aligned_buf[delta..delta + rec_size].to_vec())
+    Ok(aligned_buf[delta..needed].to_vec())
 }
 
 fn locate_physical_record_offset(
@@ -351,7 +291,9 @@ fn locate_volume_runs<R: BlockReader + ?Sized>(
     let bytes_per_cluster = boot_sector.bytes_per_cluster();
     let rec_size = boot_sector.mft_record_size as usize;
     let sector_size = boot_sector.bytes_per_sector as usize;
-    let mft_start_offset = (boot_sector.mft_start_lcn as u64).saturating_mul(bytes_per_cluster);
+    let mft_start_offset = (boot_sector.mft_start_lcn as u64)
+        .checked_mul(bytes_per_cluster)
+        .ok_or_else(invalid_geometry)?;
     let mut record0_buf = read_aligned_mft_record(reader, mft_start_offset, rec_size, sector_size)?;
     apply_fixup(&mut record0_buf, sector_size)?;
     let record0_seq = u16::from_le_bytes([record0_buf[0x10], record0_buf[0x11]]);
@@ -447,8 +389,7 @@ fn locate_volume_runs<R: BlockReader + ?Sized>(
     } else if !bitmap_extents.is_empty() {
         let resolved_bitmap = parse_extents(bitmap_extents)?;
         let (bitmap_runs, bitmap_real_size) = resolve_extent_runs(&resolved_bitmap, false)?;
-        let target_size =
-            bitmap_real_size.ok_or(VolumeError::Runlist(RunlistError::InvalidOffset))?;
+        let target_size = bitmap_real_size.ok_or_else(invalid_offset)?;
         Some(read_non_resident_runs(
             reader,
             bytes_per_cluster,
@@ -665,7 +606,7 @@ fn scan_contiguous_range<R: BlockReader + ?Sized>(
 ) -> Result<bool, VolumeError> {
     let record_size = range.record_size;
     if record_size == 0 {
-        return Err(VolumeError::BootSector(BootSectorError::InvalidGeometry));
+        return Err(invalid_geometry());
     }
     let sector_size = range.sector_size;
     let options = range.options;
@@ -674,7 +615,7 @@ fn scan_contiguous_range<R: BlockReader + ?Sized>(
     let chunk_bytes = usize::try_from(chunk_records)
         .ok()
         .and_then(|n| n.checked_mul(record_size))
-        .ok_or(VolumeError::BootSector(BootSectorError::InvalidGeometry))?;
+        .ok_or_else(invalid_geometry)?;
     if buffer.len() < chunk_bytes {
         buffer.resize(chunk_bytes, 0);
     }
@@ -685,21 +626,18 @@ fn scan_contiguous_range<R: BlockReader + ?Sized>(
 
     while remaining > 0 {
         let win_recs = remaining.min(chunk_records) as usize;
-        let win_end = rec_cursor + win_recs as u64;
+        let win_end = add_offset(rec_cursor, win_recs as u64)?;
 
         let any_needed = (rec_cursor..win_end)
             .any(|r| should_parse_record(r, bitmap, options.skip_system_records));
 
         if !any_needed {
             if let Some(bits) = bitmap {
-                let unallocated = (rec_cursor..win_end)
-                    .filter(|&r| !bitmap_has_bit(bits, r))
-                    .count() as u64;
-                result.stats.bitmap_skipped_records += unallocated;
+                result.stats.bitmap_skipped_records += bitmap_zero_bits(bits, rec_cursor, win_end);
             }
             rec_cursor = win_end;
             remaining -= win_recs as u64;
-            offset_cursor = offset_cursor.saturating_add((win_recs * record_size) as u64);
+            offset_cursor = add_offset(offset_cursor, (win_recs * record_size) as u64)?;
             continue;
         }
 
@@ -716,12 +654,9 @@ fn scan_contiguous_range<R: BlockReader + ?Sized>(
             return Ok(true);
         }
 
-        let actual_end = rec_cursor + records_in_buf as u64;
+        let actual_end = add_offset(rec_cursor, records_in_buf as u64)?;
         if let Some(bits) = bitmap {
-            let unallocated = (rec_cursor..actual_end)
-                .filter(|&r| !bitmap_has_bit(bits, r))
-                .count() as u64;
-            result.stats.bitmap_skipped_records += unallocated;
+            result.stats.bitmap_skipped_records += bitmap_zero_bits(bits, rec_cursor, actual_end);
         }
 
         let parsed: Vec<(u64, usize, Result<ParsedMftRecord, MftError>)> = buffer
@@ -771,7 +706,7 @@ fn scan_contiguous_range<R: BlockReader + ?Sized>(
 
         rec_cursor = actual_end;
         remaining -= records_in_buf as u64;
-        offset_cursor = offset_cursor.saturating_add((records_in_buf * record_size) as u64);
+        offset_cursor = add_offset(offset_cursor, (records_in_buf * record_size) as u64)?;
 
         if records_in_buf < win_recs {
             if range.allow_eof {
@@ -798,7 +733,10 @@ pub fn scan_mft_from_reader<R: BlockReader + ?Sized>(
 ) -> Result<MftScanResult, VolumeError> {
     let layout = detect_mft_layout(reader)?;
     let chunk_records = options.chunk_records.max(1);
-    let mut buffer = vec![0u8; chunk_records * layout.record_size];
+    let buffer_len = chunk_records
+        .checked_mul(layout.record_size)
+        .ok_or_else(invalid_geometry)?;
+    let mut buffer = vec![0u8; buffer_len];
     let mut result = MftScanResult::default();
     let mut assembly = MultiRecordAssembly::new(options.skip_system_records);
     let mut remaining_retries = MAX_SCAN_RECORD_RETRIES;
@@ -817,7 +755,7 @@ pub fn scan_mft_from_reader<R: BlockReader + ?Sized>(
                 {
                     break;
                 }
-                let run_bytes = run.cluster_count.saturating_mul(bytes_per_cluster);
+                let run_bytes = mul_offset(run.cluster_count, bytes_per_cluster)?;
                 let mut run_records = run_bytes / layout.record_size as u64;
                 if let Some(cap) = total_records_cap {
                     run_records = run_records.min(cap.saturating_sub(current_record_num));
@@ -827,16 +765,15 @@ pub fn scan_mft_from_reader<R: BlockReader + ?Sized>(
                 }
 
                 let Some(lcn) = run.lcn else {
+                    let run_end = add_offset(current_record_num, run_records)?;
                     if let Some(bits) = bitmap {
                         result.stats.bitmap_skipped_records +=
-                            (current_record_num..current_record_num + run_records)
-                                .filter(|&r| !bitmap_has_bit(bits, r))
-                                .count() as u64;
+                            bitmap_zero_bits(bits, current_record_num, run_end);
                     }
-                    current_record_num += run_records;
+                    current_record_num = run_end;
                     continue;
                 };
-                let run_offset = lcn.saturating_mul(bytes_per_cluster);
+                let run_offset = mul_offset(lcn, bytes_per_cluster)?;
                 let _hit_eof = scan_contiguous_range(
                     reader,
                     ContiguousRange {
@@ -854,7 +791,7 @@ pub fn scan_mft_from_reader<R: BlockReader + ?Sized>(
                     &mut result,
                     &mut remaining_retries,
                 )?;
-                current_record_num += run_records;
+                current_record_num = add_offset(current_record_num, run_records)?;
             }
             if let Some(cap) = total_records_cap {
                 result.stats.truncated_records = result
@@ -915,9 +852,9 @@ pub fn scan_mft_from_reader<R: BlockReader + ?Sized>(
                     if hit_eof {
                         break;
                     }
-                    rec_cursor += step;
+                    rec_cursor = rec_cursor.checked_add(step).ok_or_else(invalid_offset)?;
                     offset_cursor =
-                        offset_cursor.saturating_add((chunk_records * layout.record_size) as u64);
+                        add_offset(offset_cursor, (chunk_records * layout.record_size) as u64)?;
                 }
             }
         }
@@ -970,9 +907,20 @@ mod tests {
     }
 
     #[test]
+    fn bitmap_zero_bits_counts_partial_and_uncovered_ranges() {
+        let bits = [0b1010_0101u8, 0b0000_1111];
+        assert_eq!(bitmap_zero_bits(&bits, 0, 8), 4);
+        assert_eq!(bitmap_zero_bits(&bits, 3, 11), 3);
+        assert_eq!(bitmap_zero_bits(&bits, 8, 16), 4);
+        assert_eq!(bitmap_zero_bits(&bits, 14, 20), 6);
+        assert_eq!(bitmap_zero_bits(&bits, 20, 20), 0);
+        assert_eq!(bitmap_zero_bits(&[], 0, 5), 5);
+    }
+
+    #[test]
     fn corrupt_record0_runlist_and_non_resident_bitmap_fail_without_panicking() {
         let mut reader = SliceBlockReader::new(&[]);
-        read_non_resident_runs(
+        let err = read_non_resident_runs(
             &mut reader,
             4096,
             &[DataRun {
@@ -984,6 +932,10 @@ mod tests {
             "$BITMAP",
         )
         .expect_err("a short non-resident bitmap read must fail");
+        assert!(
+            matches!(&err, VolumeError::Io(io_err) if io_err.kind() == std::io::ErrorKind::UnexpectedEof),
+            "early EOF must surface UnexpectedEof, got {err:?}"
+        );
 
         read_non_resident_runs(
             &mut reader,
