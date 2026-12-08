@@ -60,23 +60,33 @@ struct WorkerCli {
     clear: bool,
 }
 
+enum IndexOneOutcome {
+    Indexed,
+    ExtractFailed(crate::extractor::ExtractError),
+    IndexFailed(cairn_content::ContentIndexError),
+}
+
 fn extract_and_index(
     writer: &ContentWriter,
     task: &ContentIndexTask,
     max_bytes: usize,
-) -> Result<(), String> {
-    let body = crate::extractor::extract_file_text(Path::new(&task.path), max_bytes)
-        .map_err(|err| err.to_string())?;
-    writer
-        .index_document_deferred(
-            task.volume_id,
-            task.frn,
-            task.size,
-            task.modified_ts,
-            &task.path,
-            &body,
-        )
-        .map_err(|err| err.to_string())
+) -> Result<IndexOneOutcome, cairn_content::ContentIndexError> {
+    let body = match crate::extractor::extract_file_text(Path::new(&task.path), max_bytes) {
+        Ok(body) => body,
+        Err(err) => return Ok(IndexOneOutcome::ExtractFailed(err)),
+    };
+    match writer.index_document_deferred(
+        task.volume_id,
+        task.frn,
+        task.size,
+        task.modified_ts,
+        &task.path,
+        &body,
+    ) {
+        Ok(()) => Ok(IndexOneOutcome::Indexed),
+        Err(err @ cairn_content::ContentIndexError::WriterPoisoned) => Err(err),
+        Err(err) => Ok(IndexOneOutcome::IndexFailed(err)),
+    }
 }
 
 fn for_each_non_empty_line<R: BufRead, E>(
@@ -125,18 +135,22 @@ fn apply_batches<RB: BufRead, RD: BufRead>(
     if let Some(batch_reader) = batch {
         for_each_non_empty_line(batch_reader, |line| {
             let task: ContentIndexTask = serde_json::from_str(line)?;
-            match extract_and_index(writer, &task, max_bytes) {
-                Ok(()) => processed += 1,
-                Err(err) => {
+            match extract_and_index(writer, &task, max_bytes)? {
+                IndexOneOutcome::Indexed => processed += 1,
+                IndexOneOutcome::ExtractFailed(err) => {
                     failed += 1;
                     info!("Skipped {}: {err}", task.path);
+                }
+                IndexOneOutcome::IndexFailed(err) => {
+                    failed += 1;
+                    info!("Indexing failed {}: {err}", task.path);
                 }
             }
             Ok::<(), Box<dyn std::error::Error>>(())
         })?;
     }
 
-    if clear || !deletions.is_empty() || processed > 0 {
+    if clear || !deletions.is_empty() || processed > 0 || failed > 0 {
         writer.commit()?;
     }
 

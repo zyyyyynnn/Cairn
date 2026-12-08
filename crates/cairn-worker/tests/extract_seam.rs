@@ -2,7 +2,7 @@
 // Copyright (c) 2026 Cairn Contributors
 // SPDX-License-Identifier: Apache-2.0
 
-//! Integration seam tests for isolated extended property extraction (`IDX-12`).
+//! Integration seam tests for isolated extended property extraction.
 
 // See docs/engineering/testing.md#二进制夹具偏移
 
