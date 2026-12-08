@@ -133,7 +133,7 @@ impl CairnClient {
         io_timeout: Duration,
     ) -> Result<Self, ClientError> {
         let max_retries = 10;
-        let deadline = Instant::now() + io_timeout;
+        let deadline = Instant::now().checked_add(io_timeout);
         let mut delay = Duration::from_millis(50);
         let mut attempt = 0;
 
@@ -147,7 +147,11 @@ impl CairnClient {
                         server_protocol_version: 0,
                         caller_is_admin: false,
                     };
-                    let remaining = deadline.saturating_duration_since(Instant::now());
+                    let remaining = deadline
+                        .map_or(io_timeout, |d| d.saturating_duration_since(Instant::now()));
+                    if remaining.is_zero() {
+                        return Err(ClientError::Timeout);
+                    }
                     client.hello_with_timeout(remaining).await?;
                     return Ok(client);
                 }
@@ -156,7 +160,8 @@ impl CairnClient {
                         return Err(ClientError::ConnectFailed(e));
                     }
                     attempt += 1;
-                    let remaining = deadline.saturating_duration_since(Instant::now());
+                    let remaining = deadline
+                        .map_or(io_timeout, |d| d.saturating_duration_since(Instant::now()));
                     if attempt >= max_retries || remaining.is_zero() {
                         return Err(ClientError::ConnectFailed(e));
                     }
