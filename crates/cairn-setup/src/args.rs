@@ -17,7 +17,6 @@ const SHA256_HEX_LENGTH: usize = 64;
 const INSTALL_DIR_FLAG: &str = "--install-dir";
 const PROGRAM_FILES_FLAG: &str = "--program-files";
 
-/// Presentation of an accepted setup command line.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum SetupMode {
     /// Open the GPUI installer window.
@@ -26,7 +25,6 @@ pub enum SetupMode {
     Quiet,
 }
 
-/// A parsed `CairnSetup` command line.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct SetupArguments {
     pub mode: SetupMode,
@@ -43,9 +41,7 @@ pub struct UninstallArguments {
 /// A parsed `CairnInstallGuard` command line. Both folder arguments are mandatory.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct GuardArguments {
-    /// The install folder the MSI received.
     pub install_dir: String,
-    /// The Program Files root the folder must live under.
     pub program_files: String,
 }
 

@@ -421,11 +421,6 @@ impl SetupMotion {
         self.page_phase != PagePhase::Settled
     }
 
-    #[cfg(test)]
-    pub(crate) fn path_notice_epoch(&self) -> u64 {
-        self.path_notice_epoch
-    }
-
     pub(crate) fn caption(&self) -> &CaptionSwap {
         &self.caption
     }
@@ -436,11 +431,6 @@ impl SetupMotion {
 
     pub(crate) fn path_error(&self) -> Option<PathProblem> {
         self.path_error
-    }
-
-    #[cfg(test)]
-    pub(crate) fn path_error_previous(&self) -> Option<PathProblem> {
-        self.path_error_previous
     }
 }
 
@@ -953,44 +943,6 @@ mod tests {
     use gpui_kit::gpui::px;
 
     #[test]
-    fn progress_never_moves_backwards_when_msi_resets_an_action() {
-        assert_eq!(progress_percent(None, 0, 100), Some(0.0));
-        assert_eq!(progress_percent(Some(42.0), 0, 100), Some(42.0));
-        let forward = progress_percent(Some(42.0), 60, 100).expect("known total");
-        assert!((forward - 60.0).abs() < 0.001, "{forward}");
-        assert_eq!(progress_percent(Some(60.0), 10, 100), Some(60.0));
-        assert_eq!(progress_percent(Some(60.0), 0, 0), None);
-    }
-
-    #[test]
-    fn the_working_bar_never_claims_completion() {
-        assert_eq!(visible_progress(None), 0.0);
-        assert_eq!(visible_progress(Some(42.0)), 42.0);
-        assert_eq!(visible_progress(Some(100.0)), 99.0);
-    }
-
-    #[test]
-    fn caption_swap_deduplicates_and_resets_the_outgoing_caption() {
-        let mut motion = SetupMotion::new("Preparing", None);
-        assert_eq!(motion.caption().previous, None);
-
-        motion.set_caption("Preparing");
-        assert_eq!(motion.caption().previous, None);
-
-        motion.set_caption("Copying files");
-        assert_eq!(motion.caption().previous.as_deref(), Some("Preparing"));
-        assert_eq!(motion.caption().current().as_ref(), "Copying files");
-
-        motion.reset_progress("Preparing");
-        assert_eq!(motion.caption().previous, None);
-        assert_eq!(motion.caption().current().as_ref(), "Preparing");
-
-        motion.set_caption("Finishing");
-        assert_eq!(motion.caption().previous.as_deref(), Some("Preparing"));
-        assert_eq!(motion.caption().current().as_ref(), "Finishing");
-    }
-
-    #[test]
     fn morph_epoch_marks_each_determinate_stretch() {
         let mut motion = SetupMotion::new("Preparing", None);
         assert_eq!(motion.percent.morph_epoch(), None);
@@ -1028,21 +980,59 @@ mod tests {
 
         let mut motion = SetupMotion::new("Preparing", None);
         assert_eq!(motion.path_error(), None);
-        assert_eq!(motion.path_error_previous(), None);
-        let epoch = motion.path_notice_epoch();
+        assert_eq!(motion.path_error_previous, None);
+        let epoch = motion.path_notice_epoch;
 
         motion.set_path_error(Some(PathProblem::Empty));
         assert_eq!(motion.path_error(), Some(PathProblem::Empty));
-        assert_eq!(motion.path_error_previous(), None);
-        assert_eq!(motion.path_notice_epoch(), epoch + 1);
+        assert_eq!(motion.path_error_previous, None);
+        assert_eq!(motion.path_notice_epoch, epoch + 1);
 
         motion.set_path_error(Some(PathProblem::Empty));
-        assert_eq!(motion.path_error_previous(), None);
-        assert_eq!(motion.path_notice_epoch(), epoch + 1);
+        assert_eq!(motion.path_error_previous, None);
+        assert_eq!(motion.path_notice_epoch, epoch + 1);
 
         motion.set_path_error(None);
         assert_eq!(motion.path_error(), None);
-        assert_eq!(motion.path_error_previous(), Some(PathProblem::Empty));
+        assert_eq!(motion.path_error_previous, Some(PathProblem::Empty));
+    }
+
+    #[test]
+    fn progress_never_moves_backwards_when_msi_resets_an_action() {
+        assert_eq!(progress_percent(None, 0, 100), Some(0.0));
+        assert_eq!(progress_percent(Some(42.0), 0, 100), Some(42.0));
+        let forward = progress_percent(Some(42.0), 60, 100).expect("known total");
+        assert!((forward - 60.0).abs() < 0.001, "{forward}");
+        assert_eq!(progress_percent(Some(60.0), 10, 100), Some(60.0));
+        assert_eq!(progress_percent(Some(60.0), 0, 0), None);
+    }
+
+    #[test]
+    fn the_working_bar_never_claims_completion() {
+        assert_eq!(visible_progress(None), 0.0);
+        assert_eq!(visible_progress(Some(42.0)), 42.0);
+        assert_eq!(visible_progress(Some(100.0)), 99.0);
+    }
+
+    #[test]
+    fn caption_swap_deduplicates_and_resets_the_outgoing_caption() {
+        let mut motion = SetupMotion::new("Preparing", None);
+        assert_eq!(motion.caption().previous, None);
+
+        motion.set_caption("Preparing");
+        assert_eq!(motion.caption().previous, None);
+
+        motion.set_caption("Copying files");
+        assert_eq!(motion.caption().previous.as_deref(), Some("Preparing"));
+        assert_eq!(motion.caption().current().as_ref(), "Copying files");
+
+        motion.reset_progress("Preparing");
+        assert_eq!(motion.caption().previous, None);
+        assert_eq!(motion.caption().current().as_ref(), "Preparing");
+
+        motion.set_caption("Finishing");
+        assert_eq!(motion.caption().previous.as_deref(), Some("Preparing"));
+        assert_eq!(motion.caption().current().as_ref(), "Finishing");
     }
 
     #[test]

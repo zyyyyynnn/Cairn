@@ -259,3 +259,21 @@ pub(super) fn is_stale_staging_entry(name: &str, age: std::time::Duration) -> bo
     const A_DAY: std::time::Duration = std::time::Duration::from_secs(24 * 60 * 60);
     age >= A_DAY && name.starts_with("payload-")
 }
+
+#[cfg(test)]
+mod tests {
+    use super::STAGING_SDDL;
+
+    #[test]
+    fn staging_sddl_admits_only_system_and_administrators() {
+        assert_eq!(STAGING_SDDL, "O:BAD:P(A;OICI;GA;;;SY)(A;OICI;GA;;;BA)");
+        assert!(
+            !STAGING_SDDL.contains("(D;"),
+            "no deny ACEs: {STAGING_SDDL}"
+        );
+        assert!(
+            !STAGING_SDDL.contains("(AU;"),
+            "no audit ACEs: {STAGING_SDDL}"
+        );
+    }
+}

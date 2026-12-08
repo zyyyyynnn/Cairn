@@ -121,17 +121,12 @@ pub const ARP_REGISTRY_KEY: &str = r"Software\Microsoft\Windows\CurrentVersion\U
 /// The product's own `HKLM` key for the installed version, install folder, and product code.
 pub const PRODUCT_REGISTRY_KEY: &str = r"Software\Cairn";
 
-/// The installed desktop application.
 pub const PRODUCT_APP: &str = identity::APP_EXE_NAME;
-/// The LocalSystem indexing service host.
 pub const PRODUCT_SERVICE: &str = identity::SERVICE_EXE_NAME;
-/// The command-line client.
 pub const PRODUCT_CLI: &str = identity::CLI_EXE_NAME;
-/// The property-extraction worker.
 pub const PRODUCT_WORKER: &str = identity::WORKER_EXE_NAME;
 /// The outer installer that carries the MSI payload and is never installed by the MSI.
 pub const PRODUCT_SETUP: &str = identity::SETUP_EXE_NAME;
-/// The product-owned Apps & features entry.
 pub const PRODUCT_UNINSTALLER: &str = identity::UNINSTALLER_EXE_NAME;
 
 /// Every file packaging stages into one release. It is the single source for the MSI file
