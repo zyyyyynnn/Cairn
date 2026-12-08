@@ -37,30 +37,31 @@ pub(super) trait WorkerProcessPort {
         deletions: &[(u64, u64)],
         clear: bool,
     ) -> BatchOutcome;
+}
 
-    fn wait_before_retry(&self) -> bool;
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum WorkerRunMode {
+    Batch,
+    Clear,
 }
 
 pub(super) struct SubprocessWorkerPort<'a> {
     engine: &'a MultiVolumeEngine,
-    cancel: &'a AtomicBool,
-    shutdown: &'a AtomicBool,
+    mode: WorkerRunMode,
 }
 
 impl<'a> SubprocessWorkerPort<'a> {
     pub(super) fn new(engine: &'a MultiVolumeEngine) -> Self {
         Self {
             engine,
-            cancel: engine.content_pipeline.cancel_flag(),
-            shutdown: engine.content_pipeline.shutdown_flag(),
+            mode: WorkerRunMode::Batch,
         }
     }
 
     pub(super) fn for_clear(engine: &'a MultiVolumeEngine) -> Self {
         Self {
             engine,
-            cancel: engine.content_pipeline.shutdown_flag(),
-            shutdown: engine.content_pipeline.shutdown_flag(),
+            mode: WorkerRunMode::Clear,
         }
     }
 }
@@ -72,13 +73,18 @@ impl WorkerProcessPort for SubprocessWorkerPort<'_> {
         deletions: &[(u64, u64)],
         clear: bool,
     ) -> BatchOutcome {
+        let (cancel, shutdown) = match self.mode {
+            WorkerRunMode::Batch => (
+                self.engine.content_pipeline.cancel_flag(),
+                self.engine.content_pipeline.shutdown_flag(),
+            ),
+            WorkerRunMode::Clear => (
+                self.engine.content_pipeline.shutdown_flag(),
+                self.engine.content_pipeline.shutdown_flag(),
+            ),
+        };
         self.engine
-            .run_worker_process(tasks, deletions, clear, self.cancel, self.shutdown)
-    }
-
-    fn wait_before_retry(&self) -> bool {
-        std::thread::sleep(Duration::from_millis(250));
-        !(self.cancel.load(Ordering::SeqCst) || self.shutdown.load(Ordering::SeqCst))
+            .run_worker_process(tasks, deletions, clear, cancel, shutdown)
     }
 }
 
@@ -94,6 +100,19 @@ impl MultiVolumeEngine {
         clear: bool,
     ) -> BatchOutcome {
         self.run_worker_batch_with(&SubprocessWorkerPort::new(self), tasks, deletions, clear)
+    }
+
+    fn wait_before_worker_retry(&self) -> bool {
+        for _ in 0..25 {
+            if self.content_pipeline.is_cancelled()
+                || self.content_pipeline.shutdown_flag().load(Ordering::SeqCst)
+            {
+                return false;
+            }
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        !(self.content_pipeline.is_cancelled()
+            || self.content_pipeline.shutdown_flag().load(Ordering::SeqCst))
     }
 
     pub(super) fn run_worker_batch_with(
@@ -112,7 +131,7 @@ impl MultiVolumeEngine {
             "CairnWorker hit a transient sharing error; releasing the searcher and retrying once: {err}"
         );
         self.drop_content_searcher();
-        if !port.wait_before_retry() {
+        if !self.wait_before_worker_retry() {
             return BatchOutcome::Cancelled;
         }
         port.run_batch(tasks, deletions, clear)
