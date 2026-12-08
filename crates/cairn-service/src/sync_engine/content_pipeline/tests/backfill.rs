@@ -1397,7 +1397,10 @@ fn worker_port_full_backfill_retries_transient_failure() {
         ) -> BatchOutcome {
             assert!(clear);
             *self.calls.borrow_mut() += 1;
-            self.engine.content_pipeline.mark_cancelled();
+            self.engine
+                .content_pipeline
+                .shutdown_flag()
+                .store(true, std::sync::atomic::Ordering::SeqCst);
             BatchOutcome::worker_failed(
                 "transient access denied",
                 Some(i32::from(cairn_protocol::worker_exit::ACCESS_DENIED)),
