@@ -102,17 +102,21 @@ impl MultiVolumeEngine {
         self.run_worker_batch_with(&SubprocessWorkerPort::new(self), tasks, deletions, clear)
     }
 
-    fn wait_before_worker_retry(&self) -> bool {
+    fn wait_before_worker_retry(&self, clear: bool) -> bool {
+        let cancelled = |engine: &Self| {
+            engine
+                .content_pipeline
+                .shutdown_flag()
+                .load(Ordering::SeqCst)
+                || (!clear && engine.content_pipeline.cancel_flag().load(Ordering::SeqCst))
+        };
         for _ in 0..25 {
-            if self.content_pipeline.is_cancelled()
-                || self.content_pipeline.shutdown_flag().load(Ordering::SeqCst)
-            {
+            if cancelled(self) {
                 return false;
             }
             std::thread::sleep(Duration::from_millis(10));
         }
-        !(self.content_pipeline.is_cancelled()
-            || self.content_pipeline.shutdown_flag().load(Ordering::SeqCst))
+        !cancelled(self)
     }
 
     pub(super) fn run_worker_batch_with(
@@ -131,7 +135,7 @@ impl MultiVolumeEngine {
             "CairnWorker hit a transient sharing error; releasing the searcher and retrying once: {err}"
         );
         self.drop_content_searcher();
-        if !self.wait_before_worker_retry() {
+        if !self.wait_before_worker_retry(clear) {
             return BatchOutcome::Cancelled;
         }
         port.run_batch(tasks, deletions, clear)
@@ -241,4 +245,28 @@ pub(super) fn worker_exit_is_transient(exit_code: Option<i32>) -> bool {
             if code == i32::from(cairn_protocol::worker_exit::ACCESS_DENIED)
                 || code == i32::from(cairn_protocol::worker_exit::SHARING_VIOLATION)
     )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::sync::Arc;
+    use std::time::Instant;
+
+    #[test]
+    fn retry_wait_returns_early_when_cancelled_mid_wait() {
+        let temp = tempfile::tempdir().expect("tempdir");
+        let engine = Arc::new(MultiVolumeEngine::with_index_dir_and_drives(
+            temp.path(),
+            vec![],
+        ));
+        let setter_engine = Arc::clone(&engine);
+        let started = Instant::now();
+        std::thread::spawn(move || {
+            std::thread::sleep(Duration::from_millis(20));
+            setter_engine.content_pipeline.mark_cancelled();
+        });
+        assert!(!engine.wait_before_worker_retry(false));
+        assert!(started.elapsed() < Duration::from_millis(250));
+    }
 }
