@@ -519,7 +519,7 @@ impl VolumeIndex {
                                 &old_name, &name, old_parent, parent_idx,
                             )
                         {
-                            self.exclusion_epoch = self.exclusion_epoch.wrapping_add(1);
+                            self.stamp.exclusion_epoch = self.stamp.exclusion_epoch.wrapping_add(1);
                         }
                         true
                     } else {

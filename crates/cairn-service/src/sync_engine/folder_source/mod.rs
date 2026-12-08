@@ -8,6 +8,7 @@
 //! Win32 `ReadDirectoryChangesW` watcher that falls back cleanly to a full rescan on overflow.
 
 use super::index_journal::{IndexJournal, IndexJournalChange};
+use super::index_source::SourceStamp;
 use super::property_refresh::PropertyRefreshHandles;
 use super::volume_index::presort::PresortedCache;
 use super::volume_status::VolumeStatus;
@@ -80,7 +81,6 @@ pub struct FolderSource {
     path_to_idx: HashMap<String, u32>,
     excluded_paths: Vec<String>,
     exclusion_rules: ExclusionRules,
-    exclusion_epoch: u64,
     presorted: PresortedCache,
     live_watch_enabled: bool,
     scan_pending: bool,
@@ -88,7 +88,7 @@ pub struct FolderSource {
     pending_overflow: bool,
     overflow_retry_used: bool,
     last_skipped: u64,
-    generation: u64,
+    stamp: SourceStamp,
     pub(super) property_refresh: super::FolderPropertyRefresh,
     pending_content_changes: HashSet<u64>,
     pending_content_deletions: HashSet<u64>,
@@ -115,7 +115,6 @@ impl FolderSource {
             path_to_idx: HashMap::new(),
             excluded_paths: Vec::new(),
             exclusion_rules: ExclusionRules::default(),
-            exclusion_epoch: 0,
             presorted: PresortedCache::default(),
             live_watch_enabled: false,
             scan_pending: false,
@@ -123,7 +122,10 @@ impl FolderSource {
             pending_overflow: false,
             overflow_retry_used: false,
             last_skipped: 0,
-            generation: 1,
+            stamp: SourceStamp {
+                generation: 1,
+                exclusion_epoch: 0,
+            },
             property_refresh: super::FolderPropertyRefresh::default(),
             pending_content_changes: HashSet::new(),
             pending_content_deletions: HashSet::new(),
@@ -153,8 +155,12 @@ impl FolderSource {
         &self.path_cache
     }
 
+    pub fn stamp(&self) -> SourceStamp {
+        self.stamp
+    }
+
     pub fn generation(&self) -> u64 {
-        self.generation
+        self.stamp.generation
     }
 
     pub fn live_count(&self) -> u64 {
@@ -210,7 +216,7 @@ impl FolderSource {
     }
 
     pub fn exclusion_epoch(&self) -> u64 {
-        self.exclusion_epoch
+        self.stamp.exclusion_epoch
     }
 
     pub(in crate::sync_engine) fn exclusion_rules(&self) -> &ExclusionRules {
@@ -221,14 +227,14 @@ impl FolderSource {
         self.live_count < self.records.len() as u64
     }
 
-    pub fn view(&self) -> SourceView<'_> {
+    pub(crate) fn view(&self) -> SourceView<'_> {
         SourceView {
             source_id: self.source_id,
             root_prefix: &self.root_prefix,
             records: &self.records,
             arena: &self.arena,
             path_cache: &self.path_cache,
-            generation: self.generation,
+            generation: self.stamp.generation,
         }
     }
 
@@ -289,7 +295,7 @@ impl FolderSource {
         }
         self.excluded_paths = excluded_paths.to_vec();
         self.exclusion_rules = ExclusionRules::parse(excluded_paths);
-        self.exclusion_epoch = self.exclusion_epoch.wrapping_add(1);
+        self.stamp.exclusion_epoch = self.stamp.exclusion_epoch.wrapping_add(1);
     }
 
     pub fn excluded_paths(&self) -> &[String] {
@@ -435,7 +441,7 @@ impl FolderSource {
         self.presorted.reset(false);
         self.path_cache.clear();
         self.live_count = live_count;
-        self.generation = self.generation.wrapping_add(1);
+        self.stamp.generation = self.stamp.generation.wrapping_add(1);
         self.last_skipped = skipped;
         self.reconcile_content_pending(&previous_live);
         self.status.mark_folder_scanned(self.live_watch_enabled);
@@ -649,6 +655,10 @@ impl super::index_source::IndexSource for FolderSource {
         FolderSource::view(self)
     }
 
+    fn stamp(&self) -> SourceStamp {
+        self.stamp
+    }
+
     fn presorted_order(&self, col: SortColumn) -> Option<&[u32]> {
         FolderSource::presorted_order(self, col)
     }
@@ -818,7 +828,7 @@ fn install_scanned_source(
         if exclusions_changed {
             scanned.set_excluded_paths(&live_excluded);
         }
-        scanned.generation = old.generation.wrapping_add(1);
+        scanned.stamp.generation = old.stamp.generation.wrapping_add(1);
         scanned.property_refresh = old.property_refresh.clone();
         scanned.live_watch_enabled = old.live_watch_enabled;
         scanned.overflow_retry_used = old.overflow_retry_used;

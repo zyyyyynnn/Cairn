@@ -2,7 +2,7 @@
 // Copyright (c) 2026 Cairn Contributors
 // SPDX-License-Identifier: Apache-2.0
 
-use super::super::index_source::IndexSource;
+use super::super::index_source::{IndexSource, SourceStamp};
 use super::*;
 use crate::sync_engine::folder_source::FolderSource;
 use cairn_core::query::single_ascending_column;
@@ -43,6 +43,10 @@ pub(in crate::sync_engine) fn orders_for<'a>(
 impl super::super::index_source::IndexSource for VolumeIndex {
     fn view(&self) -> SourceView<'_> {
         VolumeIndex::view(self)
+    }
+
+    fn stamp(&self) -> SourceStamp {
+        self.stamp
     }
 
     fn presorted_order(&self, col: SortColumn) -> Option<&[u32]> {

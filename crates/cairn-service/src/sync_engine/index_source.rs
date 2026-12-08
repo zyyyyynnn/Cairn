@@ -13,7 +13,15 @@ use cairn_core::property_store::SourceId;
 use cairn_core::query::SourceView;
 use cairn_core::sort::SortColumn;
 
+/// Identity of one indexed source snapshot: its table generation and exclusion epoch.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct SourceStamp {
+    pub generation: u64,
+    pub exclusion_epoch: u64,
+}
+
 pub trait IndexSource {
+    fn stamp(&self) -> SourceStamp;
     fn view(&self) -> SourceView<'_>;
     fn presorted_order(&self, col: SortColumn) -> Option<&[u32]>;
     fn frn_lookup(&self) -> &FrnLookup;
