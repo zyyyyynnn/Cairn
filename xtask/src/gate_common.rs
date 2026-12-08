@@ -60,17 +60,7 @@ pub(crate) struct WorkspaceInventory {
 
 impl WorkspaceInventory {
     pub(crate) fn collect(workspace: &Path) -> Result<Self, String> {
-        let rust_files = match crate::hygiene_check::collect_rust_files(workspace) {
-            Ok(files) => files,
-            Err(_err) if !workspace.join("Cargo.toml").is_file() => {
-                let mut files = Vec::new();
-                crate::hygiene_check::collect_rs_recursive(workspace, &mut files)?;
-                files.sort();
-                files.dedup();
-                files
-            }
-            Err(err) => return Err(err),
-        };
+        let rust_files = crate::hygiene_check::collect_rust_files(workspace)?;
         let entries = parallel_try_map(&rust_files, |file| {
             let text =
                 std::fs::read_to_string(file).map_err(|err| format!("{}: {err}", file.display()));
@@ -479,7 +469,7 @@ mod tests {
     }
 
     #[test]
-    fn inventory_falls_back_without_workspace_manifest() {
+    fn inventory_collects_without_workspace_manifest() {
         let temp = tempfile::tempdir().expect("tempdir");
         std::fs::create_dir_all(temp.path().join("src")).expect("dirs");
         std::fs::write(temp.path().join("src/a.rs"), "pub fn a() {}\n").expect("a");

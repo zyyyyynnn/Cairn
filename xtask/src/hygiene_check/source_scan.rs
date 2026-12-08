@@ -302,11 +302,13 @@ fn skip_raw_string(
     i
 }
 pub(crate) fn collect_rust_files(workspace: &Path) -> Result<Vec<PathBuf>, String> {
-    for manifest in xtask::versioning::workspace_members(workspace)? {
-        let Some(member) = manifest.parent() else {
-            continue;
-        };
-        fs::read_dir(member).map_err(|err| format!("{}: {err}", member.display()))?;
+    if workspace.join("Cargo.toml").is_file() {
+        for manifest in xtask::versioning::workspace_members(workspace)? {
+            let Some(member) = manifest.parent() else {
+                continue;
+            };
+            fs::read_dir(member).map_err(|err| format!("{}: {err}", member.display()))?;
+        }
     }
     let mut files = Vec::new();
     collect_rs_recursive(workspace, &mut files)?;
@@ -474,6 +476,14 @@ mod tests {
             scanned.code_lines,
             vec![(1, "let x = ; ".to_string()), (2, "let y = 1;".to_string())]
         );
+    }
+
+    #[test]
+    fn empty_char_literal_quotes_do_not_swallow_following_code_or_comments() {
+        let scanned = scan_rust_source("let a = ''; // marker\nlet b = 'x';\n");
+        assert_eq!(scanned.comments, vec![(1, " marker".to_string())]);
+        assert_eq!(scanned.code_lines[0], (1, "let a = ''; ".to_string()));
+        assert_eq!(scanned.code_lines[1], (2, "let b = ;".to_string()));
     }
 
     #[test]

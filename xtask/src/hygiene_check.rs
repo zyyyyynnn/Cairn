@@ -21,9 +21,9 @@ use ignored_registry::TESTING_DOC;
 mod source_scan;
 
 pub(crate) use source_scan::{
-    ScannedSource, collect_rs_recursive, collect_rust_files, is_ident_char,
-    match_quoted_string_prefix, match_raw_string_start, scan_quoted_string, scan_raw_string,
-    scan_rust_source, try_skip_char_literal, try_skip_comment,
+    ScannedSource, collect_rust_files, is_ident_char, match_quoted_string_prefix,
+    match_raw_string_start, scan_quoted_string, scan_raw_string, scan_rust_source,
+    try_skip_char_literal, try_skip_comment,
 };
 
 use crate::gate_common::normalize_rel;
@@ -1192,6 +1192,26 @@ if ($tests -match 'hardware_round_trip') { Write-Host $tests }
         );
         assert!(
             keep_alive_slot_violations("shared-key: windows-lint\n", maintain_commented).is_empty()
+        );
+        for indicator in [">", "|", ">-", "|+", "|-", ">+"] {
+            let block_ci = format!("shared-key: {indicator}\n");
+            let block_violations = keep_alive_slot_violations(&block_ci, maintain_lint);
+            assert_eq!(
+                block_violations.len(),
+                2,
+                "{indicator}: {block_violations:?}"
+            );
+            assert!(
+                block_violations[0].contains("unrecognized shared-key form"),
+                "{indicator}: {block_violations:?}"
+            );
+        }
+        let non_ascii_maintain = concat!(
+            "const NOTE = \"caf\u{00e9} KEEP_ALIVE_PR_SLOTS mention\";\n",
+            "const KEEP_ALIVE_PR_SLOTS = new Set([\"windows-lint\"]);\n",
+        );
+        assert!(
+            keep_alive_slot_violations("shared-key: windows-lint\n", non_ascii_maintain).is_empty()
         );
         let unparseable_violations =
             keep_alive_slot_violations("shared-key: windows-lint\n", "const OTHER = 1;\n");

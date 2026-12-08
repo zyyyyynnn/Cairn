@@ -64,7 +64,7 @@ pub(crate) fn check_docs_summary(workspace: &Path) -> Result<String, String> {
             missing.join("\n  ")
         ));
     }
-    let parity_violations = error_code_parity_violations(workspace);
+    let parity_violations = error_code_parity_violations(workspace)?;
     if !parity_violations.is_empty() {
         return Err(format!(
             "{} unregistered protocol error code(s):\n  {}",
@@ -177,14 +177,12 @@ fn resolve_link(workspace: &Path, source: &Path, target: &str) -> Option<PathBuf
     Some(base.join(target))
 }
 
-fn error_code_parity_violations(workspace: &Path) -> Vec<String> {
+fn error_code_parity_violations(workspace: &Path) -> Result<Vec<String>, String> {
     use std::collections::BTreeMap;
 
-    let Ok(message_text) =
-        fs::read_to_string(workspace.join("crates/cairn-protocol/src/message.rs"))
-    else {
-        return Vec::new();
-    };
+    let message_path = workspace.join("crates/cairn-protocol/src/message.rs");
+    let message_text = fs::read_to_string(&message_path)
+        .map_err(|error| format!("{}: {error}", message_path.display()))?;
     let mut codes: BTreeMap<String, u32> = BTreeMap::new();
     for line in message_text.lines() {
         let Some(rest) = line.trim().strip_prefix("pub const ERROR_CODE_") else {
@@ -203,10 +201,9 @@ fn error_code_parity_violations(workspace: &Path) -> Vec<String> {
         codes.insert(format!("ERROR_CODE_{name}"), value);
     }
 
-    let Ok(doc_text) = fs::read_to_string(workspace.join("docs/engineering/ipc-security.md"))
-    else {
-        return Vec::new();
-    };
+    let doc_path = workspace.join("docs/engineering/ipc-security.md");
+    let doc_text = fs::read_to_string(&doc_path)
+        .map_err(|error| format!("{}: {error}", doc_path.display()))?;
     let mut registered: BTreeMap<String, u32> = BTreeMap::new();
     for line in doc_text.lines() {
         if !line.starts_with('|') || !line.contains("ERROR_CODE_") {
@@ -248,12 +245,24 @@ fn error_code_parity_violations(workspace: &Path) -> Vec<String> {
             ));
         }
     }
-    violations
+    Ok(violations)
 }
 
 #[cfg(test)]
 mod tests {
     use super::{REQUIRED, check_docs_summary, links_in};
+
+    fn seed_error_code_parity(workspace: &std::path::Path) {
+        let message_path = workspace.join("crates/cairn-protocol/src/message.rs");
+        std::fs::create_dir_all(message_path.parent().expect("parent")).expect("parent");
+        std::fs::write(&message_path, "pub const ERROR_CODE_EXAMPLE: u32 = 400;\n")
+            .expect("message");
+        std::fs::write(
+            workspace.join("docs/engineering/ipc-security.md"),
+            "| 400 | `ERROR_CODE_EXAMPLE` |\n",
+        )
+        .expect("ipc security doc");
+    }
 
     #[test]
     fn fenced_code_and_external_links_are_not_targets() {
@@ -278,6 +287,7 @@ mod tests {
             }
             std::fs::write(&path, "# page\n").expect("required page");
         }
+        seed_error_code_parity(temp.path());
         std::fs::write(temp.path().join("README.md"), "[spec](docs/SPEC.md)\n").expect("readme");
         std::fs::write(
             temp.path().join("docs/engineering/architecture.md"),
@@ -301,6 +311,7 @@ mod tests {
             }
             std::fs::write(&path, "# page\n").expect("required page");
         }
+        seed_error_code_parity(temp.path());
         std::fs::write(
             temp.path().join("docs/engineering/architecture.md"),
             "[broken-root](/docs/engineering/not-there.md)\n",

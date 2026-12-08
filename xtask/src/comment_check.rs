@@ -270,6 +270,43 @@ fn banned_marker(comment: &str) -> Option<&'static str> {
                 .into_iter()
                 .find(|tag| contains_stage_tag(comment, tag))
         })
+        .or_else(|| {
+            contains_requirement_identifier(comment).then_some("legacy requirement identifier")
+        })
+}
+
+fn contains_requirement_identifier(comment: &str) -> bool {
+    const PREFIXES: &[&str] = &[
+        "REL", "IDX", "NFR", "SVC", "QRY", "UI", "SET", "CNT", "DSV", "SM",
+    ];
+    let bytes = comment.as_bytes();
+    for (start, _) in comment.char_indices() {
+        let prev_ok =
+            start == 0 || !(bytes[start - 1].is_ascii_alphanumeric() || bytes[start - 1] == b'_');
+        if !prev_ok {
+            continue;
+        }
+        for prefix in PREFIXES {
+            let Some(rest) = comment[start..].strip_prefix(prefix) else {
+                continue;
+            };
+            let Some(digits) = rest.strip_prefix('-') else {
+                continue;
+            };
+            let digit_len = digits.bytes().take_while(u8::is_ascii_digit).count();
+            if digit_len == 0 {
+                continue;
+            }
+            let after = digits
+                .as_bytes()
+                .get(digit_len)
+                .is_none_or(|b| !(b.is_ascii_alphanumeric() || *b == b'_'));
+            if after {
+                return true;
+            }
+        }
+    }
+    false
 }
 
 fn starts_with_numbered_step(comment: &str) -> bool {
@@ -912,6 +949,31 @@ mod tests {
             let dir = source_workspace(source);
             let report = check_comments_summary(dir.path()).expect_err("marker must be rejected");
             assert!(report.contains("forbidden marker"), "{source}: {report}");
+        }
+    }
+
+    #[test]
+    fn legacy_requirement_identifiers_are_banned_but_legitimate_tokens_are_not() {
+        for comment in [
+            " covers UI-01 and SVC-05 handling",
+            "!IDX-12 pipeline",
+            "/ (QRY-07) offset contract",
+            " SPEC SET-02 data root, SM-2 budget",
+        ] {
+            assert_eq!(
+                super::banned_marker(comment),
+                Some("legacy requirement identifier"),
+                "{comment}"
+            );
+        }
+        for comment in [
+            " UTF-8 encoding and UTF-16 units",
+            " SHA-256 hex digest",
+            " HTTP-404 style response",
+            " PDF-1.4 fixture bytes",
+            " Win32 file system paths",
+        ] {
+            assert_eq!(super::banned_marker(comment), None, "{comment}");
         }
     }
 

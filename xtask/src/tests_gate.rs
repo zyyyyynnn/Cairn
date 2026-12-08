@@ -33,10 +33,9 @@ const BARE_IS_ERR_BASELINE: &[(&str, usize)] = &[
     ("crates/cairn-app/src/shell/settings.rs", 1),
     ("crates/cairn-cli/src/tests.rs", 3),
     ("crates/cairn-ntfs/src/boot_sector.rs", 5),
-    ("crates/cairn-ntfs/src/mft_reader.rs", 2),
+    ("crates/cairn-ntfs/src/mft_reader/mod.rs", 2),
     ("crates/cairn-ntfs/src/runlist.rs", 4),
     ("crates/cairn-protocol/src/codec.rs", 1),
-    ("crates/cairn-service/src/caller_auth.rs", 3),
     ("crates/cairn-service/src/config.rs", 4),
     ("crates/cairn-service/src/persistence.rs", 1),
     ("crates/cairn-service/src/sync_engine/tests/engine.rs", 1),
@@ -44,10 +43,7 @@ const BARE_IS_ERR_BASELINE: &[(&str, usize)] = &[
     ("crates/cairn-setup/src/platform.rs", 2),
 ];
 
-const TEST_SLEEP_BASELINE: &[(&str, usize)] = &[
-    ("crates/cairn-service/src/pipe_server/tests.rs", 2),
-    ("crates/cairn-service/src/sync_engine/worker_runner.rs", 1),
-];
+const TEST_SLEEP_BASELINE: &[(&str, usize)] = &[];
 
 const CONDITIONAL_ASSERT_BASELINE: &[(&str, usize)] = &[];
 

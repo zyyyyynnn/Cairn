@@ -144,7 +144,11 @@ pub(crate) fn check_ci_ignored_test_filters(
         .map(|(_, name)| runtime_test_name(name))
         .collect();
     for (line_no, filter) in extract_ci_ignored_test_filters(&ci_text) {
-        if !valid_filters.contains(filter.as_str()) {
+        if filter.is_empty() {
+            violations.push(format!(
+                "{CI_WORKFLOW_DOC}:{line_no}: unrecognized CI ignored-test filter"
+            ));
+        } else if !valid_filters.contains(filter.as_str()) {
             violations.push(format!(
                 "{CI_WORKFLOW_DOC}:{line_no}: stale CI ignored-test filter `{filter}` (no matching #[ignore] test found)"
             ));
@@ -200,32 +204,104 @@ pub(crate) fn runtime_test_name(qualified: &str) -> &str {
 }
 
 pub(crate) fn extract_ci_ignored_test_filters(ci_yml: &str) -> Vec<(usize, String)> {
+    fn clean(tok: &str) -> String {
+        tok.trim_matches(['\'', '"', ',', ';', '(', ')'])
+            .to_string()
+    }
+    fn push_filter(filters: &mut Vec<(usize, String)>, line_no: usize, value: Option<String>) {
+        match value {
+            Some(f) if !f.is_empty() && !f.contains('$') => filters.push((line_no, f)),
+            _ => filters.push((line_no, String::new())),
+        }
+    }
     let mut filters = Vec::new();
     for (line_idx, raw) in ci_yml.lines().enumerate() {
         let trimmed = super::ci_scan::strip_ci_comment(raw).trim();
         if trimmed.is_empty() || trimmed.starts_with('#') {
             continue;
         }
-        if trimmed.contains("Invoke-IgnoredTest")
-            && let Some((_, after_flag)) = trimmed.split_once("-Filter")
-        {
-            if let Some(tok) = after_flag.split_whitespace().next() {
-                let filter = tok.trim_matches(['\'', '"']);
-                if !filter.is_empty() && !filter.contains('$') {
-                    filters.push((line_idx + 1, filter.to_string()));
-                }
-            }
+        let line_no = line_idx + 1;
+        if trimmed.starts_with("function Invoke-IgnoredTest") {
             continue;
         }
-        if trimmed.contains("--ignored") && trimmed.contains("--exact") {
+        if trimmed.contains("Invoke-IgnoredTest") {
             let tokens: Vec<&str> = trimmed.split_whitespace().collect();
-            for i in 1..tokens.len() {
-                if tokens[i].trim_matches(['\'', '"', ',']) == "--ignored" {
-                    let filter = tokens[i - 1].trim_matches(['\'', '"', ',', ';', '(', ')']);
-                    if !filter.is_empty() && !filter.starts_with('-') && !filter.contains('$') {
-                        filters.push((line_idx + 1, filter.to_string()));
-                    }
+            let mut named_value = false;
+            let mut filter: Option<String> = None;
+            let mut malformed = false;
+            let mut positionals: Vec<String> = Vec::new();
+            for (idx, tok) in tokens.iter().enumerate() {
+                if idx == 0 {
+                    continue;
                 }
+                if named_value {
+                    named_value = false;
+                    continue;
+                }
+                let cleaned = clean(tok);
+                if cleaned == "-Filter" {
+                    if filter.is_some() {
+                        malformed = true;
+                    }
+                    match tokens.get(idx + 1) {
+                        Some(value) => filter = Some(clean(value)),
+                        None => malformed = true,
+                    }
+                    named_value = true;
+                    continue;
+                }
+                if cleaned.starts_with('-') && cleaned.len() > 1 {
+                    named_value = true;
+                    continue;
+                }
+                positionals.push(cleaned);
+            }
+            let chosen = if malformed {
+                None
+            } else if let Some(f) = filter {
+                if positionals.len() <= 1 {
+                    Some(f)
+                } else {
+                    None
+                }
+            } else if positionals.len() == 2 {
+                positionals.into_iter().nth(1)
+            } else {
+                None
+            };
+            push_filter(&mut filters, line_no, chosen);
+            continue;
+        }
+        if trimmed.contains("--ignored") {
+            let tokens: Vec<&str> = trimmed.split_whitespace().collect();
+            if tokens
+                .iter()
+                .any(|tok| tok.trim_matches(['@', '(', ')', ',', '\'', '"']) == "$Filter")
+            {
+                continue;
+            }
+            let exe_idx = tokens
+                .iter()
+                .position(|tok| clean(tok) == "&")
+                .map(|amp| amp + 1)
+                .filter(|idx| *idx < tokens.len())
+                .or_else(|| tokens.iter().position(|tok| clean(tok).ends_with(".exe")));
+            let Some(exe_idx) = exe_idx else {
+                filters.push((line_no, String::new()));
+                continue;
+            };
+            let mut positionals: Vec<String> = Vec::new();
+            for tok in &tokens[exe_idx + 1..] {
+                let cleaned = clean(tok);
+                if cleaned.is_empty() || cleaned.starts_with('-') || cleaned == "2>&1" {
+                    continue;
+                }
+                positionals.push(cleaned);
+            }
+            if positionals.is_empty() || positionals.iter().any(|f| f.contains('$')) {
+                filters.push((line_no, String::new()));
+            } else {
+                filters.extend(positionals.into_iter().map(|f| (line_no, f)));
             }
         }
     }
@@ -422,4 +498,48 @@ pub(crate) fn has_ignore_reason(attr_line: &str) -> bool {
         .trim_matches('"')
         .trim();
     !value.is_empty()
+}
+
+#[cfg(test)]
+mod extract_tests {
+    use super::extract_ci_ignored_test_filters;
+
+    fn filters(text: &str) -> Vec<(usize, String)> {
+        extract_ci_ignored_test_filters(text)
+    }
+
+    #[test]
+    fn invoke_named_and_positional_and_direct_shapes_are_parsed() {
+        let text = concat!(
+            "function Invoke-IgnoredTest {\n",
+            "  $testArgs = @($Filter, '--ignored', '--nocapture', '--exact')\n",
+            "}\n",
+            "Invoke-IgnoredTest -Exe $demoLib -Filter 'sub::hardware_round_trip'\n",
+            "Invoke-IgnoredTest $seamBin 'seam_round_trip'\n",
+            "$output = & package-test.exe sub::hardware_round_trip --ignored --nocapture --exact 2>&1\n",
+            "& pkg.exe --ignored other_test --exact\n",
+        );
+        assert_eq!(
+            filters(text),
+            vec![
+                (4, "sub::hardware_round_trip".to_string()),
+                (5, "seam_round_trip".to_string()),
+                (6, "sub::hardware_round_trip".to_string()),
+                (7, "other_test".to_string()),
+            ]
+        );
+    }
+
+    #[test]
+    fn unrecognized_shapes_fail_closed_with_an_empty_filter() {
+        for text in [
+            "Invoke-IgnoredTest -Exe $demoLib\n",
+            "Invoke-IgnoredTest -Exe $demoLib -Filter $dynamic\n",
+            "Invoke-IgnoredTest -Exe $demoLib -Filter 'a_test' 'b_test' 'c_test'\n",
+            "& pkg.exe --ignored --exact\n",
+            "& pkg.exe $dynamic --ignored --exact\n",
+        ] {
+            assert_eq!(filters(text), vec![(1, String::new())], "{text}");
+        }
+    }
 }
