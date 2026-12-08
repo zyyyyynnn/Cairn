@@ -3,7 +3,7 @@
 // SPDX-License-Identifier: Apache-2.0
 
 //! Win32 security descriptors: the named pipe DACL and the access control of the service data
-//! locations fixed by SPEC SET-02.
+//! locations.
 
 #[cfg(windows)]
 use windows_sys::Win32::Foundation::{GetLastError, LocalFree};
@@ -20,7 +20,7 @@ pub const DEFAULT_SDDL: &str = "D:(A;;GA;;;SY)(A;;GA;;;BA)(A;;GRGW;;;IU)";
 pub const ADMIN_ONLY_SDDL: &str = "D:(A;;GA;;;SY)(A;;GA;;;BA)";
 
 /// Owner SYSTEM, group SYSTEM, and a protected DACL granting Generic All to SYSTEM and to the
-/// built-in Administrators and to nobody else (SPEC SET-02).
+/// built-in Administrators and to nobody else.
 ///
 /// The DACL is protected so that nothing inherited from `%ProgramData%` — which grants
 /// `BUILTIN\Users:(CI)(WD,AD,WEA,WA)` — survives inside the service data locations.
@@ -83,7 +83,7 @@ impl Drop for SafeSecurityDescriptor {
     }
 }
 
-/// The service data locations of SPEC SET-02, with their access control enforced.
+/// The service data locations, with their access control enforced.
 #[derive(Clone, Debug)]
 pub struct ServiceDataLayout {
     pub root: std::path::PathBuf,
@@ -94,7 +94,7 @@ pub struct ServiceDataLayout {
     /// `service.toml` existed but was not owned and controlled by SYSTEM/Administrators. Its ACL has
     /// been repaired and its contents are not applied by this startup: because a standard account may
     /// create files in `%ProgramData%`, an unverified configuration file can have been planted for the
-    /// `LocalSystem` service to hot-apply (SVC-05).
+    /// `LocalSystem` service to hot-apply.
     pub config_untrusted: bool,
 }
 
@@ -121,7 +121,7 @@ impl ServiceDataLayout {
     }
 }
 
-/// `%ProgramData%\Cairn`, the location fixed by SPEC SET-02.
+/// `%ProgramData%\Cairn`.
 pub fn default_service_data_root() -> std::path::PathBuf {
     let program_data = std::env::var_os("ProgramData")
         .map(std::path::PathBuf::from)
@@ -201,26 +201,28 @@ enum LocationPresence {
 }
 
 fn location_presence(path: &std::path::Path) -> LocationPresence {
-    match std::fs::metadata(path) {
+    match std::fs::symlink_metadata(path) {
         Ok(_) => LocationPresence::Present,
         Err(source) if source.kind() == std::io::ErrorKind::NotFound => LocationPresence::Absent,
         Err(_) => LocationPresence::NotListable,
     }
 }
 
-/// Creates the service data tree and enforces the SPEC SET-02 access control on every component of it.
+/// Creates the service data tree and enforces the access control on every component of it.
 ///
 /// An existing tree is never trusted: `%ProgramData%` grants `BUILTIN\Users` the right to create
 /// files and directories, so a standard account can pre-empt `%ProgramData%\Cairn` and hand the
 /// `LocalSystem` service a configuration it controls. Detection, repair, and — when the repair is not
 /// possible from this process — refusal to continue are all part of this call.
-/// The tree is created first and locked down afterwards, location by location, and every location is
-/// attempted: stopping at the first refusal would leave the later ones inherited and writable. The
-/// first failure is then returned instead of a layout, so a partially locked tree is never handed to
-/// the service as if it were usable.
+/// Locations are handled strictly parent to child: each one is ensured to exist and immediately
+/// locked down before the next is created, so a child is never created below an unchecked parent.
+/// A root that cannot be locked down stops creation below it: absent children are not created,
+/// while existing ones are still enforced in place; a child failure does not stop its siblings,
+/// which still sit below the locked root. The first failure is returned instead of a layout, so
+/// a partially locked tree is never handed to the service as if it were usable.
 ///
 /// Only a location `location_presence` proves absent is created; one that exists while this process
-/// is refused the query for it goes straight to the SPEC SET-02 check, so its failure is the access-control
+/// is refused the query for it goes straight to the check, so its failure is the access-control
 /// failure it is and not a creation failure.
 pub fn prepare_data_layout(
     root: &std::path::Path,
@@ -229,8 +231,14 @@ pub fn prepare_data_layout(
 
     let mut layout = ServiceDataLayout::new(root);
 
-    for dir in layout.writable_locations() {
+    let mut failure = None;
+    let mut root_locked = true;
+    for (index, dir) in layout.writable_locations().into_iter().enumerate() {
+        let mut may_enforce = true;
         match location_presence(&dir) {
+            LocationPresence::Absent if !root_locked => {
+                may_enforce = false;
+            }
             LocationPresence::Absent => {
                 std::fs::create_dir_all(&dir).map_err(|source| DataDirectoryError::Create {
                     path: dir.clone(),
@@ -248,12 +256,11 @@ pub fn prepare_data_layout(
                 );
             }
         }
-    }
-
-    let mut failure = None;
-    for dir in layout.writable_locations() {
-        if let Err(error) = enforce_restricted_acl(&dir) {
+        if may_enforce && let Err(error) = enforce_restricted_acl(&dir) {
             tracing::error!("could not lock down {}: {}", dir.display(), error);
+            if index == 0 {
+                root_locked = false;
+            }
             if failure.is_none() {
                 failure = Some(error);
             }
@@ -275,7 +282,7 @@ pub fn prepare_data_layout(
         if layout.config_untrusted {
             tracing::error!(
                 "{} was writable outside SYSTEM/Administrators ({}); the ACL was repaired and the \
-                 file is ignored for this startup. Re-create it through the elevated helper (SVC-05).",
+ file is ignored for this startup. Re-create it through the elevated helper.",
                 layout.config_path.display(),
                 trust.summary()
             );
@@ -442,8 +449,22 @@ mod windows_acl {
         }
     }
 
-    fn to_wide(path: &Path) -> Vec<u16> {
-        crate::win32_wide::to_wide_path_nul(path)
+    fn to_wide(path: &Path) -> Option<Vec<u16>> {
+        crate::win32_wide::to_wide_path_nul_checked(path)
+    }
+
+    fn wide_or_inspect_error(path: &Path) -> Result<Vec<u16>, DataDirectoryError> {
+        to_wide(path).ok_or_else(|| DataDirectoryError::Inspect {
+            path: path.to_path_buf(),
+            reason: "path contains an embedded NUL".to_string(),
+        })
+    }
+
+    fn wide_or_repair_error(path: &Path) -> Result<Vec<u16>, DataDirectoryError> {
+        to_wide(path).ok_or_else(|| DataDirectoryError::Repair {
+            path: path.to_path_buf(),
+            reason: "path contains an embedded NUL".to_string(),
+        })
     }
 
     fn describe_win32(code: WIN32_ERROR) -> String {
@@ -472,7 +493,9 @@ mod windows_acl {
     }
 
     fn is_reparse_point(path: &Path) -> bool {
-        let wide = to_wide(path);
+        let Some(wide) = to_wide(path) else {
+            return false;
+        };
         // SAFETY: `wide` is a null-terminated UTF-16 path kept alive across the call.
         let attributes = unsafe { GetFileAttributesW(wide.as_ptr()) };
         attributes != INVALID_FILE_ATTRIBUTES && (attributes & FILE_ATTRIBUTE_REPARSE_POINT) != 0
@@ -515,7 +538,7 @@ mod windows_acl {
     }
 
     fn read_descriptor(path: &Path) -> Result<Option<OwnedDescriptor>, DataDirectoryError> {
-        let wide = to_wide(path);
+        let wide = wide_or_inspect_error(path)?;
         let mut descriptor: PSECURITY_DESCRIPTOR = std::ptr::null_mut();
         // SAFETY: `wide` is a null-terminated path. Only the descriptor pointer is written here; the
         // SID and ACL pointers it yields are read while the descriptor is alive.
@@ -532,7 +555,8 @@ mod windows_acl {
             )
         };
         if error == ERROR_SUCCESS {
-            return Ok(Some(OwnedDescriptor(descriptor)));
+            // SAFETY: descriptor was allocated by the producing API above.
+            return Ok(Some(unsafe { OwnedDescriptor::from_raw(descriptor) }));
         }
         if error == ERROR_FILE_NOT_FOUND || error == ERROR_PATH_NOT_FOUND {
             return Ok(None);
@@ -557,7 +581,11 @@ mod windows_acl {
         // SAFETY: `descriptor` is a live self-describing descriptor owned by the guard; `owner` is a
         // writable out-parameter.
         if unsafe {
-            GetSecurityDescriptorOwner(descriptor.0, &raw mut owner, &raw mut owner_defaulted)
+            GetSecurityDescriptorOwner(
+                descriptor.as_raw(),
+                &raw mut owner,
+                &raw mut owner_defaulted,
+            )
         } == 0
         {
             return Err(DataDirectoryError::Inspect {
@@ -572,7 +600,7 @@ mod windows_acl {
         // SAFETY: as above; the returned DACL pointer lives as long as `descriptor`.
         if unsafe {
             GetSecurityDescriptorDacl(
-                descriptor.0,
+                descriptor.as_raw(),
                 &raw mut dacl_present,
                 &raw mut dacl,
                 &raw mut dacl_defaulted,
@@ -589,7 +617,7 @@ mod windows_acl {
         let mut revision = 0u32;
         // SAFETY: as above; both out-parameters are writable and the descriptor stays alive.
         if unsafe {
-            GetSecurityDescriptorControl(descriptor.0, &raw mut control, &raw mut revision)
+            GetSecurityDescriptorControl(descriptor.as_raw(), &raw mut control, &raw mut revision)
         } == 0
         {
             return Err(DataDirectoryError::Inspect {
@@ -667,7 +695,7 @@ mod windows_acl {
             // lives as long as the borrow of self.
             if unsafe {
                 GetSecurityDescriptorDacl(
-                    self.descriptor.0,
+                    self.descriptor.as_raw(),
                     &raw mut present,
                     &raw mut dacl,
                     &raw mut defaulted,
@@ -684,7 +712,11 @@ mod windows_acl {
             let mut defaulted = 0i32;
             // SAFETY: as in `dacl`; the SID pointer belongs to the borrowed descriptor.
             if unsafe {
-                GetSecurityDescriptorOwner(self.descriptor.0, &raw mut owner, &raw mut defaulted)
+                GetSecurityDescriptorOwner(
+                    self.descriptor.as_raw(),
+                    &raw mut owner,
+                    &raw mut defaulted,
+                )
             } == 0
             {
                 return None;
@@ -713,7 +745,8 @@ mod windows_acl {
             });
         }
         let parsed = ParsedDescriptor {
-            descriptor: OwnedDescriptor(raw_descriptor),
+            // SAFETY: raw_descriptor was allocated by the producing API above.
+            descriptor: unsafe { OwnedDescriptor::from_raw(raw_descriptor) },
         };
         if parsed.dacl().is_none() {
             return Err(DataDirectoryError::Repair {
@@ -728,7 +761,7 @@ mod windows_acl {
         path: &Path,
         parsed: &ParsedDescriptor,
     ) -> Result<Option<String>, DataDirectoryError> {
-        let wide_path = to_wide(path);
+        let wide_path = wide_or_repair_error(path)?;
         let dacl = parsed.dacl().ok_or_else(|| DataDirectoryError::Repair {
             path: path.to_path_buf(),
             reason: "descriptor built from the SDDL holds no DACL".to_string(),
@@ -853,7 +886,7 @@ mod windows_acl {
         path: &Path,
         parsed: &ParsedDescriptor,
     ) -> Result<Option<String>, DataDirectoryError> {
-        let wide_path = to_wide(path);
+        let wide_path = wide_or_repair_error(path)?;
         let Some(owner) = parsed.owner() else {
             return Ok(Some(
                 "the descriptor of this path exposes no owner SID".to_string(),
@@ -1275,17 +1308,12 @@ mod tests {
         std::fs::remove_dir(&probe).expect("probe removable after cleanup");
     }
 
-    #[cfg(windows)]
-    #[test]
-    fn prepare_data_layout_creates_every_service_location_or_refuses_to_continue() {
-        let probe = fresh_probe_root("tree-probe");
-        let outcome = prepare_data_layout(&probe);
-        let layout = ServiceDataLayout::new(&probe);
-
+    fn assert_writable_locations_compliant(layout: &ServiceDataLayout, require_present: bool) {
         for dir in layout.writable_locations() {
-            let trust = inspect_path_trust(&dir)
-                .expect("inspect")
-                .unwrap_or_else(|| panic!("{} must exist", dir.display()));
+            let Some(trust) = inspect_path_trust(&dir).expect("inspect") else {
+                assert!(!require_present, "{} must exist", dir.display());
+                continue;
+            };
             assert!(
                 trust.acl_compliant,
                 "{}: {}",
@@ -1293,12 +1321,30 @@ mod tests {
                 trust.summary()
             );
         }
+    }
 
-        match outcome {
-            Ok(created) => assert_eq!(created.root, probe),
+    #[cfg(windows)]
+    #[test]
+    fn prepare_data_layout_creates_every_service_location_or_refuses_to_continue() {
+        let probe = fresh_probe_root("tree-probe");
+        let outcome = prepare_data_layout(&probe);
+        let layout = ServiceDataLayout::new(&probe);
+
+        let root_trust = inspect_path_trust(&layout.root)
+            .expect("inspect root")
+            .unwrap_or_else(|| panic!("{} must exist", layout.root.display()));
+        assert!(root_trust.acl_compliant, "{}", root_trust.summary());
+        match &outcome {
+            Ok(created) => {
+                assert_eq!(created.root, probe);
+                assert_writable_locations_compliant(&layout, true);
+            }
+            Err(DataDirectoryError::Create { path, .. }) if path == &layout.index_dir => {}
             Err(
                 DataDirectoryError::Ownership { .. } | DataDirectoryError::NotRemediated { .. },
-            ) => {}
+            ) => {
+                assert_writable_locations_compliant(&layout, false);
+            }
             Err(other) => panic!("unexpected failure: {other}"),
         }
 
