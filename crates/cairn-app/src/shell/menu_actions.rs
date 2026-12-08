@@ -139,8 +139,11 @@ impl CairnApp {
         window: &mut Window,
         cx: &mut Context<'_, Self>,
     ) {
-        if self.open_group_menu.take().is_some() && self.rename.draft.is_none() {
-            self.query.search_focus.focus(window, cx);
+        if self.open_group_menu.take().is_some() {
+            if self.rename.draft.is_none() {
+                self.query.search_focus.focus(window, cx);
+            }
+            self.maybe_schedule_live_refresh(cx);
         }
         cx.notify();
     }

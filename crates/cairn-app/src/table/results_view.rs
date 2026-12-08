@@ -370,6 +370,8 @@ impl CairnApp {
                         &menu_entity,
                         window,
                         move |this, _menu, _: &DismissEvent, _window, cx| {
+                            this.result_menu_dismiss = None;
+                            this.maybe_schedule_live_refresh(cx);
                             if this.tooltip_suppression.restore() {
                                 cx.notify();
                             }

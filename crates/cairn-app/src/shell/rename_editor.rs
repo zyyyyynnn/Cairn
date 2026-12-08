@@ -279,6 +279,7 @@ mod tests {
             path_highlights: Vec::new(),
             snippets: Vec::new(),
             properties: None,
+            source_id: cairn_protocol::message::SourceId(0),
         }
     }
 

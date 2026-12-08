@@ -1,0 +1,345 @@
+// Cairn - High-performance Windows file search engine
+// Copyright (c) 2026 Cairn Contributors
+// SPDX-License-Identifier: Apache-2.0
+
+//! Pure state machine for live index cursor tracking and coalesced refresh scheduling.
+//!
+//! `observed_cursor` is updated exclusively by `WaitForIndexChange` notifications, while
+//! `synced_cursor` is updated exclusively when a `QueryResult` is applied to the table. Separating
+//! the two guarantees that changes arriving between an initial probe query and watch connection,
+//! during an in-flight query, or across a service restart epoch boundary are never swallowed.
+
+use cairn_protocol::message::IndexCursor;
+use cairn_protocol::status::VolumeStatusSummary;
+use std::time::{Duration, Instant};
+
+pub(super) const LIVE_REFRESH_COALESCE: Duration = Duration::from_millis(100);
+pub(super) const LIVE_REFRESH_MIN_INTERVAL: Duration = Duration::from_millis(300);
+pub(super) const STATUS_MAX_CONSECUTIVE_FAILURES: u32 = 3;
+pub(super) const STATUS_MAX_CONNECT_FAILURES: u32 = 40;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum WatchFailure {
+    Connect,
+    Request,
+}
+
+pub(super) fn failure_is_terminal(kind: WatchFailure, consecutive_failures: u32) -> bool {
+    let limit = match kind {
+        WatchFailure::Connect => STATUS_MAX_CONNECT_FAILURES,
+        WatchFailure::Request => STATUS_MAX_CONSECUTIVE_FAILURES,
+    };
+    consecutive_failures >= limit
+}
+
+pub(crate) fn volume_status_visibility_changed(
+    previous: &[VolumeStatusSummary],
+    next: &[VolumeStatusSummary],
+) -> bool {
+    previous.len() != next.len()
+        || previous.iter().zip(next).any(|(old, new)| {
+            old.drive_letter != new.drive_letter
+                || old.volume_guid != new.volume_guid
+                || old.status != new.status
+                || old.usn_enabled != new.usn_enabled
+        })
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct RefreshContext {
+    pub table_visible: bool,
+    pub can_background_refresh: bool,
+    pub ui_busy: bool,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum LiveRefreshAction {
+    None,
+    RefreshNow,
+    Schedule(Duration),
+}
+
+#[derive(Clone, Debug, Default)]
+pub(crate) struct LiveIndexTracker {
+    observed_cursor: Option<IndexCursor>,
+    synced_cursor: Option<IndexCursor>,
+    was_loading: bool,
+    last_refresh_at: Option<Instant>,
+}
+
+impl LiveIndexTracker {
+    pub(crate) fn reset(&mut self) {
+        *self = Self::default();
+    }
+
+    pub(crate) fn reset_for_watch(&mut self, currently_loading: bool) {
+        self.observed_cursor = None;
+        self.was_loading = currently_loading;
+    }
+
+    pub(crate) fn is_stale(&self) -> bool {
+        matches!(
+            (self.observed_cursor, self.synced_cursor),
+            (Some(observed), Some(synced)) if observed != synced
+        )
+    }
+
+    pub(crate) fn note_background_refresh_dispatched(&mut self, now: Instant) {
+        self.last_refresh_at = Some(now);
+    }
+
+    pub(crate) fn note_query_applied(&mut self, cursor: IndexCursor) {
+        if cursor != IndexCursor::ZERO {
+            self.synced_cursor = Some(cursor);
+        }
+    }
+
+    pub(crate) fn on_cursor_observed(
+        &mut self,
+        cursor: IndexCursor,
+        now_loading: bool,
+        ctx: RefreshContext,
+        timer_armed: bool,
+        now: Instant,
+    ) -> LiveRefreshAction {
+        let settled_from_load = self.was_loading && !now_loading;
+        self.was_loading = now_loading;
+        if cursor != IndexCursor::ZERO {
+            self.observed_cursor = Some(cursor);
+        }
+        self.plan_if_stale(now_loading, ctx, timer_armed, now, settled_from_load)
+    }
+
+    pub(crate) fn plan_pending(
+        &mut self,
+        now_loading: bool,
+        ctx: RefreshContext,
+        timer_armed: bool,
+        now: Instant,
+    ) -> LiveRefreshAction {
+        self.plan_if_stale(now_loading, ctx, timer_armed, now, false)
+    }
+
+    pub(crate) fn on_timer_fired(
+        &self,
+        now_loading: bool,
+        ctx: RefreshContext,
+    ) -> LiveRefreshAction {
+        if !self.is_stale()
+            || now_loading
+            || !ctx.table_visible
+            || !ctx.can_background_refresh
+            || ctx.ui_busy
+        {
+            return LiveRefreshAction::None;
+        }
+        LiveRefreshAction::RefreshNow
+    }
+
+    fn plan_if_stale(
+        &self,
+        now_loading: bool,
+        ctx: RefreshContext,
+        timer_armed: bool,
+        now: Instant,
+        immediate: bool,
+    ) -> LiveRefreshAction {
+        if !self.is_stale()
+            || now_loading
+            || !ctx.table_visible
+            || !ctx.can_background_refresh
+            || ctx.ui_busy
+        {
+            return LiveRefreshAction::None;
+        }
+        if immediate {
+            return LiveRefreshAction::RefreshNow;
+        }
+        if timer_armed {
+            return LiveRefreshAction::None;
+        }
+        let since_last = self
+            .last_refresh_at
+            .map(|at| now.saturating_duration_since(at))
+            .unwrap_or(LIVE_REFRESH_MIN_INTERVAL);
+        let delay = LIVE_REFRESH_MIN_INTERVAL
+            .saturating_sub(since_last)
+            .max(LIVE_REFRESH_COALESCE);
+        LiveRefreshAction::Schedule(delay)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{
+        LIVE_REFRESH_COALESCE, LIVE_REFRESH_MIN_INTERVAL, LiveIndexTracker, LiveRefreshAction,
+        RefreshContext, WatchFailure, failure_is_terminal, volume_status_visibility_changed,
+    };
+    use cairn_protocol::message::IndexCursor;
+    use cairn_protocol::status::{VolumeState, VolumeStatusSummary};
+    use std::time::{Duration, Instant};
+
+    fn ready_ctx() -> RefreshContext {
+        RefreshContext {
+            table_visible: true,
+            can_background_refresh: true,
+            ui_busy: false,
+        }
+    }
+
+    fn cursor(epoch: u64, revision: u64) -> IndexCursor {
+        IndexCursor { epoch, revision }
+    }
+
+    #[test]
+    fn cold_start_change_between_probe_and_watch_connect_triggers_refresh() {
+        let mut tracker = LiveIndexTracker::default();
+        let t0 = Instant::now();
+
+        tracker.note_query_applied(cursor(10, 1));
+        assert_eq!(
+            tracker.on_cursor_observed(cursor(10, 1), false, ready_ctx(), false, t0),
+            LiveRefreshAction::None,
+            "matching baseline cursor must not schedule a redundant refresh"
+        );
+
+        let mut lagged = LiveIndexTracker::default();
+        lagged.note_query_applied(cursor(10, 1));
+        assert_eq!(
+            lagged.on_cursor_observed(cursor(10, 2), false, ready_ctx(), false, t0),
+            LiveRefreshAction::Schedule(LIVE_REFRESH_COALESCE),
+            "a mutation that occurred before watch connected must not be swallowed as baseline"
+        );
+    }
+
+    #[test]
+    fn watch_arriving_before_probe_query_reconciles_on_query_apply() {
+        let mut tracker = LiveIndexTracker::default();
+        let t0 = Instant::now();
+
+        assert_eq!(
+            tracker.on_cursor_observed(cursor(10, 2), false, ready_ctx(), false, t0),
+            LiveRefreshAction::None,
+            "do not refresh before the initial query establishes synced_cursor"
+        );
+
+        tracker.note_query_applied(cursor(10, 1));
+        assert_eq!(
+            tracker.plan_pending(false, ready_ctx(), false, t0),
+            LiveRefreshAction::Schedule(LIVE_REFRESH_COALESCE),
+            "an initial query that ran before cursor 2 must refresh immediately on completion"
+        );
+
+        tracker.note_query_applied(cursor(10, 2));
+        assert_eq!(
+            tracker.plan_pending(false, ready_ctx(), false, t0),
+            LiveRefreshAction::None
+        );
+    }
+
+    #[test]
+    fn service_restart_with_identical_revision_number_triggers_refresh() {
+        let mut tracker = LiveIndexTracker::default();
+        let t0 = Instant::now();
+        tracker.note_query_applied(cursor(10, 5));
+        assert_eq!(
+            tracker.on_cursor_observed(cursor(10, 5), false, ready_ctx(), false, t0),
+            LiveRefreshAction::None
+        );
+
+        assert_eq!(
+            tracker.on_cursor_observed(cursor(11, 5), false, ready_ctx(), false, t0),
+            LiveRefreshAction::Schedule(LIVE_REFRESH_COALESCE),
+            "a new service epoch with the same revision number must still refresh"
+        );
+    }
+
+    #[test]
+    fn tracker_coalesces_bursts_throttles_and_defers_while_busy() {
+        let mut tracker = LiveIndexTracker::default();
+        let t0 = Instant::now();
+        tracker.note_query_applied(cursor(1, 10));
+
+        assert_eq!(
+            tracker.on_cursor_observed(cursor(1, 11), false, ready_ctx(), false, t0),
+            LiveRefreshAction::Schedule(LIVE_REFRESH_COALESCE)
+        );
+        assert_eq!(
+            tracker.on_cursor_observed(cursor(1, 12), false, ready_ctx(), true, t0),
+            LiveRefreshAction::None,
+            "an already-armed timer coalesces bursts without rescheduling"
+        );
+        assert_eq!(
+            tracker.on_timer_fired(false, ready_ctx()),
+            LiveRefreshAction::RefreshNow
+        );
+
+        let t1 = t0 + LIVE_REFRESH_COALESCE;
+        tracker.note_background_refresh_dispatched(t1);
+        tracker.note_query_applied(cursor(1, 12));
+
+        let t2 = t1 + Duration::from_millis(40);
+        assert_eq!(
+            tracker.on_cursor_observed(cursor(1, 13), false, ready_ctx(), false, t2),
+            LiveRefreshAction::Schedule(LIVE_REFRESH_MIN_INTERVAL - Duration::from_millis(40))
+        );
+
+        let busy = RefreshContext {
+            ui_busy: true,
+            ..ready_ctx()
+        };
+        assert_eq!(
+            tracker.on_timer_fired(false, busy),
+            LiveRefreshAction::None,
+            "busy UI defers refresh until editing, menus, or paging finish"
+        );
+        assert!(tracker.is_stale());
+        assert_eq!(
+            tracker.plan_pending(false, ready_ctx(), false, t2 + LIVE_REFRESH_MIN_INTERVAL),
+            LiveRefreshAction::Schedule(LIVE_REFRESH_COALESCE)
+        );
+    }
+
+    #[test]
+    fn tracker_refreshes_immediately_when_initial_loading_finishes() {
+        let mut tracker = LiveIndexTracker::default();
+        let t0 = Instant::now();
+        tracker.reset_for_watch(true);
+        tracker.note_query_applied(cursor(1, 3));
+
+        assert_eq!(
+            tracker.on_cursor_observed(cursor(1, 4), true, ready_ctx(), false, t0),
+            LiveRefreshAction::None
+        );
+        assert_eq!(
+            tracker.on_cursor_observed(cursor(1, 5), false, ready_ctx(), false, t0),
+            LiveRefreshAction::RefreshNow
+        );
+    }
+
+    #[test]
+    fn failure_thresholds_separate_connect_startup_from_runtime_errors() {
+        assert!(!failure_is_terminal(WatchFailure::Connect, 3));
+        assert!(failure_is_terminal(WatchFailure::Connect, 40));
+        assert!(!failure_is_terminal(WatchFailure::Request, 2));
+        assert!(failure_is_terminal(WatchFailure::Request, 3));
+    }
+
+    #[test]
+    fn volume_status_visibility_ignores_indexed_count_churn() {
+        let before = vec![VolumeStatusSummary {
+            drive_letter: 'C',
+            volume_guid: "guid-c".to_string(),
+            status: VolumeState::Synced,
+            indexed_count: 100,
+            usn_enabled: true,
+        }];
+        let mut count_only = before.clone();
+        count_only[0].indexed_count = 101;
+        assert!(!volume_status_visibility_changed(&before, &count_only));
+
+        let mut state_change = before.clone();
+        state_change[0].status = VolumeState::Rebuilding;
+        assert!(volume_status_visibility_changed(&before, &state_change));
+    }
+}

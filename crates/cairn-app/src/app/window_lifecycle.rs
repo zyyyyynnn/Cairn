@@ -58,9 +58,7 @@ impl ResultsDomain {
 
 impl ServiceDomain {
     pub(crate) fn clear_foreground(&mut self) {
-        self.index_watch = None;
-        self.live_refresh_timer = None;
-        self.live_refresh.reset();
+        self.live_refresh.clear();
         self.journal_entries = Default::default();
         self.invalidate_probe();
         self.next_sources_generation();

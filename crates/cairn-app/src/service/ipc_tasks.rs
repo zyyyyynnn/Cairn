@@ -171,7 +171,7 @@ impl CairnApp {
     ) {
         self.service.connection.mark_connected();
         self.apply_volume_statuses(volumes, cx);
-        self.ensure_index_watch(cx);
+        self.reconcile_index_watch(cx);
         if !self.location_profile().is_local_listing {
             self.request_result_set(ResultSetChange::Probe, cx);
         }
@@ -1010,7 +1010,7 @@ impl CairnApp {
                             let title = this.i18n.get_text("toast_rescan_started_title");
                             let body = this.i18n.get_text("toast_rescan_started_body");
                             this.show_info_toast(title, body, cx);
-                            this.refresh_if_active(cx, Self::ensure_index_watch);
+                            this.refresh_if_active(cx, Self::reconcile_index_watch);
                             this.refresh_if_active(cx, Self::refresh_sources);
                             None
                         }
@@ -1061,7 +1061,7 @@ impl CairnApp {
                                 .i18n
                                 .get_text_with_args("toast_rescan_source_started_body", &args);
                             this.show_info_toast(title, body, cx);
-                            this.refresh_if_active(cx, Self::ensure_index_watch);
+                            this.refresh_if_active(cx, Self::reconcile_index_watch);
                             this.refresh_if_active(cx, Self::refresh_sources);
                             None
                         }

@@ -377,10 +377,7 @@ pub struct ServiceDomain {
     pub(crate) connection: ServiceConnection,
     pub(crate) probe_generation: u64,
     pub(crate) active_probe: Option<u64>,
-    pub(crate) index_watch_generation: u64,
-    pub(crate) index_watch: Option<crate::service::live_refresh::LiveIndexWatch>,
-    pub(crate) live_refresh: crate::service::live_refresh::LiveIndexTracker,
-    pub(crate) live_refresh_timer: Option<Task<()>>,
+    pub(crate) live_refresh: crate::service::live_refresh::LiveRefreshController,
     pub status: StatusBarModel,
     pub session: cairn_client::ServiceSession,
     pub content: SubsystemState<ContentIndexStatus>,
@@ -397,11 +394,6 @@ impl ServiceDomain {
     pub(crate) fn next_probe_generation(&mut self) -> u64 {
         self.probe_generation = self.probe_generation.wrapping_add(1);
         self.probe_generation
-    }
-
-    pub(crate) fn next_index_watch_generation(&mut self) -> u64 {
-        self.index_watch_generation = self.index_watch_generation.wrapping_add(1);
-        self.index_watch_generation
     }
 
     pub(crate) fn next_sources_generation(&mut self) -> u64 {
@@ -451,6 +443,7 @@ pub struct CairnApp {
     pub system_dark: bool,
     pub(crate) open_group_menu: Option<OpenGroupMenu>,
     pub(crate) result_menu_dismiss: Option<Subscription>,
+    pub(crate) modal_overlay_open: bool,
     pub _focus_lost: Vec<Subscription>,
     pub _keyboard_modality: Subscription,
     _window_activation: Subscription,
@@ -611,10 +604,7 @@ impl CairnApp {
                 connection: ServiceConnection::initial(),
                 probe_generation: 0,
                 active_probe: None,
-                index_watch_generation: 0,
-                index_watch: None,
                 live_refresh: Default::default(),
-                live_refresh_timer: None,
                 status: StatusBarModel::default(),
                 session,
                 content: SubsystemState::default(),
@@ -632,6 +622,7 @@ impl CairnApp {
             system_dark,
             open_group_menu: None,
             result_menu_dismiss: None,
+            modal_overlay_open: false,
             _focus_lost: vec![focus_lost],
             _keyboard_modality: keyboard_modality,
             _window_activation: window_activation_subscription,
@@ -979,6 +970,7 @@ mod tests {
             path_highlights: Vec::new(),
             snippets: Vec::new(),
             properties: None,
+            source_id: cairn_protocol::message::SourceId(0),
         }
     }
 
@@ -1330,6 +1322,7 @@ mod tests {
                     first_page: vec![test_row("report.txt")],
                     applied_sort: Default::default(),
                     degraded: None,
+                    index_cursor: cairn_protocol::message::IndexCursor::ZERO,
                 },
                 cx,
             );
@@ -1436,6 +1429,7 @@ mod tests {
             first_page: Vec::new(),
             applied_sort: Default::default(),
             degraded: None,
+            index_cursor: cairn_protocol::message::IndexCursor::ZERO,
         }
     }
 

@@ -453,7 +453,7 @@ impl CairnApp {
         self.query.rejection = None;
         self.query.degraded = None;
         self.query.coordinator.set_cancelled(false);
-        self.ensure_index_watch(cx);
+        self.reconcile_index_watch(cx);
         cx.notify();
     }
 
@@ -469,6 +469,7 @@ impl CairnApp {
             return;
         }
         self.note_table_empty(cx);
+        self.maybe_schedule_live_refresh(cx);
         cx.notify();
     }
 
@@ -523,6 +524,7 @@ impl CairnApp {
         is_live_background: bool,
     ) {
         if self.location_profile().is_local_listing {
+            self.reconcile_index_watch(cx);
             self.filter_recycle_bin(cx);
             return;
         }
@@ -554,9 +556,11 @@ impl CairnApp {
         is_live_background: bool,
         cx: &mut Context<'_, Self>,
     ) {
-        self.query.cancel_in_flight_page();
-        self.query.rejection = None;
-        self.query.degraded = None;
+        if !is_live_background {
+            self.query.cancel_in_flight_page();
+            self.query.rejection = None;
+            self.query.degraded = None;
+        }
         self.recycle_bin.leave();
         self.spawn_queued_cancels(transport.cancels);
 
@@ -565,8 +569,9 @@ impl CairnApp {
             return;
         };
 
-        self.note_index_query_dispatched(is_live_background);
-        if !is_live_background {
+        if is_live_background {
+            self.note_background_refresh_dispatched();
+        } else {
             cx.notify();
         }
         let session = self.service.session.clone();
@@ -611,6 +616,7 @@ impl CairnApp {
                 match res {
                     Ok(envelope) => {
                         let Some(reset_scroll) = this.query.coordinator.accept_response(qid) else {
+                            this.maybe_schedule_live_refresh(cx);
                             return;
                         };
                         let was_connected = this.service.connection.is_connected();
@@ -621,7 +627,7 @@ impl CairnApp {
                             );
                         this.service.connection.mark_connected();
                         this.apply_volume_statuses(envelope.volumes, cx);
-                        this.ensure_index_watch(cx);
+                        this.reconcile_index_watch(cx);
                         let payload_changed =
                             this.apply_query_payload(reset_scroll, envelope.payload, cx);
                         this.maybe_schedule_live_refresh(cx);
@@ -634,12 +640,13 @@ impl CairnApp {
                     Err(e) => {
                         tracing::warn!("Cairn IPC query error: {}", e);
                         let Some(reset_scroll) = this.query.coordinator.accept_response(qid) else {
+                            this.maybe_schedule_live_refresh(cx);
                             return;
                         };
                         match e.server_protocol_code() {
                             Some(code) => {
                                 this.service.connection.mark_connected();
-                                this.ensure_index_watch(cx);
+                                this.reconcile_index_watch(cx);
                                 this.apply_query_error(reset_scroll, code, cx);
                                 this.maybe_schedule_live_refresh(cx);
                             }
@@ -675,8 +682,10 @@ impl CairnApp {
             first_page,
             applied_sort,
             degraded,
+            index_cursor,
         } = payload
         {
+            self.note_query_cursor_applied(index_cursor);
             self.query.cancel_in_flight_page();
             let summary_changed = !self.results.summary.is_known()
                 || self.results.table.total_rows() != total_matches
@@ -701,7 +710,7 @@ impl CairnApp {
                 true
             } else {
                 let changed = self.results.table.refresh_rows(first_page, total_matches);
-                if changed {
+                if changed && !self.results.table.needs_revalidation() {
                     self.prune_stale_snippet_preview();
                 }
                 changed
@@ -736,7 +745,7 @@ impl CairnApp {
             .filter_map(|ix| self.results.table.row(ix))
             .any(|row| {
                 !row.snippets.is_empty()
-                    && crate::app::join_row_path(&row.path, &row.name) == preview_path
+                    && row_matches_joined_path(&row.path, &row.name, preview_path)
             });
         if !still_present {
             self.results.snippet_preview = None;
@@ -780,6 +789,9 @@ impl CairnApp {
         let arrived_end = offset.saturating_add(rows.len());
         let arrived_empty = rows.is_empty();
         self.results.table.apply_page(offset, rows);
+        if !self.results.table.needs_revalidation() {
+            self.prune_stale_snippet_preview();
+        }
         self.results
             .table
             .set_scroll_top(self.scrolled_pixels(), f32::from(row_height));
@@ -791,6 +803,9 @@ impl CairnApp {
             } else {
                 false
             };
+        if !follow_up_started {
+            self.maybe_schedule_live_refresh(cx);
+        }
         if should_notify_after_page(offset..arrived_end, &current_visible, follow_up_started) {
             cx.notify();
         }
@@ -850,12 +865,17 @@ impl CairnApp {
                     }
                     Ok(Err(e)) => {
                         tracing::warn!("Cairn page fetch error: {e}");
+                        this.results.table.discard_pending_selection();
                         if !page_error_keeps_service_connected(&e) {
                             this.note_service_error(&e);
+                        }
+                        if this.service.connection.is_connected() {
+                            this.maybe_schedule_live_refresh(cx);
                         }
                     }
                     Err(e) => {
                         tracing::warn!("Cairn page fetch task lost: {e}");
+                        this.results.table.discard_pending_selection();
                         this.service.connection.mark_lost_running();
                         this.stop_index_watch();
                     }
@@ -865,6 +885,20 @@ impl CairnApp {
             .ok();
         })
         .detach();
+    }
+}
+
+fn row_matches_joined_path(parent: &str, name: &str, joined: &str) -> bool {
+    if parent.is_empty() {
+        return joined == name;
+    }
+    let Some(rest) = joined.strip_prefix(parent) else {
+        return false;
+    };
+    if parent.ends_with('\\') || parent.ends_with('/') {
+        rest == name
+    } else {
+        rest.strip_prefix('\\').is_some_and(|tail| tail == name)
     }
 }
 
@@ -1303,6 +1337,7 @@ mod tests {
                                 first_page: Vec::new(),
                                 applied_sort: fallback_sort.clone(),
                                 degraded: Some(degraded.clone()),
+                                index_cursor: cairn_protocol::message::IndexCursor::ZERO,
                             },
                             cx,
                         );
@@ -1319,6 +1354,7 @@ mod tests {
                                 first_page: Vec::new(),
                                 applied_sort: SortSpec::default(),
                                 degraded: None,
+                                index_cursor: cairn_protocol::message::IndexCursor::ZERO,
                             },
                             cx,
                         );

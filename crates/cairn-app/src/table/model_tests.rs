@@ -965,3 +965,122 @@ fn a_deep_window_refresh_restores_selection_when_revalidation_page_lands() {
     assert_eq!(table.focused_idx, Some(70_006));
     assert_eq!(table.selection_anchor, Some(70_006));
 }
+
+#[test]
+fn mixed_first_page_and_deep_window_selection_survives_refresh_and_revalidation() {
+    let mut table = TableState {
+        viewport_height: VIEWPORT,
+        ..Default::default()
+    };
+    let initial: Vec<FileRowData> = (0..10)
+        .map(|i| FileRowData {
+            frn: 100 + i as u64,
+            source_id: cairn_protocol::message::SourceId(2),
+            name: format!("file{i}.rs"),
+            path: r"C:\work".to_string(),
+            ..Default::default()
+        })
+        .collect();
+    table.set_rows(initial.clone(), 20);
+    table.select_row(1, false);
+    table.toggle_row(7);
+    assert_eq!(
+        table.selected_indices,
+        std::collections::HashSet::from([1, 7])
+    );
+
+    let inserted = FileRowData {
+        frn: 999,
+        source_id: cairn_protocol::message::SourceId(2),
+        name: "000_new.rs".to_string(),
+        path: r"C:\work".to_string(),
+        ..Default::default()
+    };
+    let mut first_page = vec![inserted.clone()];
+    first_page.extend(initial[0..3].iter().cloned());
+    assert!(table.refresh_rows(first_page, 21));
+    assert!(table.needs_revalidation());
+    assert_eq!(
+        table.selected_indices,
+        std::collections::HashSet::from([2]),
+        "first-page selected row shifts immediately before revalidation lands"
+    );
+
+    table.note_page_request(0);
+    let mut revalidated = vec![inserted];
+    revalidated.extend(initial);
+    table.apply_page(0, revalidated);
+    assert_eq!(
+        table.selected_indices,
+        std::collections::HashSet::from([2, 8]),
+        "revalidation must restore both the first-page and deep-window selected rows"
+    );
+    assert_eq!(table.focused_idx, Some(8));
+}
+
+#[test]
+fn case_only_rename_and_duplicate_identities_preserve_exact_selection() {
+    let mut table = TableState::default();
+    let ntfs_row = FileRowData {
+        frn: 42,
+        source_id: cairn_protocol::message::SourceId(2),
+        name: "alpha.txt".to_string(),
+        path: r"C:\work".to_string(),
+        ..Default::default()
+    };
+    let folder_row = FileRowData {
+        frn: 42,
+        source_id: cairn_protocol::message::SourceId(1000),
+        name: "alpha.txt".to_string(),
+        path: r"C:\work".to_string(),
+        ..Default::default()
+    };
+    table.set_rows(vec![ntfs_row.clone(), folder_row.clone()], 2);
+    table.select_row(1, false);
+
+    let mut renamed_folder = folder_row;
+    renamed_folder.name = "Alpha.txt".to_string();
+    assert!(table.refresh_rows(vec![ntfs_row, renamed_folder], 2));
+    assert_eq!(
+        table.selected_indices,
+        std::collections::HashSet::from([1]),
+        "source_id + frn must distinguish overlapping sources and survive case-only rename"
+    );
+    assert_eq!(table.focused_idx, Some(1));
+
+    let dup_a = row("dup.txt");
+    let dup_b = row("dup.txt");
+    table.set_rows(vec![dup_a.clone(), dup_b.clone()], 2);
+    table.select_row(1, false);
+    assert!(table.refresh_rows(vec![row("000.txt"), dup_a, dup_b], 3));
+    assert_eq!(
+        table.selected_indices,
+        std::collections::HashSet::from([2]),
+        "selecting the second local duplicate must not select both duplicates on refresh"
+    );
+    assert_eq!(table.focused_idx, Some(2));
+}
+
+#[test]
+fn user_selection_before_revalidation_prevents_stale_snapshot_resurrection() {
+    let mut table = table(0, 500);
+    table.apply_page(
+        200,
+        (200..250).map(|i| row(&format!("old{i}.rs"))).collect(),
+    );
+    table.select_row(205, false);
+    assert!(table.refresh_rows((0..50).map(|i| row(&format!("top{i}.rs"))).collect(), 501));
+    assert!(table.needs_revalidation());
+
+    table.select_row(210, false);
+    table.note_page_request(200);
+    table.apply_page(
+        200,
+        (200..250).map(|i| row(&format!("old{i}.rs"))).collect(),
+    );
+    assert_eq!(
+        table.selected_indices,
+        std::collections::HashSet::from([210]),
+        "an explicit user selection before revalidation must not be overwritten by the stale snapshot"
+    );
+}
