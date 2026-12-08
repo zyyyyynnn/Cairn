@@ -7,7 +7,9 @@
 //! A rule is read once and then answers two questions: does this whole path fall under it, and
 //! does this single path segment fall under it. Both answers come from the same rule, so the
 //! fast path that decides a whole volume and the full-path check that decides one match cannot
-//! disagree about what a rule excludes.
+//! disagree about what a rule excludes. Candidates whose spelling mixes separators
+//! or case beyond the folded forms generated for absolute prefixes remain outside
+//! dual-form coverage.
 
 use cairn_core::engine::glob_match;
 use cairn_core::path_cache::{canonical_path, lexical_normalize_path};
@@ -155,33 +157,13 @@ impl ExclusionRules {
     }
 
     pub fn uses_full_path(rules: &[String]) -> bool {
-        for rule in rules {
-            let trimmed = rule.trim();
-            if trimmed.is_empty() {
-                continue;
-            }
-            let cleaned = trimmed.trim_end_matches(['\\', '/']);
-            if cleaned.is_empty() {
-                continue;
-            }
-            if trimmed.contains('*') || trimmed.contains('?') {
-                return true;
-            }
-            if cleaned.len() >= 2 && cleaned.as_bytes()[1] == b':' {
-                if cleaned.len() > 2 && !matches!(cleaned.as_bytes()[2], b'\\' | b'/') {
-                    continue;
-                }
-                return true;
-            }
-            let segments = cleaned
-                .split(['\\', '/'])
-                .filter(|segment| !segment.is_empty())
-                .count();
-            if segments != 1 {
-                return true;
-            }
-        }
-        false
+        rules
+            .iter()
+            .filter_map(|rule| ExclusionRule::parse(rule))
+            .any(|rule| match &rule {
+                ExclusionRule::Glob(_) | ExclusionRule::AbsolutePrefix(_) => true,
+                ExclusionRule::Segments(segments) => segments.len() != 1,
+            })
     }
 
     pub fn is_empty(&self) -> bool {

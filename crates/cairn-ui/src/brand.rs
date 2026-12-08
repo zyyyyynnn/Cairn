@@ -221,8 +221,8 @@ mod tests {
 
     #[test]
     fn embedded_cormorant_fonts_are_valid_and_non_empty() {
-        assert!(CORMORANT_REGULAR.len() > 100_000);
-        assert!(CORMORANT_SEMIBOLD.len() > 100_000);
+        assert_eq!(CORMORANT_REGULAR.len(), 339_616);
+        assert_eq!(CORMORANT_SEMIBOLD.len(), 344_448);
         assert_eq!(&CORMORANT_REGULAR[0..4], b"OTTO");
         assert_eq!(&CORMORANT_SEMIBOLD[0..4], b"OTTO");
     }

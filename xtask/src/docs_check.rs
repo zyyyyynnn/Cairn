@@ -64,6 +64,14 @@ pub(crate) fn check_docs_summary(workspace: &Path) -> Result<String, String> {
             missing.join("\n  ")
         ));
     }
+    let parity_violations = error_code_parity_violations(workspace);
+    if !parity_violations.is_empty() {
+        return Err(format!(
+            "{} unregistered protocol error code(s):\n  {}",
+            parity_violations.len(),
+            parity_violations.join("\n  ")
+        ));
+    }
     if !broken.is_empty() {
         return Err(format!(
             "{} broken relative link(s):\n  {}",
@@ -236,4 +244,78 @@ mod tests {
         let error = check_docs_summary(temp.path()).expect_err("required pages must exist");
         assert!(error.contains("docs/SPEC.md"), "{error}");
     }
+}
+
+fn error_code_parity_violations(workspace: &Path) -> Vec<String> {
+    use std::collections::BTreeMap;
+
+    let Ok(message_text) =
+        fs::read_to_string(workspace.join("crates/cairn-protocol/src/message.rs"))
+    else {
+        return vec!["crates/cairn-protocol/src/message.rs is unreadable".to_string()];
+    };
+    let mut codes: BTreeMap<String, u32> = BTreeMap::new();
+    for line in message_text.lines() {
+        let Some(rest) = line.trim().strip_prefix("pub const ERROR_CODE_") else {
+            continue;
+        };
+        let Some((name, tail)) = rest.split_once(':') else {
+            continue;
+        };
+        let Some(value) = tail
+            .rsplit('=')
+            .next()
+            .and_then(|text| text.trim().trim_end_matches(';').trim().parse::<u32>().ok())
+        else {
+            continue;
+        };
+        codes.insert(format!("ERROR_CODE_{name}"), value);
+    }
+
+    let Ok(doc_text) = fs::read_to_string(workspace.join("docs/engineering/ipc-security.md"))
+    else {
+        return vec!["docs/engineering/ipc-security.md is unreadable".to_string()];
+    };
+    let mut registered: BTreeMap<String, u32> = BTreeMap::new();
+    for line in doc_text.lines() {
+        if !line.starts_with('|') || !line.contains("ERROR_CODE_") {
+            continue;
+        }
+        let cells: Vec<&str> = line.split('|').collect();
+        if cells.len() < 3 {
+            continue;
+        }
+        let Ok(value) = cells[1].trim().parse::<u32>() else {
+            continue;
+        };
+        let Some(name) = cells[2]
+            .split('`')
+            .nth(1)
+            .filter(|name| name.starts_with("ERROR_CODE_"))
+        else {
+            continue;
+        };
+        registered.insert(name.to_string(), value);
+    }
+
+    let mut violations = Vec::new();
+    for (name, value) in &codes {
+        match registered.get(name) {
+            None => violations.push(format!(
+                "{name} ({value}) is not registered in docs/engineering/ipc-security.md"
+            )),
+            Some(&doc_value) if doc_value != *value => violations.push(format!(
+                "{name} is {value} in message.rs but {doc_value} in ipc-security.md"
+            )),
+            Some(_) => {}
+        }
+    }
+    for name in registered.keys() {
+        if !codes.contains_key(name) {
+            violations.push(format!(
+                "{name} is registered in ipc-security.md but missing from message.rs"
+            ));
+        }
+    }
+    violations
 }

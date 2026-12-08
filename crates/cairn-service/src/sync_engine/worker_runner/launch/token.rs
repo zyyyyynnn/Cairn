@@ -8,7 +8,10 @@ use super::OwnedHandle;
 
 #[cfg(windows)]
 fn enable_process_privileges(names: [&str; 2]) -> Result<(), String> {
-    use windows_sys::Win32::Foundation::{CloseHandle, GetLastError, HANDLE, LUID, SetLastError};
+    use windows_sys::Win32::Foundation::{
+        CloseHandle, ERROR_NOT_ALL_ASSIGNED, ERROR_SUCCESS, GetLastError, HANDLE, LUID,
+        SetLastError,
+    };
     use windows_sys::Win32::Security::{
         AdjustTokenPrivileges, LUID_AND_ATTRIBUTES, LookupPrivilegeValueW, SE_PRIVILEGE_ENABLED,
         TOKEN_ADJUST_PRIVILEGES, TOKEN_PRIVILEGES, TOKEN_QUERY,
@@ -77,9 +80,9 @@ fn enable_process_privileges(names: [&str; 2]) -> Result<(), String> {
             ));
             break;
         }
-        // SAFETY: the partially assigned adjustment set the thread-local last-error value; 1300 means the privilege is not held and process creation stays the fail-closed gate.
+        // SAFETY: the partially assigned adjustment set the thread-local last-error value; ERROR_NOT_ALL_ASSIGNED means the privilege is not held and process creation stays the fail-closed gate.
         let code = unsafe { GetLastError() };
-        if code != 0 && code != 1300 {
+        if code != ERROR_SUCCESS && code != ERROR_NOT_ALL_ASSIGNED {
             failure = Some(format!(
                 "could not enable {name}: {}",
                 std::io::Error::from_raw_os_error(code as i32)

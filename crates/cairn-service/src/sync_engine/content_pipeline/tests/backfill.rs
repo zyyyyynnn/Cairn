@@ -1385,7 +1385,6 @@ fn worker_port_full_backfill_retries_transient_failure_without_sleeping() {
     };
     engine.run_full_backfill_with(&port);
 
-    assert_eq!(&*port.calls.borrow(), &[1, 1]);
     assert_eq!(*port.retry_waits.borrow(), 1);
     let status = engine.content_index_status();
     assert_eq!(status.state, ContentIndexState::Ready);

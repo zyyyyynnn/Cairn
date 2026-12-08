@@ -51,19 +51,67 @@ fn check_with_baseline_summary(
         let parsed = syn::parse_file(&text)
             .map_err(|error| format!("{}: unable to parse Rust: {error}", file.display()))?;
         let rel = normalize_rel(workspace, file);
-        let prod = (!is_standalone_test_file(&rel)).then(|| production_lines(&parsed, count));
-        Ok((rel, count, prod))
+        let standalone = is_standalone_test_file(&rel);
+        let prod = (!standalone).then(|| production_lines(&parsed, count));
+        let standalone_public = (standalone && rel.split('/').any(|segment| segment == "src"))
+            .then(|| {
+                parsed.items.iter().find_map(|item| {
+                    if has_cfg_test(item_attrs(item)) {
+                        return None;
+                    }
+                    match item {
+                        Item::Const(i) if matches!(i.vis, syn::Visibility::Public(_)) => {
+                            Some(format!("pub const {}", i.ident))
+                        }
+                        Item::Enum(i) if matches!(i.vis, syn::Visibility::Public(_)) => {
+                            Some(format!("pub enum {}", i.ident))
+                        }
+                        Item::Fn(i) if matches!(i.vis, syn::Visibility::Public(_)) => {
+                            Some(format!("pub fn {}", i.sig.ident))
+                        }
+                        Item::Mod(i) if matches!(i.vis, syn::Visibility::Public(_)) => {
+                            Some(format!("pub mod {}", i.ident))
+                        }
+                        Item::Static(i) if matches!(i.vis, syn::Visibility::Public(_)) => {
+                            Some(format!("pub static {}", i.ident))
+                        }
+                        Item::Struct(i) if matches!(i.vis, syn::Visibility::Public(_)) => {
+                            Some(format!("pub struct {}", i.ident))
+                        }
+                        Item::Trait(i) if matches!(i.vis, syn::Visibility::Public(_)) => {
+                            Some(format!("pub trait {}", i.ident))
+                        }
+                        Item::TraitAlias(i) if matches!(i.vis, syn::Visibility::Public(_)) => {
+                            Some(format!("pub trait {}", i.ident))
+                        }
+                        Item::Type(i) if matches!(i.vis, syn::Visibility::Public(_)) => {
+                            Some(format!("pub type {}", i.ident))
+                        }
+                        Item::Union(i) if matches!(i.vis, syn::Visibility::Public(_)) => {
+                            Some(format!("pub union {}", i.ident))
+                        }
+                        _ => None,
+                    }
+                })
+            })
+            .flatten();
+        Ok((rel, count, prod, standalone_public))
     })?;
 
     let mut errors = Vec::new();
     let mut largest: (usize, String) = (0, String::new());
     let mut production: BTreeMap<String, usize> = BTreeMap::new();
-    for (rel, count, prod) in stats {
+    for (rel, count, prod, standalone_public) in stats {
         if count > MAX_LINES {
             errors.push(format!("{rel}: {count} lines (max {MAX_LINES})"));
         }
         if count > largest.0 {
             largest = (count, rel.clone());
+        }
+        if let Some(public_item) = standalone_public {
+            errors.push(format!(
+                "{rel}: standalone test file exposes production item {public_item}"
+            ));
         }
         if let Some(prod_lines) = prod {
             production.insert(rel, prod_lines);

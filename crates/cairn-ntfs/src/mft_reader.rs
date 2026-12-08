@@ -51,36 +51,6 @@ pub trait BlockReader {
     }
 }
 
-/// In-memory [`BlockReader`] backed by a byte slice.
-pub struct SliceBlockReader<'a> {
-    data: &'a [u8],
-}
-
-impl<'a> SliceBlockReader<'a> {
-    pub fn new(data: &'a [u8]) -> Self {
-        Self { data }
-    }
-}
-
-impl BlockReader for SliceBlockReader<'_> {
-    fn read_at(&mut self, offset: u64, buf: &mut [u8]) -> Result<usize, std::io::Error> {
-        let Ok(start) = usize::try_from(offset) else {
-            return Ok(0);
-        };
-        if start >= self.data.len() {
-            return Ok(0);
-        }
-        let avail = self.data.len() - start;
-        let n = buf.len().min(avail);
-        buf[..n].copy_from_slice(&self.data[start..start + n]);
-        Ok(n)
-    }
-
-    fn byte_len(&self) -> Option<u64> {
-        Some(self.data.len() as u64)
-    }
-}
-
 pub(crate) struct FileBlockReader {
     file: File,
     len: u64,
@@ -969,6 +939,35 @@ pub fn scan_mft_from_file(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    struct SliceBlockReader<'a> {
+        data: &'a [u8],
+    }
+
+    impl<'a> SliceBlockReader<'a> {
+        fn new(data: &'a [u8]) -> Self {
+            Self { data }
+        }
+    }
+
+    impl BlockReader for SliceBlockReader<'_> {
+        fn read_at(&mut self, offset: u64, buf: &mut [u8]) -> Result<usize, std::io::Error> {
+            let Ok(start) = usize::try_from(offset) else {
+                return Ok(0);
+            };
+            if start >= self.data.len() {
+                return Ok(0);
+            }
+            let avail = self.data.len() - start;
+            let n = buf.len().min(avail);
+            buf[..n].copy_from_slice(&self.data[start..start + n]);
+            Ok(n)
+        }
+
+        fn byte_len(&self) -> Option<u64> {
+            Some(self.data.len() as u64)
+        }
+    }
 
     #[test]
     fn corrupt_record0_runlist_and_non_resident_bitmap_fail_without_panicking() {

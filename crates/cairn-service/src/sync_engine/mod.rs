@@ -199,13 +199,15 @@ impl IndexChangeSignal {
     }
 
     pub(crate) fn bump(&self) -> IndexCursor {
-        let mut next_rev = 1u64;
-        let _ = self
-            .revision
-            .try_update(Ordering::SeqCst, Ordering::SeqCst, |current| {
-                next_rev = next_nonzero_revision(current);
-                Some(next_rev)
-            });
+        let next_rev =
+            match self
+                .revision
+                .try_update(Ordering::SeqCst, Ordering::SeqCst, |current| {
+                    Some(next_nonzero_revision(current))
+                }) {
+                Ok(next_rev) => next_rev,
+                Err(_) => self.revision.load(Ordering::SeqCst),
+            };
         self.notify.notify_waiters();
         IndexCursor {
             epoch: self.epoch,

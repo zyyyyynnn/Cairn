@@ -14,7 +14,7 @@ path = "src/main.rs"
 [dependencies]
 cairn-client.workspace = true
 cairn-core.workspace = true
-cairn-protocol.workspace = true
+cairn-protocol = { workspace = true, features = ["framed"] }
 cairn-ui.workspace = true
 gpui-kit.workspace = true
 raw-window-handle.workspace = true
@@ -41,7 +41,6 @@ winresource.workspace = true
 workspace = true
 features = [
     "Win32_Foundation",
-    "Win32_Graphics_Gdi",
     "Win32_Networking_WinHttp",
     "Win32_UI_Shell",
     "Win32_UI_Shell_Common",

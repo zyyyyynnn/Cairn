@@ -13,8 +13,7 @@ use cairn_ntfs::attribute::{
     NAMESPACE_DOS,
 };
 use cairn_ntfs::mft_reader::{
-    BlockReader, MAX_SCAN_RECORD_RETRIES, MftScanOptions, SliceBlockReader, scan_mft_from_file,
-    scan_mft_from_reader,
+    BlockReader, MAX_SCAN_RECORD_RETRIES, MftScanOptions, scan_mft_from_file, scan_mft_from_reader,
 };
 use cairn_ntfs::volume::VolumeError;
 use cairn_ntfs::volume_identity::{enumerate_volumes, parse_volume_path_names};
@@ -117,6 +116,35 @@ fn build_file_record(spec: FileRecordSpec<'_>) -> Vec<u8> {
     rec[cursor..cursor + 4].copy_from_slice(&0xFFFFFFFFu32.to_le_bytes());
     seal_record_usa(&mut rec, 0x1337);
     rec
+}
+
+struct SliceReader<'a> {
+    data: &'a [u8],
+}
+
+impl<'a> SliceReader<'a> {
+    fn new(data: &'a [u8]) -> Self {
+        Self { data }
+    }
+}
+
+impl BlockReader for SliceReader<'_> {
+    fn read_at(&mut self, offset: u64, buf: &mut [u8]) -> Result<usize, std::io::Error> {
+        let Ok(start) = usize::try_from(offset) else {
+            return Ok(0);
+        };
+        if start >= self.data.len() {
+            return Ok(0);
+        }
+        let avail = self.data.len() - start;
+        let n = buf.len().min(avail);
+        buf[..n].copy_from_slice(&self.data[start..start + n]);
+        Ok(n)
+    }
+
+    fn byte_len(&self) -> Option<u64> {
+        Some(self.data.len() as u64)
+    }
 }
 
 struct TrackingReader<'a> {
@@ -346,7 +374,7 @@ fn standalone_mft_image_and_file_build_without_boot_sector() {
     });
     mft_bytes[25 * RECORD_SIZE..26 * RECORD_SIZE].copy_from_slice(&rec25);
 
-    let mut slice_reader = SliceBlockReader::new(&mft_bytes);
+    let mut slice_reader = SliceReader::new(&mft_bytes);
     let from_slice = scan_mft_from_reader(&mut slice_reader, MftScanOptions::default())
         .expect("standalone slice image");
     assert_eq!(from_slice.items.len(), 1);
@@ -403,7 +431,7 @@ fn corrupt_records_are_counted_while_valid_neighbours_survive() {
     corrupt[60..64].copy_from_slice(&u32::MAX.to_le_bytes());
     mft_bytes[26 * RECORD_SIZE..27 * RECORD_SIZE].copy_from_slice(&corrupt);
 
-    let mut reader = SliceBlockReader::new(&mft_bytes);
+    let mut reader = SliceReader::new(&mft_bytes);
     let result = scan_mft_from_reader(&mut reader, MftScanOptions::default())
         .expect("scan must tolerate one corrupt record");
 
@@ -441,7 +469,7 @@ fn in_use_records_without_a_valid_file_name_are_counted_as_corrupt() {
     missing_name[file_name_attr + 20..file_name_attr + 22].copy_from_slice(&u16::MAX.to_le_bytes());
     mft_bytes[25 * RECORD_SIZE..26 * RECORD_SIZE].copy_from_slice(&missing_name);
 
-    let mut reader = SliceBlockReader::new(&mft_bytes);
+    let mut reader = SliceReader::new(&mft_bytes);
     let result = scan_mft_from_reader(&mut reader, MftScanOptions::default())
         .expect("scan must tolerate a missing file name");
 
@@ -476,7 +504,7 @@ fn extension_records_do_not_make_the_scan_incomplete() {
     extension[0x20..0x28].copy_from_slice(&5u64.to_le_bytes());
     mft_bytes[25 * RECORD_SIZE..26 * RECORD_SIZE].copy_from_slice(&extension);
 
-    let mut reader = SliceBlockReader::new(&mft_bytes);
+    let mut reader = SliceReader::new(&mft_bytes);
     let result = scan_mft_from_reader(&mut reader, MftScanOptions::default())
         .expect("scan extension records");
 
@@ -511,7 +539,7 @@ fn dos_only_records_use_the_short_name_without_becoming_corrupt() {
     dos_only[56 + 72 + 24 + 65] = NAMESPACE_DOS;
     mft_bytes[25 * RECORD_SIZE..26 * RECORD_SIZE].copy_from_slice(&dos_only);
 
-    let mut reader = SliceBlockReader::new(&mft_bytes);
+    let mut reader = SliceReader::new(&mft_bytes);
     let result = scan_mft_from_reader(&mut reader, MftScanOptions::default())
         .expect("scan a DOS-only record");
 
@@ -582,7 +610,7 @@ fn standalone_mft_with_a_partial_trailing_record_is_incomplete() {
     mft_bytes[24 * RECORD_SIZE..25 * RECORD_SIZE].copy_from_slice(&kept);
     mft_bytes.extend_from_slice(&[0x5A; 117]);
 
-    let mut reader = SliceBlockReader::new(&mft_bytes);
+    let mut reader = SliceReader::new(&mft_bytes);
     let result = scan_mft_from_reader(&mut reader, MftScanOptions::default())
         .expect("scan standalone MFT with trailing bytes");
 
@@ -652,7 +680,7 @@ fn volume_scan_short_reads_are_reported_as_truncated() {
     });
     disk[mft_offset + 24 * RECORD_SIZE..mft_offset + 25 * RECORD_SIZE].copy_from_slice(&kept);
 
-    let mut reader = SliceBlockReader::new(&disk);
+    let mut reader = SliceReader::new(&disk);
     let result = scan_mft_from_reader(
         &mut reader,
         MftScanOptions {
@@ -719,7 +747,7 @@ fn volume_scan_reports_records_missing_from_the_declared_runlist() {
     });
     disk[mft_offset + 24 * RECORD_SIZE..mft_offset + 25 * RECORD_SIZE].copy_from_slice(&kept);
 
-    let mut reader = SliceBlockReader::new(&disk);
+    let mut reader = SliceReader::new(&disk);
     let result = scan_mft_from_reader(&mut reader, MftScanOptions::default())
         .expect("scan volume with a short runlist");
 
@@ -921,7 +949,7 @@ fn volume_scan_follows_mft_record0_attribute_list_and_extension_data_runs() {
     let rec34_off = ext_mft_lcn * cluster_size + 2 * RECORD_SIZE;
     disk[rec34_off..rec34_off + RECORD_SIZE].copy_from_slice(&second_ext_file);
 
-    let mut reader = SliceBlockReader::new(&disk);
+    let mut reader = SliceReader::new(&disk);
     let result = scan_mft_from_reader(&mut reader, MftScanOptions::default())
         .expect("volume scan with Record 0 $ATTRIBUTE_LIST must succeed");
 
@@ -1004,7 +1032,7 @@ fn base_and_extension_records_merge_file_names_and_keep_vcn0_size() {
     seal_record_usa(&mut base, 0x0045);
     mft_bytes[26 * RECORD_SIZE..27 * RECORD_SIZE].copy_from_slice(&base);
 
-    let mut reader = SliceBlockReader::new(&mft_bytes);
+    let mut reader = SliceReader::new(&mft_bytes);
     let result = scan_mft_from_reader(&mut reader, MftScanOptions::default())
         .expect("merged extension record scan must succeed");
 
@@ -1141,7 +1169,7 @@ fn record0_extension_with_zero_base_file_record_is_rejected() {
     seal_record_usa(&mut rogue, 0x0051);
     disk[mft_offset + RECORD_SIZE..mft_offset + 2 * RECORD_SIZE].copy_from_slice(&rogue);
 
-    let mut reader = SliceBlockReader::new(&disk);
+    let mut reader = SliceReader::new(&disk);
     let err = scan_mft_from_reader(&mut reader, MftScanOptions::default())
         .expect_err("stray base record referencing record 0 slot must be rejected");
     assert!(matches!(err, VolumeError::MissingMftDataAttribute));
@@ -1239,7 +1267,7 @@ fn scan_caps_total_corrupt_record_retries_at_scan_budget() {
     .expect("scan must complete once single-record retry budget is exhausted");
 
     assert_eq!(result.stats.corrupt_records, corrupt_count as u64);
-    assert_eq!(reader.single_record_reads, MAX_SCAN_RECORD_RETRIES * 2);
+    assert_eq!(reader.single_record_reads, 128);
     assert_eq!(result.items.len(), 1);
     assert_eq!(result.items[0].name, "beyond-budget.txt");
 }

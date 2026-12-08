@@ -64,7 +64,6 @@ jobs:
           filters: |
             code:
               - '**'
-              - '!README.md'
               - '!docs/**'
               - '!**/*.md'
               - '!.codegraph/**'

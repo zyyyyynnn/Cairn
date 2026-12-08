@@ -242,6 +242,13 @@ mod tests {
     }
 
     #[test]
+    fn exit_code_boundary_values_are_pinned() {
+        assert_eq!(EXIT_OK, 0);
+        assert_eq!(EXIT_ERROR, 1);
+        assert_eq!(EXIT_REBOOT, 3010);
+    }
+
+    #[test]
     fn cleanup_failures_override_success_and_reboot_required() {
         let success = MsiSuccess {
             restart_required: true,
