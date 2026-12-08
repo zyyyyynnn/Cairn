@@ -18,10 +18,6 @@ fn collect_order<'a>(
     }
 }
 
-pub(in crate::sync_engine) fn supports_presorted_column(col: SortColumn) -> bool {
-    col.supports_presorted()
-}
-
 pub(in crate::sync_engine) fn orders_for<'a>(
     sort: &SortSpec,
     single_source: bool,
@@ -31,7 +27,7 @@ pub(in crate::sync_engine) fn orders_for<'a>(
     let Some(column) = single_ascending_column(sort) else {
         return HashMap::new();
     };
-    if !single_source || !supports_presorted_column(column) {
+    if !single_source || !column.supports_presorted() {
         return HashMap::new();
     }
     let mut orders = HashMap::new();
@@ -108,16 +104,7 @@ impl PresortedCache {
     }
 
     pub(in crate::sync_engine) fn column_slice(&self, col: SortColumn) -> Option<&[u32]> {
-        let slice = match col {
-            SortColumn::Name => &self.indices.by_name,
-            SortColumn::Size => &self.indices.by_size,
-            SortColumn::DateModified => &self.indices.by_date_modified,
-            SortColumn::DateCreated => &self.indices.by_date_created,
-            SortColumn::Extension => &self.indices.by_extension,
-            SortColumn::Path => &self.indices.by_path,
-            _ => return None,
-        };
-        (!slice.is_empty()).then_some(slice.as_slice())
+        self.indices.column_slice(col)
     }
 
     pub(in crate::sync_engine) fn order_snapshot(&self, sort_by: SortColumn) -> Option<&[u32]> {
@@ -142,7 +129,7 @@ impl PresortedCache {
         record_count: usize,
         col: SortColumn,
     ) -> bool {
-        if record_count == 0 || !supports_presorted_column(col) {
+        if record_count == 0 || !col.supports_presorted() {
             return false;
         }
         self.column != Some(col)
@@ -206,7 +193,7 @@ impl PresortedCache {
         path_cache: &DirectoryPathCache,
         root: &Arc<str>,
     ) {
-        if records.is_empty() || !supports_presorted_column(col) {
+        if records.is_empty() || !col.supports_presorted() {
             return;
         }
         let built = self.column == Some(col) && self.column_slice(col).is_some();
@@ -356,10 +343,10 @@ mod tests {
 
     #[test]
     fn date_created_and_extension_are_supported_and_match_full_sort() {
-        assert!(supports_presorted_column(SortColumn::DateCreated));
-        assert!(supports_presorted_column(SortColumn::Extension));
-        assert!(!supports_presorted_column(SortColumn::Length));
-        assert!(!supports_presorted_column(SortColumn::Author));
+        assert!(SortColumn::DateCreated.supports_presorted());
+        assert!(SortColumn::Extension.supports_presorted());
+        assert!(!SortColumn::Length.supports_presorted());
+        assert!(!SortColumn::Author.supports_presorted());
 
         let (records, arena) = fixture();
         let path_cache = DirectoryPathCache::new();

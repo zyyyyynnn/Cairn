@@ -5,7 +5,6 @@
 use super::folder_source::FolderSource;
 use super::index_source::IndexSource;
 use super::path_exclusions::PathExclusions;
-use super::volume_index::presort::supports_presorted_column;
 use super::volume_index::{BitSet, SUBTREE_EXCLUDED, calculate_matched_bytes_for_records};
 use super::{MultiVolumeEngine, VolumeIndex};
 use crate::exclusion::{ExclusionPath, ExclusionRules};
@@ -737,8 +736,7 @@ impl MultiVolumeEngine {
         drive_scope: Option<char>,
         applied_sort: &SortSpec,
     ) -> Option<char> {
-        if applied_sort.keys.len() != 1 || !supports_presorted_column(applied_sort.primary().column)
-        {
+        if applied_sort.keys.len() != 1 || !applied_sort.primary().column.supports_presorted() {
             return None;
         }
         let excluded_drives = self.config.read().unwrap().excluded_drives.clone();

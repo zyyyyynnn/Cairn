@@ -6,7 +6,7 @@ use super::folder_source::FolderSource;
 use super::path_exclusions::PathExclusions;
 use super::search::*;
 use super::volume_index::BitSet;
-use super::volume_index::presort::{orders_for, supports_presorted_column};
+use super::volume_index::presort::orders_for;
 use super::*;
 use crate::session::{QueryOwner, RowsError, SessionManager, SourceTables};
 use cairn_content::{CONTENT_RESULT_TOP_K, ContentSearcher};
@@ -70,7 +70,7 @@ impl MultiVolumeEngine {
         let folder_view_scope = if query_expr.is_empty()
             && content_queries.is_empty()
             && applied_sort.keys.len() == 1
-            && supports_presorted_column(applied_sort.primary().column)
+            && applied_sort.primary().column.supports_presorted()
         {
             source_scope.filter(|scope| scope.drive_letter().is_none())
         } else {
