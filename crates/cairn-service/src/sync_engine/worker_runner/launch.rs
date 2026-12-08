@@ -127,6 +127,26 @@ impl RunningProcess {
             }
         }
     }
+
+    pub(super) fn finish_after_exit(self) {
+        #[cfg(windows)]
+        {
+            use windows_sys::Win32::System::JobObjects::TerminateJobObject;
+            match self {
+                RunningProcess::Windows { _job: job, .. } => {
+                    // SAFETY: `job` owns the worker job handle; terminating it after the main
+                    // worker has exited kills any grandchild that inherited the pipe write ends.
+                    unsafe {
+                        let _ = TerminateJobObject(job.get(), 1);
+                    }
+                }
+            }
+        }
+        #[cfg(not(windows))]
+        {
+            drop(self);
+        }
+    }
 }
 
 #[cfg(windows)]

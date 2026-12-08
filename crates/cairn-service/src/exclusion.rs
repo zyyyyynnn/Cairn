@@ -53,37 +53,51 @@ pub enum ExclusionRule {
     AbsolutePrefix(Vec<String>),
 }
 
+enum LexicalExclusionRule {
+    Segments(Vec<String>),
+    Glob(String),
+    AbsolutePrefix(String),
+}
+
+fn parse_lexical_rule(rule: &str) -> Option<LexicalExclusionRule> {
+    let trimmed = rule.trim();
+    if trimmed.is_empty() {
+        return None;
+    }
+    let normalized = trimmed.replace('/', "\\");
+    if normalized.contains('*') || normalized.contains('?') {
+        return Some(LexicalExclusionRule::Glob(normalized));
+    }
+    let cleaned = normalized.trim_end_matches('\\');
+    if cleaned.is_empty() {
+        return None;
+    }
+    if cleaned.len() >= 2 && cleaned.as_bytes()[1] == b':' {
+        if cleaned.len() > 2 && cleaned.as_bytes()[2] != b'\\' {
+            return None;
+        }
+        return Some(LexicalExclusionRule::AbsolutePrefix(cleaned.to_string()));
+    }
+    let segments: Vec<String> = cleaned
+        .split('\\')
+        .filter(|segment| !segment.is_empty())
+        .map(str::to_ascii_lowercase)
+        .collect();
+    if segments.is_empty() {
+        return None;
+    }
+    Some(LexicalExclusionRule::Segments(segments))
+}
+
 impl ExclusionRule {
     pub fn parse(rule: &str) -> Option<Self> {
-        let trimmed = rule.trim();
-        if trimmed.is_empty() {
-            return None;
+        match parse_lexical_rule(rule)? {
+            LexicalExclusionRule::Glob(pattern) => Some(ExclusionRule::Glob(pattern)),
+            LexicalExclusionRule::AbsolutePrefix(cleaned) => Some(ExclusionRule::AbsolutePrefix(
+                folded_forms(std::path::Path::new(&cleaned)),
+            )),
+            LexicalExclusionRule::Segments(segments) => Some(ExclusionRule::Segments(segments)),
         }
-        let normalized = trimmed.replace('/', "\\");
-        if normalized.contains('*') || normalized.contains('?') {
-            return Some(ExclusionRule::Glob(normalized));
-        }
-        let cleaned = normalized.trim_end_matches('\\');
-        if cleaned.is_empty() {
-            return None;
-        }
-        if cleaned.len() >= 2 && cleaned.as_bytes()[1] == b':' {
-            if cleaned.len() > 2 && cleaned.as_bytes()[2] != b'\\' {
-                return None;
-            }
-            return Some(ExclusionRule::AbsolutePrefix(folded_forms(
-                std::path::Path::new(&cleaned),
-            )));
-        }
-        let segments: Vec<String> = cleaned
-            .split('\\')
-            .filter(|segment| !segment.is_empty())
-            .map(str::to_ascii_lowercase)
-            .collect();
-        if segments.is_empty() {
-            return None;
-        }
-        Some(ExclusionRule::Segments(segments))
     }
 
     pub fn single_segment(&self) -> Option<&str> {
@@ -159,10 +173,10 @@ impl ExclusionRules {
     pub fn uses_full_path(rules: &[String]) -> bool {
         rules
             .iter()
-            .filter_map(|rule| ExclusionRule::parse(rule))
-            .any(|rule| match &rule {
-                ExclusionRule::Glob(_) | ExclusionRule::AbsolutePrefix(_) => true,
-                ExclusionRule::Segments(segments) => segments.len() != 1,
+            .filter_map(|rule| parse_lexical_rule(rule))
+            .any(|rule| match rule {
+                LexicalExclusionRule::Glob(_) | LexicalExclusionRule::AbsolutePrefix(_) => true,
+                LexicalExclusionRule::Segments(segments) => segments.len() != 1,
             })
     }
 

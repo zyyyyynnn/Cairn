@@ -182,7 +182,9 @@ impl PresortedCache {
 
     fn mark_path_stale(&mut self) {
         self.path_stale = true;
-        self.bump_version();
+        if self.column == Some(SortColumn::Path) {
+            self.bump_version();
+        }
     }
 
     pub(in crate::sync_engine) fn ensure_column(
@@ -504,5 +506,23 @@ mod tests {
             cache.order(SortColumn::Extension),
             Some(full_sort(&records, &arena, &path_cache, &root, SortColumn::Extension).as_slice())
         );
+    }
+
+    #[test]
+    fn mark_path_stale_only_bumps_version_when_path_column_is_cached() {
+        let (records, arena) = fixture();
+        let path_cache = DirectoryPathCache::new();
+        let root = cairn_core::path_cache::root_path_for_drive('C');
+        let mut cache = PresortedCache::default();
+
+        cache.ensure_column(SortColumn::Name, &records, &arena, &path_cache, &root);
+        let name_version = cache.version;
+        cache.mark_path_stale();
+        assert_eq!(cache.version, name_version);
+
+        cache.ensure_column(SortColumn::Path, &records, &arena, &path_cache, &root);
+        let path_version = cache.version;
+        cache.mark_path_stale();
+        assert!(cache.version > path_version);
     }
 }

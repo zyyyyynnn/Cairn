@@ -255,7 +255,8 @@ impl SessionManager {
 
     pub(crate) fn insert_session(&self, session_id: u64, session: QuerySession) {
         let mut lock = self.sessions.write().unwrap();
-        let now = session.created_nanos;
+        let now = self.clock.now_nanos();
+        session.last_accessed_nanos.store(now, Ordering::Relaxed);
         lock.retain(|_, s| {
             let last_accessed = s.last_accessed_nanos.load(Ordering::Relaxed);
             now.saturating_sub(last_accessed) < self.ttl_nanos
@@ -1002,6 +1003,40 @@ mod tests {
         assert!(get_rows(&sessions, &client, s1, 0, 10, &volumes).is_ok());
         assert_eq!(
             get_rows(&sessions, &client, s2, 0, 10, &volumes),
+            Err(RowsError::UnknownSession)
+        );
+    }
+
+    #[test]
+    fn insert_session_samples_fresh_clock_for_ttl_and_lru() {
+        let clock = TestClock::new();
+        let sessions = SessionManager::new(
+            2,
+            Duration::from_secs(300),
+            TestClock {
+                now_nanos: clock.now_nanos.clone(),
+            },
+        );
+        let vol = volume_with("notes.txt");
+        let generation = vol.stamp().generation;
+        let volumes = HashMap::from([('C', vol)]);
+        let client = owner(8);
+
+        let prepared =
+            sessions.prepare_session(client.clone(), MatchSet::Items(vec![item(generation)]), &[]);
+        clock.advance(Duration::from_secs(10));
+        let older = create_items(&sessions, client.clone(), vec![item(generation)]);
+        clock.advance(Duration::from_secs(10));
+        let (prepared_id, prepared_session) = prepared.finish(HashMap::new(), &mut []);
+        sessions.insert_session(prepared_id, prepared_session);
+
+        let _third = create_items(&sessions, client.clone(), vec![item(generation)]);
+        assert!(
+            get_rows(&sessions, &client, prepared_id, 0, 10, &volumes).is_ok(),
+            "session inserted later must carry fresh last_accessed_nanos"
+        );
+        assert_eq!(
+            get_rows(&sessions, &client, older, 0, 10, &volumes),
             Err(RowsError::UnknownSession)
         );
     }

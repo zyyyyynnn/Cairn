@@ -35,6 +35,7 @@ use tracing::{error, info, warn};
 const MAX_ACTIVE_CLIENTS: usize = 64;
 const MAX_WATCH_WAITERS: usize = 16;
 const MAX_WAIT_BUFFERED_BYTES: usize = MAX_FRAME_PAYLOAD + HEADER_SIZE;
+const PIPE_ACCEPT_ERROR_BACKOFF: Duration = Duration::from_millis(50);
 
 pub struct PipeServer {
     engine: Arc<MultiVolumeEngine>,
@@ -76,6 +77,7 @@ impl PipeServer {
     }
 
     pub async fn run(&self) -> Result<(), Box<dyn std::error::Error>> {
+        self.engine.ensure_folder_sources_loaded();
         self.engine.ensure_content_runtime();
         self.engine.ensure_property_runtime();
         info!("Starting Named Pipe server on {}", self.pipe_name);
@@ -94,6 +96,7 @@ impl PipeServer {
                     "accepting a pipe client on {} failed: {err}",
                     self.pipe_name
                 );
+                tokio::time::sleep(PIPE_ACCEPT_ERROR_BACKOFF).await;
                 server = self.create_pipe_instance(false)?;
                 continue;
             }

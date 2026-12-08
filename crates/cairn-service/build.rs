@@ -13,6 +13,9 @@ fn main() {
         "cargo:rerun-if-changed={}",
         root.join("crates/shared/identity.rs").display()
     );
+    println!("cargo:rerun-if-env-changed=RC");
+    println!("cargo:rerun-if-env-changed=WindowsSdkVerBinPath");
+    println!("cargo:rerun-if-env-changed=WindowsSdkDir");
 
     #[cfg(windows)]
     if should_embed_winres()
@@ -62,9 +65,9 @@ fn find_rc_exe() -> Option<PathBuf> {
     {
         return Some(PathBuf::from(rc));
     }
-    let arch = match std::env::var("CARGO_CFG_TARGET_ARCH").as_deref() {
-        Ok("aarch64") => "arm64",
-        Ok("x86") => "x86",
+    let arch = match std::env::consts::ARCH {
+        "aarch64" => "arm64",
+        "x86" => "x86",
         _ => "x64",
     };
     let mut roots: Vec<PathBuf> = Vec::new();

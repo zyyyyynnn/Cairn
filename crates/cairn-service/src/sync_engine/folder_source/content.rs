@@ -198,10 +198,15 @@ impl FolderSource {
             self.queue_pending_content_change(update.frn);
             return FolderMetadataRefresh::Skipped;
         };
-        if record.frn != update.frn || record.is_tombstone() {
+        if record.frn != update.frn {
+            self.queue_pending_content_change(update.frn);
+            return FolderMetadataRefresh::Skipped;
+        }
+        if record.is_tombstone() {
             return FolderMetadataRefresh::Skipped;
         }
         if self.record_path_at(update.index as usize).as_deref() != Some(snapshot_path) {
+            self.queue_pending_content_change(update.frn);
             return FolderMetadataRefresh::Skipped;
         }
         if self.apply_refreshed_record_metadata(update) {
@@ -306,6 +311,8 @@ mod tests {
     #[test]
     fn refreshed_metadata_for_a_moved_record_is_discarded_and_requeued() {
         let (_dir, mut folder, idx, frn, other_frn) = scanned_folder();
+        let _ = folder.flush_pending_content_changes();
+        assert!(folder.flush_pending_content_changes().is_empty());
         let before = folder.records()[idx as usize];
         let snapshot_path = folder
             .record_path_at(idx as usize)
@@ -442,6 +449,8 @@ mod tests {
     #[test]
     fn reconcile_treats_created_ts_change_as_a_content_change() {
         let (_dir, mut folder, _idx, frn, _) = scanned_folder();
+        let _ = folder.flush_pending_content_changes();
+        assert!(folder.flush_pending_content_changes().is_empty());
         let mut previous = folder.live_content_keys();
         let (size, modified_ts, created_ts) = previous[&frn];
         previous.insert(frn, (size, modified_ts, created_ts + 1));

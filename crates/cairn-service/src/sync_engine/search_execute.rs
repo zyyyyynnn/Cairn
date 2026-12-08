@@ -177,7 +177,9 @@ impl MultiVolumeEngine {
                         &highlight_terms,
                     );
                     let (session_id, session) = prepared_session.finish(snippets, &mut []);
-                    scoped.sessions.insert_session(session_id, session);
+                    if !cancel.is_cancelled() {
+                        scoped.sessions.insert_session(session_id, session);
+                    }
                     return Ok(SessionQueryOutcome {
                         session_id,
                         total_matches,
@@ -224,7 +226,9 @@ impl MultiVolumeEngine {
         let (total_matches, total_bytes, applied_sort, degraded) = meta;
         let snippets = compute_snippets(snippet_request, cancel);
         let (session_id, session) = prepared_session.finish(snippets, &mut first_page);
-        scoped.sessions.insert_session(session_id, session);
+        if !cancel.is_cancelled() {
+            scoped.sessions.insert_session(session_id, session);
+        }
         Ok(SessionQueryOutcome {
             session_id,
             total_matches,
@@ -535,4 +539,84 @@ fn compute_snippets(
         }
     }
     snippets
+}
+
+#[cfg(test)]
+mod tests {
+    use super::SessionScopedQuery;
+    use crate::session::{DEFAULT_SESSION_TTL, QueryOwner, RowsError, SessionManager, SystemClock};
+    use crate::sync_engine::{MultiVolumeEngine, VolumeIndex};
+    use cairn_core::engine::CancellationToken;
+    use cairn_core::sort::SortSpec;
+    use cairn_core::syntax::QueryDefaults;
+    use cairn_ntfs::mft::ExtractedItem;
+
+    #[test]
+    fn cancelled_session_query_does_not_insert_or_evict_active_sessions() {
+        let engine = MultiVolumeEngine::new();
+        let mut vol = VolumeIndex::new('C');
+        vol.ingest_items(vec![ExtractedItem {
+            frn: 10,
+            parent_frn: 5,
+            name: "alpha.txt".to_string(),
+            is_dir: false,
+            size: 16,
+            created_ts: 1,
+            modified_ts: 1,
+            flags: 0,
+            is_reparse_point: false,
+        }]);
+        engine.volumes.write().unwrap().insert('C', vol);
+
+        let sessions = SessionManager::new(1, DEFAULT_SESSION_TTL, SystemClock::new());
+        let owner = QueryOwner::default();
+        let live_cancel = CancellationToken::new();
+        let live = engine
+            .execute_search_session_scoped(
+                "alpha",
+                &QueryDefaults::default(),
+                &SortSpec::default(),
+                &live_cancel,
+                None,
+                SessionScopedQuery {
+                    sessions: &sessions,
+                    owner: &owner,
+                    first_page_limit: 10,
+                },
+            )
+            .expect("live query succeeds");
+
+        let cancelled = CancellationToken::new();
+        cancelled.cancel();
+        let skipped = engine
+            .execute_search_session_scoped(
+                "alpha",
+                &QueryDefaults::default(),
+                &SortSpec::default(),
+                &cancelled,
+                None,
+                SessionScopedQuery {
+                    sessions: &sessions,
+                    owner: &owner,
+                    first_page_limit: 10,
+                },
+            )
+            .expect("cancelled query returns cleanly");
+
+        assert!(
+            engine
+                .with_sources_for_rows(|tables| {
+                    sessions.get_rows_multi(&owner, live.session_id, 0, 10, &tables)
+                })
+                .is_ok(),
+            "active session must not be evicted by a cancelled query"
+        );
+        assert_eq!(
+            engine.with_sources_for_rows(|tables| {
+                sessions.get_rows_multi(&owner, skipped.session_id, 0, 10, &tables)
+            }),
+            Err(RowsError::UnknownSession),
+            "cancelled query must not be stored in SessionManager"
+        );
+    }
 }
