@@ -11,10 +11,10 @@
 //! standard user change.
 //!
 //! ## Design notes
-//! - `IndexScopeChange` covers only the content-index master switch (CNT-01, CNT-06); every other service configuration field is carried through untouched.
+//! - `IndexScopeChange` covers only the content-index master switch; every other service configuration field is carried through untouched.
 //! - `SetContentIndex` submits the state the switch should show rather than toggling, so a retry after an ambiguous failure cannot flip the setting.
 //! - `apply_change` edits the configuration as a TOML document; the service receives the whole document, so dropping a field the GUI does not model would silently lose configuration.
-//! - `SubmissionOutcome` keeps every ending visible as a named condition (SPEC SVC-04, SVC-05), never one generic failure.
+//! - `SubmissionOutcome` keeps every ending visible as a named condition, never one generic failure.
 //! - `submission_from_service_answer` keeps a policy refusal (`Ok((false, _))` or `Unauthorized`) apart from an unreachable service: rejected versus never delivered.
 //! - The revision returned with the live document is echoed back as the submission's expected revision; a conflict is a refusal to re-read and retry, never an unreachable service.
 

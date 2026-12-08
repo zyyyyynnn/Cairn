@@ -13,7 +13,7 @@
 //!
 //! The table renders only the rows the viewport requires ([`crate::table::model::visible_range`]). Indices
 //! beyond the fetched window render as loading placeholders and are pulled from the service through
-//! the QRY-07 `(offset, limit)` contract, so rendered element count tracks the window height instead
+//! the `(offset, limit)` contract, so rendered element count tracks the window height instead
 //! of the result count.
 //!
 //! ## Design notes
@@ -25,7 +25,7 @@
 //! - `layout::chrome_height` keeps two sub-row approximations on purpose (per-box device-pixel rounding versus one rounding of the sum, and `Window::bounds` reporting the platform rect); the view over-fetches one row plus the overscan so neither can strand a visible row.
 //! - `element_id` joins prefix and key into one string because `ElementId` only converts from a string or a string plus integer; the key keeps repeated family members distinct inside a stateful parent.
 //! - `QueryDomain::query_text_metrics` holds the painted text area's geometry, not the query box's outer bounds (which include the search glyph and padding); pointer and IME hit testing read it.
-//! - `QueryDomain::search_focus` receives focus when the window opens so the first frame is already typeable for keyboard-first users (UI-03).
+//! - `QueryDomain::search_focus` receives focus when the window opens so the first frame is already typeable for keyboard-first users.
 //! - `QueryDomain::rejection` is cleared when a new query starts and when a result set arrives, so the rejection band never outlives its query.
 //! - `ResultsDomain::results_focus` is the only region that answers Left/Right/Home/End; the bindings live in `RESULTS_CONTEXT` because those keys stay the query caret's while the query box holds focus. Tab hands it focus.
 //! - `FirstRowsFrame` records the first painted result rows per window, so performance marks stay per-window and an empty frame does not consume the marker.
@@ -145,7 +145,7 @@ pub mod layout {
 
     pub fn chrome_height(window: &Window) -> Pixels {
         let bands: f32 = CHROME_BANDS.iter().map(|(_, height)| height).sum();
-        TITLE_BAR_HEIGHT + cairn_ui::theme::rem(window) * bands
+        TITLE_BAR_HEIGHT + window.rem_size() * bands
     }
 
     pub fn viewport_height(window: &Window) -> Pixels {
@@ -153,7 +153,7 @@ pub mod layout {
     }
 
     pub fn row_height(window: &Window) -> Pixels {
-        cairn_ui::theme::rem(window) * ROW_HEIGHT
+        window.rem_size() * ROW_HEIGHT
     }
 
     pub const RESULT_PAGE_SIZE: usize = 200;
@@ -669,6 +669,9 @@ impl CairnApp {
         // See docs/engineering/frontend.md#壳层布局与动效.
         app.window_resize_subscription =
             Some(cx.observe_window_bounds(window, |this, window, cx| {
+                if this.lifecycle != WindowLifecycle::Visible {
+                    return;
+                }
                 let size = (
                     f32::from(window.bounds().size.width),
                     f32::from(window.bounds().size.height),

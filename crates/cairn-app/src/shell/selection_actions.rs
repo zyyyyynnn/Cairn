@@ -266,13 +266,17 @@ impl CairnApp {
     pub(super) fn open_target_row(&self) {
         match self.active_location() {
             ActiveLocation::RecycleBin => {
-                if let Some(item) = self.target_bin_item() {
-                    let _ = open_file(&item.fs_path);
+                if let Some(item) = self.target_bin_item()
+                    && let Err(error) = open_file(&item.fs_path)
+                {
+                    tracing::warn!("open recycle-bin item failed: {error}");
                 }
             }
             ActiveLocation::Index => {
-                if let Some(path) = self.target_full_path() {
-                    let _ = open_file(&path);
+                if let Some(path) = self.target_full_path()
+                    && let Err(error) = open_file(&path)
+                {
+                    tracing::warn!("open selected row failed: {error}");
                 }
             }
         }
@@ -324,12 +328,16 @@ impl CairnApp {
             return;
         }
         if targets.is_empty() {
-            if let Some(path) = self.target_full_path() {
-                let _ = open_folder_and_select(&path);
+            if let Some(path) = self.target_full_path()
+                && let Err(error) = open_folder_and_select(&path)
+            {
+                tracing::warn!("reveal selected location failed: {error}");
             }
         } else {
             for path in targets {
-                let _ = open_folder_and_select(&path);
+                if let Err(error) = open_folder_and_select(&path) {
+                    tracing::warn!("reveal selected location failed: {error}");
+                }
             }
         }
         cx.notify();
@@ -400,8 +408,10 @@ impl CairnApp {
         if !self.location_profile().supports_properties_dialog {
             return;
         }
-        if let Some(path) = self.target_full_path() {
-            let _ = show_properties_dialog(&path);
+        if let Some(path) = self.target_full_path()
+            && let Err(error) = show_properties_dialog(&path)
+        {
+            tracing::warn!("show properties dialog failed: {error}");
         }
         cx.notify();
     }

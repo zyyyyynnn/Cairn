@@ -156,7 +156,7 @@ service_retry_button = Retry connection
 # Runtime elevation is limited to this explicit start button and stopping the service when exiting.
 service_start_button = Start background service
 
-# Preferences live in the title bar's Settings menu (SET-01).
+# Preferences live in the title bar's Settings menu.
 # Choices commit as they are made; radio dots mark single-choice selections and checkmarks mark
 # booleans, with no separate settings dialog.
 settings_theme = Theme

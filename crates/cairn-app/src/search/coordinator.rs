@@ -11,19 +11,6 @@ use cairn_protocol::message::{QueryDefaults, SortSpec, SourceId};
 
 pub(crate) const SEARCH_COALESCE_WINDOW: Duration = Duration::from_millis(50);
 
-pub(crate) trait Clock {
-    fn now(&self) -> Instant;
-}
-
-#[derive(Clone, Copy, Debug, Default)]
-pub(crate) struct MonotonicClock;
-
-impl Clock for MonotonicClock {
-    fn now(&self) -> Instant {
-        Instant::now()
-    }
-}
-
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct SearchCommand {
     pub query: String,
@@ -106,11 +93,10 @@ impl SearchCoordinator {
     pub fn schedule_text_edit(
         &mut self,
         command: SearchCommand,
-        clock: &dyn Clock,
+        now: Instant,
         transport: &mut dyn ServiceTransport,
     ) -> SearchPlan {
         self.cancelled = false;
-        let now = clock.now();
         let within_cooldown = self
             .last_dispatch_at
             .is_some_and(|prev| now.saturating_duration_since(prev) < self.debounce_window);
@@ -132,19 +118,19 @@ impl SearchCoordinator {
     pub fn dispatch_immediate(
         &mut self,
         command: SearchCommand,
-        clock: &dyn Clock,
+        now: Instant,
         transport: &mut dyn ServiceTransport,
     ) -> u64 {
         self.cancelled = false;
         self.debounce_token = self.debounce_token.wrapping_add(1);
         self.pending = None;
-        self.dispatch_now(command, clock.now(), transport)
+        self.dispatch_now(command, now, transport)
     }
 
     pub fn flush_debounced(
         &mut self,
         token: u64,
-        clock: &dyn Clock,
+        now: Instant,
         transport: &mut dyn ServiceTransport,
     ) -> Option<u64> {
         let pending = self.pending.as_ref()?;
@@ -152,7 +138,7 @@ impl SearchCoordinator {
             return None;
         }
         let pending = self.pending.take().expect("checked pending");
-        Some(self.dispatch_now(pending.command, clock.now(), transport))
+        Some(self.dispatch_now(pending.command, now, transport))
     }
 
     pub fn cancel_in_flight(&mut self, transport: &mut dyn ServiceTransport) -> Option<u64> {
@@ -225,9 +211,7 @@ mod tests {
         fn advance(&self, delta: Duration) {
             self.elapsed.set(self.elapsed.get() + delta);
         }
-    }
 
-    impl Clock for ManualClock {
         fn now(&self) -> Instant {
             self.origin + self.elapsed.get()
         }
@@ -274,12 +258,12 @@ mod tests {
         let mut transport = RecordingTransport::default();
         let mut coord = SearchCoordinator::new(Duration::from_millis(50));
 
-        let first = coord.schedule_text_edit(cmd("c", true), &clock, &mut transport);
+        let first = coord.schedule_text_edit(cmd("c", true), clock.now(), &mut transport);
         assert_eq!(first, SearchPlan::Dispatched { query_id: 1 });
         assert!(coord.is_searching());
 
         clock.advance(Duration::from_millis(15));
-        let second = coord.schedule_text_edit(cmd("ca", true), &clock, &mut transport);
+        let second = coord.schedule_text_edit(cmd("ca", true), clock.now(), &mut transport);
         let token1 = match second {
             SearchPlan::Debounced { token, delay } => {
                 assert_eq!(delay, Duration::from_millis(50));
@@ -289,7 +273,7 @@ mod tests {
         };
 
         clock.advance(Duration::from_millis(15));
-        let third = coord.schedule_text_edit(cmd("car", true), &clock, &mut transport);
+        let third = coord.schedule_text_edit(cmd("car", true), clock.now(), &mut transport);
         let token2 = match third {
             SearchPlan::Debounced { token, .. } => token,
             other => panic!("expected debounce on rapid keystroke, got {other:?}"),
@@ -297,10 +281,13 @@ mod tests {
         assert_ne!(token1, token2);
 
         clock.advance(Duration::from_millis(50));
-        assert_eq!(coord.flush_debounced(token1, &clock, &mut transport), None);
+        assert_eq!(
+            coord.flush_debounced(token1, clock.now(), &mut transport),
+            None
+        );
 
         assert_eq!(
-            coord.flush_debounced(token2, &clock, &mut transport),
+            coord.flush_debounced(token2, clock.now(), &mut transport),
             Some(2)
         );
         assert_eq!(
@@ -329,20 +316,20 @@ mod tests {
         let mut coord = SearchCoordinator::new(Duration::from_millis(50));
 
         assert_eq!(
-            coord.dispatch_immediate(cmd("alpha", true), &clock, &mut transport),
+            coord.dispatch_immediate(cmd("alpha", true), clock.now(), &mut transport),
             1
         );
         clock.advance(Duration::from_millis(10));
-        let debounced = coord.schedule_text_edit(cmd("alpha b", true), &clock, &mut transport);
+        let debounced = coord.schedule_text_edit(cmd("alpha b", true), clock.now(), &mut transport);
         let stale_token = match debounced {
             SearchPlan::Debounced { token, .. } => token,
             other => panic!("expected debounce while in flight, got {other:?}"),
         };
 
-        let qid = coord.dispatch_immediate(cmd("beta", true), &clock, &mut transport);
+        let qid = coord.dispatch_immediate(cmd("beta", true), clock.now(), &mut transport);
         assert_eq!(qid, 2);
         assert_eq!(
-            coord.flush_debounced(stale_token, &clock, &mut transport),
+            coord.flush_debounced(stale_token, clock.now(), &mut transport),
             None
         );
         assert_eq!(
@@ -368,7 +355,7 @@ mod tests {
         let mut coord = SearchCoordinator::new(Duration::from_millis(50));
 
         assert_eq!(
-            coord.dispatch_immediate(cmd("report", true), &clock, &mut transport),
+            coord.dispatch_immediate(cmd("report", true), clock.now(), &mut transport),
             1
         );
         assert_eq!(coord.cancel_in_flight(&mut transport), Some(1));
@@ -381,7 +368,7 @@ mod tests {
         coord.set_cancelled(false);
         assert!(coord.can_background_refresh());
         assert_eq!(
-            coord.dispatch_immediate(cmd("report", false), &clock, &mut transport),
+            coord.dispatch_immediate(cmd("report", false), clock.now(), &mut transport),
             3
         );
         assert_eq!(coord.accept_response(3), Some(false));

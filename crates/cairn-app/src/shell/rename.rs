@@ -2,7 +2,7 @@
 // Copyright (c) 2026 Cairn Contributors
 // SPDX-License-Identifier: Apache-2.0
 
-//! In-place rename rules and the editor's retained draft (UI-05).
+//! In-place rename rules and the editor's retained draft.
 //!
 //! The write itself runs through the shell file operation ([`crate::shell::os::rename_path`]).
 //! Everything here decides what may be submitted, and keeps a rejected or failed attempt open so

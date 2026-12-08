@@ -2,13 +2,13 @@
 // Copyright (c) 2026 Cairn Contributors
 // SPDX-License-Identifier: Apache-2.0
 
-//! NFR-11 single source of truth: every key control of the main window, its AccessKit role and the
+//! Single source of truth: every key control of the main window, its AccessKit role and the
 //! Fluent messages it speaks.
 //!
 //! The view does not name roles or accessible labels inline. It asks this registry for the control it
 //! is about to build ([`element`], [`element_at`], [`name`], [`name_at`]), so one table answers three
 //! questions at once: which controls must be observable, what role each reports, and which message
-//! carries its name in zh-CN and en-US (UI-01, UI-02, UI-03, UI-07, SVC-03, SVC-04, SVC-05).
+//! carries its name in zh-CN and en-US.
 //!
 //! The regression tests at the bottom run in the ordinary `cargo test -p cairn-app` build and hold
 //! the table together (unique keys, informative roles, no missing or blank translation, every

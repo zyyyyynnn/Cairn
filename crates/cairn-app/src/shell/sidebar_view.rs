@@ -461,7 +461,7 @@ impl CairnApp {
             )
         };
 
-        let full_width = f32::from(cairn_ui::theme::rem(window) * layout::SIDEBAR_WIDTH);
+        let full_width = f32::from(window.rem_size() * layout::SIDEBAR_WIDTH);
         let opacity = (sidebar_width / full_width.max(1.0)).clamp(0.0, 1.0);
         let sidebar = v_flex()
             .id("cairn-sidebar")

@@ -2,7 +2,7 @@
 // Copyright (c) 2026 Cairn Contributors
 // SPDX-License-Identifier: Apache-2.0
 
-//! The Everything-style menu bar the title bar owns (UI-01, UI-03).
+//! The Everything-style menu bar the title bar owns.
 //!
 //! Seven top-level menus sit on the same row as the brand: 文件, 编辑, 查看, 搜索, 索引, 设置 and 帮助.
 //! Every command a title-bar menu, a shortcut or the result context menu can run is listed here once, so

@@ -2,7 +2,7 @@
 // Copyright (c) 2026 Cairn Contributors
 // SPDX-License-Identifier: Apache-2.0
 
-//! The global summon hotkey (UI-08).
+//! The global summon hotkey.
 
 use global_hotkey::GlobalHotKeyManager;
 #[cfg(not(test))]

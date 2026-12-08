@@ -28,6 +28,7 @@
 mod clipboard;
 
 pub use clipboard::{copy_lines, get_clipboard_text, set_clipboard_text};
+#[cfg(windows)]
 use windows::Win32::Foundation::{FILETIME, HWND, PROPERTYKEY};
 #[cfg(windows)]
 use windows::Win32::System::Com::{
@@ -36,7 +37,6 @@ use windows::Win32::System::Com::{
 };
 #[cfg(windows)]
 use windows::Win32::System::SystemServices::{SFGAO_FLAGS, SFGAO_FOLDER};
-#[cfg(windows)]
 #[cfg(windows)]
 use windows::Win32::UI::Shell::PropertiesSystem::PSGetPropertyKeyFromName;
 #[cfg(windows)]
