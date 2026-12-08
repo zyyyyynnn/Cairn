@@ -84,7 +84,7 @@ pub(super) fn read_non_resident_runs<R: BlockReader + ?Sized>(
     let mut staging = vec![0u8; chunk_cap];
     let mut written = 0usize;
 
-    for run in runs {
+    'runs: for run in runs {
         if written >= target_len {
             break;
         }
@@ -106,7 +106,7 @@ pub(super) fn read_non_resident_runs<R: BlockReader + ?Sized>(
                     let read_bytes =
                         read_at_exact_or_eof(reader, offset, &mut staging[..clusters_for_rem])?;
                     if read_bytes == 0 {
-                        break;
+                        break 'runs;
                     }
                     let take = remaining_in_run.min(read_bytes);
                     let write_end = written.checked_add(take).ok_or_else(invalid_offset)?;
@@ -128,4 +128,50 @@ pub(super) fn read_non_resident_runs<R: BlockReader + ?Sized>(
     }
 
     Ok(out)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    struct ShortRunReader;
+
+    impl BlockReader for ShortRunReader {
+        fn read_at(&mut self, offset: u64, buf: &mut [u8]) -> Result<usize, std::io::Error> {
+            match offset {
+                4096 => {
+                    let take = buf.len().min(2048);
+                    buf[..take].fill(0xAA);
+                    Ok(take)
+                }
+                6144 => Ok(0),
+                16384 => {
+                    buf.fill(0xBB);
+                    Ok(buf.len())
+                }
+                _ => Ok(0),
+            }
+        }
+    }
+
+    #[test]
+    fn premature_eof_in_earlier_run_fails_instead_of_stitching_later_runs() {
+        let mut reader = ShortRunReader;
+        let runs = [
+            DataRun {
+                lcn: Some(1),
+                cluster_count: 1,
+            },
+            DataRun {
+                lcn: Some(4),
+                cluster_count: 2,
+            },
+        ];
+        let err = read_non_resident_runs(&mut reader, 4096, &runs, 4096, 16384, "$BITMAP")
+            .expect_err("premature EOF in run 1 must not stitch run 2 into earlier offsets");
+        match err {
+            VolumeError::Io(io_err) => assert_eq!(io_err.kind(), std::io::ErrorKind::UnexpectedEof),
+            other => panic!("expected UnexpectedEof, got {other:?}"),
+        }
+    }
 }

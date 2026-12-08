@@ -597,6 +597,7 @@ pub struct PropertySideTables {
     strings: Vec<u8>,
     string_cache: Vec<u32>,
     next_compact_bytes: usize,
+    max_string_arena_bytes: usize,
 }
 
 static NEXT_PROPERTY_STORE_ID: AtomicU64 = AtomicU64::new(1);
@@ -610,6 +611,7 @@ impl Clone for PropertySideTables {
             strings: self.strings.clone(),
             string_cache: self.string_cache.clone(),
             next_compact_bytes: self.next_compact_bytes,
+            max_string_arena_bytes: self.max_string_arena_bytes,
         }
     }
 }
@@ -623,6 +625,7 @@ impl Default for PropertySideTables {
             strings: Vec::new(),
             string_cache: Vec::new(),
             next_compact_bytes: INITIAL_COMPACT_BYTES,
+            max_string_arena_bytes: MAX_STRING_ARENA_BYTES,
         }
     }
 }
@@ -681,7 +684,16 @@ impl PropertySideTables {
             self.remove(source, record_key);
             return false;
         }
-        if self.strings.len() > self.next_compact_bytes {
+        let author = data.author.as_deref().and_then(truncate_property_str);
+        let tags = data.tags.as_deref().and_then(truncate_property_str);
+        let needed_bytes = author.map_or(0, |s| s.len() + 2) + tags.map_or(0, |s| s.len() + 2);
+        if self.strings.len() > self.next_compact_bytes
+            || self
+                .strings
+                .len()
+                .checked_add(needed_bytes)
+                .is_none_or(|end| end > self.max_string_arena_bytes)
+        {
             self.compact_strings();
         }
 
@@ -699,13 +711,13 @@ impl PropertySideTables {
                 overflow.length_ms = Some(length_ms);
             }
         }
-        if let Some(author) = data.author.as_deref().filter(|value| !value.is_empty())
+        if let Some(author) = author
             && let Some(offset) = self.intern_str(author)
         {
             entry.presence |= HAS_AUTHOR;
             entry.author_ref = offset;
         }
-        if let Some(tags) = data.tags.as_deref().filter(|value| !value.is_empty())
+        if let Some(tags) = tags
             && let Some(offset) = self.intern_str(tags)
         {
             entry.presence |= HAS_TAGS;
@@ -728,6 +740,10 @@ impl PropertySideTables {
             } else {
                 overflow.framerate_mfps = Some(framerate_mfps);
             }
+        }
+        if entry.presence == 0 {
+            self.remove(source, record_key);
+            return false;
         }
 
         self.sources
@@ -901,14 +917,7 @@ impl PropertySideTables {
     }
 
     fn intern_str(&mut self, value: &str) -> Option<u32> {
-        let mut valid_len = value.len().min(PROPERTY_STRING_MAX_BYTES);
-        while valid_len > 0 && !value.is_char_boundary(valid_len) {
-            valid_len -= 1;
-        }
-        if valid_len == 0 {
-            return None;
-        }
-        let bytes = &value.as_bytes()[..valid_len];
+        let bytes = value.as_bytes();
         if self.string_cache.is_empty() {
             self.string_cache.resize(PROPERTY_STRING_CACHE_KEYS, 0);
         }
@@ -917,25 +926,18 @@ impl PropertySideTables {
         let cached = self.string_cache[cache_index];
         if cached != 0 {
             let offset = cached - 1;
-            if self.read_str(offset) == &value[..valid_len] {
+            if self.read_str(offset) == value {
                 return Some(offset);
             }
         }
-        let record_len = valid_len + 2;
-        let fits = |strings_len: usize| {
-            strings_len
-                .checked_add(record_len)
-                .is_some_and(|end| end <= MAX_STRING_ARENA_BYTES)
-        };
-        if !fits(self.strings.len()) {
-            self.compact_strings();
-            if !fits(self.strings.len()) {
-                return None;
-            }
+        let record_len = bytes.len() + 2;
+        let end = self.strings.len().checked_add(record_len)?;
+        if end > self.max_string_arena_bytes {
+            return None;
         }
         let offset = string_arena_offset(self.strings.len())?;
         self.strings
-            .extend_from_slice(&(valid_len as u16).to_le_bytes());
+            .extend_from_slice(&(bytes.len() as u16).to_le_bytes());
         self.strings.extend_from_slice(bytes);
         if let Some(next) = offset.checked_add(1) {
             self.string_cache[cache_index] = next;
@@ -972,6 +974,14 @@ impl PropertySideTables {
             ""
         }
     }
+}
+
+fn truncate_property_str(value: &str) -> Option<&str> {
+    let mut valid_len = value.len().min(PROPERTY_STRING_MAX_BYTES);
+    while valid_len > 0 && !value.is_char_boundary(valid_len) {
+        valid_len -= 1;
+    }
+    (valid_len > 0).then(|| &value[..valid_len])
 }
 
 #[cfg(test)]
@@ -1264,5 +1274,40 @@ mod tests {
             );
         }
         assert_eq!(tables.record_count(), expected.len());
+    }
+
+    #[test]
+    fn arena_compaction_runs_before_interning_both_strings_and_skips_empty_slots() {
+        let mut tables = super::PropertySideTables::new(true);
+        tables.max_string_arena_bytes = 32;
+        let source = crate::property_store::SourceId(1);
+
+        let initial = super::RecordPropertyData {
+            author: Some("obsolete-author".to_string()),
+            ..Default::default()
+        };
+        assert!(tables.upsert(source, 1, &initial, 10));
+        assert!(tables.remove(source, 1));
+
+        let both = super::RecordPropertyData {
+            author: Some("alice-author".to_string()),
+            tags: Some("rust-tags".to_string()),
+            ..Default::default()
+        };
+        assert!(tables.upsert(source, 2, &both, 20));
+        let view = tables.get(source, 2, 20).expect("entry stored");
+        assert_eq!(view.author, Some("alice-author"));
+        assert_eq!(view.tags, Some("rust-tags"));
+
+        let oversized = super::RecordPropertyData {
+            author: Some("exceeds-remaining-arena-budget".to_string()),
+            ..Default::default()
+        };
+        assert!(
+            !tables.upsert(source, 2, &oversized, 30),
+            "when no property fits, upsert removes the old slot instead of storing presence == 0"
+        );
+        assert!(tables.get(source, 2, 30).is_none());
+        assert_eq!(tables.record_count(), 0);
     }
 }

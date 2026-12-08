@@ -150,8 +150,18 @@ impl RawVolumeHandle {
         if read_ok == 0 {
             return Err(std::io::Error::last_os_error());
         }
+        let bytes_read = bytes_read as usize;
+        if bytes_read > buf.len() {
+            return Err(std::io::Error::new(
+                std::io::ErrorKind::InvalidData,
+                format!(
+                    "raw volume read reported {bytes_read} bytes for a {}-byte buffer",
+                    buf.len()
+                ),
+            ));
+        }
 
-        Ok(bytes_read as usize)
+        Ok(bytes_read)
     }
 
     /// Queries the volume's USN journal metadata (`FSCTL_QUERY_USN_JOURNAL`).

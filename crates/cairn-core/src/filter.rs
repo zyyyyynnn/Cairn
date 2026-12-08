@@ -611,7 +611,10 @@ fn parse_date_span(s: &str, now_sec: i64) -> Option<(i64, i64)> {
     }
 
     if let Some((m_str, y_str)) = s.split_once('/')
-        && let (Ok(m), Ok(y)) = (m_str.trim().parse::<i64>(), y_str.trim().parse::<i64>())
+        && let (Some(m), Some(y)) = (
+            parse_ascii_digits(m_str.trim()),
+            parse_ascii_digits(y_str.trim()),
+        )
         && (1..=12).contains(&m)
         && (1601..=9999).contains(&y)
     {
@@ -620,8 +623,8 @@ fn parse_date_span(s: &str, now_sec: i64) -> Option<(i64, i64)> {
     }
 
     if s.len() == 7 && s.as_bytes()[4] == b'-' {
-        let year: i64 = s[0..4].parse().ok()?;
-        let month: i64 = s[5..7].parse().ok()?;
+        let year = parse_ascii_digits(&s[0..4])?;
+        let month = parse_ascii_digits(&s[5..7])?;
         if (1601..=9999).contains(&year) && (1..=12).contains(&month) {
             let start = ymd_to_timestamp(year, month, 1);
             return Some((start, month_end_timestamp(year, month)));
@@ -629,9 +632,9 @@ fn parse_date_span(s: &str, now_sec: i64) -> Option<(i64, i64)> {
     }
 
     if s.len() == 10 && s.as_bytes()[4] == b'-' && s.as_bytes()[7] == b'-' {
-        let year: i64 = s[0..4].parse().ok()?;
-        let month: i64 = s[5..7].parse().ok()?;
-        let day: i64 = s[8..10].parse().ok()?;
+        let year = parse_ascii_digits(&s[0..4])?;
+        let month = parse_ascii_digits(&s[5..7])?;
+        let day = parse_ascii_digits(&s[8..10])?;
         if (1601..=9999).contains(&year)
             && days_in_month(year, month).is_some_and(|max_day| (1..=max_day).contains(&day))
         {
@@ -640,10 +643,13 @@ fn parse_date_span(s: &str, now_sec: i64) -> Option<(i64, i64)> {
         }
     }
 
-    if s.len() == 6 && s.chars().all(|c| c.is_ascii_digit()) {
-        let yy: i64 = s[0..2].parse().ok()?;
-        let month: i64 = s[2..4].parse().ok()?;
-        let day: i64 = s[4..6].parse().ok()?;
+    if s.len() == 6
+        && let (Some(yy), Some(month), Some(day)) = (
+            parse_ascii_digits(&s[0..2]),
+            parse_ascii_digits(&s[2..4]),
+            parse_ascii_digits(&s[4..6]),
+        )
+    {
         let year = if yy >= 70 { 1900 + yy } else { 2000 + yy };
         if days_in_month(year, month).is_some_and(|max_day| (1..=max_day).contains(&day)) {
             let start = ymd_to_timestamp(year, month, day);
@@ -652,8 +658,7 @@ fn parse_date_span(s: &str, now_sec: i64) -> Option<(i64, i64)> {
     }
 
     if s.len() == 4
-        && s.chars().all(|c| c.is_ascii_digit())
-        && let Ok(year) = s.parse::<i64>()
+        && let Some(year) = parse_ascii_digits(&s)
         && (1601..=9999).contains(&year)
     {
         let start = ymd_to_timestamp(year, 1, 1);
@@ -662,8 +667,7 @@ fn parse_date_span(s: &str, now_sec: i64) -> Option<(i64, i64)> {
     }
 
     if s.len() == 2
-        && s.chars().all(|c| c.is_ascii_digit())
-        && let Ok(yy) = s.parse::<i64>()
+        && let Some(yy) = parse_ascii_digits(&s)
     {
         let year = if yy >= 70 { 1900 + yy } else { 2000 + yy };
         let start = ymd_to_timestamp(year, 1, 1);
@@ -672,6 +676,12 @@ fn parse_date_span(s: &str, now_sec: i64) -> Option<(i64, i64)> {
     }
 
     None
+}
+
+fn parse_ascii_digits(s: &str) -> Option<i64> {
+    (!s.is_empty() && s.bytes().all(|b| b.is_ascii_digit()))
+        .then(|| s.parse().ok())
+        .flatten()
 }
 
 fn days_in_month(year: i64, month: i64) -> Option<i64> {
@@ -892,6 +902,9 @@ mod tests {
         assert!(DateFilter::parse("2025-02-29").is_none());
         assert!(DateFilter::parse("2024-02-29").is_some());
         assert!(DateFilter::parse("260231").is_none());
+        assert!(DateFilter::parse("2025-+1").is_none());
+        assert!(DateFilter::parse("2025-01-+1").is_none());
+        assert!(DateFilter::parse("+1/2025").is_none());
 
         let january = DateFilter::parse("2025-01").unwrap();
         assert!(january.matches(ymd_to_timestamp(2025, 1, 15)));

@@ -11,11 +11,13 @@ struct Mp4BoxInfo {
     kind: [u8; 4],
     size: u64,
     header_len: u64,
+    truncated: bool,
 }
 
 pub(super) struct Mp4Box<'a> {
     pub(super) kind: &'a [u8],
     pub(super) body: &'a [u8],
+    pub(super) truncated: bool,
 }
 
 pub(super) struct Mp4BoxIter<'a> {
@@ -49,6 +51,7 @@ fn parse_mp4_box_header(header: &[u8], remaining: u64) -> Option<Mp4BoxInfo> {
         kind,
         size,
         header_len,
+        truncated: false,
     })
 }
 
@@ -68,6 +71,7 @@ impl<'a> Mp4BoxIter<'a> {
         }
         let remaining = (self.limit - start) as u64;
         let mut info = parse_mp4_box_header(&self.bytes[start..self.limit], remaining)?;
+        info.truncated = info.size > remaining;
         info.size = info.size.min(remaining);
         self.pos = start.checked_add(usize::try_from(info.size).ok()?)?;
         Some(info)
@@ -88,6 +92,7 @@ impl<'a> Iterator for Mp4BoxIter<'a> {
         Some(Mp4Box {
             kind: &self.bytes[start + 4..start + 8],
             body: &self.bytes[body_start..body_end],
+            truncated: info.truncated,
         })
     }
 }
@@ -191,10 +196,10 @@ impl Mp4Walker<'_> {
                 b"trak" => self.walk_trak(bx.body, depth + 1),
                 b"mvhd" => parse_mp4_mvhd(bx.body, self.out),
                 b"\xa9ART" | b"aART" if self.out.author.is_none() => {
-                    self.out.author = extract_mp4_ilst_text(bx.body);
+                    self.out.author = self.extract_ilst_text(bx.body);
                 }
                 b"\xa9gen" | b"keyw" | b"\xa9cmt" if self.out.tags.is_none() => {
-                    self.out.tags = extract_mp4_ilst_text(bx.body);
+                    self.out.tags = self.extract_ilst_text(bx.body);
                 }
                 _ => {}
             }
@@ -265,6 +270,18 @@ impl Mp4Walker<'_> {
             }
         }
     }
+    fn extract_ilst_text(&mut self, atom: &[u8]) -> Option<String> {
+        for bx in Mp4BoxIter::new(atom) {
+            if !self.spend_atom() {
+                return None;
+            }
+            if bx.kind == b"data" && !bx.truncated && bx.body.len() > 8 {
+                let text = String::from_utf8_lossy(&bx.body[8..]);
+                return clean_opt_text(&text);
+            }
+        }
+        None
+    }
 }
 
 fn parse_mp4_mvhd(body: &[u8], out: &mut RecordPropertyData) {
@@ -287,16 +304,6 @@ fn parse_mp4_mvhd(body: &[u8], out: &mut RecordPropertyData) {
     if timescale > 0 && duration > 0 && out.length_ms.is_none() {
         out.length_ms = Some(duration.saturating_mul(1000) / u64::from(timescale));
     }
-}
-
-fn extract_mp4_ilst_text(atom: &[u8]) -> Option<String> {
-    for bx in Mp4BoxIter::new(atom) {
-        if bx.kind == b"data" && bx.body.len() > 8 {
-            let text = String::from_utf8_lossy(&bx.body[8..]);
-            return clean_opt_text(&text);
-        }
-    }
-    None
 }
 
 #[cfg(test)]
@@ -382,5 +389,45 @@ mod tests {
             "{}",
             result.message
         );
+    }
+
+    #[test]
+    fn ilst_text_extraction_spends_global_atom_budget() {
+        let mut art_body = Vec::new();
+        for _ in 0..(MAX_MP4_TOTAL_ATOMS + 8) {
+            art_body.extend_from_slice(&8u32.to_be_bytes());
+            art_body.extend_from_slice(b"free");
+        }
+        let text = b"Late Author";
+        let data_size = (8 + 8 + text.len()) as u32;
+        art_body.extend_from_slice(&data_size.to_be_bytes());
+        art_body.extend_from_slice(b"data");
+        art_body.extend_from_slice(&[0, 0, 0, 1, 0, 0, 0, 0]);
+        art_body.extend_from_slice(text);
+
+        let mut bytes = Vec::new();
+        let art_size = (8 + art_body.len()) as u32;
+        bytes.extend_from_slice(&art_size.to_be_bytes());
+        bytes.extend_from_slice(b"\xa9ART");
+        bytes.extend_from_slice(&art_body);
+
+        assert_eq!(parse_mp4_moov(&bytes), None);
+    }
+
+    #[test]
+    fn truncated_ilst_data_leaf_box_is_skipped() {
+        let mut art_body = Vec::new();
+        art_body.extend_from_slice(&64u32.to_be_bytes());
+        art_body.extend_from_slice(b"data");
+        art_body.extend_from_slice(&[0, 0, 0, 1, 0, 0, 0, 0]);
+        art_body.extend_from_slice(&[b'A', 0xE4, 0xB8]);
+
+        let mut bytes = Vec::new();
+        let art_size = (8 + art_body.len()) as u32;
+        bytes.extend_from_slice(&art_size.to_be_bytes());
+        bytes.extend_from_slice(b"\xa9ART");
+        bytes.extend_from_slice(&art_body);
+
+        assert_eq!(parse_mp4_moov(&bytes), None);
     }
 }
