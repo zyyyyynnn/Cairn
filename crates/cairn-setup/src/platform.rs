@@ -70,7 +70,8 @@ pub fn acquire_msi_execution(timeout_ms: u32) -> Option<MsiExecutionLock> {
     if handle.is_null() {
         return None;
     }
-    let handle = OwnedHandle::from_raw(handle);
+    // SAFETY: `handle` is a non-null mutex handle freshly returned by `CreateMutexW`.
+    let handle = unsafe { OwnedHandle::from_raw(handle) };
     // SAFETY: `handle` is an open mutex handle returned by `CreateMutexW`.
     let wait = unsafe { WaitForSingleObject(handle.raw(), timeout_ms) };
     if matches!(wait, WAIT_OBJECT_0 | WAIT_ABANDONED) {
@@ -100,12 +101,13 @@ pub fn acquire_instance(mutex_name: &str, window_titles: &[&str]) -> InstanceLoc
         for title in window_titles {
             activate_window(title);
         }
-        drop(OwnedHandle::from_raw(handle));
+        // SAFETY: `handle` is a non-null mutex handle returned by `CreateMutexW` above.
+        drop(unsafe { OwnedHandle::from_raw(handle) });
         return InstanceLock::Running;
     }
-    InstanceLock::Acquired {
-        _handle: OwnedHandle::from_raw(handle),
-    }
+    // SAFETY: `handle` is a non-null mutex handle exclusively owned by this lock guard.
+    let _handle = unsafe { OwnedHandle::from_raw(handle) };
+    InstanceLock::Acquired { _handle }
 }
 
 pub fn activate_window(window_title: &str) -> bool {

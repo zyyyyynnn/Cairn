@@ -418,11 +418,11 @@ fn extract_payload_from(file: &mut File, destination: &Path) -> Result<(), Paylo
     })();
     let parent = destination.parent().unwrap_or_else(|| Path::new("."));
     outcome?;
-    cleanup.disarm();
     if destination.exists() {
         crate::fs_cleanup::remove_dir_tree_safe(parent, destination)?;
     }
     std::fs::rename(&temporary, destination)?;
+    cleanup.disarm();
     Ok(())
 }
 

@@ -202,7 +202,8 @@ fn verify_staging_root(root: &Path) -> std::io::Result<()> {
     if text.is_null() {
         return Err(std::io::Error::other("the staging owner SID is unreadable"));
     }
-    let text_guard = LocalAllocGuard::new(text.cast());
+    // SAFETY: `text` was allocated by `ConvertSidToStringSidW` and must be freed with `LocalFree`.
+    let text_guard = unsafe { LocalAllocGuard::new(text.cast()) };
     // SAFETY: `text` is the null-terminated string returned by ConvertSidToStringSidW above
     // and stays alive until the guard drops at the end of this function.
     let owner_text = unsafe { pwstr_to_string(text_guard.as_ptr() as *const u16) };

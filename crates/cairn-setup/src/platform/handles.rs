@@ -53,7 +53,11 @@ impl Drop for OwnedHkey {
 pub(crate) struct OwnedScHandle(SC_HANDLE);
 
 impl OwnedScHandle {
-    pub(crate) fn from_raw(handle: SC_HANDLE) -> Self {
+    /// # Safety
+    ///
+    /// `handle` must be an open SCM/service handle exclusively owned by this guard and safe to
+    /// close with `CloseServiceHandle` on drop.
+    pub(crate) unsafe fn from_raw(handle: SC_HANDLE) -> Self {
         Self(handle)
     }
 
@@ -76,7 +80,11 @@ impl Drop for OwnedScHandle {
 pub(crate) struct LocalAllocGuard(*mut std::ffi::c_void);
 
 impl LocalAllocGuard {
-    pub(crate) fn new(pointer: *mut std::ffi::c_void) -> Self {
+    /// # Safety
+    ///
+    /// `pointer` must be null or a `LocalAlloc`-allocated block exclusively owned by this guard
+    /// and safe to release with `LocalFree` on drop.
+    pub(crate) unsafe fn new(pointer: *mut std::ffi::c_void) -> Self {
         Self(pointer)
     }
 

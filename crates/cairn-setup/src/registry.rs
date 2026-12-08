@@ -73,6 +73,8 @@ pub(crate) fn subkeys(base: &str, view: REG_SAM_FLAGS) -> Result<Vec<String>, u3
     Ok(names)
 }
 
+const MAX_REGISTRY_STRING_BYTES: usize = 256 * 1024;
+
 pub(crate) fn read_hklm_string(
     subkey: &str,
     value: &str,
@@ -111,9 +113,12 @@ pub(crate) fn read_hklm_string(
     }
 
     for _ in 0..4 {
-        let mut buffer = vec![0u16; (size as usize).div_ceil(2).max(1)];
-        let mut written = size;
-        // SAFETY: `buffer` owns the reported byte capacity, and `written` bounds the write.
+        if size as usize > MAX_REGISTRY_STRING_BYTES {
+            return Err(ERROR_MORE_DATA);
+        }
+        let mut buffer = vec![0u16; (size as usize).div_ceil(size_of::<u16>()).max(1)];
+        let mut written = (buffer.len() * size_of::<u16>()) as u32;
+        // SAFETY: `buffer` owns `written` bytes of writable allocation matching `&raw mut written`.
         let status = unsafe {
             RegGetValueW(
                 HKEY_LOCAL_MACHINE,
@@ -129,8 +134,9 @@ pub(crate) fn read_hklm_string(
             return Ok(None);
         }
         if status == ERROR_SUCCESS {
-            let length = (written as usize / 2).saturating_sub(1).min(buffer.len());
-            return Ok(Some(String::from_utf16_lossy(&buffer[..length])));
+            let length = (written as usize / size_of::<u16>()).min(buffer.len());
+            let text = String::from_utf16_lossy(&buffer[..length]);
+            return Ok(Some(text.trim_end_matches('\0').to_string()));
         }
         if status != ERROR_MORE_DATA || written <= size {
             return Err(status);
@@ -241,9 +247,14 @@ pub(crate) fn remove_machine_path_entry(install_dir: &Path) -> Result<(), String
         let mut read = size;
         let mut status = ERROR_MORE_DATA;
         for _ in 0..4 {
-            buffer = vec![0u16; (size as usize / 2).max(1)];
-            read = size;
-            // SAFETY: `buffer` has at least `read` bytes of writable allocation matching `&mut read`.
+            if size as usize > MAX_REGISTRY_STRING_BYTES {
+                return Err(format!(
+                    "RegQueryValueExW value exceeds {MAX_REGISTRY_STRING_BYTES} bytes"
+                ));
+            }
+            buffer = vec![0u16; (size as usize).div_ceil(size_of::<u16>()).max(1)];
+            read = (buffer.len() * size_of::<u16>()) as u32;
+            // SAFETY: `buffer` owns `read` bytes of writable allocation matching `&raw mut read`.
             status = unsafe {
                 RegQueryValueExW(
                     opened.raw(),

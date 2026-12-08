@@ -6,7 +6,8 @@ use std::path::{Path, PathBuf};
 
 
 pub fn workspace_root() -> PathBuf {
-    let manifest_dir = std::env::var("CARGO_MANIFEST_DIR").unwrap_or_default();
+    let manifest_dir = std::env::var("CARGO_MANIFEST_DIR")
+        .expect("CARGO_MANIFEST_DIR must be set when resolving workspace root");
     let mut dir = Path::new(&manifest_dir).to_path_buf();
     loop {
         let manifest = dir.join("Cargo.toml");
@@ -18,7 +19,9 @@ pub fn workspace_root() -> PathBuf {
         }
         match dir.parent() {
             Some(parent) => dir = parent.to_path_buf(),
-            None => return dir,
+            None => panic!(
+                "could not find a Cargo.toml containing [workspace] above CARGO_MANIFEST_DIR={manifest_dir}"
+            ),
         }
     }
 }

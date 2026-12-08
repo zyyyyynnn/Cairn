@@ -291,6 +291,8 @@ pub fn legacy_burn_uninstallers() -> Result<Vec<LegacyUninstall>, u32> {
     Ok(found)
 }
 
+const MAX_MSI_PROPERTY_CHARS: usize = 65_536;
+
 fn product_info(product_code: &str, attribute: ProductAttribute) -> Option<String> {
     let attribute = match attribute {
         ProductAttribute::Version => INSTALLPROPERTY_VERSIONSTRING,
@@ -312,7 +314,11 @@ fn product_info(product_code: &str, attribute: ProductAttribute) -> Option<Strin
     }
     let mut required = length;
     for _ in 0..4 {
-        let mut buffer = vec![0u16; required as usize + 1];
+        let capacity = (required as usize).checked_add(1)?;
+        if capacity > MAX_MSI_PROPERTY_CHARS {
+            return None;
+        }
+        let mut buffer = vec![0u16; capacity];
         let mut length = buffer.len() as u32;
         // SAFETY: `buffer` has capacity `length` UTF-16 code units matching the `length` pointer passed to MsiGetProductInfoW.
         let status = unsafe {

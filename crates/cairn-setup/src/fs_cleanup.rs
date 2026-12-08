@@ -47,8 +47,12 @@ pub(crate) struct OwnedHandle(HANDLE);
 
 #[cfg(windows)]
 impl OwnedHandle {
+    /// # Safety
+    ///
+    /// `handle` must be an open Win32 kernel handle exclusively owned by this guard and safe to
+    /// close with `CloseHandle` on drop.
     #[cfg(feature = "gui")]
-    pub(crate) fn from_raw(handle: HANDLE) -> Self {
+    pub(crate) unsafe fn from_raw(handle: HANDLE) -> Self {
         Self(handle)
     }
 

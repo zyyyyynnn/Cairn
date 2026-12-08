@@ -544,6 +544,8 @@ pub fn package_product_code(package: &Path) -> Option<String> {
     }
 }
 
+const MAX_MSI_STRING_CHARS: usize = 65_536;
+
 /// # Safety
 ///
 /// `record` must be a valid open Windows Installer `MSIHANDLE` readable by `MsiRecordGetStringW`.
@@ -561,8 +563,8 @@ unsafe fn record_string(record: MSIHANDLE, field: u32) -> Option<String> {
         if result != ERROR_MORE_DATA {
             return None;
         }
-        let required = (length as usize).max(buffer.len() + 1);
-        if required > 65536 {
+        let required = (length as usize).checked_add(1)?.max(buffer.len() + 1);
+        if required > MAX_MSI_STRING_CHARS {
             return None;
         }
         buffer.resize(required, 0);

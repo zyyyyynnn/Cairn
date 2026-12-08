@@ -9,15 +9,14 @@ pub(crate) const WIDE_PATH_MAX_CAPACITY: usize = 65536;
 pub(crate) const WIDE_PATH_MAX_RETRIES: usize = 4;
 
 pub(crate) fn normalized_dos_path(raw: &str) -> String {
-    let replaced = raw.replace('/', "\\");
-    let stripped = if let Some(rest) = replaced.strip_prefix(r"\\?\UNC\") {
+    let lower = raw.replace('/', "\\").to_lowercase();
+    if let Some(rest) = lower.strip_prefix(r"\\?\unc\") {
         format!(r"\\{rest}")
-    } else if let Some(rest) = replaced.strip_prefix(r"\\?\") {
+    } else if let Some(rest) = lower.strip_prefix(r"\\?\") {
         rest.to_string()
     } else {
-        replaced
-    };
-    stripped.to_lowercase()
+        lower
+    }
 }
 
 pub(crate) fn call_wide_path_api<F>(mut call: F) -> std::io::Result<Vec<u16>>
@@ -100,6 +99,10 @@ mod tests {
         assert_eq!(
             normalized_dos_path("//?/UNC/Server/Share"),
             r"\\server\share"
+        );
+        assert_eq!(
+            normalized_dos_path(r"\\?\Unc\Server\Share\Dir"),
+            r"\\server\share\dir"
         );
     }
 
