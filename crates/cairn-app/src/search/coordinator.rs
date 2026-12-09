@@ -14,6 +14,17 @@ pub(crate) const SEARCH_COALESCE_WINDOW: Duration = Duration::from_millis(50);
 
 static NEXT_QUERY_ID: AtomicU64 = AtomicU64::new(1);
 
+static NEXT_DEBOUNCE_TOKEN: AtomicU64 = AtomicU64::new(1);
+
+fn next_debounce_token() -> u64 {
+    loop {
+        let token = NEXT_DEBOUNCE_TOKEN.fetch_add(1, Ordering::Relaxed);
+        if token != 0 {
+            return token;
+        }
+    }
+}
+
 fn next_query_id() -> u64 {
     loop {
         let id = NEXT_QUERY_ID.fetch_add(1, Ordering::Relaxed);
@@ -86,6 +97,10 @@ impl SearchCoordinator {
         self.current_query_id
     }
 
+    pub fn in_flight_query_id(&self) -> Option<u64> {
+        self.in_flight_query_id
+    }
+
     pub fn is_searching(&self) -> bool {
         self.in_flight_query_id.is_some() || self.pending.is_some()
     }
@@ -118,7 +133,7 @@ impl SearchCoordinator {
             return SearchPlan::Dispatched { query_id };
         }
 
-        self.debounce_token = self.debounce_token.wrapping_add(1);
+        self.debounce_token = next_debounce_token();
         let token = self.debounce_token;
         self.pending = Some(PendingSearch { token, command });
         SearchPlan::Debounced {
@@ -134,7 +149,7 @@ impl SearchCoordinator {
         transport: &mut dyn ServiceTransport,
     ) -> u64 {
         self.cancelled = false;
-        self.debounce_token = self.debounce_token.wrapping_add(1);
+        self.debounce_token = next_debounce_token();
         self.pending = None;
         self.dispatch_now(command, now, transport)
     }
@@ -154,7 +169,7 @@ impl SearchCoordinator {
     }
 
     pub fn cancel_in_flight(&mut self, transport: &mut dyn ServiceTransport) -> Option<u64> {
-        self.debounce_token = self.debounce_token.wrapping_add(1);
+        self.debounce_token = next_debounce_token();
         self.pending = None;
         self.cancelled = true;
         self.reset_scroll_pending = false;
@@ -193,7 +208,7 @@ impl SearchCoordinator {
     }
 
     pub fn invalidate_in_flight(&mut self) {
-        self.debounce_token = self.debounce_token.wrapping_add(1);
+        self.debounce_token = next_debounce_token();
         self.pending = None;
         self.cancelled = true;
         self.reset_scroll_pending = false;

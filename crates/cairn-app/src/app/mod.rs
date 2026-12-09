@@ -223,10 +223,18 @@ impl QueryDomain {
     }
 
     pub(crate) fn begin_page_request(&mut self) -> u64 {
-        self.next_page_request_id = self.next_page_request_id.wrapping_add(1);
-        self.in_flight_page_id = Some(self.next_page_request_id);
+        static NEXT_PAGE_REQUEST_ID: std::sync::atomic::AtomicU64 =
+            std::sync::atomic::AtomicU64::new(1);
+        let request_id = loop {
+            let id = NEXT_PAGE_REQUEST_ID.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+            if id != 0 {
+                break id;
+            }
+        };
+        self.next_page_request_id = request_id;
+        self.in_flight_page_id = Some(request_id);
         self.is_fetching_more = true;
-        self.next_page_request_id
+        request_id
     }
 
     pub(crate) fn finish_page_request(&mut self, request_id: u64) -> bool {
@@ -597,7 +605,7 @@ impl CairnApp {
             },
             #[cfg(windows)]
             _hotkey: hotkey,
-            recycle_bin: crate::shell::recycle_bin::RecycleBinView::closed(),
+            recycle_bin: initial_live.recycle_bin,
             delete_in_flight: false,
             toast: crate::shell::toast::ToastState::Hidden,
             tooltip_suppression: TooltipSuppression::default(),

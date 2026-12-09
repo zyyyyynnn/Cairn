@@ -65,6 +65,7 @@ pub(crate) struct SearchTabState {
     pub(crate) query: QueryDomain,
     pub(crate) results: ResultsDomain,
     pub(crate) nav_history: NavHistory,
+    pub(crate) recycle_bin: crate::shell::recycle_bin::RecycleBinView,
     pub(crate) dirty: bool,
 }
 
@@ -119,14 +120,21 @@ impl SearchTabState {
                 filter: FilterCategory::All,
                 source_scope: None,
             }),
+            recycle_bin: crate::shell::recycle_bin::RecycleBinView::closed(),
             dirty: false,
         }
     }
 
     fn invalidate_in_flight(&mut self) {
+        let had_pending_work = self.query.active_session_id.is_some()
+            || !self.query.search_input.text.trim().is_empty()
+            || self.query.coordinator.is_searching();
         self.query.coordinator.invalidate_in_flight();
         self.query.active_session_id = None;
         self.query.cancel_in_flight_page();
+        if had_pending_work {
+            self.dirty = true;
+        }
     }
 }
 
@@ -142,6 +150,7 @@ pub(crate) struct TabManager {
     entries: Vec<TabKind>,
     active: usize,
     next_id: u64,
+    live_search_id: u64,
 }
 
 impl TabManager {
@@ -152,6 +161,7 @@ impl TabManager {
             entries: vec![TabKind::Search(Box::new(stored))],
             active: 0,
             next_id: 2,
+            live_search_id: 1,
         }
     }
 
@@ -177,11 +187,15 @@ impl TabManager {
 
 impl CairnApp {
     fn effective_search_index(&self) -> Option<usize> {
-        match &self.tabs.entries[self.tabs.active] {
-            TabKind::Search(_) => Some(self.tabs.active),
-            TabKind::Settings { return_to, .. } => self.tabs.search_index_of(*return_to),
+        self.tabs
+            .search_index_of(self.tabs.live_search_id)
+            .or_else(|| self.tabs.first_search_index())
+    }
+
+    fn queue_in_flight_cancel(&self, query_id: Option<u64>) {
+        if let Some(query_id) = query_id {
+            self.spawn_queued_cancels(vec![query_id]);
         }
-        .or_else(|| self.tabs.first_search_index())
     }
 
     fn swap_live_with_entry(&mut self, index: usize) {
@@ -189,6 +203,7 @@ impl CairnApp {
             std::mem::swap(&mut self.query, &mut state.query);
             std::mem::swap(&mut self.results, &mut state.results);
             std::mem::swap(&mut self.nav_history, &mut state.nav_history);
+            std::mem::swap(&mut self.recycle_bin, &mut state.recycle_bin);
         }
     }
 
@@ -202,11 +217,8 @@ impl CairnApp {
             TabKind::Search(state) => std::mem::take(&mut state.dirty),
             TabKind::Settings { .. } => false,
         };
-        if was_dirty
-            && (self.has_query()
-                || self.query.source_scope.is_some()
-                || self.query.active_filter != FilterCategory::All)
-        {
+        let cancelled_with_query = self.query.coordinator.is_cancelled() && self.has_query();
+        if was_dirty || cancelled_with_query {
             self.request_result_set(crate::search::ResultSetChange::Replace, cx);
         }
         self.query.search_focus.focus(window, cx);
@@ -225,11 +237,18 @@ impl CairnApp {
             && let Some(current) = self.effective_search_index()
             && current != index
         {
+            self.discard_rename(cx);
+            self.close_group(cx);
+            let outgoing_cancel = self.query.coordinator.in_flight_query_id();
             self.swap_live_with_entry(current);
             if let TabKind::Search(state) = &mut self.tabs.entries[current] {
                 state.invalidate_in_flight();
             }
+            self.queue_in_flight_cancel(outgoing_cancel);
             self.swap_live_with_entry(index);
+            if let TabKind::Search(state) = &self.tabs.entries[index] {
+                self.tabs.live_search_id = state.id;
+            }
         }
         self.tabs.active = index;
         if matches!(self.tabs.entries[index], TabKind::Search(_)) {
@@ -268,21 +287,17 @@ impl CairnApp {
             .position(|entry| matches!(entry, TabKind::Settings { .. }))
         {
             if let TabKind::Settings {
-                section: current, ..
+                section: current,
+                return_to,
             } = &mut self.tabs.entries[index]
             {
                 *current = section;
+                *return_to = self.tabs.live_search_id;
             }
             self.activate_tab(index, window, cx);
             return;
         }
-        let return_to = self
-            .effective_search_index()
-            .and_then(|index| match &self.tabs.entries[index] {
-                TabKind::Search(state) => Some(state.id),
-                TabKind::Settings { .. } => None,
-            })
-            .unwrap_or_default();
+        let return_to = self.tabs.live_search_id;
         self.tabs
             .entries
             .push(TabKind::Settings { section, return_to });
@@ -292,28 +307,36 @@ impl CairnApp {
 
     pub(crate) fn close_active_tab(&mut self, window: &mut Window, cx: &mut Context<'_, Self>) {
         match &self.tabs.entries[self.tabs.active] {
-            TabKind::Settings { return_to, .. } => {
+            TabKind::Settings { .. } => {
+                self.discard_rename(cx);
+                self.tabs.entries.remove(self.tabs.active);
                 let target = self
                     .tabs
-                    .search_index_of(*return_to)
-                    .or_else(|| self.tabs.first_search_index());
-                if let Some(index) = target {
-                    self.activate_tab(index, window, cx);
-                }
+                    .search_index_of(self.tabs.live_search_id)
+                    .or_else(|| self.tabs.first_search_index())
+                    .expect("a settings tab always has a search tab to return to");
+                self.tabs.active = target;
+                self.query.search_focus.focus(window, cx);
+                cx.notify();
             }
             TabKind::Search(state) => {
                 let id = state.id;
+                self.discard_rename(cx);
+                self.close_group(cx);
+                let outgoing_cancel = self.query.coordinator.in_flight_query_id();
                 if self.tabs.search_count() == 1 {
+                    self.queue_in_flight_cancel(outgoing_cancel);
                     let mut fresh = SearchTabState::new(cx, &self.settings);
                     fresh.id = id;
-                    fresh.invalidate_in_flight();
                     std::mem::swap(&mut self.query, &mut fresh.query);
                     std::mem::swap(&mut self.results, &mut fresh.results);
                     std::mem::swap(&mut self.nav_history, &mut fresh.nav_history);
+                    std::mem::swap(&mut self.recycle_bin, &mut fresh.recycle_bin);
                     self.query.search_focus.focus(window, cx);
                     cx.notify();
                     return;
                 }
+                self.queue_in_flight_cancel(outgoing_cancel);
                 self.query.coordinator.invalidate_in_flight();
                 self.query.active_session_id = None;
                 self.query.cancel_in_flight_page();
@@ -328,6 +351,16 @@ impl CairnApp {
                 }
                 self.tabs.active = target;
                 self.swap_live_with_entry(target);
+                if let TabKind::Search(state) = &self.tabs.entries[target] {
+                    self.tabs.live_search_id = state.id;
+                }
+                for entry in &mut self.tabs.entries {
+                    if let TabKind::Settings { return_to, .. } = entry
+                        && *return_to == id
+                    {
+                        *return_to = self.tabs.live_search_id;
+                    }
+                }
                 self.on_search_tab_activated(target, window, cx);
                 cx.notify();
             }
@@ -382,15 +415,20 @@ impl CairnApp {
 
     pub(crate) fn cancel_background_tabs_on_hide(&mut self) {
         let effective = self.effective_search_index();
+        let mut cancels = Vec::new();
         for (index, entry) in self.tabs.entries.iter_mut().enumerate() {
             if Some(index) == effective {
                 continue;
             }
             if let TabKind::Search(state) = entry {
+                if let Some(query_id) = state.query.coordinator.in_flight_query_id() {
+                    cancels.push(query_id);
+                }
                 state.invalidate_in_flight();
                 state.results.clear_foreground();
             }
         }
+        self.spawn_queued_cancels(cancels);
     }
 
     pub fn new_search_tab_action(
@@ -581,6 +619,74 @@ mod tests {
                 }
                 TabKind::Settings { .. } => panic!("first entry must be a search tab"),
             }
+        });
+    }
+    #[test]
+    fn settings_reopen_from_other_tab_repoints_return_and_close_removes() {
+        with_app(|this, window, cx| {
+            this.open_or_focus_settings(SettingsSection::General, window, cx);
+            this.new_search_tab(window, cx);
+            this.open_or_focus_settings(SettingsSection::Indexing, window, cx);
+            assert_eq!(this.tabs.entries.len(), 3);
+            let (index, section) = settings_entry(this).expect("settings entry exists");
+            assert_eq!(section, SettingsSection::Indexing);
+            match &this.tabs.entries[index] {
+                TabKind::Settings { return_to, .. } => assert_eq!(*return_to, 2),
+                TabKind::Search(_) => panic!("settings entry must be settings"),
+            }
+            this.close_active_tab(window, cx);
+            assert_eq!(this.tabs.entries.len(), 2);
+            assert!(settings_entry(this).is_none());
+            assert_eq!(this.tabs.live_search_id, 2);
+        });
+    }
+
+    #[test]
+    fn recycle_bin_state_is_isolated_per_tab() {
+        with_app(|this, window, cx| {
+            this.recycle_bin.begin_load();
+            this.recycle_bin.install_listing(vec![]);
+            assert!(this.recycle_bin.is_open());
+            this.new_search_tab(window, cx);
+            assert!(!this.recycle_bin.is_open());
+            this.activate_tab(0, window, cx);
+            assert!(this.recycle_bin.is_open());
+        });
+    }
+
+    #[test]
+    fn page_request_ids_are_unique_across_tabs() {
+        with_app(|this, window, cx| {
+            let first_tab_page = this.query.begin_page_request();
+            this.new_search_tab(window, cx);
+            let second_tab_page = this.query.begin_page_request();
+            assert_ne!(first_tab_page, second_tab_page);
+            assert!(!this.query.finish_page_request(first_tab_page));
+            this.activate_tab(0, window, cx);
+            // Switching away invalidated the first tab's page request, so its
+            // late response must not finish anything on the returning tab.
+            assert!(!this.query.finish_page_request(first_tab_page));
+            let resumed_page = this.query.begin_page_request();
+            assert!(this.query.finish_page_request(resumed_page));
+        });
+    }
+
+    #[test]
+    fn switch_away_marks_dirty_and_return_requeries() {
+        with_app(|this, window, cx| {
+            this.query.search_input.set_text("alpha");
+            this.request_result_set(crate::search::ResultSetChange::Replace, cx);
+            assert!(this.query.is_searching());
+            this.new_search_tab(window, cx);
+            match &this.tabs.entries[0] {
+                TabKind::Search(state) => assert!(state.dirty),
+                TabKind::Settings { .. } => panic!("first entry must be a search tab"),
+            }
+            this.activate_tab(0, window, cx);
+            assert!(
+                this.query.is_searching(),
+                "returning to an invalidated tab re-queries"
+            );
         });
     }
 }
