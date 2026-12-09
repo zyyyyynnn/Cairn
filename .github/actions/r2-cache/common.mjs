@@ -176,16 +176,19 @@ export async function probeTarExecutable(exe) {
   try {
     dir = fs.mkdtempSync(path.join(os.tmpdir(), "cairn-tar-probe-"));
     const probeRel = path.join("sub", "probe-测试-é-🚀.txt");
-    fs.mkdirSync(path.join(dir, "sub"), { recursive: true });
+    fs.mkdirSync(path.join(dir, "sub", ".github"), { recursive: true });
     fs.writeFileSync(path.join(dir, probeRel), "probe-content", "utf8");
-    const created = await spawnCollect(exe, ["-cf", "-", "sub"], dir);
+    fs.writeFileSync(path.join(dir, "sub", ".github", "probe-exclude.txt"), "excluded", "utf8");
+    const created = await spawnCollect(exe, ["--exclude=sub/.github", "-cf", "-", "sub"], dir);
     if (created.code !== 0 || created.stdout.length === 0) return false;
     const outDir = path.join(dir, "out");
     fs.mkdirSync(outDir, { recursive: true });
     const extracted = await spawnCollect(exe, ["-xf", "-"], outDir, created.stdout);
     if (extracted.code !== 0) return false;
     const restored = path.join(outDir, probeRel);
-    return fs.readFileSync(restored, "utf8") === "probe-content";
+    const contentOk = fs.readFileSync(restored).equals(Buffer.from("probe-content", "utf8"));
+    const excludedAbsent = !fs.existsSync(path.join(outDir, "sub", ".github", "probe-exclude.txt"));
+    return contentOk && excludedAbsent;
   } catch {
     return false;
   } finally {
@@ -205,17 +208,33 @@ export function resolveTarExecutable(kind) {
   if (!tarResolutionCache.has(kind)) {
     const resolution = (async () => {
       const candidates = tarCandidates(kind);
-      if (tarOverride(kind) || candidates.length === 0) return candidates[0] || "tar";
-      for (const candidate of candidates) {
-        let ok = false;
-        try {
-          ok = await probeTarExecutable(candidate);
-        } catch {
-          ok = false;
+      let chosen;
+      let source;
+      if (tarOverride(kind)) {
+        chosen = candidates[0] || "tar";
+        source = "override";
+      } else if (candidates.length === 0) {
+        chosen = "tar";
+        source = "fallback";
+      } else {
+        chosen = candidates[candidates.length - 1];
+        source = "fallback";
+        for (const candidate of candidates) {
+          let ok = false;
+          try {
+            ok = await probeTarExecutable(candidate);
+          } catch {
+            ok = false;
+          }
+          if (ok) {
+            chosen = candidate;
+            source = "probe";
+            break;
+          }
         }
-        if (ok) return candidate;
       }
-      return candidates[candidates.length - 1];
+      console.log(`tar (${kind}): ${chosen} [${source}]`);
+      return chosen;
     })();
     tarResolutionCache.set(kind, resolution);
   }

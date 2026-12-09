@@ -1,5 +1,6 @@
 import fs from "node:fs";
 import path from "node:path";
+import { fileURLToPath } from "node:url";
 
 import {
   ARCHIVE_FORMAT,
@@ -448,11 +449,16 @@ async function main() {
   writeSummary({ slot, writeTier: keys.writeTier, tcSave, srcSave, tgtSave, saveMs });
 }
 
-main().catch((err) => {
-  if (isArchiveProcessError(err) && archiveErrorInputEnabled()) {
-    logArchiveFailure(`R2 cache save aborted: ${err.message}`);
-    process.exitCode = 1;
-    return;
-  }
-  warn(`R2 cache save aborted gracefully: ${err.message}`);
-});
+const isEntryPoint =
+  Boolean(process.argv[1]) && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url);
+
+if (isEntryPoint) {
+  main().catch((err) => {
+    if (isArchiveProcessError(err) && archiveErrorInputEnabled()) {
+      logArchiveFailure(`R2 cache save aborted: ${err.message}`);
+      process.exitCode = 1;
+      return;
+    }
+    warn(`R2 cache save aborted gracefully: ${err.message}`);
+  });
+}

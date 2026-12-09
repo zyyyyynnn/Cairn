@@ -1,11 +1,15 @@
 import assert from "node:assert/strict";
+import cp from "node:child_process";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { Readable, Writable } from "node:stream";
 import { pipeline } from "node:stream/promises";
 import test from "node:test";
+import { fileURLToPath, pathToFileURL } from "node:url";
 import zlib from "node:zlib";
+
+const __dirname = path.dirname(fileURLToPath(import.meta.url));
 
 import {
   ArchiveProcessError,
@@ -18,8 +22,6 @@ import {
   tarCandidates,
   uploadR2Archive,
 } from "./common.mjs";
-
-process.env.STATE_slot = "";
 
 const { SOURCES_EXCLUDES, TARGET_EXCLUDES, classifySaveFailure } = await import("./save.mjs");
 
@@ -38,7 +40,6 @@ function collectStream(readable) {
 }
 
 function writeFixture(root) {
-  const crateDir = path.join(root, "registry/src/index.crates.io-test/sample-crate");
   const files = new Map([
     ["registry/src/index.crates.io-test/sample-crate/src/lib.rs", "pub fn lib() {}\n"],
     [`registry/src/index.crates.io-test/sample-crate/src/${EMOJI_RS}`, "pub fn emoji() {}\n"],
@@ -303,4 +304,46 @@ test("extractR2Archive restores a zstd tar stream through a fake client", async 
   } finally {
     fs.rmSync(root, { recursive: true, force: true });
   }
+});
+
+test("importing save.mjs does not run main", () => {
+  const saveUrl = pathToFileURL(path.join(__dirname, "save.mjs")).href;
+  const env = {
+    ...process.env,
+    STATE_slot: "probe-slot",
+    GITHUB_WORKSPACE: os.tmpdir(),
+    "INPUT_R2-BUCKET": "bucket",
+    "INPUT_R2-ENDPOINT": "http://127.0.0.1:1",
+    "INPUT_R2-ACCESS-KEY-ID": "key",
+    "INPUT_R2-SECRET-ACCESS-KEY": "secret",
+  };
+  const result = cp.spawnSync(
+    process.execPath,
+    ["--input-type=module", "-e", `await import(${JSON.stringify(saveUrl)});`],
+    { env, encoding: "utf8", timeout: 15000 },
+  );
+  assert.equal(result.status, 0, result.stderr);
+  assert.equal(result.stdout.includes("R2"), false, `unexpected save output: ${result.stdout}`);
+});
+
+test("probe applies exclusions while restoring non-ASCII content", async () => {
+  const resolved = await resolveTarExecutable("archive");
+  assert.equal(await probeTarExecutable(resolved), true);
+});
+
+test("resolveTarExecutable logs its choice only on first resolution", async () => {
+  const fresh = await import("./common.mjs?log-once");
+  const lines = [];
+  const original = console.log;
+  console.log = (...args) => lines.push(args.join(" "));
+  try {
+    await fresh.resolveTarExecutable("archive");
+    await fresh.resolveTarExecutable("archive");
+    await fresh.resolveTarExecutable("extract");
+  } finally {
+    console.log = original;
+  }
+  const archiveLines = lines.filter((line) => line.includes("(archive)"));
+  assert.equal(archiveLines.length, 1);
+  assert.match(archiveLines[0], /tar \(archive\): .+ \[(override|probe|fallback)\]/);
 });
