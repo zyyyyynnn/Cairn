@@ -65,6 +65,7 @@ use std::sync::Arc;
 use std::time::Instant;
 use window_activation::{SharedWindowActivation, SystemWindowActivation};
 
+pub(crate) mod tabs;
 #[cfg(test)]
 pub(crate) mod test_support;
 pub(crate) mod window_activation;
@@ -174,7 +175,7 @@ pub struct HighlightSpan<'a> {
 }
 
 pub use crate::search::query_orchestration::split_name_highlights;
-pub use crate::shell::nav_history::{NavHistory, NavState};
+pub use crate::shell::nav_history::NavHistory;
 
 pub fn join_row_path(directory: &str, name: &str) -> String {
     if directory.ends_with('\\') || directory.ends_with('/') {
@@ -222,10 +223,18 @@ impl QueryDomain {
     }
 
     pub(crate) fn begin_page_request(&mut self) -> u64 {
-        self.next_page_request_id = self.next_page_request_id.wrapping_add(1);
-        self.in_flight_page_id = Some(self.next_page_request_id);
+        static NEXT_PAGE_REQUEST_ID: std::sync::atomic::AtomicU64 =
+            std::sync::atomic::AtomicU64::new(1);
+        let request_id = loop {
+            let id = NEXT_PAGE_REQUEST_ID.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+            if id != 0 {
+                break id;
+            }
+        };
+        self.next_page_request_id = request_id;
+        self.in_flight_page_id = Some(request_id);
         self.is_fetching_more = true;
-        self.next_page_request_id
+        request_id
     }
 
     pub(crate) fn finish_page_request(&mut self, request_id: u64) -> bool {
@@ -435,6 +444,7 @@ pub struct CairnApp {
     pub(crate) label_cache: crate::shell::i18n::StaticLabelCache,
     pub query: QueryDomain,
     pub results: ResultsDomain,
+    pub(crate) tabs: crate::app::tabs::TabManager,
     pub service: ServiceDomain,
     pub root_focus: FocusHandle,
     pub zoom_level: f32,
@@ -503,25 +513,12 @@ impl CairnApp {
         } = startup;
         let start_hidden = plan.start_hidden;
 
-        let mut table = TableState::default();
-        table.sort_spec =
-            crate::table::columns::SortSpec::parse_clause(&settings.columns.sort_spec)
-                .unwrap_or_default();
-        let column_widths = ColumnWidths {
-            name: (settings.columns.name_width / COLUMN_WIDTH_STORAGE_UNIT)
-                .max(layout::NAME_MIN_COLUMN),
-            path: (settings.columns.path_width / COLUMN_WIDTH_STORAGE_UNIT)
-                .max(layout::PATH_MIN_COLUMN),
-            size: (settings.columns.size_width / COLUMN_WIDTH_STORAGE_UNIT)
-                .max(layout::SIZE_COLUMN),
-            date: (settings.columns.modified_width / COLUMN_WIDTH_STORAGE_UNIT)
-                .max(layout::DATE_COLUMN),
-        };
+        let mut initial_live = crate::app::tabs::SearchTabState::new(cx, &settings);
+        initial_live.id = 1;
+        let initial_stored = crate::app::tabs::SearchTabState::new(cx, &settings);
 
-        let search_focus = cx.focus_handle().tab_stop(true);
         let sidebar_focus = cx.focus_handle();
         let root_focus = cx.focus_handle();
-        let results_focus = cx.focus_handle().tab_stop(true);
 
         let focus_lost = cx.on_focus_lost(window, |this, window, cx| {
             let target = window
@@ -564,41 +561,12 @@ impl CairnApp {
 
         cairn_ui::locale::init_layout_direction(cx);
 
-        let rows_scroll = ScrollHandle::new();
-        let table_scroll = ScrollHandle::new();
         let mut app = Self {
             i18n,
             label_cache: Default::default(),
-            query: QueryDomain {
-                search_input: SearchInputState::default(),
-                query_text_metrics: Rc::new(RefCell::new(QueryTextMetrics::default())),
-                search_focus,
-                case_sensitive: false,
-                whole_word: false,
-                match_path: false,
-                match_mode: crate::search::QueryMatchMode::default(),
-                active_filter: FilterCategory::All,
-                source_scope: None,
-                active_session_id: None,
-                rejection: None,
-                degraded: None,
-                is_fetching_more: false,
-                next_page_request_id: 0,
-                in_flight_page_id: None,
-                coordinator: crate::search::coordinator::SearchCoordinator::default(),
-                text_selection_anchor: None,
-            },
-            results: ResultsDomain {
-                results_focus,
-                rows_scroll: ScrollSync::new(rows_scroll),
-                table_scroll,
-                table,
-                summary: ResultSummary::default(),
-                column_widths,
-                column_drag: None,
-                snippet_preview: None,
-                has_presented_results: false,
-            },
+            query: initial_live.query,
+            results: initial_live.results,
+            tabs: crate::app::tabs::TabManager::initial(initial_stored),
             service: ServiceDomain {
                 connection: ServiceConnection::initial(),
                 probe_generation: 0,
@@ -627,11 +595,7 @@ impl CairnApp {
             _window_activation: window_activation_subscription,
             sidebar_collapsed: false,
             sidebar_focus,
-            nav_history: NavHistory::new(NavState {
-                text: String::new(),
-                filter: FilterCategory::All,
-                source_scope: None,
-            }),
+            nav_history: initial_live.nav_history,
             sidebar_scroll: ScrollHandle::default(),
             rename: RenameEditor {
                 input: rename_input,
@@ -641,7 +605,7 @@ impl CairnApp {
             },
             #[cfg(windows)]
             _hotkey: hotkey,
-            recycle_bin: crate::shell::recycle_bin::RecycleBinView::closed(),
+            recycle_bin: initial_live.recycle_bin,
             delete_in_flight: false,
             toast: crate::shell::toast::ToastState::Hidden,
             tooltip_suppression: TooltipSuppression::default(),

@@ -5,11 +5,34 @@
 //! Search query coordinator: short-window debounce, stale-timer token checks, explicit
 //! immediate dispatch, and prior in-flight `Cancel` issuance before dispatching a newer query.
 
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{Duration, Instant};
 
 use cairn_protocol::message::{QueryDefaults, SortSpec, SourceId};
 
 pub(crate) const SEARCH_COALESCE_WINDOW: Duration = Duration::from_millis(50);
+
+static NEXT_QUERY_ID: AtomicU64 = AtomicU64::new(1);
+
+static NEXT_DEBOUNCE_TOKEN: AtomicU64 = AtomicU64::new(1);
+
+fn next_debounce_token() -> u64 {
+    loop {
+        let token = NEXT_DEBOUNCE_TOKEN.fetch_add(1, Ordering::Relaxed);
+        if token != 0 {
+            return token;
+        }
+    }
+}
+
+fn next_query_id() -> u64 {
+    loop {
+        let id = NEXT_QUERY_ID.fetch_add(1, Ordering::Relaxed);
+        if id != 0 {
+            return id;
+        }
+    }
+}
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct SearchCommand {
@@ -74,6 +97,10 @@ impl SearchCoordinator {
         self.current_query_id
     }
 
+    pub fn in_flight_query_id(&self) -> Option<u64> {
+        self.in_flight_query_id
+    }
+
     pub fn is_searching(&self) -> bool {
         self.in_flight_query_id.is_some() || self.pending.is_some()
     }
@@ -106,7 +133,7 @@ impl SearchCoordinator {
             return SearchPlan::Dispatched { query_id };
         }
 
-        self.debounce_token = self.debounce_token.wrapping_add(1);
+        self.debounce_token = next_debounce_token();
         let token = self.debounce_token;
         self.pending = Some(PendingSearch { token, command });
         SearchPlan::Debounced {
@@ -122,7 +149,7 @@ impl SearchCoordinator {
         transport: &mut dyn ServiceTransport,
     ) -> u64 {
         self.cancelled = false;
-        self.debounce_token = self.debounce_token.wrapping_add(1);
+        self.debounce_token = next_debounce_token();
         self.pending = None;
         self.dispatch_now(command, now, transport)
     }
@@ -142,11 +169,11 @@ impl SearchCoordinator {
     }
 
     pub fn cancel_in_flight(&mut self, transport: &mut dyn ServiceTransport) -> Option<u64> {
-        self.debounce_token = self.debounce_token.wrapping_add(1);
+        self.debounce_token = next_debounce_token();
         self.pending = None;
         self.cancelled = true;
         self.reset_scroll_pending = false;
-        self.current_query_id += 1;
+        self.current_query_id = next_query_id();
         let previous = self.in_flight_query_id.take();
         if let Some(old_qid) = previous {
             transport.send_cancel(old_qid);
@@ -171,13 +198,22 @@ impl SearchCoordinator {
         if let Some(old_qid) = self.in_flight_query_id.take() {
             transport.send_cancel(old_qid);
         }
-        self.current_query_id += 1;
+        self.current_query_id = next_query_id();
         let query_id = self.current_query_id;
         self.in_flight_query_id = Some(query_id);
         self.last_dispatch_at = Some(now);
         self.reset_scroll_pending = command.reset_scroll_on_apply;
         transport.send_query(query_id, command);
         query_id
+    }
+
+    pub fn invalidate_in_flight(&mut self) {
+        self.debounce_token = next_debounce_token();
+        self.pending = None;
+        self.cancelled = true;
+        self.reset_scroll_pending = false;
+        self.current_query_id = next_query_id();
+        self.in_flight_query_id = None;
     }
 
     pub fn abort_waiting_on_error(&mut self, query_id: u64) -> bool {
@@ -259,7 +295,11 @@ mod tests {
         let mut coord = SearchCoordinator::new(Duration::from_millis(50));
 
         let first = coord.schedule_text_edit(cmd("c", true), clock.now(), &mut transport);
-        assert_eq!(first, SearchPlan::Dispatched { query_id: 1 });
+        let first_id = match first {
+            SearchPlan::Dispatched { query_id } => query_id,
+            other => panic!("expected immediate dispatch, got {other:?}"),
+        };
+        assert_ne!(first_id, 0);
         assert!(coord.is_searching());
 
         clock.advance(Duration::from_millis(15));
@@ -286,26 +326,26 @@ mod tests {
             None
         );
 
-        assert_eq!(
-            coord.flush_debounced(token2, clock.now(), &mut transport),
-            Some(2)
-        );
+        let second_id = coord
+            .flush_debounced(token2, clock.now(), &mut transport)
+            .expect("latest debounce token flushes");
+        assert_ne!(second_id, first_id);
         assert_eq!(
             transport.events,
             vec![
                 TransportEvent::Query {
-                    query_id: 1,
+                    query_id: first_id,
                     text: "c".to_string()
                 },
-                TransportEvent::Cancel(1),
+                TransportEvent::Cancel(first_id),
                 TransportEvent::Query {
-                    query_id: 2,
+                    query_id: second_id,
                     text: "car".to_string()
                 },
             ]
         );
-        assert_eq!(coord.accept_response(1), None);
-        assert_eq!(coord.accept_response(2), Some(true));
+        assert_eq!(coord.accept_response(first_id), None);
+        assert_eq!(coord.accept_response(second_id), Some(true));
         assert!(!coord.is_searching());
     }
 
@@ -315,10 +355,7 @@ mod tests {
         let mut transport = RecordingTransport::default();
         let mut coord = SearchCoordinator::new(Duration::from_millis(50));
 
-        assert_eq!(
-            coord.dispatch_immediate(cmd("alpha", true), clock.now(), &mut transport),
-            1
-        );
+        let first_id = coord.dispatch_immediate(cmd("alpha", true), clock.now(), &mut transport);
         clock.advance(Duration::from_millis(10));
         let debounced = coord.schedule_text_edit(cmd("alpha b", true), clock.now(), &mut transport);
         let stale_token = match debounced {
@@ -327,7 +364,7 @@ mod tests {
         };
 
         let qid = coord.dispatch_immediate(cmd("beta", true), clock.now(), &mut transport);
-        assert_eq!(qid, 2);
+        assert_ne!(qid, first_id);
         assert_eq!(
             coord.flush_debounced(stale_token, clock.now(), &mut transport),
             None
@@ -336,12 +373,12 @@ mod tests {
             transport.events,
             vec![
                 TransportEvent::Query {
-                    query_id: 1,
+                    query_id: first_id,
                     text: "alpha".to_string()
                 },
-                TransportEvent::Cancel(1),
+                TransportEvent::Cancel(first_id),
                 TransportEvent::Query {
-                    query_id: 2,
+                    query_id: qid,
                     text: "beta".to_string()
                 },
             ]
@@ -354,23 +391,18 @@ mod tests {
         let mut transport = RecordingTransport::default();
         let mut coord = SearchCoordinator::new(Duration::from_millis(50));
 
-        assert_eq!(
-            coord.dispatch_immediate(cmd("report", true), clock.now(), &mut transport),
-            1
-        );
-        assert_eq!(coord.cancel_in_flight(&mut transport), Some(1));
+        let first_id = coord.dispatch_immediate(cmd("report", true), clock.now(), &mut transport);
+        assert_eq!(coord.cancel_in_flight(&mut transport), Some(first_id));
         assert!(coord.is_cancelled());
         assert!(!coord.is_searching());
         assert!(!coord.can_background_refresh());
-        assert_eq!(coord.current_query_id(), 2);
-        assert_eq!(coord.accept_response(1), None);
+        assert_ne!(coord.current_query_id(), first_id);
+        assert_eq!(coord.accept_response(first_id), None);
 
         coord.set_cancelled(false);
         assert!(coord.can_background_refresh());
-        assert_eq!(
-            coord.dispatch_immediate(cmd("report", false), clock.now(), &mut transport),
-            3
-        );
-        assert_eq!(coord.accept_response(3), Some(false));
+        let third_id = coord.dispatch_immediate(cmd("report", false), clock.now(), &mut transport);
+        assert_ne!(third_id, first_id);
+        assert_eq!(coord.accept_response(third_id), Some(false));
     }
 }

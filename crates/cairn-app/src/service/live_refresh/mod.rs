@@ -333,6 +333,7 @@ impl CairnApp {
                                     Instant::now(),
                                 );
                                 this.apply_live_refresh_action(action, cx);
+                                this.mark_background_search_tabs_dirty();
                                 true
                             }
                             WatchUpdate::Error(error) => {

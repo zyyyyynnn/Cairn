@@ -134,6 +134,7 @@ impl CairnApp {
         self.resize_settle_task = None;
         let cancels = self.take_in_flight_query_cancels().unwrap_or_default();
         self.query.clear_foreground();
+        self.cancel_background_tabs_on_hide();
         self.results.clear_foreground();
         self.service.clear_foreground();
         self.toast = crate::shell::toast::ToastState::Hidden;

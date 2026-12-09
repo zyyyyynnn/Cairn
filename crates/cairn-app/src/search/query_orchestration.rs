@@ -539,7 +539,7 @@ impl CairnApp {
         self.apply_coordinator_dispatch(transport, is_live_background, cx);
     }
 
-    fn spawn_queued_cancels(&self, cancels: Vec<u64>) {
+    pub(crate) fn spawn_queued_cancels(&self, cancels: Vec<u64>) {
         if cancels.is_empty() {
             return;
         }

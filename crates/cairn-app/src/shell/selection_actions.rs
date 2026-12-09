@@ -215,6 +215,9 @@ impl CairnApp {
         if self.dismiss_snippet_preview(window, cx) {
             return;
         }
+        if self.close_settings_tab_if_active(window, cx) {
+            return;
+        }
         if self.active_location().is_recycle_bin() {
             if !self.query.search_input.text.trim().is_empty() {
                 self.clear_bin_filter(window, cx);
