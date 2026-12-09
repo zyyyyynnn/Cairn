@@ -663,8 +663,6 @@ mod tests {
             assert_ne!(first_tab_page, second_tab_page);
             assert!(!this.query.finish_page_request(first_tab_page));
             this.activate_tab(0, window, cx);
-            // Switching away invalidated the first tab's page request, so its
-            // late response must not finish anything on the returning tab.
             assert!(!this.query.finish_page_request(first_tab_page));
             let resumed_page = this.query.begin_page_request();
             assert!(this.query.finish_page_request(resumed_page));
