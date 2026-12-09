@@ -553,12 +553,7 @@ impl CairnApp {
                         h_flex()
                             .items_center()
                             .gap(rems(layout::INNER_SPACING))
-                            .child(
-                                img(cairn_ui::brand::app_icon())
-                                    .w(layout::TITLE_BAR_ICON)
-                                    .h(layout::TITLE_BAR_ICON)
-                                    .flex_shrink_0(),
-                            )
+                            .child(cairn_ui::brand::title_bar_mark(tokens.foreground))
                             .child(
                                 div()
                                     .text_size(rems(theme::BRAND_TITLE_SIZE))

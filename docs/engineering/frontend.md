@@ -60,7 +60,7 @@
 | 光学修正 | 侧栏标签按字体墨迹中心校正；图标进入 1rem 盒时使用 1.75 单位描边的侧栏变体，保持 0.875rem 时的笔画重量；状态句的 24px 图标动作按墨迹中心落座（`STATE_ACTION_OPTICAL_OFFSET`）。 |
 | 圆角遮罩 | GPUI 按矩形裁剪子节点，面板内的表头与行表面会覆盖圆角；`rounded_panel_corners` 只在四角弧线与矩形之间补绘背景，不参与布局与命中测试。缩放遮罩绘制在内容之上、四角月牙之下。 |
 | 列宽拖拽 | 表头列宽是 flex-grow 比例；指针位移须换算回配置空间（`delta_px * widths.total() / table_width`），否则边界偏离光标。 |
-| 顶栏菜单 | 触发器在 mouse-down 切换并阻止冒泡，避免 `PopupMenu` 的“外部点击关闭”与 click 重开叠加。菜单用 `deferred` + `anchored` 锚定在触发器左下，不用 `Popover`，因为其模态表面会截走 Up / Down / Enter。 |
+| 菜单栏 | 触发器在 mouse-down 切换并阻止冒泡，避免 `PopupMenu` 的“外部点击关闭”与 click 重开叠加。菜单用 `deferred` + `anchored` 锚定在触发器左下，不用 `Popover`，因为其模态表面会截走 Up / Down / Enter。 |
 | 结果表焦点环 | 用 `contains_focused` 判断表格是否持有焦点（Tab 会进入内部重试按钮），且仅在键盘模态下绘制。 |
 | 窗口缩放遮罩 | 拖动窗口时内容区覆盖实心遮罩，几何静止 `RESIZE_QUIET` 后按 `MASK_DISSOLVE` 淡出。GPUI 在内部模态循环中消费 `WM_EXITSIZEMOVE` 且不重新派发，因此只能在窗口 bounds 观察回调中用计时器判定结束（`WindowResizeTracker`：代数守卫加轮询上限）。观察挂在 `render` 之外；`render` 不修改状态也不启动任务。 |
 | 启动顺序 | `gpui_kit::init` → `init_layout_direction` → 字体与文本渲染 → `init_keymap` → 应用主题 → `gpui_kit::open_window`。keymap 必须先于任何窗口或菜单读取；`open_window` 让 `Root` 拥有窗口第一层；持久化外观在首帧前安装。 |
@@ -83,7 +83,7 @@
 - `crates/cairn-app/src/shell/location.rs`、`crates/cairn-app/src/shell/nav_history.rs`：`ActiveLocation` / `LocationProfile` 与 `NavHistory`。
 - `crates/cairn-app/src/search/modifiers.rs`、`crates/cairn-app/src/search/bar_view.rs`：`QueryMatchMode`、搜索框与光标。
 - `crates/cairn-app/src/table/columns.rs`、`crates/cairn-app/src/table/surface.rs`：列定义、排序回退与 `SurfaceLocation`。
-- `crates/cairn-app/src/shell/menu_popup.rs`、`crates/cairn-app/src/shell/selection_actions.rs`：顶栏弹层与选区动作。
+- `crates/cairn-app/src/shell/menu_popup.rs`、`crates/cairn-app/src/shell/selection_actions.rs`：菜单栏弹层与选区动作。
 - `crates/cairn-app/src/service/mod.rs`、`crates/cairn-app/src/shell/update.rs`、`crates/cairn-app/src/shell/tray.rs`、`crates/cairn-app/src/shell/single_instance.rs`：代次守卫、原子更新与单实例/托盘退出。
 - `crates/cairn-app/src/shell/accessibility.rs`：可观察控件注册。
 

@@ -2,14 +2,14 @@
 // Copyright (c) 2026 Cairn Contributors
 // SPDX-License-Identifier: Apache-2.0
 
-//! Brand constants and the decoded app mark, shared by every Cairn window.
+//! Brand constants and the embedded title-bar mark, shared by every Cairn window.
 
 use std::borrow::Cow;
 use std::sync::{Arc, LazyLock, Once};
 
 use gpui_kit::gpui::{
-    AnyElement, App, Font, FontFallbacks, FontWeight, Image, ImageFormat, IntoElement as _,
-    ParentElement as _, SharedString, Styled as _, TextRenderingMode, div,
+    AnyElement, App, Font, FontFallbacks, FontWeight, Hsla, IntoElement, ParentElement as _,
+    SharedString, Styled as _, TextRenderingMode, div, rems, svg,
 };
 
 /// The base font of a Cairn window at zoom 1.0, in pixels. It anchors every `rem` helper.
@@ -34,13 +34,13 @@ pub const BODY_LINE_HEIGHT: f32 = 1.5;
 /// framework's 10.5 px `text_xs`.
 pub const SMALL_TEXT_SIZE: f32 = 12.25 / BASE_FONT_PX;
 
-/// The title-bar app mark token: a separate 20 px (5 × 4 px) size, distinct from the 16 px
-/// wordmark. The mark itself remains the frozen master asset.
-pub const APP_ICON_SIZE: gpui_kit::gpui::Pixels = gpui_kit::gpui::px(20.0);
+/// The title-bar mark token in rem: 20 px at 100%, so the zoom presets scale it with the rest
+/// of the window.
+pub const TITLE_BAR_MARK_SIZE: f32 = 20.0 / BASE_FONT_PX;
 
 /// The one control-glyph token: 1rem (14 px at 100%). Title-bar navigation, window captions,
-/// status actions/loading and sidebar rows all read this value; the 20 px app mark is the sole
-/// size exception.
+/// status actions/loading and sidebar rows all read this value; the 20 px title-bar mark is the
+/// sole size exception.
 pub const UI_ICON_SIZE: f32 = 1.0;
 
 /// One device pixel: an audited physical exception, not a layout distance.
@@ -79,12 +79,17 @@ pub fn init_text_rendering(cx: &mut App) {
     cx.set_text_rendering_mode(TextRenderingMode::Grayscale);
 }
 
-const APP_ICON_PNG: &[u8] = include_bytes!("../../../assets/icons/cairn-32.png");
+const TITLE_BAR_MARK_SVG: &[u8] = include_bytes!("../../../assets/icons/cairn-mark.svg");
 
-pub fn app_icon() -> Arc<Image> {
-    static APP_ICON: LazyLock<Arc<Image>> =
-        LazyLock::new(|| Arc::new(Image::from_bytes(ImageFormat::Png, APP_ICON_PNG.to_vec())));
-    APP_ICON.clone()
+/// The petals mark for the title bar, vector-rendered at the mark size and inked with the
+/// surrounding text color.
+pub fn title_bar_mark(ink: Hsla) -> impl IntoElement {
+    svg()
+        .data(TITLE_BAR_MARK_SVG)
+        .w(rems(TITLE_BAR_MARK_SIZE))
+        .h(rems(TITLE_BAR_MARK_SIZE))
+        .flex_shrink_0()
+        .text_color(ink)
 }
 
 /// Fixed-width figures for every value whose digits change while a window is open.

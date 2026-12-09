@@ -7,7 +7,7 @@
 
 use cairn_ui::brand::{
     BODY_LINE_HEIGHT, BRAND_TITLE_SIZE, RADIUS, SERIF_LINE_HEIGHT, SMALL_TEXT_SIZE, UI_ICON_SIZE,
-    app_icon, cjk_heading_font, has_cjk, heading_text, serif_font,
+    cjk_heading_font, has_cjk, heading_text, serif_font, title_bar_mark,
 };
 use gpui_kit::base::{Disableable as _, Progress as BaseProgress};
 use gpui_kit::component::button::{Button, ButtonVariants as _};
@@ -25,7 +25,6 @@ const PAGE_INSET: Pixels = px(12.0);
 const MAIN_GAP: Pixels = px(16.0);
 const GROUP_GAP: Pixels = px(8.0);
 const FOOTER_HEIGHT: Pixels = px(40.0);
-const TITLE_BAR_ICON: Pixels = cairn_ui::brand::APP_ICON_SIZE;
 
 const PAGE_ICON: Pixels = px(18.0);
 const LOG_ACTION_MARKER: &str = "\u{E000}";
@@ -310,12 +309,7 @@ impl SetupApp {
                     .items_center()
                     .gap(GROUP_GAP)
                     .pl(PAGE_INSET)
-                    .child(
-                        img(app_icon())
-                            .w(TITLE_BAR_ICON)
-                            .h(TITLE_BAR_ICON)
-                            .flex_shrink_0(),
-                    )
+                    .child(title_bar_mark(tokens.foreground))
                     .child(lockup),
             )
             .child(

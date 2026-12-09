@@ -122,7 +122,7 @@ See [testing.md](docs/engineering/testing.md) for `#[ignore]` cases and Worker e
 | Directory | Responsibility |
 | --- | --- |
 | `xtask/` | Internationalization alignment checks, benchmarks, and WiX installer build automation |
-| `assets/icons/` | Application SVG masters and fixed-ladder raster icon assets |
+| `assets/icons/` | Application icon and title-bar mark masters, fixed-ladder raster icon assets |
 | `docs/` | Product specification, engineering architecture, and external research documents |
 
 ## Documentation

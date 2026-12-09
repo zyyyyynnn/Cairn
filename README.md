@@ -111,7 +111,7 @@ cargo run -p xtask --features package -- package
 | 目录 | 职责 |
 | --- | --- |
 | `xtask/` | 国际化对齐校验、基准测试与 WiX 安装包构建自动化 |
-| `assets/icons/` | 应用 SVG 母版与固定阶梯光栅图标资产 |
+| `assets/icons/` | 应用图标与标题栏花标母版、固定阶梯光栅图标资产 |
 | `docs/` | 产品规格、工程架构与外部调研文档 |
 
 ## 文档
