@@ -199,6 +199,9 @@ impl CairnApp {
         window: &mut Window,
         cx: &mut Context<'_, Self>,
     ) {
+        if self.close_settings_tab_if_active(window, cx) {
+            return;
+        }
         if self.rename.draft.is_some() {
             self.cancel_rename(window, cx);
             return;

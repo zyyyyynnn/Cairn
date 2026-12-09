@@ -157,6 +157,12 @@ service_start_button = 启动后台服务
 
 # 设置项位于菜单栏的“设置”菜单里。
 # 选择即时生效；单选类条目以圆点、布尔开关以勾选标识当前值。
+settings_section_general = 常规与外观
+settings_section_search = 默认搜索偏好
+settings_section_sources = 索引与数据源
+settings_section_indexing = 内容与属性索引
+settings_section_journal = 索引日志
+settings_section_about = 更新与关于
 settings_theme = 主题
 settings_theme_system = 系统
 settings_theme_light = 浅色

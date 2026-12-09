@@ -159,6 +159,12 @@ service_start_button = Start background service
 # Preferences live in the title bar's Settings menu.
 # Choices commit as they are made; radio dots mark single-choice selections and checkmarks mark
 # booleans, with no separate settings dialog.
+settings_section_general = General & Appearance
+settings_section_search = Search Defaults
+settings_section_sources = Indexing & Sources
+settings_section_indexing = Content & Property Indexing
+settings_section_journal = Index Journal
+settings_section_about = Updates & About
 settings_theme = Theme
 settings_theme_system = System
 settings_theme_light = Light
