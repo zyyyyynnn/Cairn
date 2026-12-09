@@ -1,5 +1,6 @@
 import fs from "node:fs";
 import path from "node:path";
+import { fileURLToPath } from "node:url";
 
 import {
   ARCHIVE_FORMAT,
@@ -448,11 +449,29 @@ async function main() {
   writeSummary({ slot, writeTier: keys.writeTier, tcSave, srcSave, tgtSave, saveMs });
 }
 
-main().catch((err) => {
-  if (isArchiveProcessError(err) && archiveErrorInputEnabled()) {
-    logArchiveFailure(`R2 cache save aborted: ${err.message}`);
-    process.exitCode = 1;
-    return;
+function entryRealPath(filePath) {
+  try {
+    return fs.realpathSync(filePath);
+  } catch {
+    return filePath;
   }
-  warn(`R2 cache save aborted gracefully: ${err.message}`);
-});
+}
+
+const entryCandidate = process.argv[1] ? entryRealPath(path.resolve(process.argv[1])) : "";
+const entrySelf = entryRealPath(fileURLToPath(import.meta.url));
+const isEntryPoint =
+  Boolean(entryCandidate) &&
+  (process.platform === "win32"
+    ? entryCandidate.toLowerCase() === entrySelf.toLowerCase()
+    : entryCandidate === entrySelf);
+
+if (isEntryPoint) {
+  main().catch((err) => {
+    if (isArchiveProcessError(err) && archiveErrorInputEnabled()) {
+      logArchiveFailure(`R2 cache save aborted: ${err.message}`);
+      process.exitCode = 1;
+      return;
+    }
+    warn(`R2 cache save aborted gracefully: ${err.message}`);
+  });
+}
