@@ -5,7 +5,7 @@
 # 表示“正在进行”的状态文本，不用于命令或输入占位符。快捷键写在键表与 AccessKit 的
 # keyshortcuts 里，不写进标签文字。
 
-# 顶栏只写品牌名，产品职责由窗口本身说明。
+# 标题栏只写品牌名，产品职责由窗口本身说明。
 app_title = Cairn
 
 # 侧边导航：目的地是名词，不带"管理/面板"这类外壳词。
@@ -27,7 +27,7 @@ volume_snapshot_body = 变更日志不可用，将定期扫描以更新索引。
 volume_rebuilding_title = 驱动器 { $drive } 索引重建受阻
 volume_rebuilding_body = 暂时无法完成扫描，服务将自动重试。
 
-# 顶栏菜单：与品牌同行的七个顶层菜单。
+# 菜单栏：与品牌同行的七个顶层菜单。
 menu_file = 文件
 menu_edit = 编辑
 menu_view = 查看
@@ -155,7 +155,7 @@ service_retry_button = 重试连接
 # 运行期提权仅用于这个明确的启动按钮，以及退出程序时停止服务。
 service_start_button = 启动后台服务
 
-# 设置项位于顶栏的“设置”菜单里。
+# 设置项位于菜单栏的“设置”菜单里。
 # 选择即时生效；单选类条目以圆点、布尔开关以勾选标识当前值。
 settings_theme = 主题
 settings_theme_system = 系统

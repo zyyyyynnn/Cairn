@@ -129,7 +129,6 @@ pub mod layout {
     pub const SIDEBAR_ICON: f32 = theme::UI_ICON_SIZE;
 
     pub const TITLE_BAR_HEIGHT: Pixels = KIT_TITLE_BAR_HEIGHT;
-    pub const TITLE_BAR_ICON: Pixels = cairn_ui::brand::APP_ICON_SIZE;
     pub const CONTENT_INSET: f32 = SPACE_12;
     pub const TIGHT_LEAD: f32 = SPACE_4;
     pub const MENU_LEAD: f32 = TIGHT_LEAD;
