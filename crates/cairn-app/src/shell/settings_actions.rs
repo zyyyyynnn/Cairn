@@ -42,7 +42,7 @@ impl CairnApp {
         }
     }
 
-    fn commit_sort_spec_change(&mut self, cx: &mut Context<'_, Self>) {
+    pub(crate) fn commit_sort_spec_change(&mut self, cx: &mut Context<'_, Self>) {
         self.settings.columns.sort_spec = self.results.table.sort_spec.to_clause();
         self.save_settings();
         match self.active_location() {

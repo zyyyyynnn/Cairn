@@ -59,6 +59,19 @@ struct DeleteRefreshContext {
     bin_generation: u64,
 }
 
+fn reconcile_empty_bin(
+    outcome: Result<(), BinOperationError>,
+    listing: &Result<Vec<crate::shell::os::RecycleBinItem>, String>,
+) -> Result<(), BinOperationError> {
+    match (outcome, listing) {
+        (Ok(()), Ok(items)) if !items.is_empty() => Err(BinOperationError::failed(
+            "some items still remain",
+            items.iter().map(|item| item.name.clone()).collect(),
+        )),
+        (outcome, _) => outcome,
+    }
+}
+
 fn should_refresh_after_delete(
     origin: &DeleteRefreshContext,
     current_location: ActiveLocation,
@@ -374,6 +387,51 @@ impl CairnApp {
         }
         let items = self.recycle_bin.all().to_vec();
         self.restore_bin_items(items, cx);
+    }
+
+    pub(crate) fn empty_bin(&mut self, window: &mut Window, cx: &mut Context<'_, Self>) {
+        if !self.active_location().is_recycle_bin()
+            || self.recycle_bin.is_loading()
+            || self.recycle_bin.all().is_empty()
+        {
+            return;
+        }
+        self.close_group(cx);
+        let title = self.i18n.get_text("recycle_bin_empty_confirm_title");
+        let description = self.i18n.get_text("recycle_bin_empty_confirm_description");
+        let ok = self.i18n.get_text("recycle_bin_empty_confirm_action");
+        let cancel = self.i18n.get_text("delete_confirm_cancel");
+        let text = ConfirmationText::new(title, description, ok, cancel);
+        let view = cx.entity();
+        window.open_alert_dialog(cx, move |alert, window, app| {
+            confirmation_alert(alert, window, app, text.clone())
+                .confirm()
+                .on_ok({
+                    let view = view.clone();
+                    move |_, _, cx| {
+                        view.update(cx, Self::execute_empty_bin);
+                        true
+                    }
+                })
+        });
+    }
+
+    pub fn execute_empty_bin(&mut self, cx: &mut Context<'_, Self>) {
+        if !self.active_location().is_recycle_bin() || self.recycle_bin.is_loading() {
+            return;
+        }
+        self.spawn_bin_write(
+            "recycle_bin_empty_failed",
+            Vec::new(),
+            true,
+            |owner| {
+                let outcome = crate::shell::os::empty_recycle_bin(owner);
+                let listing = crate::shell::os::list_recycle_bin();
+                let outcome = reconcile_empty_bin(outcome, &listing);
+                (outcome, listing)
+            },
+            cx,
+        );
     }
 
     pub fn delete_paths(&mut self, paths: Vec<String>, cx: &mut Context<'_, Self>) {

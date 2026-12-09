@@ -19,6 +19,7 @@ use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::menu::ContextMenuExt;
 use gpui_kit::component::menu::PopupMenuItem;
 use gpui_kit::component::{Icon, IconName, Sizable as _, h_flex};
+use gpui_kit::gpui::StatefulInteractiveElement as _;
 use gpui_kit::gpui::prelude::FluentBuilder as _;
 use gpui_kit::gpui::*;
 use std::rc::Rc;
@@ -192,102 +193,121 @@ impl CairnApp {
                         })),
                 )
             })
-            .child(div().w(HAIRLINE).h_5().bg(tokens.border).flex_shrink_0())
-            .child(
-                h_flex()
-                    .items_center()
-                    .gap(rems(layout::SPACE_4))
-                    .flex_shrink_0()
+            .when(!self.location_profile().is_local_listing, |this| {
+                this.child(div().w(HAIRLINE).h_5().bg(tokens.border).flex_shrink_0())
                     .child(
-                        self.match_toggle_button(
-                            tokens,
-                            "toggle-case",
-                            "Aa",
-                            self.query.is_toggle_checked(QueryToggle::Case),
-                        )
-                        .tooltip_with_action(
-                            self.cached_control_name(accessibility::control("toggle-case")),
-                            &ToggleCaseSensitive,
-                            Some(WINDOW_CONTEXT),
-                        )
-                        .on_click(move |_, window, cx| {
-                            case_view.update(cx, |this, cx| {
-                                this.toggle_case_sensitive(&ToggleCaseSensitive, window, cx);
-                            });
-                        }),
+                        h_flex()
+                            .items_center()
+                            .gap(rems(layout::SPACE_4))
+                            .flex_shrink_0()
+                            .child(
+                                self.match_toggle_button(
+                                    tokens,
+                                    "toggle-case",
+                                    "Aa",
+                                    self.query.is_toggle_checked(QueryToggle::Case),
+                                )
+                                .tooltip_with_action(
+                                    self.cached_control_name(accessibility::control("toggle-case")),
+                                    &ToggleCaseSensitive,
+                                    Some(WINDOW_CONTEXT),
+                                )
+                                .on_click(move |_, window, cx| {
+                                    case_view.update(cx, |this, cx| {
+                                        this.toggle_case_sensitive(
+                                            &ToggleCaseSensitive,
+                                            window,
+                                            cx,
+                                        );
+                                    });
+                                }),
+                            )
+                            .child(
+                                self.match_toggle_button(
+                                    tokens,
+                                    "toggle-whole-word",
+                                    "ab",
+                                    self.query.is_toggle_checked(QueryToggle::WholeWord),
+                                )
+                                .tooltip_with_action(
+                                    self.cached_control_name(accessibility::control(
+                                        "toggle-whole-word",
+                                    )),
+                                    &ToggleWholeWord,
+                                    Some(WINDOW_CONTEXT),
+                                )
+                                .on_click(move |_, window, cx| {
+                                    whole_view.update(cx, |this, cx| {
+                                        this.toggle_whole_word(&ToggleWholeWord, window, cx);
+                                    });
+                                }),
+                            )
+                            .child(
+                                self.match_toggle_button(
+                                    tokens,
+                                    "toggle-match-path",
+                                    "/",
+                                    self.query.is_toggle_checked(QueryToggle::MatchPath),
+                                )
+                                .tooltip_with_action(
+                                    self.cached_control_name(accessibility::control(
+                                        "toggle-match-path",
+                                    )),
+                                    &ToggleMatchPath,
+                                    Some(WINDOW_CONTEXT),
+                                )
+                                .on_click(move |_, window, cx| {
+                                    matchpath_view.update(cx, |this, cx| {
+                                        this.toggle_match_path(&ToggleMatchPath, window, cx);
+                                    });
+                                }),
+                            )
+                            .child(
+                                self.match_toggle_button(
+                                    tokens,
+                                    "toggle-regex",
+                                    ".*",
+                                    self.query.is_toggle_checked(QueryToggle::Regex),
+                                )
+                                .tooltip_with_action(
+                                    self.cached_control_name(accessibility::control(
+                                        "toggle-regex",
+                                    )),
+                                    &ToggleRegex,
+                                    Some(WINDOW_CONTEXT),
+                                )
+                                .on_click(move |_, window, cx| {
+                                    regex_view.update(cx, |this, cx| {
+                                        this.toggle_regex(&ToggleRegex, window, cx);
+                                    });
+                                }),
+                            )
+                            .child(
+                                self.match_toggle_button(
+                                    tokens,
+                                    "toggle-pinyin",
+                                    "拼",
+                                    self.query.is_toggle_checked(QueryToggle::Modifier(
+                                        TextModifier::Pinyin,
+                                    )),
+                                )
+                                .tooltip(
+                                    self.cached_control_name(accessibility::control(
+                                        "toggle-pinyin",
+                                    )),
+                                )
+                                .on_click(cx.listener(
+                                    |this, _, window, cx| {
+                                        this.query.search_focus.focus(window, cx);
+                                        this.toggle_query_option(
+                                            QueryToggle::Modifier(TextModifier::Pinyin),
+                                            cx,
+                                        );
+                                    },
+                                )),
+                            ),
                     )
-                    .child(
-                        self.match_toggle_button(
-                            tokens,
-                            "toggle-whole-word",
-                            "ab",
-                            self.query.is_toggle_checked(QueryToggle::WholeWord),
-                        )
-                        .tooltip_with_action(
-                            self.cached_control_name(accessibility::control("toggle-whole-word")),
-                            &ToggleWholeWord,
-                            Some(WINDOW_CONTEXT),
-                        )
-                        .on_click(move |_, window, cx| {
-                            whole_view.update(cx, |this, cx| {
-                                this.toggle_whole_word(&ToggleWholeWord, window, cx);
-                            });
-                        }),
-                    )
-                    .child(
-                        self.match_toggle_button(
-                            tokens,
-                            "toggle-match-path",
-                            "/",
-                            self.query.is_toggle_checked(QueryToggle::MatchPath),
-                        )
-                        .tooltip_with_action(
-                            self.cached_control_name(accessibility::control("toggle-match-path")),
-                            &ToggleMatchPath,
-                            Some(WINDOW_CONTEXT),
-                        )
-                        .on_click(move |_, window, cx| {
-                            matchpath_view.update(cx, |this, cx| {
-                                this.toggle_match_path(&ToggleMatchPath, window, cx);
-                            });
-                        }),
-                    )
-                    .child(
-                        self.match_toggle_button(
-                            tokens,
-                            "toggle-regex",
-                            ".*",
-                            self.query.is_toggle_checked(QueryToggle::Regex),
-                        )
-                        .tooltip_with_action(
-                            self.cached_control_name(accessibility::control("toggle-regex")),
-                            &ToggleRegex,
-                            Some(WINDOW_CONTEXT),
-                        )
-                        .on_click(move |_, window, cx| {
-                            regex_view.update(cx, |this, cx| {
-                                this.toggle_regex(&ToggleRegex, window, cx);
-                            });
-                        }),
-                    )
-                    .child(
-                        self.match_toggle_button(
-                            tokens,
-                            "toggle-pinyin",
-                            "拼",
-                            self.query
-                                .is_toggle_checked(QueryToggle::Modifier(TextModifier::Pinyin)),
-                        )
-                        .tooltip(self.cached_control_name(accessibility::control("toggle-pinyin")))
-                        .on_click(cx.listener(|this, _, window, cx| {
-                            this.query.search_focus.focus(window, cx);
-                            this.toggle_query_option(
-                                QueryToggle::Modifier(TextModifier::Pinyin),
-                                cx,
-                            );
-                        })),
-                    ),
-            )
+            })
     }
 
     pub(crate) fn render_query_text(
@@ -435,6 +455,7 @@ impl CairnApp {
             .min_h(rems(24.0 / theme::BASE_FONT_PX))
             .flex_shrink_0()
             .label(glyph)
+            .toggled(checked)
             .accessibility_label(self.cached_control_name(control));
         if checked {
             button.bg(tokens.foreground).text_color(tokens.background)
@@ -485,6 +506,8 @@ impl CairnApp {
                 let clear_view = view.clone();
                 div()
                     .id("scope-chip")
+                    .role(Role::Button)
+                    .aria_label(label.clone())
                     .flex()
                     .items_center()
                     .gap(rems(layout::SPACE_8))
@@ -574,6 +597,9 @@ impl CairnApp {
         let select_view = view.clone();
         let all_view = view.clone();
         let manage_view = view.clone();
+        let all_active = current_scope.is_none()
+            && crate::app::tabs::parent_term_dir(&self.query.search_input.text).is_none();
+        let all_label = self.cached_text("scope_all");
         let mut panel = div()
             .id("scope-popover-panel")
             .w(rems(300.0 / theme::BASE_FONT_PX))
@@ -598,7 +624,7 @@ impl CairnApp {
                     .cursor_pointer()
                     .on_click(move |_, window, cx| {
                         all_view.update(cx, |this, cx| {
-                            this.scope_popover_open = false;
+                            this.close_scope_popover();
                             this.apply_source_scope(None, window, cx);
                         });
                     })
@@ -607,7 +633,10 @@ impl CairnApp {
                             .size(rems(theme::UI_ICON_SIZE))
                             .text_color(tokens.muted_foreground),
                     )
-                    .child(div().child(self.cached_text("filter_all"))),
+                    .role(Role::Button)
+                    .aria_label(all_label.clone())
+                    .when(all_active, |this| this.bg(tokens.row_hover))
+                    .child(div().child(all_label)),
             );
         for (source_id, leaf, root_path) in folder_rows {
             let active = current_scope == Some(source_id);
@@ -625,7 +654,7 @@ impl CairnApp {
                     .when(active, |this| this.bg(tokens.row_hover))
                     .on_click(move |_, _window, cx| {
                         row_view.update(cx, |this, cx| {
-                            this.scope_popover_open = false;
+                            this.close_scope_popover();
                             this.select_folder_source(source_id, cx);
                         });
                     })
@@ -674,10 +703,12 @@ impl CairnApp {
                     .px(rems(layout::SPACE_12))
                     .rounded(tokens.radius)
                     .cursor_pointer()
+                    .role(Role::Button)
+                    .aria_label(label.clone())
                     .when(active, |this| this.bg(tokens.row_hover))
                     .on_click(move |_, window, cx| {
                         row_view.update(cx, |this, cx| {
-                            this.scope_popover_open = false;
+                            this.close_scope_popover();
                             this.apply_source_scope(
                                 cairn_protocol::message::SourceId::for_drive(drive),
                                 window,
@@ -703,9 +734,11 @@ impl CairnApp {
                 .px(rems(layout::SPACE_12))
                 .rounded(tokens.radius)
                 .cursor_pointer()
+                .role(Role::Button)
+                .aria_label(self.cached_text("scope_manage").to_string())
                 .on_click(move |_, window, cx| {
                     manage_view.update(cx, |this, cx| {
-                        this.scope_popover_open = false;
+                        this.close_scope_popover();
                         this.open_or_focus_settings(
                             crate::app::tabs::SettingsSection::Sources,
                             window,

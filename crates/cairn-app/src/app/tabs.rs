@@ -214,7 +214,7 @@ fn parent_term_range(text: &str) -> Option<(usize, usize, String)> {
                     j += 1;
                 }
                 if j >= bytes.len() {
-                    return None;
+                    return Some((i, bytes.len(), text[value_start + 1..].to_string()));
                 }
                 return Some((i, j + 1, text[value_start + 1..j].to_string()));
             }
@@ -233,7 +233,7 @@ pub(crate) fn parent_term_dir(text: &str) -> Option<String> {
     parent_term_range(text).map(|(_, _, dir)| dir)
 }
 
-fn strip_parent_term(text: &str) -> String {
+pub(crate) fn strip_parent_term(text: &str) -> String {
     let Some((start, end, _)) = parent_term_range(text) else {
         return text.to_string();
     };
@@ -474,6 +474,10 @@ impl CairnApp {
         }
     }
 
+    pub(crate) fn close_scope_popover(&mut self) {
+        self.scope_popover_open = false;
+    }
+
     pub(crate) fn mark_background_search_tabs_dirty(&mut self) {
         let effective = self.effective_search_index();
         for (index, entry) in self.tabs.entries.iter_mut().enumerate() {
@@ -537,10 +541,12 @@ impl CairnApp {
                         };
                         let title = if recycle_open {
                             self.cached_text("sidebar_recycle_bin").to_string()
+                        } else if strip_parent_term(&text).trim().is_empty()
+                            && let Some(dir) = parent_term_dir(&text)
+                        {
+                            leaf_name(&dir)
                         } else if !text.trim().is_empty() {
                             text.trim().to_string()
-                        } else if let Some(dir) = parent_term_dir(&text) {
-                            leaf_name(&dir)
                         } else if let Some(scope) = scope {
                             self.scope_leaf_label(scope)
                         } else {
@@ -572,6 +578,36 @@ impl CairnApp {
         if index >= self.tabs.entries.len() {
             return;
         }
+        if Some(index) == self.effective_search_index() {
+            self.discard_rename(cx);
+            self.close_group(cx);
+            self.queue_in_flight_cancel(self.query.coordinator.in_flight_query_id());
+            self.query.coordinator.invalidate_in_flight();
+            self.query.active_session_id = None;
+            self.query.cancel_in_flight_page();
+            let settings_index = self.tabs.active;
+            self.tabs.entries.remove(index);
+            let settings_now = if settings_index > index {
+                settings_index - 1
+            } else {
+                settings_index
+            };
+            let target = self
+                .tabs
+                .first_search_index()
+                .expect("closing the live search tab keeps another search tab");
+            self.tabs.active = settings_now;
+            self.swap_live_with_entry(target);
+            if let TabKind::Search(state) = &self.tabs.entries[target] {
+                self.tabs.live_search_id = state.id;
+            }
+            if let TabKind::Settings { return_to, .. } = &mut self.tabs.entries[settings_now] {
+                *return_to = self.tabs.live_search_id;
+            }
+            self.on_search_tab_activated(target, window, cx);
+            cx.notify();
+            return;
+        }
         if let TabKind::Search(state) = &self.tabs.entries[index] {
             self.queue_in_flight_cancel(state.query.coordinator.in_flight_query_id());
         }
@@ -593,7 +629,7 @@ impl CairnApp {
         }) {
             return format!("{}:", volume.drive_letter.to_ascii_uppercase());
         }
-        scope.0.to_string()
+        self.cached_text("scope_select").to_string()
     }
 
     pub(crate) fn enclosing_scope_for_directory(
@@ -626,7 +662,18 @@ impl CairnApp {
             .chars()
             .next()
             .filter(char::is_ascii_alphabetic)?;
-        cairn_protocol::message::SourceId::for_drive(drive)
+        let known_volume = self.service.status.volumes.is_empty()
+            || self
+                .service
+                .status
+                .volumes
+                .iter()
+                .any(|volume| volume.drive_letter == drive);
+        if known_volume {
+            cairn_protocol::message::SourceId::for_drive(drive)
+        } else {
+            None
+        }
     }
 
     pub(crate) fn apply_source_scope(
@@ -635,8 +682,14 @@ impl CairnApp {
         window: &mut Window,
         cx: &mut Context<'_, Self>,
     ) {
-        if self.query.source_scope == scope {
+        if self.query.source_scope == scope
+            && crate::app::tabs::parent_term_dir(&self.query.search_input.text).is_none()
+        {
             return;
+        }
+        let cleaned = strip_parent_term(&self.query.search_input.text);
+        if cleaned != self.query.search_input.text {
+            self.query.search_input.set_text(&cleaned);
         }
         self.query.source_scope = scope;
         self.record_nav_state();

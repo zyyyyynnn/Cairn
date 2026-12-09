@@ -797,6 +797,12 @@ impl TableState {
             .shift_toggle_column(col, SortDirection::Ascending);
     }
 
+    pub fn reverse_primary_sort(&mut self) {
+        if let Some(primary) = self.sort_spec.keys.first_mut() {
+            primary.direction = primary.direction.flipped();
+        }
+    }
+
     pub fn sort_rank(&self, col: SortColumn) -> Option<(usize, bool)> {
         self.sort_spec
             .keys

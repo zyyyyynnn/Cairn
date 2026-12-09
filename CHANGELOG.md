@@ -7,6 +7,7 @@ All notable user-facing changes to Cairn are documented in this file.
 ### Improvements
 
 - Replace the title-bar app icon with the vector petals mark, inked with the theme foreground color and scaled with the interface zoom, in the app window and the installer.
+- Replace the menu bar with a titlebar tab strip and inline search controls: multiple search tabs, a scope chip with grouped scope selector, five inline match toggles, and a search-box edit menu. The sidebar no longer lists folder sources, and result rows gain a search-in-this-folder action.
 
 ## [0.1.3] - 2026-12-08
 

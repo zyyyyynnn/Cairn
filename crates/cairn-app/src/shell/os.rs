@@ -43,8 +43,8 @@ use windows::Win32::UI::Shell::{
     BHID_EnumItems, FOF_ALLOWUNDO, FOF_NOCONFIRMATION, FOF_WANTNUKEWARNING, FOFX_RECYCLEONDELETE,
     FOLDERID_RecycleBinFolder, FileOperation, IEnumShellItems, IFileOperation, IShellItem,
     IShellItem2, SEE_MASK_INVOKEIDLIST, SHCreateItemFromIDList, SHELLEXECUTEINFOW,
-    SHGetKnownFolderIDList, SHOpenFolderAndSelectItems, SHParseDisplayName, SIGDN_FILESYSPATH,
-    SIGDN_NORMALDISPLAY, ShellExecuteExW,
+    SHEmptyRecycleBinW, SHGetKnownFolderIDList, SHOpenFolderAndSelectItems, SHParseDisplayName,
+    SIGDN_FILESYSPATH, SIGDN_NORMALDISPLAY, ShellExecuteExW,
 };
 #[cfg(windows)]
 use windows::Win32::UI::WindowsAndMessaging::{GetForegroundWindow, SW_SHOWNORMAL};
@@ -850,6 +850,35 @@ pub fn delete_permanently_from_recycle_bin(
     #[cfg(not(windows))]
     {
         let _ = items;
+        Ok(())
+    }
+}
+
+pub fn empty_recycle_bin(owner: isize) -> Result<(), BinOperationError> {
+    #[cfg(windows)]
+    {
+        let _com = ComApartment::enter();
+        const SHERB_NOCONFIRMATION: u32 = 0x00000001;
+        // SAFETY: the app's live window owns the shell call; no root-path restriction, so
+        // this empties all recycle bins across drives.
+        unsafe {
+            SHEmptyRecycleBinW(
+                Some(owner_hwnd(owner)),
+                PCWSTR::null(),
+                SHERB_NOCONFIRMATION,
+            )
+        }
+        .map_err(|err| {
+            if hresult_is_cancelled(err.code()) {
+                BinOperationError::Cancelled
+            } else {
+                BinOperationError::failed(format!("SHEmptyRecycleBinW: {err}"), Vec::new())
+            }
+        })
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = owner;
         Ok(())
     }
 }

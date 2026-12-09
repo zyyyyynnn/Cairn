@@ -438,6 +438,8 @@ impl CairnApp {
         };
         div()
             .id(element_id("tab", &index.to_string()))
+            .role(Role::Button)
+            .aria_label(item.title.clone())
             .relative()
             .flex()
             .items_center()
@@ -507,6 +509,7 @@ impl CairnApp {
                         .min_h(rems(20.0 / theme::BASE_FONT_PX))
                         .flex_shrink_0()
                         .icon(AssetIconName::X)
+                        .accessibility_label(self.cached_text("tab_close"))
                         .text_color(tokens.muted_foreground)
                         .on_mouse_down(MouseButton::Left, |_, window, cx| {
                             window.prevent_default();

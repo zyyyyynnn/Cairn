@@ -404,6 +404,22 @@ impl CairnApp {
                     } else {
                         menu.menu(label, action)
                     };
+                    if *command == GroupCommand::RestoreSelected {
+                        let restore_all_app = app.clone();
+                        menu = menu.item(
+                            PopupMenuItem::new(i18n.get_text("ctx_restore_all")).on_click(
+                                move |_, window, cx| {
+                                    restore_all_app.update(cx, |this, cx| {
+                                        this.restore_all_action(
+                                            &crate::shell::commands::RestoreAll,
+                                            window,
+                                            cx,
+                                        );
+                                    });
+                                },
+                            ),
+                        );
+                    }
                     if *command == GroupCommand::RevealLocation {
                         let search_app = app.clone();
                         menu = menu.item(
@@ -416,6 +432,19 @@ impl CairnApp {
                             ),
                         );
                     }
+                }
+                if profile.kind == crate::shell::location::ActiveLocation::RecycleBin {
+                    let empty_app = app.clone();
+                    let bin_empty = app.read(cx).recycle_bin.all().is_empty();
+                    menu = menu.separator().item(
+                        PopupMenuItem::new(i18n.get_text("ctx_empty_recycle_bin"))
+                            .disabled(bin_empty)
+                            .on_click(move |_, window, cx| {
+                                empty_app.update(cx, |this, cx| {
+                                    this.empty_bin(window, cx);
+                                });
+                            }),
+                    );
                 }
                 menu
             })

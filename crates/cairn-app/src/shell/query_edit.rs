@@ -189,7 +189,10 @@ impl CairnApp {
         }
 
         if key == "backspace"
-            && self.query.search_input.text.is_empty()
+            && !ctrl
+            && crate::app::tabs::strip_parent_term(&self.query.search_input.text)
+                .trim()
+                .is_empty()
             && (self.query.source_scope.is_some()
                 || crate::app::tabs::parent_term_dir(&self.query.search_input.text).is_some())
         {
