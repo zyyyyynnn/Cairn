@@ -11,6 +11,8 @@ import {
   getInput,
   getOutputMode,
   getState,
+  isArchiveProcessError,
+  logArchiveFailure,
   renderTable,
   resolveRustPaths,
   uploadR2Archive,
@@ -28,6 +30,24 @@ const TARGET_EXCLUDES = [
   "target/*/*/incremental",
   "target/.rustc_info.json",
 ];
+
+export const SOURCES_EXCLUDES = [
+  "registry/src/*/.github",
+  "registry/src/*/*/.github",
+  "git/checkouts/*/*/.github",
+];
+
+export function classifySaveFailure(err, failOnArchiveError) {
+  if (!isArchiveProcessError(err)) return { kind: "warn" };
+  return failOnArchiveError ? { kind: "archive-fail", exitCode: 1 } : { kind: "archive-warn" };
+}
+
+export function archiveErrorInputEnabled() {
+  const value = getInput("fail-on-archive-error", "true").toLowerCase();
+  return !["false", "0", "no"].includes(value);
+}
+
+export { TARGET_EXCLUDES };
 
 async function hasMatchingRemote(client, keys, metaKey, expectedValue) {
   for (const key of keys) {
@@ -100,7 +120,7 @@ async function saveSources(client, { keys, isPr, lockHash, sourcesHit, cargoHome
   }
 
   const start = Date.now();
-  const res = await uploadR2Archive(client, keys.sourcesWrite, cargoHome, items, [], {
+  const res = await uploadR2Archive(client, keys.sourcesWrite, cargoHome, items, SOURCES_EXCLUDES, {
     "lock-hash": lockHash,
     "saved-at": String(Date.now()),
   });
@@ -316,6 +336,18 @@ async function main() {
   const { cargoHome, rustupHome, toolchainDirName } = resolveRustPaths(workspace);
 
   const client = new R2Client({ endpoint, bucket, accessKeyId, secretAccessKey });
+  const failOnArchiveError = archiveErrorInputEnabled();
+  const reportLayerFailure = (label, err) => {
+    const clean = String(err.message).replace(/\s*\n\s*/g, " ").replaceAll("|", "\\|");
+    const classified = classifySaveFailure(err, failOnArchiveError);
+    if (classified.kind === "archive-fail") {
+      logArchiveFailure(`${label} save failed: ${err.message}`);
+      process.exitCode = classified.exitCode;
+      return `archive-error (${clean})`;
+    }
+    warn(`${label} save failed; continuing: ${clean}`);
+    return `error (${clean})`;
+  };
   let tcSave = "skip";
   let srcSave = "skip";
   let tgtSave = "skip";
@@ -331,8 +363,7 @@ async function main() {
         toolchainDirName,
       });
     } catch (err) {
-      tcSave = `error (${err.message})`;
-      warn(`R2 toolchain save failed; continuing: ${err.message}`);
+      tcSave = reportLayerFailure("R2 toolchain", err);
     }
 
     try {
@@ -344,8 +375,7 @@ async function main() {
         cargoHome,
       });
     } catch (err) {
-      srcSave = `error (${err.message})`;
-      warn(`R2 cargo sources save failed; continuing: ${err.message}`);
+      srcSave = reportLayerFailure("R2 cargo sources", err);
     }
 
     try {
@@ -363,8 +393,7 @@ async function main() {
         restoredConfigHash,
       });
     } catch (err) {
-      tgtSave = `error (${err.message})`;
-      warn(`R2 target save failed; continuing: ${err.message}`);
+      tgtSave = reportLayerFailure("R2 target", err);
     }
   } finally {
     client.destroy();
@@ -381,6 +410,9 @@ async function main() {
     if (skip) {
       return [{ text: "SKIP", tone: "dim" }, name, "-", skip[1]];
     }
+    if (raw.startsWith("archive-error")) {
+      return [{ text: "FAIL", tone: "fail" }, name, "-", raw];
+    }
     if (raw.startsWith("error")) {
       return [{ text: "WARN", tone: "warn" }, name, "-", raw];
     }
@@ -390,9 +422,16 @@ async function main() {
   const saveRows = [saveRow("Toolchain", tcSave), saveRow("Sources", srcSave), saveRow("Target", tgtSave)];
   const savedCount = saveRows.filter((row) => row[0].text === "SAVED").length;
   const warnCount = saveRows.filter((row) => row[0].text === "WARN").length;
+  const failCount = saveRows.filter((row) => row[0].text === "FAIL").length;
   const footer =
-    warnCount > 0
-      ? { tag: "WARN", tone: "warn", detail: `${savedCount} saved, ${warnCount} failed (${formatSec(saveMs)} wall)` }
+    failCount > 0
+      ? {
+          tag: "FAIL",
+          tone: "fail",
+          detail: `${savedCount} saved, ${failCount} archive-failed, ${warnCount} failed (${formatSec(saveMs)} wall)`,
+        }
+      : warnCount > 0
+        ? { tag: "WARN", tone: "warn", detail: `${savedCount} saved, ${warnCount} failed (${formatSec(saveMs)} wall)` }
       : {
           tag: "PASS",
           tone: "pass",
@@ -410,5 +449,10 @@ async function main() {
 }
 
 main().catch((err) => {
+  if (isArchiveProcessError(err) && archiveErrorInputEnabled()) {
+    logArchiveFailure(`R2 cache save aborted: ${err.message}`);
+    process.exitCode = 1;
+    return;
+  }
   warn(`R2 cache save aborted gracefully: ${err.message}`);
 });
