@@ -18,12 +18,6 @@ use gpui_kit::gpui::{AsyncApp, Context};
 use std::sync::LazyLock;
 use std::time::Duration;
 
-#[derive(Clone, Copy)]
-enum ContentAction {
-    Set(bool),
-    Clear,
-}
-
 const SUBSYSTEM_BACKFILL_POLL_INTERVAL: Duration = Duration::from_millis(700);
 
 pub fn get_tokio_runtime() -> &'static tokio::runtime::Runtime {
@@ -441,14 +435,6 @@ impl CairnApp {
     }
 
     pub fn set_content_index_enabled(&mut self, enabled: bool, cx: &mut Context<'_, Self>) {
-        self.run_content_action(ContentAction::Set(enabled), cx);
-    }
-
-    pub fn clear_content_index(&mut self, cx: &mut Context<'_, Self>) {
-        self.run_content_action(ContentAction::Clear, cx);
-    }
-
-    fn run_content_action(&mut self, action: ContentAction, cx: &mut Context<'_, Self>) {
         let Some(_action_gen) = self.service.content.begin_action() else {
             return;
         };
@@ -458,35 +444,23 @@ impl CairnApp {
         cx.spawn(async move |this, cx: &mut AsyncApp| {
             let (tx, rx) = tokio::sync::oneshot::channel();
             get_tokio_runtime().spawn(async move {
-                let outcome: Result<(), String> = async {
-                    match action {
-                        ContentAction::Set(enabled) => {
-                            let state = config_submission::submit_index_scope(
-                                &session,
-                                IndexScopeChange::SetContentIndex { enabled },
-                            )
-                            .await;
-                            match state {
-                                SubmissionState::Finished {
-                                    outcome: SubmissionOutcome::Applied,
-                                    ..
-                                } => Ok(()),
-                                SubmissionState::Finished { detail, .. } => Err(detail
-                                    .unwrap_or_else(|| {
-                                        "the service rejected the change".to_string()
-                                    })),
-                            }
+                let outcome: Result<(), String> =
+                    async {
+                        let state = config_submission::submit_index_scope(
+                            &session,
+                            IndexScopeChange::SetContentIndex { enabled },
+                        )
+                        .await;
+                        match state {
+                            SubmissionState::Finished {
+                                outcome: SubmissionOutcome::Applied,
+                                ..
+                            } => Ok(()),
+                            SubmissionState::Finished { detail, .. } => Err(detail
+                                .unwrap_or_else(|| "the service rejected the change".to_string())),
                         }
-                        ContentAction::Clear => match session.clear_content_index().await {
-                            Ok(envelope) => match envelope.payload {
-                                ResponsePayload::ClearContentIndexAck { success: true } => Ok(()),
-                                _ => Err("the service did not accept the clear".to_string()),
-                            },
-                            Err(err) => Err(err.to_string()),
-                        },
                     }
-                }
-                .await;
+                    .await;
                 let _ = tx.send(outcome);
             });
 
@@ -516,19 +490,6 @@ impl CairnApp {
             .ok();
         })
         .detach();
-    }
-
-    pub(crate) fn report_request_failure(
-        &mut self,
-        title_key: &str,
-        body_key: &str,
-        detail: impl std::fmt::Display,
-        cx: &mut Context<'_, Self>,
-    ) {
-        tracing::warn!(request = title_key, error = %detail, "service request failed");
-        let title = self.i18n.get_text(title_key);
-        let body = self.i18n.get_text(body_key);
-        self.show_error_toast(title, body, cx);
     }
 
     pub fn refresh_property_index_status(&mut self, cx: &mut Context<'_, Self>) {
@@ -564,55 +525,6 @@ impl CairnApp {
         );
     }
 
-    pub fn set_property_index_enabled(&mut self, enabled: bool, cx: &mut Context<'_, Self>) {
-        let Some(action_gen) = self.service.property.begin_action() else {
-            return;
-        };
-        self.repaint_shell_and_overlays(cx);
-        self.spawn_service_task(
-            cx,
-            move |session| async move { session.set_property_index_enabled(enabled).await },
-            move |this, result, cx| {
-                let superseded = this.service.property.finish_action_ok();
-                let mut reconciled = false;
-                let res = match result {
-                    Some(Ok(envelope)) => match envelope.payload {
-                        ResponsePayload::PropertyIndexStatus { status } => {
-                            if this.service.property.generation == action_gen {
-                                let backfill =
-                                    matches!(status.state, ContentIndexState::Backfilling { .. });
-                                this.service.property.finish_load(status);
-                                reconciled = true;
-                                if backfill {
-                                    this.schedule_delayed_refresh(
-                                        cx,
-                                        Self::refresh_property_index_status,
-                                    );
-                                }
-                            }
-                            Ok(())
-                        }
-                        _ => Err("unexpected property index update response".to_string()),
-                    },
-                    Some(Err(err)) => Err(err.to_string()),
-                    None => Err("property index task stopped".to_string()),
-                };
-                if let Err(err) = res {
-                    this.report_request_failure(
-                        "toast_property_index_failed_title",
-                        "toast_property_index_action_failed_body",
-                        err,
-                        cx,
-                    );
-                }
-                if !reconciled && superseded {
-                    this.refresh_if_active(cx, Self::refresh_property_index_status);
-                }
-                this.repaint_shell_and_overlays(cx);
-            },
-        );
-    }
-
     pub fn refresh_index_journal_status(&mut self, cx: &mut Context<'_, Self>) {
         let Some(generation) = self.service.journal.begin_load() else {
             return;
@@ -635,137 +547,6 @@ impl CairnApp {
                 .is_none()
                 {
                     return;
-                }
-                this.repaint_shell_and_overlays(cx);
-            },
-        );
-    }
-
-    pub fn refresh_index_journal_dialog(&mut self, cx: &mut Context<'_, Self>) {
-        const JOURNAL_DIALOG_LIMIT: usize = 200;
-
-        let Some(entries_gen) = self.service.journal_entries.begin_load() else {
-            return;
-        };
-        let journal_gen = self.service.journal.generation;
-        let initial_after = self
-            .service
-            .journal
-            .value
-            .newest_seq
-            .saturating_sub(JOURNAL_DIALOG_LIMIT as u64);
-        self.repaint_shell_and_overlays(cx);
-        self.spawn_service_task(
-            cx,
-            move |session| async move {
-                let first = session
-                    .get_index_journal(initial_after, JOURNAL_DIALOG_LIMIT)
-                    .await;
-                let Ok(envelope) = first else {
-                    return first;
-                };
-                if let ResponsePayload::IndexJournalResult { ref status, .. } = envelope.payload {
-                    let latest_after = status
-                        .newest_seq
-                        .saturating_sub(JOURNAL_DIALOG_LIMIT as u64);
-                    if latest_after > initial_after {
-                        return session
-                            .get_index_journal(latest_after, JOURNAL_DIALOG_LIMIT)
-                            .await;
-                    }
-                }
-                Ok(envelope)
-            },
-            move |this, result, cx| {
-                let updated = match result {
-                    Some(Ok(envelope)) => match envelope.payload {
-                        ResponsePayload::IndexJournalResult {
-                            status,
-                            mut entries,
-                        } => {
-                            entries.reverse();
-                            let applied = this
-                                .service
-                                .journal_entries
-                                .finish_load_if_current(entries_gen, entries);
-                            if applied
-                                && !this.service.journal.action_pending
-                                && this.service.journal.generation == journal_gen
-                            {
-                                this.service.journal.finish_load(status);
-                            }
-                            applied
-                        }
-                        _ => this
-                            .service
-                            .journal_entries
-                            .fail_load_if_current(entries_gen, "unexpected index journal payload"),
-                    },
-                    Some(Err(err)) => this
-                        .service
-                        .journal_entries
-                        .fail_load_if_current(entries_gen, err.to_string()),
-                    None => this
-                        .service
-                        .journal_entries
-                        .fail_load_if_current(entries_gen, "index journal task stopped"),
-                };
-                if updated {
-                    this.repaint_shell_and_overlays(cx);
-                }
-            },
-        );
-    }
-
-    pub fn set_index_journal_enabled(&mut self, enabled: bool, cx: &mut Context<'_, Self>) {
-        let Some(action_gen) = self.service.journal.begin_action() else {
-            return;
-        };
-        let _ = self.service.journal_entries.supersede_load();
-        self.repaint_shell_and_overlays(cx);
-        self.spawn_service_task(
-            cx,
-            move |session| async move { session.set_index_journal_enabled(enabled).await },
-            move |this, result, cx| {
-                let superseded_status = this.service.journal.finish_action_ok();
-                let superseded_entries =
-                    std::mem::take(&mut this.service.journal_entries.superseded_refresh);
-                let mut reconciled = false;
-                let res = match result {
-                    Some(Ok(envelope)) => match envelope.payload {
-                        ResponsePayload::IndexJournalStatus { status }
-                        | ResponsePayload::IndexJournalResult { status, .. } => {
-                            if this.service.journal.generation == action_gen {
-                                let is_enabled = status.enabled;
-                                this.service.journal.finish_load(status);
-                                if is_enabled {
-                                    this.refresh_if_active(cx, Self::refresh_index_journal_dialog);
-                                } else {
-                                    this.service.journal_entries.finish_load(Vec::new());
-                                }
-                                reconciled = true;
-                            }
-                            Ok(())
-                        }
-                        _ => Err("unexpected index journal update response".to_string()),
-                    },
-                    Some(Err(err)) => Err(err.to_string()),
-                    None => Err("index journal task stopped".to_string()),
-                };
-                if let Err(err) = res {
-                    this.report_request_failure(
-                        "toast_index_journal_failed_title",
-                        "toast_index_journal_action_failed_body",
-                        err,
-                        cx,
-                    );
-                }
-                if !reconciled {
-                    if superseded_entries {
-                        this.refresh_if_active(cx, Self::refresh_index_journal_dialog);
-                    } else if superseded_status {
-                        this.refresh_if_active(cx, Self::refresh_index_journal_status);
-                    }
                 }
                 this.repaint_shell_and_overlays(cx);
             },

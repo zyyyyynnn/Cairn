@@ -38,14 +38,6 @@ impl I18nManager {
         }
     }
 
-    pub fn set_language(&self, lang: &str) {
-        let next_zh = lang.starts_with("zh");
-        let prev_zh = self.is_zh.swap(next_zh, Ordering::AcqRel);
-        if prev_zh != next_zh {
-            self.revision.fetch_add(1, Ordering::Release);
-        }
-    }
-
     pub fn revision(&self) -> u64 {
         self.revision.load(Ordering::Acquire)
     }
@@ -123,23 +115,6 @@ mod tests {
     use std::cell::Cell;
 
     #[test]
-    fn switching_to_the_same_locale_does_not_bump_revision() {
-        let i18n = I18nManager::new("zh-CN");
-        let _ = i18n.get_text("app_title");
-        let rev0 = i18n.revision();
-
-        i18n.set_language("zh-TW");
-        assert_eq!(i18n.revision(), rev0);
-        i18n.set_language("zh-CN");
-        assert_eq!(i18n.revision(), rev0);
-
-        i18n.set_language("en-US");
-        assert_eq!(i18n.revision(), rev0 + 1);
-        i18n.set_language("en-GB");
-        assert_eq!(i18n.revision(), rev0 + 1);
-    }
-
-    #[test]
     fn static_label_cache_reuses_entries_until_language_revision_changes() {
         let cache = StaticLabelCache::default();
         let i18n = I18nManager::new("zh-CN");
@@ -157,8 +132,7 @@ mod tests {
         assert_eq!(a, b);
         assert_eq!(calls.get(), 1);
 
-        i18n.set_language("en-US");
-        let rev2 = i18n.revision();
+        let rev2 = i18n.revision() + 1;
         let c = cache.get_or_resolve(rev2, "app_title", |k| {
             calls.set(calls.get() + 1);
             format!("en:{k}")

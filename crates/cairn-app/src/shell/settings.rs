@@ -16,7 +16,10 @@ use std::fs;
 use std::path::{Path, PathBuf};
 
 pub const LANGUAGE_SYSTEM: &str = "system";
-pub use cairn_ui::locale::{LANGUAGE_EN_US, LANGUAGE_ZH_CN};
+#[cfg(test)]
+use cairn_ui::locale::LANGUAGE_EN_US;
+#[cfg(test)]
+use cairn_ui::locale::LANGUAGE_ZH_CN;
 
 pub const THEME_SYSTEM: &str = "system";
 pub const THEME_LIGHT: &str = "light";

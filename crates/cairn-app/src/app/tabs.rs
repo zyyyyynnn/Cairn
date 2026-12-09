@@ -185,6 +185,78 @@ impl TabManager {
     }
 }
 
+pub(crate) struct TabStripItem {
+    pub(crate) index: usize,
+    pub(crate) is_settings: bool,
+    pub(crate) title: String,
+    pub(crate) dirty: bool,
+    pub(crate) is_active: bool,
+}
+
+pub(crate) fn leaf_name(path: &str) -> String {
+    let trimmed = path.trim_end_matches(['\\', '/']);
+    match trimmed.rsplit(['\\', '/']).next() {
+        Some(leaf) if !leaf.is_empty() => leaf.to_string(),
+        _ => trimmed.to_string(),
+    }
+}
+
+fn parent_term_range(text: &str) -> Option<(usize, usize, String)> {
+    let bytes = text.as_bytes();
+    let mut i = 0;
+    while i + 7 <= bytes.len() {
+        let at_token_start = i == 0 || bytes[i - 1].is_ascii_whitespace();
+        if at_token_start && bytes[i..i + 7].eq_ignore_ascii_case(b"parent:") {
+            let value_start = i + 7;
+            if bytes.get(value_start) == Some(&b'"') {
+                let mut j = value_start + 1;
+                while j < bytes.len() && bytes[j] != b'"' {
+                    j += 1;
+                }
+                if j >= bytes.len() {
+                    return None;
+                }
+                return Some((i, j + 1, text[value_start + 1..j].to_string()));
+            }
+            let mut j = value_start;
+            while j < bytes.len() && !bytes[j].is_ascii_whitespace() {
+                j += 1;
+            }
+            return Some((i, j, text[value_start..j].to_string()));
+        }
+        i += 1;
+    }
+    None
+}
+
+pub(crate) fn parent_term_dir(text: &str) -> Option<String> {
+    parent_term_range(text).map(|(_, _, dir)| dir)
+}
+
+fn strip_parent_term(text: &str) -> String {
+    let Some((start, end, _)) = parent_term_range(text) else {
+        return text.to_string();
+    };
+    let mut out = String::with_capacity(text.len());
+    out.push_str(text[..start].trim_end());
+    let rest = text[end..].trim_start();
+    if !out.is_empty() && !rest.is_empty() {
+        out.push(' ');
+    }
+    out.push_str(rest);
+    out
+}
+
+fn with_parent_term(text: &str, dir: &str) -> String {
+    let cleaned = strip_parent_term(text);
+    let term = format!("parent:\"{}\"", dir.replace('/', "\\"));
+    if cleaned.trim().is_empty() {
+        term
+    } else {
+        format!("{term} {cleaned}")
+    }
+}
+
 impl CairnApp {
     fn effective_search_index(&self) -> Option<usize> {
         self.tabs
@@ -429,6 +501,183 @@ impl CairnApp {
             }
         }
         self.spawn_queued_cancels(cancels);
+    }
+
+    pub(crate) fn tab_strip_items(&self) -> Vec<TabStripItem> {
+        let effective = self.effective_search_index();
+        self.tabs
+            .entries
+            .iter()
+            .enumerate()
+            .map(|(index, entry)| {
+                let is_active = index == self.tabs.active;
+                match entry {
+                    TabKind::Settings { section, .. } => TabStripItem {
+                        index,
+                        is_settings: true,
+                        title: self.cached_text(section.tab_title_key()).to_string(),
+                        dirty: false,
+                        is_active,
+                    },
+                    TabKind::Search(state) => {
+                        let (text, filter, scope, recycle_open) = if Some(index) == effective {
+                            (
+                                self.query.search_input.text.clone(),
+                                self.query.active_filter,
+                                self.query.source_scope,
+                                self.recycle_bin.is_open(),
+                            )
+                        } else {
+                            (
+                                state.query.search_input.text.clone(),
+                                state.query.active_filter,
+                                state.query.source_scope,
+                                state.recycle_bin.is_open(),
+                            )
+                        };
+                        let title = if recycle_open {
+                            self.cached_text("sidebar_recycle_bin").to_string()
+                        } else if !text.trim().is_empty() {
+                            text.trim().to_string()
+                        } else if let Some(dir) = parent_term_dir(&text) {
+                            leaf_name(&dir)
+                        } else if let Some(scope) = scope {
+                            self.scope_leaf_label(scope)
+                        } else {
+                            self.cached_text(filter.label_key()).to_string()
+                        };
+                        TabStripItem {
+                            index,
+                            is_settings: false,
+                            title,
+                            dirty: state.dirty && !is_active,
+                            is_active,
+                        }
+                    }
+                }
+            })
+            .collect()
+    }
+
+    pub(crate) fn close_tab_at(
+        &mut self,
+        index: usize,
+        window: &mut Window,
+        cx: &mut Context<'_, Self>,
+    ) {
+        if index == self.tabs.active {
+            self.close_active_tab(window, cx);
+            return;
+        }
+        if index >= self.tabs.entries.len() {
+            return;
+        }
+        if let TabKind::Search(state) = &self.tabs.entries[index] {
+            self.queue_in_flight_cancel(state.query.coordinator.in_flight_query_id());
+        }
+        self.tabs.entries.remove(index);
+        if self.tabs.active > index {
+            self.tabs.active -= 1;
+        }
+        cx.notify();
+    }
+
+    pub(crate) fn scope_leaf_label(&self, scope: cairn_protocol::message::SourceId) -> String {
+        if let Some(source) = self.service.sources.iter().find(|source| {
+            source.source_id == scope && source.kind == cairn_protocol::status::SourceKind::Folder
+        }) {
+            return leaf_name(&source.root_path);
+        }
+        if let Some(volume) = self.service.status.volumes.iter().find(|volume| {
+            cairn_protocol::message::SourceId::for_drive(volume.drive_letter) == Some(scope)
+        }) {
+            return format!("{}:", volume.drive_letter.to_ascii_uppercase());
+        }
+        scope.0.to_string()
+    }
+
+    pub(crate) fn enclosing_scope_for_directory(
+        &self,
+        dir: &str,
+    ) -> Option<cairn_protocol::message::SourceId> {
+        let normalized = dir.replace('/', "\\");
+        let mut best: Option<(usize, cairn_protocol::message::SourceId)> = None;
+        for source in &self.service.sources {
+            if source.kind != cairn_protocol::status::SourceKind::Folder {
+                continue;
+            }
+            let root = source.root_path.replace('/', "\\");
+            let root_trimmed = root.trim_end_matches('\\');
+            let inside = normalized.len() > root_trimmed.len()
+                && normalized[..root_trimmed.len()].eq_ignore_ascii_case(root_trimmed)
+                && normalized[root_trimmed.len()..].starts_with('\\');
+            if inside
+                && best
+                    .as_ref()
+                    .is_none_or(|(len, _)| root_trimmed.len() > *len)
+            {
+                best = Some((root_trimmed.len(), source.source_id));
+            }
+        }
+        if let Some((_, scope)) = best {
+            return Some(scope);
+        }
+        let drive = normalized
+            .chars()
+            .next()
+            .filter(char::is_ascii_alphabetic)?;
+        cairn_protocol::message::SourceId::for_drive(drive)
+    }
+
+    pub(crate) fn apply_source_scope(
+        &mut self,
+        scope: Option<cairn_protocol::message::SourceId>,
+        window: &mut Window,
+        cx: &mut Context<'_, Self>,
+    ) {
+        if self.query.source_scope == scope {
+            return;
+        }
+        self.query.source_scope = scope;
+        self.record_nav_state();
+        self.request_result_set(crate::search::ResultSetChange::Replace, cx);
+        self.query.search_focus.focus(window, cx);
+    }
+
+    pub(crate) fn clear_source_scope(&mut self, window: &mut Window, cx: &mut Context<'_, Self>) {
+        self.clear_source_scope_inner(cx);
+        self.query.search_focus.focus(window, cx);
+    }
+
+    pub(crate) fn clear_source_scope_inner(&mut self, cx: &mut Context<'_, Self>) {
+        let cleaned = strip_parent_term(&self.query.search_input.text);
+        if cleaned != self.query.search_input.text {
+            self.query.search_input.set_text(&cleaned);
+        }
+        self.query.source_scope = None;
+        self.record_nav_state();
+        self.request_result_set(crate::search::ResultSetChange::Replace, cx);
+    }
+
+    pub(crate) fn search_in_directory(
+        &mut self,
+        dir: &str,
+        window: &mut Window,
+        cx: &mut Context<'_, Self>,
+    ) {
+        self.recycle_bin.leave();
+        self.query.source_scope = self.enclosing_scope_for_directory(dir);
+        let text = with_parent_term(&self.query.search_input.text, dir);
+        self.query.search_input.set_text(&text);
+        self.record_nav_state();
+        self.request_result_set(crate::search::ResultSetChange::Replace, cx);
+        self.query.search_focus.focus(window, cx);
+    }
+    pub(crate) fn is_settings_active(&self) -> bool {
+        matches!(
+            self.tabs.entries[self.tabs.active],
+            TabKind::Settings { .. }
+        )
     }
 
     pub fn new_search_tab_action(

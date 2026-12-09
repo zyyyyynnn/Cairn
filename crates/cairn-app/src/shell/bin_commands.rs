@@ -2,8 +2,8 @@
 // Copyright (c) 2026 Cairn Contributors
 // SPDX-License-Identifier: Apache-2.0
 
-//! Recycle Bin write orchestration: putting items back, deleting them permanently, emptying the
-//! bin, and moving paths to the bin. Every write runs on its own COM apartment and installs the
+//! Recycle Bin write orchestration: putting items back, deleting them permanently,
+//! and moving paths to the bin. Every write runs on its own COM apartment and installs the
 //! listing that follows it, reconciled against the shell's fresh read.
 
 use crate::app::CairnApp;
@@ -16,7 +16,7 @@ use crate::shell::dialogs::{
 use crate::shell::location::ActiveLocation;
 use crate::shell::os::{
     BinOperationError, RecycleBinItem, delete_permanently_from_recycle_bin, delete_to_recycle_bin,
-    empty_recycle_bin, restore_from_recycle_bin,
+    restore_from_recycle_bin,
 };
 use fluent_bundle::FluentArgs;
 use gpui_kit::component::WindowExt as _;
@@ -46,19 +46,6 @@ fn reconcile_bin_items(
                 ))
             }
         }
-        (outcome, _) => outcome,
-    }
-}
-
-fn reconcile_empty_bin(
-    outcome: Result<(), BinOperationError>,
-    listing: &Result<Vec<RecycleBinItem>, String>,
-) -> Result<(), BinOperationError> {
-    match (outcome, listing) {
-        (Ok(()), Ok(items)) if !items.is_empty() => Err(BinOperationError::failed(
-            "some items still remain",
-            items.iter().map(|item| item.name.clone()).collect(),
-        )),
         (outcome, _) => outcome,
     }
 }
@@ -389,51 +376,6 @@ impl CairnApp {
         self.restore_bin_items(items, cx);
     }
 
-    pub(super) fn empty_bin(&mut self, window: &mut Window, cx: &mut Context<'_, Self>) {
-        if !self.active_location().is_recycle_bin()
-            || self.recycle_bin.is_loading()
-            || self.recycle_bin.all().is_empty()
-        {
-            return;
-        }
-        self.close_group(cx);
-        let title = self.i18n.get_text("recycle_bin_empty_confirm_title");
-        let description = self.i18n.get_text("recycle_bin_empty_confirm_description");
-        let ok = self.i18n.get_text("recycle_bin_empty_confirm_action");
-        let cancel = self.i18n.get_text("delete_confirm_cancel");
-        let text = ConfirmationText::new(title, description, ok, cancel);
-        let view = cx.entity();
-        window.open_alert_dialog(cx, move |alert, window, app| {
-            confirmation_alert(alert, window, app, text.clone())
-                .confirm()
-                .on_ok({
-                    let view = view.clone();
-                    move |_, _, cx| {
-                        view.update(cx, Self::execute_empty_bin);
-                        true
-                    }
-                })
-        });
-    }
-
-    pub fn execute_empty_bin(&mut self, cx: &mut Context<'_, Self>) {
-        if !self.active_location().is_recycle_bin() || self.recycle_bin.is_loading() {
-            return;
-        }
-        self.spawn_bin_write(
-            "recycle_bin_empty_failed",
-            Vec::new(),
-            true,
-            |owner| {
-                let outcome = empty_recycle_bin(owner);
-                let listing = crate::shell::os::list_recycle_bin();
-                let outcome = reconcile_empty_bin(outcome, &listing);
-                (outcome, listing)
-            },
-            cx,
-        );
-    }
-
     pub fn delete_paths(&mut self, paths: Vec<String>, cx: &mut Context<'_, Self>) {
         if paths.is_empty() || self.delete_in_flight {
             return;
@@ -533,9 +475,7 @@ impl CairnApp {
 
 #[cfg(test)]
 mod bin_command_tests {
-    use super::{
-        DeleteRefreshContext, reconcile_bin_items, reconcile_empty_bin, should_refresh_after_delete,
-    };
+    use super::{DeleteRefreshContext, reconcile_bin_items, should_refresh_after_delete};
     use crate::app::CairnApp;
     use crate::search::filters::FilterCategory;
     use crate::shell::location::ActiveLocation;
@@ -579,8 +519,6 @@ mod bin_command_tests {
             reconcile_bin_items(Err(BinOperationError::Cancelled), &listing, &requested),
             Err(BinOperationError::Cancelled)
         );
-        assert!(reconcile_empty_bin(Ok(()), &listing).is_err());
-        assert_eq!(reconcile_empty_bin(Ok(()), &Ok(Vec::new())), Ok(()));
     }
 
     #[test]

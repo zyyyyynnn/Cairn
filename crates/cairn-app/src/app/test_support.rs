@@ -3,7 +3,7 @@
 // SPDX-License-Identifier: Apache-2.0
 
 use crate::app::{CairnApp, window_activation::WindowActivationKind};
-use crate::shell::command_groups::{GroupCommand, MenuGroup, menu_groups};
+use crate::shell::command_groups::GroupCommand;
 use crate::shell::settings::AppSettings;
 use gpui_kit::gpui::{App, Context, HeadlessAppContext, PlatformTextSystem, Window};
 use std::cell::Cell;
@@ -96,45 +96,13 @@ impl CairnApp {
     }
 }
 
-pub(crate) trait MenuGroupTestExt {
-    fn open_action(self) -> Box<dyn gpui_kit::gpui::Action>;
-    fn keys(self) -> Vec<&'static str>;
-}
-
-impl MenuGroupTestExt for MenuGroup {
-    fn open_action(self) -> Box<dyn gpui_kit::gpui::Action> {
-        use crate::shell::commands::{
-            OpenEditMenu, OpenFileMenu, OpenHelpMenu, OpenIndexMenu, OpenSearchMenu,
-            OpenSettingsMenu, OpenViewMenu,
-        };
-        match self {
-            MenuGroup::File => Box::new(OpenFileMenu),
-            MenuGroup::Edit => Box::new(OpenEditMenu),
-            MenuGroup::View => Box::new(OpenViewMenu),
-            MenuGroup::Search => Box::new(OpenSearchMenu),
-            MenuGroup::Index => Box::new(OpenIndexMenu),
-            MenuGroup::Settings => Box::new(OpenSettingsMenu),
-            MenuGroup::Help => Box::new(OpenHelpMenu),
-        }
-    }
-
-    fn keys(self) -> Vec<&'static str> {
-        let action_name = self.open_action().name();
-        crate::shell::commands::key_bindings()
-            .into_iter()
-            .filter(|entry| entry.action == action_name)
-            .map(|entry| entry.shortcut)
-            .collect()
-    }
-}
-
 pub(crate) trait GroupCommandTestExt {
     fn shortcut(self) -> Option<&'static str>;
 }
 
 impl GroupCommandTestExt for GroupCommand {
     fn shortcut(self) -> Option<&'static str> {
-        let action = self.action().or_else(|| self.hint_action())?;
+        let action = self.action()?;
         let action_name = action.name();
         crate::shell::commands::key_bindings()
             .into_iter()
@@ -144,24 +112,17 @@ impl GroupCommandTestExt for GroupCommand {
 }
 
 pub(crate) fn all_commands() -> Vec<GroupCommand> {
-    fn visit(command: GroupCommand, out: &mut Vec<GroupCommand>) {
-        out.push(command);
-        for section in command.submenu_sections() {
-            for child in *section {
-                visit(*child, out);
-            }
-        }
-    }
-
-    let mut commands = Vec::new();
-    for spec in menu_groups() {
-        for section in spec.sections {
-            for command in *section {
-                visit(*command, &mut commands);
-            }
-        }
-    }
-    commands
+    vec![
+        GroupCommand::OpenSelected,
+        GroupCommand::RenameSelected,
+        GroupCommand::RestoreSelected,
+        GroupCommand::RevealLocation,
+        GroupCommand::ShowProperties,
+        GroupCommand::DeleteSelected,
+        GroupCommand::CopyPaths,
+        GroupCommand::CopyNames,
+        GroupCommand::SelectAll,
+    ]
 }
 
 pub(crate) fn label_carries_mnemonic(text: &str) -> bool {

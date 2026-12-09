@@ -16,7 +16,6 @@ use crate::service::elevation::{
     ElevationError, InstallerLockError, launch_elevated_installer, lock_verified_installer,
 };
 use crate::service::ipc_tasks::get_tokio_runtime;
-use crate::shell::command_groups::MenuGroup;
 use crate::shell::i18n::I18nManager;
 use fluent_bundle::FluentArgs;
 use gpui_kit::gpui::*;
@@ -24,7 +23,6 @@ use semver::Version;
 use serde::Deserialize;
 use sha2::{Digest, Sha256};
 
-pub(crate) const REPOSITORY_URL: &str = "https://github.com/zyyyyynnn/Cairn";
 const RELEASES_API: &str = "https://api.github.com/repos/zyyyyynnn/Cairn/releases/latest";
 const SETUP_ASSET: &str = cairn_protocol::product::SETUP_EXE_NAME;
 const SUMS_ASSET: &str = cairn_protocol::product::SHA256SUMS_NAME;
@@ -85,19 +83,6 @@ pub(crate) enum UpdateState {
         expected_sha256: String,
     },
     Installing(ReleaseInfo),
-}
-
-impl UpdateState {
-    pub(crate) fn is_checking(&self) -> bool {
-        matches!(self, Self::Checking)
-    }
-
-    pub(crate) fn is_busy(&self) -> bool {
-        matches!(
-            self,
-            Self::Checking | Self::Downloading(_) | Self::Installing(_)
-        )
-    }
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -440,26 +425,9 @@ impl CairnApp {
         crate::shell::tray::set_update_item_state(&label, enabled);
     }
 
-    fn set_update_state(
-        &mut self,
-        state: UpdateState,
-        rebuild_help: bool,
-        window: &mut Window,
-        cx: &mut Context<'_, Self>,
-    ) {
+    fn set_update_state(&mut self, state: UpdateState) {
         self.update_state = state;
         self.sync_tray_update_item();
-        if rebuild_help {
-            self.rebuild_open_group(MenuGroup::Help, window, cx);
-        }
-    }
-
-    pub(crate) fn activate_update_command(
-        &mut self,
-        window: &mut Window,
-        cx: &mut Context<'_, Self>,
-    ) {
-        self.handle_update_command(true, window, cx);
     }
 
     pub(crate) fn trigger_tray_update_command(
@@ -467,19 +435,14 @@ impl CairnApp {
         cx: &mut Context<'_, Self>,
         window: &mut Window,
     ) {
-        self.handle_update_command(false, window, cx);
+        self.handle_update_command(window, cx);
     }
 
-    fn handle_update_command(
-        &mut self,
-        from_help_menu: bool,
-        window: &mut Window,
-        cx: &mut Context<'_, Self>,
-    ) {
+    fn handle_update_command(&mut self, window: &mut Window, cx: &mut Context<'_, Self>) {
         match self.update_state.clone() {
-            UpdateState::Idle => self.start_update_check(window, cx, from_help_menu),
+            UpdateState::Idle => self.start_update_check(window, cx),
             UpdateState::Available(release) => {
-                self.start_update_download(window, cx, release, from_help_menu);
+                self.start_update_download(window, cx, release);
             }
             UpdateState::ReadyToInstall {
                 release,
@@ -492,39 +455,8 @@ impl CairnApp {
         }
     }
 
-    fn reopen_help_menu_deferred(
-        &self,
-        window: &mut Window,
-        cx: &mut Context<'_, Self>,
-        still_in_state: fn(&UpdateState) -> bool,
-    ) {
-        let menu_view = cx.entity();
-        window.defer(cx, move |window, cx| {
-            menu_view.update(cx, |this, cx| {
-                if still_in_state(&this.update_state) {
-                    this.show_group(MenuGroup::Help, window, cx);
-                }
-            });
-        });
-    }
-
-    fn close_help_menu_if_open(&mut self, window: &mut Window, cx: &mut Context<'_, Self>) {
-        if self
-            .open_group_menu
-            .as_ref()
-            .is_some_and(|menu| menu.group == MenuGroup::Help)
-        {
-            self.close_group_and_restore_focus(window, cx);
-        }
-    }
-
-    fn start_update_check(
-        &mut self,
-        window: &mut Window,
-        cx: &mut Context<'_, Self>,
-        reopen_help: bool,
-    ) {
-        if !self.begin_update_check(window, cx, reopen_help) {
+    fn start_update_check(&mut self, window: &mut Window, cx: &mut Context<'_, Self>) {
+        if !self.begin_update_check(cx) {
             return;
         }
 
@@ -547,55 +479,47 @@ impl CairnApp {
         .detach();
     }
 
-    fn begin_update_check(
-        &mut self,
-        window: &mut Window,
-        cx: &mut Context<'_, Self>,
-        reopen_help: bool,
-    ) -> bool {
+    fn begin_update_check(&mut self, cx: &mut Context<'_, Self>) -> bool {
         if !matches!(self.update_state, UpdateState::Idle) {
             return false;
         }
-        self.set_update_state(UpdateState::Checking, reopen_help, window, cx);
-        if reopen_help {
-            self.reopen_help_menu_deferred(window, cx, UpdateState::is_checking);
-        }
+        self.set_update_state(UpdateState::Checking);
         cx.notify();
         true
     }
 
     fn finish_update_check(
         &mut self,
-        window: &mut Window,
+        _window: &mut Window,
         cx: &mut Context<'_, Self>,
         result: Result<Option<ReleaseInfo>, UpdateError>,
     ) {
         match result {
             Ok(Some(release)) if is_newer(&release.version, &current_version()) => {
-                self.set_update_state(UpdateState::Available(release), true, window, cx);
+                self.set_update_state(UpdateState::Available(release));
                 cx.notify();
                 return;
             }
             Err(UpdateError::Incomplete) => {
-                self.set_update_state(UpdateState::Idle, false, window, cx);
+                self.set_update_state(UpdateState::Idle);
                 let title = self.i18n.get_text("update_incomplete_title");
                 let body = self.i18n.get_text("update_incomplete_body");
                 self.show_error_toast(title, body, cx);
             }
             Err(_) => {
-                self.set_update_state(UpdateState::Idle, false, window, cx);
+                self.set_update_state(UpdateState::Idle);
                 let title = self.i18n.get_text("update_check_failed_title");
                 let body = self.i18n.get_text("update_check_failed_body");
                 self.show_error_toast(title, body, cx);
             }
             Ok(None) => {
-                self.set_update_state(UpdateState::Idle, false, window, cx);
+                self.set_update_state(UpdateState::Idle);
                 let title = self.i18n.get_text("update_up_to_date_title");
                 let body = self.i18n.get_text("update_no_releases_body");
                 self.show_info_toast(title, body, cx);
             }
             Ok(Some(release)) => {
-                self.set_update_state(UpdateState::Idle, false, window, cx);
+                self.set_update_state(UpdateState::Idle);
                 let args = version_args(&release.version);
                 let title = self.i18n.get_text("update_up_to_date_title");
                 let body = self
@@ -604,7 +528,6 @@ impl CairnApp {
                 self.show_info_toast(title, body, cx);
             }
         }
-        self.close_help_menu_if_open(window, cx);
         cx.notify();
     }
 
@@ -613,15 +536,9 @@ impl CairnApp {
         window: &mut Window,
         cx: &mut Context<'_, Self>,
         release: ReleaseInfo,
-        reopen_help: bool,
     ) {
         let task_release = release.clone();
-        self.set_update_state(UpdateState::Downloading(release), reopen_help, window, cx);
-        if reopen_help {
-            self.reopen_help_menu_deferred(window, cx, |state| {
-                matches!(state, UpdateState::Downloading(_))
-            });
-        }
+        self.set_update_state(UpdateState::Downloading(release));
         cx.notify();
 
         let handle = window.window_handle();
@@ -645,7 +562,7 @@ impl CairnApp {
 
     fn finish_update_download(
         &mut self,
-        window: &mut Window,
+        _window: &mut Window,
         cx: &mut Context<'_, Self>,
         result: Result<(PathBuf, String), UpdateError>,
     ) {
@@ -657,33 +574,27 @@ impl CairnApp {
         };
         match result {
             Ok((path, expected_sha256)) => {
-                self.set_update_state(
-                    UpdateState::ReadyToInstall {
-                        release,
-                        path,
-                        expected_sha256,
-                    },
-                    true,
-                    window,
-                    cx,
-                );
+                self.set_update_state(UpdateState::ReadyToInstall {
+                    release,
+                    path,
+                    expected_sha256,
+                });
                 cx.notify();
                 return;
             }
             Err(UpdateError::Verify) => {
-                self.set_update_state(UpdateState::Available(release), false, window, cx);
+                self.set_update_state(UpdateState::Available(release));
                 let title = self.i18n.get_text("update_verify_failed_title");
                 let body = self.i18n.get_text("update_verify_failed_body");
                 self.show_error_toast(title, body, cx);
             }
             Err(_) => {
-                self.set_update_state(UpdateState::Available(release), false, window, cx);
+                self.set_update_state(UpdateState::Available(release));
                 let title = self.i18n.get_text("update_download_failed_title");
                 let body = self.i18n.get_text("update_download_failed_body");
                 self.show_error_toast(title, body, cx);
             }
         }
-        self.close_help_menu_if_open(window, cx);
         cx.notify();
     }
 
@@ -696,7 +607,7 @@ impl CairnApp {
         expected_sha256: String,
     ) {
         self.close_group_and_restore_focus(window, cx);
-        self.set_update_state(UpdateState::Installing(release.clone()), false, window, cx);
+        self.set_update_state(UpdateState::Installing(release.clone()));
         cx.notify();
 
         let task_path = path.clone();
@@ -754,16 +665,11 @@ impl CairnApp {
             }
             InstallLaunchOutcome::Cancelled => {
                 remove_pending_version();
-                self.set_update_state(
-                    UpdateState::ReadyToInstall {
-                        release,
-                        path,
-                        expected_sha256,
-                    },
-                    true,
-                    window,
-                    cx,
-                );
+                self.set_update_state(UpdateState::ReadyToInstall {
+                    release,
+                    path,
+                    expected_sha256,
+                });
                 let title = self.i18n.get_text("update_cancelled_title");
                 let body = self.i18n.get_text("update_cancelled_body");
                 self.show_info_toast(title, body, cx);
@@ -772,7 +678,7 @@ impl CairnApp {
             InstallLaunchOutcome::VerifyFailed => {
                 let _ = std::fs::remove_file(&path);
                 remove_pending_version();
-                self.set_update_state(UpdateState::Available(release), true, window, cx);
+                self.set_update_state(UpdateState::Available(release));
                 let title = self.i18n.get_text("update_verify_failed_title");
                 let body = self.i18n.get_text("update_verify_failed_body");
                 self.show_error_toast(title, body, cx);
@@ -782,7 +688,7 @@ impl CairnApp {
                 tracing::warn!("update installer could not start: {message}");
                 let _ = std::fs::remove_file(&path);
                 remove_pending_version();
-                self.set_update_state(UpdateState::Available(release), true, window, cx);
+                self.set_update_state(UpdateState::Available(release));
                 let title = self.i18n.get_text("update_install_failed_title");
                 let body = self.i18n.get_text("update_install_failed_body");
                 self.show_error_toast(title, body, cx);
@@ -791,8 +697,8 @@ impl CairnApp {
         }
     }
 
-    fn complete_update_handoff(&mut self, window: &mut Window, cx: &mut Context<'_, Self>) {
-        self.set_update_state(UpdateState::Idle, false, window, cx);
+    fn complete_update_handoff(&mut self, _window: &mut Window, cx: &mut Context<'_, Self>) {
+        self.set_update_state(UpdateState::Idle);
         self.lifecycle = WindowLifecycle::Exiting;
         self.window_activation.hide();
         cx.quit();
@@ -889,8 +795,7 @@ mod tests {
     }
 
     #[test]
-    fn in_place_help_menu_transitions_suppress_redundant_toasts_and_keep_help_open() {
-        use crate::shell::command_groups::MenuGroup;
+    fn update_transitions_suppress_redundant_toasts() {
         use gpui_kit::AppContext;
 
         let release = ReleaseInfo {
@@ -917,25 +822,19 @@ mod tests {
                     let app = cx.new(|cx| crate::app::CairnApp::new(window, cx));
                     app.update(cx, |this, cx| {
                         this.dismiss_toast(cx);
-                        this.show_group(MenuGroup::Help, window, cx);
                         this.update_state = UpdateState::Checking;
                         this.finish_update_check(window, cx, Ok(Some(release.clone())));
                         assert_eq!(this.update_state, UpdateState::Available(release.clone()));
                         assert!(
                             this.toast.is_hidden(),
-                            "available state is expressed by the Help row without duplicate toast"
-                        );
-                        assert!(
-                            this.open_group_menu
-                                .as_ref()
-                                .is_some_and(|menu| menu.group == MenuGroup::Help)
+                            "available state carries no duplicate toast"
                         );
 
-                        this.start_update_download(window, cx, release.clone(), true);
+                        this.start_update_download(window, cx, release.clone());
                         assert!(matches!(this.update_state, UpdateState::Downloading(_)));
                         assert!(
                             this.toast.is_hidden(),
-                            "downloading state stays inline in Help row with no persistent toast"
+                            "downloading state carries no persistent toast"
                         );
 
                         this.finish_update_download(
@@ -947,13 +846,6 @@ mod tests {
                             this.update_state,
                             UpdateState::ReadyToInstall { .. }
                         ));
-                        assert!(
-                            this.open_group_menu
-                                .as_ref()
-                                .is_some_and(|menu| menu.group == MenuGroup::Help),
-                            "open Help menu updates in place to Restart to install"
-                        );
-
                         this.update_state = UpdateState::Installing(release.clone());
                         this.finish_update_install(
                             window,
@@ -1180,8 +1072,7 @@ mod tests {
     }
 
     #[test]
-    fn starting_a_check_keeps_the_help_row_loading_instead_of_announcing_a_toast() {
-        use crate::shell::command_groups::MenuGroup;
+    fn starting_a_check_does_not_announce_a_toast() {
         use gpui_kit::AppContext;
 
         crate::app::test_support::with_test_app(|cx: &mut gpui_kit::gpui::App| {
@@ -1197,17 +1088,11 @@ mod tests {
                     let app = cx.new(|cx| crate::app::CairnApp::new(window, cx));
                     app.update(cx, |this, cx| {
                         this.dismiss_toast(cx);
-                        this.show_group(MenuGroup::Help, window, cx);
-                        this.activate_update_command(window, cx);
-                        assert!(this.update_state.is_checking());
+                        this.trigger_tray_update_command(cx, window);
+                        assert!(matches!(this.update_state, UpdateState::Checking));
                         assert!(
                             this.toast.is_hidden(),
-                            "the checking phase belongs to the Help menu row"
-                        );
-                        assert!(
-                            this.open_group_menu
-                                .as_ref()
-                                .is_some_and(|menu| menu.group == MenuGroup::Help)
+                            "the checking phase carries no toast"
                         );
                     });
                     cx.quit();

@@ -712,8 +712,13 @@ impl CairnApp {
                 || self.query.degraded != degraded
                 || !self.results.has_presented_results
                 || self.results.table.sort_spec != applied_sort;
+            let degraded_transition = self.query.degraded != degraded;
             self.query.rejection = None;
             self.query.degraded = degraded;
+            if degraded_transition && self.query.degraded.is_some() {
+                let notice = self.cached_text("query_degraded_property_index");
+                self.show_error_toast(notice, "", cx);
+            }
             self.query.active_session_id = Some(session_id);
             self.results.has_presented_results = true;
             self.results.table.sort_spec = applied_sort;

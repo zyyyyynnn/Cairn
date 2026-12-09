@@ -46,13 +46,6 @@ impl LoadState {
     pub fn is_failed(&self) -> bool {
         matches!(self, Self::Failed(_))
     }
-
-    pub fn error(&self) -> Option<&str> {
-        match self {
-            Self::Failed(err) => Some(err.as_str()),
-            _ => None,
-        }
-    }
 }
 
 #[derive(Clone, Debug, Default)]
@@ -71,10 +64,6 @@ impl<S> SubsystemState<S> {
         self.load.is_loading()
     }
 
-    pub fn load_error(&self) -> Option<&str> {
-        self.load.error()
-    }
-
     pub fn has_failure(&self) -> bool {
         self.load.is_failed() || self.action_error.is_some()
     }
@@ -88,14 +77,6 @@ impl<S> SubsystemState<S> {
         self.load = LoadState::Loading;
         self.in_flight_load = Some(generation);
         Some(generation)
-    }
-
-    pub fn finish_load(&mut self, value: S) {
-        self.generation = self.generation.wrapping_add(1);
-        self.in_flight_load = None;
-        self.value = value;
-        self.load = LoadState::Idle;
-        self.action_error = None;
     }
 
     pub fn finish_load_if_current(&mut self, generation: u64, value: S) -> bool {
@@ -165,14 +146,12 @@ pub(crate) enum ServiceConnection {
         installed: bool,
         probing: bool,
         issue: Option<ServiceIssue>,
-        control_pending: bool,
     },
     Disconnected {
         installed: bool,
         probing: bool,
         silent_start_attempted: bool,
         issue: ServiceIssue,
-        control_pending: bool,
     },
 }
 
@@ -182,7 +161,6 @@ impl ServiceConnection {
             installed: false,
             probing: true,
             issue: None,
-            control_pending: false,
         }
     }
 
@@ -199,17 +177,6 @@ impl ServiceConnection {
     pub fn is_installed(&self) -> bool {
         match self {
             Self::Connected { installed, .. } | Self::Disconnected { installed, .. } => *installed,
-        }
-    }
-
-    pub fn is_control_pending(&self) -> bool {
-        match self {
-            Self::Connected {
-                control_pending, ..
-            }
-            | Self::Disconnected {
-                control_pending, ..
-            } => *control_pending,
         }
     }
 
@@ -238,25 +205,11 @@ impl ServiceConnection {
         }
     }
 
-    pub fn set_control_pending(&mut self, next: bool) {
-        match self {
-            Self::Connected {
-                control_pending, ..
-            }
-            | Self::Disconnected {
-                control_pending, ..
-            } => {
-                *control_pending = next;
-            }
-        }
-    }
-
     pub fn mark_connected(&mut self) {
         *self = Self::Connected {
             installed: true,
             probing: false,
             issue: None,
-            control_pending: self.is_control_pending(),
         };
     }
 
@@ -272,7 +225,6 @@ impl ServiceConnection {
             probing,
             silent_start_attempted,
             issue,
-            control_pending: self.is_control_pending(),
         };
     }
 
@@ -292,7 +244,6 @@ impl ServiceConnection {
                 installed: self.is_installed(),
                 probing: self.is_probing(),
                 issue: Some(issue),
-                control_pending: self.is_control_pending(),
             };
         } else {
             self.mark_disconnected(
@@ -325,14 +276,5 @@ mod tests {
         );
         assert_eq!(state.value, "initial");
         assert!(state.finish_action_ok());
-    }
-
-    #[test]
-    fn direct_finish_load_supersedes_older_in_flight_read() {
-        let mut state = SubsystemState::default();
-        let load_gen = state.begin_load().expect("load starts");
-        state.finish_load("cleared");
-        assert!(!state.finish_load_if_current(load_gen, "resurrected"));
-        assert_eq!(state.value, "cleared");
     }
 }

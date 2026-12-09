@@ -5,7 +5,7 @@
 //! Keyboard command vocabulary for the main window.
 //!
 //! Each desktop command is modelled once as a GPUI Action and bound once to its key here. The
-//! window root owns the `on_action` handlers, so a menu item, a chrome button and the keyboard all
+//! window root owns the `on_action` handlers, so a context-menu item, a chrome button and the keyboard all
 //! reach the same owner method. Handlers therefore fire for *any* focused descendant, not only
 //! when the search box happens to hold focus.
 //!
@@ -15,7 +15,7 @@
 //! - `KeyBindingEntry` keeps the key table as data so the advertised shortcut, the action it reaches and its context can be read and compared without a running application.
 //! - `KeyBindingEntry.shortcut` is spelled exactly as the accesskit announcement spells it.
 //! - `key_bindings` is the single definition of every window key; the shortcuts a control advertises and the keymap are both checked against it.
-//! - `init_keymap` runs once during bootstrap, before any window or menu is built, because `Keymap` reads the bindings as they are installed.
+//! - `init_keymap` runs once during bootstrap, before any window is built, because `Keymap` reads the bindings as they are installed.
 
 use gpui_kit::gpui::*;
 
@@ -47,13 +47,6 @@ actions!(
         ToggleMatchPath,
         ToggleRegex,
         CycleFilterCategory,
-        OpenFileMenu,
-        OpenEditMenu,
-        OpenViewMenu,
-        OpenSearchMenu,
-        OpenIndexMenu,
-        OpenSettingsMenu,
-        OpenHelpMenu,
         ShowProperties,
         DeleteSelected,
         RenameSelected,
@@ -127,13 +120,6 @@ pub fn key_bindings() -> Vec<KeyBindingEntry> {
         bind("ctrl-u", ToggleMatchPath, WINDOW_CONTEXT),
         bind("ctrl-r", ToggleRegex, WINDOW_CONTEXT),
         bind("alt-p", CycleFilterCategory, WINDOW_CONTEXT),
-        bind("alt-f", OpenFileMenu, WINDOW_CONTEXT),
-        bind("alt-e", OpenEditMenu, WINDOW_CONTEXT),
-        bind("alt-,", OpenSettingsMenu, WINDOW_CONTEXT),
-        bind("alt-s", OpenSearchMenu, WINDOW_CONTEXT),
-        bind("alt-i", OpenIndexMenu, WINDOW_CONTEXT),
-        bind("alt-v", OpenViewMenu, WINDOW_CONTEXT),
-        bind("alt-h", OpenHelpMenu, WINDOW_CONTEXT),
         bind("alt-enter", ShowProperties, WINDOW_CONTEXT),
         bind("alt-left", NavigateBack, WINDOW_CONTEXT),
         bind("alt-right", NavigateForward, WINDOW_CONTEXT),

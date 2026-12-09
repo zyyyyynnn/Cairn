@@ -8,9 +8,7 @@ use crate::app::{CairnApp, element_id, layout};
 use crate::search::filters::FilterCategory;
 use crate::shell::accessibility::{self, ControlElement};
 use crate::shell::commands::OpenSelected;
-use crate::shell::folder_sources::{folder_source_summaries, source_state_label};
 use crate::shell::theme::{self, ShellTokens};
-use fluent_bundle::FluentArgs;
 use gpui_kit::assets::IconName;
 use gpui_kit::base::StyledExt;
 use gpui_kit::component::{Icon, h_flex, v_flex};
@@ -370,97 +368,6 @@ impl CairnApp {
             cx,
         );
 
-        let folder_sources: Vec<_> = folder_source_summaries(&self.service.sources).collect();
-        let folder_section = if folder_sources.is_empty() {
-            None
-        } else {
-            let heading = accessibility::control("sidebar-folder-sources");
-            let heading_title = self.cached_control_name(heading);
-            let rows: Vec<AnyElement> = folder_sources
-                .into_iter()
-                .map(|source| {
-                    let source_id = source.source_id;
-                    let is_active =
-                        self.query.source_scope == Some(source_id) && location.is_index();
-                    let control = accessibility::control("sidebar-folder-source");
-                    let mut args = FluentArgs::new();
-                    args.set("path", source.root_path.as_str());
-                    args.set("state", source_state_label(&self.i18n, source.status));
-                    let name = self
-                        .i18n
-                        .get_text_with_args("folder_source_row_label", &args);
-                    let focus = window
-                        .use_keyed_state(
-                            element_id("sidebar-folder-source-focus", &source_id.0.to_string()),
-                            cx,
-                            |_, cx| cx.focus_handle().tab_stop(true),
-                        )
-                        .read(cx)
-                        .clone();
-                    let keyboard_nav = cairn_ui::focus::keyboard_navigation(cx);
-                    let row = sidebar_row_with_trailing(
-                        IconName::Folder,
-                        source.root_path.clone(),
-                        Some(source_state_label(&self.i18n, source.status).into()),
-                        is_active,
-                        tokens,
-                        icon_metrics,
-                    );
-                    keyboard_row(
-                        KeyboardRowChrome {
-                            control: accessibility::element_at(control, source_id.0 as usize)
-                                .aria_label(name)
-                                .aria_selected(is_active),
-                            focus,
-                            keyboard_navigation: keyboard_nav,
-                            tokens,
-                            window,
-                        },
-                        row,
-                        move |this, _window, cx| this.select_folder_source(source_id, cx),
-                        cx,
-                    )
-                })
-                .collect();
-
-            let manage_control = accessibility::control("sidebar-manage-folder-sources");
-            let manage_name = self.cached_control_name(manage_control);
-            let manage_focus = window
-                .use_keyed_state("sidebar-manage-folder-sources-focus", cx, |_, cx| {
-                    cx.focus_handle().tab_stop(true)
-                })
-                .read(cx)
-                .clone();
-            let manage_keyboard_nav = cairn_ui::focus::keyboard_navigation(cx);
-            let manage_row = keyboard_row(
-                KeyboardRowChrome {
-                    control: accessibility::element(manage_control).aria_label(manage_name.clone()),
-                    focus: manage_focus,
-                    keyboard_navigation: manage_keyboard_nav,
-                    tokens,
-                    window,
-                },
-                sidebar_row(
-                    IconName::FolderCog,
-                    manage_name,
-                    false,
-                    tokens,
-                    icon_metrics,
-                ),
-                Self::open_folder_sources_dialog,
-                cx,
-            );
-
-            Some(
-                v_flex()
-                    .w_full()
-                    .gap_y(rems(layout::SPACE_4))
-                    .child(sidebar_caption(heading, heading_title, window, tokens))
-                    .children(rows)
-                    .child(manage_row),
-            )
-        };
-
         let full_width = f32::from(window.rem_size() * layout::SIDEBAR_WIDTH);
         let opacity = (sidebar_width / full_width.max(1.0)).clamp(0.0, 1.0);
         let sidebar = v_flex()
@@ -483,8 +390,7 @@ impl CairnApp {
                     .gap_y(rems(layout::SPACE_4))
                     .child(sidebar_caption(locations, locations_title, window, tokens))
                     .children(quick_access)
-                    .child(recycle_entry)
-                    .when_some(folder_section, ParentElement::child),
+                    .child(recycle_entry),
             );
 
         div()

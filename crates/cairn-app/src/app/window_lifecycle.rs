@@ -234,11 +234,7 @@ impl CairnApp {
                 cx.notify();
             }
             TrayCommand::Settings => {
-                self.show_group(
-                    crate::shell::command_groups::MenuGroup::Settings,
-                    window,
-                    cx,
-                );
+                self.open_or_focus_settings(crate::app::tabs::SettingsSection::General, window, cx);
             }
             TrayCommand::CheckUpdates => self.trigger_tray_update_command(cx, window),
             TrayCommand::Toggle | TrayCommand::Exit => {}

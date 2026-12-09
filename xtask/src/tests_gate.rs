@@ -28,8 +28,7 @@ const THEME_REL: &str = "crates/cairn-ui/src/theme.rs";
 const SILENT_SKIP_EXEMPTIONS: &[(&str, &str)] = &[];
 
 const BARE_IS_ERR_BASELINE: &[(&str, usize)] = &[
-    ("crates/cairn-app/src/shell/bin_commands.rs", 1),
-    ("crates/cairn-app/src/shell/os.rs", 8),
+    ("crates/cairn-app/src/shell/os.rs", 7),
     ("crates/cairn-app/src/shell/settings.rs", 1),
     ("crates/cairn-cli/src/tests.rs", 3),
     ("crates/cairn-ntfs/src/boot_sector.rs", 5),

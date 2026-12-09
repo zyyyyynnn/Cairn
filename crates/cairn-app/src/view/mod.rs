@@ -23,9 +23,9 @@
 use crate::app::{CairnApp, element_id, layout};
 use crate::search::query_orchestration::ViewportMetrics;
 use crate::shell::accessibility;
-use crate::shell::command_groups::{MenuGroup, menu_groups};
-use crate::shell::commands::{self, ToggleSidebar, WINDOW_CONTEXT};
+use crate::shell::commands::{self, NewSearchTab, OpenSettingsTab, ToggleSidebar, WINDOW_CONTEXT};
 use crate::shell::theme::{self, ShellTokens};
+use gpui_kit::assets::IconName as AssetIconName;
 use gpui_kit::base::Disableable;
 use gpui_kit::base::motion::transition_with_status;
 use gpui_kit::component::WindowExt as _;
@@ -42,7 +42,6 @@ pub(crate) mod menu;
 mod window_controls;
 
 pub(crate) use menu::announce_shortcut;
-pub use menu::{MenuEntry, MenuTrailing, build_menu};
 
 use window_controls::{WindowControl, render_window_control};
 
@@ -235,13 +234,6 @@ impl Render for CairnApp {
             .on_action(cx.listener(Self::cycle_filter))
             .on_action(cx.listener(Self::show_properties))
             .on_action(cx.listener(Self::restore_all_action))
-            .on_action(cx.listener(Self::open_menu::<commands::OpenFileMenu>))
-            .on_action(cx.listener(Self::open_menu::<commands::OpenEditMenu>))
-            .on_action(cx.listener(Self::open_menu::<commands::OpenViewMenu>))
-            .on_action(cx.listener(Self::open_menu::<commands::OpenSearchMenu>))
-            .on_action(cx.listener(Self::open_menu::<commands::OpenIndexMenu>))
-            .on_action(cx.listener(Self::open_menu::<commands::OpenSettingsMenu>))
-            .on_action(cx.listener(Self::open_menu::<commands::OpenHelpMenu>))
             .on_action(cx.listener(|this, _: &commands::NavigateBack, window, cx| {
                 this.go_back(window, cx);
             }))
@@ -395,105 +387,139 @@ impl Render for CairnApp {
 }
 
 impl CairnApp {
-    fn render_menu_bar(
+    fn render_tab_strip(
         &self,
         view: &Entity<CairnApp>,
         tokens: &ShellTokens,
-        rem_size: Pixels,
     ) -> impl IntoElement + use<> {
-        h_flex().items_center().gap(rems(layout::SPACE_4)).children(
-            menu_groups()
-                .iter()
-                .map(|spec| self.render_menu_bar_trigger(view, spec.group, tokens, rem_size)),
-        )
+        let add_view = view.clone();
+        let add_label = self.cached_control_name(accessibility::control("tab-add"));
+        h_flex()
+            .items_center()
+            .h_full()
+            .gap(rems(layout::SPACE_4))
+            .pl(rems(layout::MENU_LEAD))
+            .children(
+                self.tab_strip_items()
+                    .into_iter()
+                    .map(|item| self.render_tab_item(&item, view, tokens)),
+            )
+            .child(
+                Button::new("tab-add")
+                    .ghost()
+                    .small()
+                    .icon(Icon::new(IconName::Plus).size(rems(theme::UI_ICON_SIZE)))
+                    .accessibility_label(add_label.clone())
+                    .tooltip_with_action(add_label, &NewSearchTab, Some(WINDOW_CONTEXT))
+                    .on_click(move |_, window, cx| {
+                        add_view.update(cx, |this, cx| {
+                            this.new_search_tab(window, cx);
+                        });
+                    }),
+            )
     }
 
-    fn render_menu_bar_trigger(
+    fn render_tab_item(
         &self,
+        item: &crate::app::tabs::TabStripItem,
         view: &Entity<CairnApp>,
-        group: MenuGroup,
         tokens: &ShellTokens,
-        rem_size: Pixels,
     ) -> impl IntoElement + use<> {
-        let control = accessibility::control_at(&element_id("toolbar-menu", group.key()));
-        let name = self.cached_control_name(control);
-        let is_open = self
-            .open_group_menu
-            .as_ref()
-            .is_some_and(|menu| menu.group == group);
-        let menu = self
-            .open_group_menu
-            .as_ref()
-            .filter(|menu| menu.group == group)
-            .map(|menu| menu.popup.clone());
-        let mouse_view = view.clone();
-        let click_view = view.clone();
+        let activate_view = view.clone();
+        let close_view = view.clone();
         let hover_view = view.clone();
-        let pop_view = view.clone();
-
-        let trigger = Button::new(element_id("toolbar-menu", group.key()))
-            .font_weight(FontWeight::MEDIUM)
-            .accessibility_label(name)
-            .ghost()
-            .small()
-            .h(rems(layout::CONTROL_HEIGHT))
-            .max_h(layout::TITLE_BAR_HEIGHT)
-            .label(self.cached_text(group.label_key()))
-            .text_color(if is_open {
-                tokens.foreground
-            } else {
-                tokens.muted_foreground
-            })
-            .when(is_open, |this| this.bg(tokens.row_hover))
-            .on_mouse_down(MouseButton::Left, move |_, window, cx| {
-                window.prevent_default();
-                cx.stop_propagation();
-                let view = mouse_view.clone();
-                view.update(cx, |this, cx| this.toggle_group(group, window, cx));
-            })
-            .on_click(move |event: &ClickEvent, window, cx| {
-                if matches!(event, ClickEvent::Mouse(_)) {
-                    return;
-                }
-                let view = click_view.clone();
-                view.update(cx, |this, cx| this.toggle_group(group, window, cx));
-            })
-            .on_hover(move |hovered, window, cx| {
-                if !*hovered {
-                    return;
-                }
-                let view = hover_view.clone();
-                view.update(cx, |this, cx| this.hover_group(group, window, cx));
-            });
-
+        let middle_view = view.clone();
+        let index = item.index;
+        let show_close = item.is_active || self.tab_hover == Some(index);
+        let ink = if item.is_active {
+            tokens.foreground
+        } else {
+            tokens.muted_foreground
+        };
         div()
+            .id(element_id("tab", &index.to_string()))
             .relative()
             .flex()
             .items_center()
-            .child(trigger)
-            .when_some(menu.filter(|_| is_open), |this, menu| {
-                this.child(deferred(
-                    anchored()
-                        .anchor(Anchor::TopLeft)
-                        .snap_to_window_with_margin(rem_size * layout::SPACE_8)
-                        .child(
-                            div()
-                                .id(element_id("toolbar-menu-pop", group.key()))
-                                .occlude()
-                                .top(rems(layout::CONTROL_HEIGHT))
-                                .on_hover(move |hovered, _window, cx| {
-                                    if *hovered {
-                                        pop_view.update(cx, |this, _cx| {
-                                            this.mark_group_menu_entered();
-                                        });
-                                    }
-                                })
-                                .child(menu),
-                        ),
-                ))
+            .gap(rems(layout::SPACE_4))
+            .h(rems(layout::CONTROL_HEIGHT))
+            .px(rems(layout::SPACE_4))
+            .max_w(rems(180.0 / theme::BASE_FONT_PX))
+            .rounded(tokens.radius)
+            .text_color(ink)
+            .cursor_pointer()
+            .when(item.is_active, |this| this.bg(tokens.background))
+            .on_hover(move |hovered, _window, cx| {
+                let hover_view = hover_view.clone();
+                hover_view.update(cx, |this, cx| {
+                    this.tab_hover = if *hovered {
+                        Some(index)
+                    } else if this.tab_hover == Some(index) {
+                        None
+                    } else {
+                        this.tab_hover
+                    };
+                    cx.notify();
+                });
+            })
+            .on_mouse_down(MouseButton::Middle, move |_, window, cx| {
+                middle_view.update(cx, |this, cx| {
+                    this.close_tab_at(index, window, cx);
+                });
+            })
+            .on_click(move |_, window, cx| {
+                activate_view.update(cx, |this, cx| {
+                    this.activate_tab(index, window, cx);
+                });
+            })
+            .child(
+                Icon::new(if item.is_settings {
+                    IconName::Settings
+                } else {
+                    IconName::Search
+                })
+                .size(rems(12.0 / theme::BASE_FONT_PX))
+                .flex_shrink_0(),
+            )
+            .child(
+                div()
+                    .min_w_0()
+                    .overflow_hidden()
+                    .whitespace_nowrap()
+                    .text_ellipsis()
+                    .child(item.title.clone()),
+            )
+            .when(item.dirty, |this| {
+                this.child(
+                    div()
+                        .size(rems(6.0 / theme::BASE_FONT_PX))
+                        .rounded_full()
+                        .flex_shrink_0()
+                        .bg(tokens.muted_foreground),
+                )
+            })
+            .when(show_close, |this| {
+                this.child(
+                    Button::new(element_id("tab-close", &index.to_string()))
+                        .ghost()
+                        .small()
+                        .min_w(rems(20.0 / theme::BASE_FONT_PX))
+                        .min_h(rems(20.0 / theme::BASE_FONT_PX))
+                        .flex_shrink_0()
+                        .icon(AssetIconName::X)
+                        .text_color(tokens.muted_foreground)
+                        .on_mouse_down(MouseButton::Left, |_, window, cx| {
+                            window.prevent_default();
+                            cx.stop_propagation();
+                        })
+                        .on_click(move |_, window, cx| {
+                            close_view.update(cx, |this, cx| {
+                                this.close_tab_at(index, window, cx);
+                            });
+                        }),
+                )
             })
     }
-
     fn render_title_bar(
         &self,
         view: Entity<CairnApp>,
@@ -505,6 +531,7 @@ impl CairnApp {
         let back_view = view.clone();
         let forward_view = view.clone();
         let close_view = view.clone();
+        let gear_view = view.clone();
         let can_back = self.can_go_back();
         let can_forward = self.can_go_forward();
         let is_collapsed = self.sidebar_collapsed;
@@ -644,13 +671,7 @@ impl CairnApp {
                     .min_w_0()
                     .h_full()
                     .items_center()
-                    .child(
-                        h_flex()
-                            .items_center()
-                            .h_full()
-                            .pl(rems(layout::MENU_LEAD))
-                            .child(self.render_menu_bar(&view, tokens, window.rem_size())),
-                    )
+                    .child(self.render_tab_strip(&view, tokens))
                     .child(
                         div()
                             .id("title-bar-drag")
@@ -666,6 +687,35 @@ impl CairnApp {
                     .items_center()
                     .flex_shrink_0()
                     .h_full()
+                    .child(
+                        Button::new("settings-gear")
+                            .ghost()
+                            .small()
+                            .icon(Icon::new(IconName::Settings).size(rems(theme::UI_ICON_SIZE)))
+                            .accessibility_label(
+                                self.cached_control_name(accessibility::control("settings-gear")),
+                            )
+                            .tooltip_with_action(
+                                self.cached_control_name(accessibility::control("settings-gear")),
+                                &OpenSettingsTab,
+                                Some(WINDOW_CONTEXT),
+                            )
+                            .text_color(if self.is_settings_active() {
+                                tokens.foreground
+                            } else {
+                                tokens.muted_foreground
+                            })
+                            .when(self.is_settings_active(), |this| this.bg(tokens.row_hover))
+                            .on_click(move |_, window, cx| {
+                                gear_view.update(cx, |this, cx| {
+                                    this.open_or_focus_settings(
+                                        crate::app::tabs::SettingsSection::General,
+                                        window,
+                                        cx,
+                                    );
+                                });
+                            }),
+                    )
                     .child(render_window_control(
                         WindowControl {
                             control: minimize_control,

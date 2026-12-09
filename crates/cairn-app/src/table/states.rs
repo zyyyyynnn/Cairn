@@ -299,22 +299,15 @@ impl CairnApp {
 mod tests {
     use super::{ContentQueryNotice, content_query_notice};
     use crate::shell::menu_rules::SubsystemMenuAccess;
-    use cairn_protocol::status::{ContentIndexState, IndexJournalStatus, PropertyIndexStatus};
+    use cairn_protocol::status::ContentIndexState;
 
     #[test]
     fn a_content_query_explains_an_index_that_cannot_answer() {
-        let property = PropertyIndexStatus::default();
-        let journal = IndexJournalStatus::default();
         let mut state = crate::shell::menu_rules::IndexMenuState {
             service_connected: true,
-            service_control_pending: false,
             content: SubsystemMenuAccess::default(),
             content_action_failed: false,
             content_state: &ContentIndexState::Ready,
-            property: SubsystemMenuAccess::default(),
-            property_state: &property,
-            journal: SubsystemMenuAccess::default(),
-            journal_status: &journal,
         };
 
         state.service_connected = false;
