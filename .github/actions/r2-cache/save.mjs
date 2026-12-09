@@ -449,8 +449,21 @@ async function main() {
   writeSummary({ slot, writeTier: keys.writeTier, tcSave, srcSave, tgtSave, saveMs });
 }
 
+function entryRealPath(filePath) {
+  try {
+    return fs.realpathSync(filePath);
+  } catch {
+    return filePath;
+  }
+}
+
+const entryCandidate = process.argv[1] ? entryRealPath(path.resolve(process.argv[1])) : "";
+const entrySelf = entryRealPath(fileURLToPath(import.meta.url));
 const isEntryPoint =
-  Boolean(process.argv[1]) && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url);
+  Boolean(entryCandidate) &&
+  (process.platform === "win32"
+    ? entryCandidate.toLowerCase() === entrySelf.toLowerCase()
+    : entryCandidate === entrySelf);
 
 if (isEntryPoint) {
   main().catch((err) => {

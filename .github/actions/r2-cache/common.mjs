@@ -233,7 +233,11 @@ export function resolveTarExecutable(kind) {
           }
         }
       }
-      console.log(`tar (${kind}): ${chosen} [${source}]`);
+      try {
+        console.log(`tar (${kind}): ${chosen} [${source}]`);
+      } catch {
+        // Diagnostic logging must never fail tar resolution.
+      }
       return chosen;
     })();
     tarResolutionCache.set(kind, resolution);

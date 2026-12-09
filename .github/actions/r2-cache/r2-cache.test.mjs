@@ -346,4 +346,31 @@ test("resolveTarExecutable logs its choice only on first resolution", async () =
   const archiveLines = lines.filter((line) => line.includes("(archive)"));
   assert.equal(archiveLines.length, 1);
   assert.match(archiveLines[0], /tar \(archive\): .+ \[(override|probe|fallback)\]/);
+  const extractLines = lines.filter((line) => line.includes("(extract)"));
+  assert.equal(extractLines.length, 1);
+  assert.match(extractLines[0], /tar \(extract\): .+ \[(override|probe|fallback)\]/);
+});
+
+test("running save.mjs as the entry point executes main (direct and linked paths)", () => {
+  const env = {
+    ...process.env,
+    STATE_slot: "probe-slot",
+    GITHUB_WORKSPACE: os.tmpdir(),
+    "INPUT_SAVE-CACHE": "false",
+  };
+  const run = (script) =>
+    cp.spawnSync(process.execPath, [script], { env, encoding: "utf8", timeout: 15000 });
+  const direct = run(path.join(__dirname, "save.mjs"));
+  assert.equal(direct.status, 0, direct.stderr);
+  assert.ok(direct.stdout.includes("R2 Cache Save"), direct.stdout);
+  const linkRoot = fs.mkdtempSync(path.join(os.tmpdir(), "cairn-save-link-"));
+  try {
+    const linkDir = path.join(linkRoot, "linked");
+    fs.symlinkSync(__dirname, linkDir, "junction");
+    const linked = run(path.join(linkDir, "save.mjs"));
+    assert.equal(linked.status, 0, linked.stderr);
+    assert.ok(linked.stdout.includes("R2 Cache Save"), linked.stdout);
+  } finally {
+    fs.rmSync(linkRoot, { recursive: true, force: true });
+  }
 });
