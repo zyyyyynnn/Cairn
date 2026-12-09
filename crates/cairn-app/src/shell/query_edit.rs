@@ -188,6 +188,19 @@ impl CairnApp {
             return;
         }
 
+        if key == "backspace"
+            && !ctrl
+            && crate::app::tabs::strip_parent_term(&self.query.search_input.text)
+                .trim()
+                .is_empty()
+            && (self.query.source_scope.is_some()
+                || crate::app::tabs::parent_term_dir(&self.query.search_input.text).is_some())
+        {
+            self.clear_source_scope_inner(cx);
+            cx.notify();
+            return;
+        }
+
         match key {
             "left" => {
                 self.query.search_input.move_cursor_left(shift);

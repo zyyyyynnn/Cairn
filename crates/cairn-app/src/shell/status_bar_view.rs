@@ -10,12 +10,11 @@ use crate::shell::accessibility::{self, ControlElement};
 use crate::shell::theme::{self, ShellTokens};
 use crate::table::surface::{LocalListingStage, SurfaceLocation};
 use cairn_core::format::format_count;
-use cairn_protocol::message::QueryDegradedReason;
 use fluent_bundle::FluentArgs;
 use gpui_kit::assets::IconName;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::status_bar::StatusBar;
-use gpui_kit::component::{Icon, Sizable as _, h_flex};
+use gpui_kit::component::{Sizable as _, h_flex};
 use gpui_kit::gpui::*;
 use gpui_kit::prelude::FluentBuilder as _;
 
@@ -149,38 +148,6 @@ impl CairnApp {
             })
             .child(refresh);
 
-        let mut right: Option<AnyElement> = None;
-        if self.location_profile().supports_degraded_notice
-            && !summary_loading
-            && let Some(degraded) = &self.query.degraded
-        {
-            let notice = match degraded {
-                QueryDegradedReason::PropertyIndexDisabled { .. } => {
-                    self.cached_text("query_degraded_property_index")
-                }
-            };
-            summary_aria = Some(match summary_aria.take() {
-                Some(existing) => format!("{existing} {notice}"),
-                None => notice.to_string(),
-            });
-            right = Some(
-                h_flex()
-                    .items_center()
-                    .gap(rems(layout::SPACE_4))
-                    .flex_shrink_0()
-                    .text_sm()
-                    .text_color(tokens.warning_ink)
-                    .child(
-                        Icon::new(IconName::TriangleAlert)
-                            .xsmall()
-                            .flex_shrink_0()
-                            .text_color(tokens.warning_ink),
-                    )
-                    .child(notice)
-                    .into_any_element(),
-            );
-        }
-
         if crate::shell::perf::enabled() {
             crate::shell::perf::mark(&format!(
                 "status frame summary={summary_aria:?} bytes={} summary_loading={summary_loading} icon_loading={icon_loading} view={view_name} qid={}",
@@ -208,7 +175,7 @@ impl CairnApp {
         if let Some(summary) = summary {
             left = left.child(div().min_w_0().flex_1().truncate().child(summary));
         }
-        let mut status_bar = StatusBar::new()
+        let status_bar = StatusBar::new()
             .h(rems(layout::STATUS_HEIGHT))
             .flex_shrink_0()
             .px(rems(layout::CONTENT_INSET))
@@ -219,9 +186,6 @@ impl CairnApp {
             .bg(tokens.status_bar)
             .text_color(tokens.muted_foreground)
             .left(left);
-        if let Some(right_slot) = right {
-            status_bar = status_bar.right(right_slot);
-        }
 
         accessibility::element(bar)
             .aria_label(aria_summary)

@@ -5,8 +5,8 @@
 //! The notification-area icon and its menu.
 //!
 //! The tray belongs to the thread that created it and its menu handles are neither `Send` nor
-//! `Sync`, so the handles live in a thread-local slot: [`init_with_i18n`] fills it, [`set_language_with_i18n`]
-//! rewrites the rows in place. A process the shell gives no icon (or a test thread) runs every
+//! `Sync`, so the handles live in a thread-local slot that [`init_with_i18n`] fills.
+//! A process the shell gives no icon (or a test thread) runs every
 //! operation as a no-op.
 
 use crate::shell::i18n::I18nManager;
@@ -153,31 +153,11 @@ pub(crate) fn set_update_item_state(label: &str, enabled: bool) {
     });
 }
 
-pub(crate) fn set_language_with_i18n(i18n: &I18nManager) {
-    let [
-        show_text,
-        search_text,
-        settings_text,
-        check_updates_text,
-        exit_text,
-    ] = labels_with_i18n(i18n);
-    MENU_ITEMS.with(|items| {
-        if let Some([show, search, settings, check_updates, exit]) = &*items.borrow() {
-            show.set_text(show_text);
-            search.set_text(search_text);
-            settings.set_text(settings_text);
-            check_updates.set_text(check_updates_text);
-            exit.set_text(exit_text);
-        }
-    });
-}
-
 #[cfg(test)]
 mod tests {
     use super::{MENU_ITEMS, TrayCommand, set_update_item_state};
     use crate::app::test_support::TestWindowActivation;
     use crate::app::{CairnApp, WindowLifecycle};
-    use crate::shell::command_groups::MenuGroup;
     use crate::shell::update::{ReleaseInfo, UpdateState};
     use gpui_kit::component::WindowExt as _;
     use gpui_kit::gpui::{AppContext as _, WindowOptions};
@@ -318,7 +298,8 @@ mod tests {
                         assert!(!app.query.search_focus.is_focused(window));
 
                         app.handle_tray_command(TrayCommand::Settings, window, cx);
-                        assert!(app.open_group_menu.is_none());
+                        assert!(!app.scope_popover_open);
+                        assert!(!app.is_settings_active());
 
                         app.update_state = UpdateState::Available(ReleaseInfo {
                             version: "999.0.0".into(),
@@ -358,7 +339,8 @@ mod tests {
                         app.handle_tray_command(TrayCommand::Search, window, cx);
                         assert!(!app.query.search_focus.is_focused(window));
                         app.handle_tray_command(TrayCommand::Settings, window, cx);
-                        assert!(app.open_group_menu.is_none());
+                        assert!(!app.scope_popover_open);
+                        assert!(!app.is_settings_active());
                     });
                     assert!(window.has_active_sheet(cx));
                 })
@@ -368,7 +350,7 @@ mod tests {
     }
 
     #[test]
-    fn settings_command_opens_the_settings_group() {
+    fn settings_command_opens_the_settings_tab() {
         crate::app::test_support::with_test_app(|cx: &mut gpui_kit::gpui::App| {
             gpui_kit::init(cx);
             let (handle, app) = gpui_kit::open_window(
@@ -387,9 +369,9 @@ mod tests {
                     app.update(cx, |app, cx| {
                         app.handle_tray_command(TrayCommand::Settings, window, cx);
                     });
-                    assert_eq!(
-                        app.read(cx).open_group_menu.as_ref().map(|menu| menu.group),
-                        Some(MenuGroup::Settings)
+                    assert!(
+                        app.read(cx).is_settings_active(),
+                        "the tray Settings command opens the settings tab"
                     );
                 })
                 .expect("window update succeeds");

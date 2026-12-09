@@ -27,7 +27,7 @@
 //! - `TableState::clear_selection` is called when a press lands outside the result rows, so a selected row never survives a click into the search box or sidebar.
 //! - `TableState::sole_selected_row` is the target for single-row actions such as rename: exactly one selected row, and it must be inside the fetched window so its name and path are known.
 //! - `TableState::set_primary_sort` replaces the sort with one primary key for local listings, which only support the columns their table shows.
-//! - `format_timestamp` renders `YYYY.MM.DD HH:mm` in the user's local time through the bounded minute-bucket cache.
+//! - `format_timestamp_cached` renders `YYYY.MM.DD HH:mm` in the user's local time through the bounded minute-bucket cache.
 
 use super::columns::{SortColumn, SortDirection, SortSpec};
 use cairn_protocol::message::{FileRowData, MAX_SORT_KEYS, SourceId};
@@ -823,10 +823,6 @@ impl TableState {
         }
         true
     }
-}
-
-pub fn format_timestamp(ts: i64) -> String {
-    crate::table::presentation::format_timestamp_cached(ts).to_string()
 }
 
 #[cfg(test)]

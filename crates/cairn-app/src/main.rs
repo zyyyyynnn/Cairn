@@ -165,9 +165,8 @@ fn main() {
                     }
                     if open_match {
                         entity.update(cx, |this, cx| {
-                            this.set_group_open(
-                                shell::command_groups::MenuGroup::Search,
-                                true,
+                            this.open_or_focus_settings(
+                                crate::app::tabs::SettingsSection::Search,
                                 window,
                                 cx,
                             );

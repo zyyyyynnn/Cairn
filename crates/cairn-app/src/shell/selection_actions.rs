@@ -375,6 +375,30 @@ impl CairnApp {
         Some(join_row_path(&row.path, &row.name))
     }
 
+    pub fn search_in_selected_directory(
+        &mut self,
+        window: &mut Window,
+        cx: &mut Context<'_, Self>,
+    ) {
+        if !self.location_profile().supports_reveal {
+            return;
+        }
+        let dir = {
+            let Some(ix) = self.target_row_ix() else {
+                return;
+            };
+            let Some(row) = self.results.table.row(ix) else {
+                return;
+            };
+            if row.is_dir {
+                join_row_path(&row.path, &row.name)
+            } else {
+                row.path.clone()
+            }
+        };
+        self.search_in_directory(&dir, window, cx);
+    }
+
     pub fn collect_selected_paths(&self) -> Vec<String> {
         self.selection_indices()
             .iter()
@@ -474,5 +498,80 @@ impl CairnApp {
         }
         self.ensure_visible_rows_loaded(row_height, cx);
         cx.notify();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use crate::app::CairnApp;
+    use crate::app::test_support::with_test_app;
+    use cairn_protocol::message::FileRowData;
+    use gpui_kit::gpui::{AppContext as _, Context, Window, WindowOptions};
+
+    fn with_app(case: impl FnOnce(&mut CairnApp, &mut Window, &mut Context<'_, CairnApp>)) {
+        with_test_app(|cx| {
+            gpui_kit::init(cx);
+            let _ = gpui_kit::open_window(
+                WindowOptions {
+                    show: false,
+                    focus: false,
+                    ..Default::default()
+                },
+                cx,
+                |window, cx| {
+                    let app = cx.new(|cx| CairnApp::new(window, cx));
+                    app.update(cx, |this, cx| case(this, window, cx));
+                    cx.quit();
+                    app
+                },
+            );
+        });
+    }
+
+    fn row(name: &str, path: &str, is_dir: bool) -> FileRowData {
+        FileRowData {
+            name: name.to_string(),
+            path: path.to_string(),
+            is_dir,
+            ..Default::default()
+        }
+    }
+
+    #[test]
+    fn search_in_selected_directory_uses_parent_for_files_and_own_path_for_folders() {
+        with_app(|this, window, cx| {
+            this.search_in_selected_directory(window, cx);
+            assert!(
+                this.query.search_input.text.is_empty(),
+                "no selection must leave the query untouched"
+            );
+
+            this.results.table.set_rows(
+                vec![
+                    row("notes.txt", r"C:\Work\Docs", false),
+                    row("Sub", r"C:\Work\Docs", true),
+                ],
+                2,
+            );
+
+            this.results.table.select_row(0, false);
+            this.search_in_selected_directory(window, cx);
+            assert_eq!(this.query.search_input.text, r#"parent:"C:\Work\Docs""#);
+            assert_eq!(
+                this.query.source_scope,
+                cairn_protocol::message::SourceId::for_drive('C')
+            );
+
+            this.results.table.set_rows(
+                vec![
+                    row("notes.txt", r"C:\Work\Docs", false),
+                    row("Sub", r"C:\Work\Docs", true),
+                ],
+                2,
+            );
+            this.results.table.select_row(1, false);
+            this.search_in_selected_directory(window, cx);
+            assert_eq!(this.query.search_input.text, r#"parent:"C:\Work\Docs\Sub""#);
+        });
     }
 }

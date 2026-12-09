@@ -2,9 +2,8 @@
 // Copyright (c) 2026 Cairn Contributors
 // SPDX-License-Identifier: Apache-2.0
 
-//! Settings, appearance and window commands: sidebar visibility, saved preferences, theme,
-//! language, autostart, zoom, the search flag toggles, the location filter, and the result
-//! table's sort order and column widths.
+//! Settings and window commands: sidebar visibility, saved preferences, zoom, the search
+//! flag toggles, the location filter, and the result table's sort order and column widths.
 
 use crate::app::{CairnApp, layout};
 use crate::search::filters::FilterCategory;
@@ -15,8 +14,6 @@ use crate::shell::commands::{
     ToggleSidebar, ToggleWholeWord, ZoomIn, ZoomOut,
 };
 use crate::shell::location::ActiveLocation;
-use crate::shell::settings::{CloseAction, THEME_SYSTEM};
-use crate::shell::theme;
 use crate::table::columns::{ColumnBoundary, ColumnWidths, SortColumn, TableColumn};
 use gpui_kit::gpui::*;
 
@@ -45,7 +42,7 @@ impl CairnApp {
         }
     }
 
-    fn commit_sort_spec_change(&mut self, cx: &mut Context<'_, Self>) {
+    pub(crate) fn commit_sort_spec_change(&mut self, cx: &mut Context<'_, Self>) {
         self.settings.columns.sort_spec = self.results.table.sort_spec.to_clause();
         self.save_settings();
         match self.active_location() {
@@ -139,44 +136,11 @@ impl CairnApp {
             self.results.column_widths.date * crate::app::COLUMN_WIDTH_STORAGE_UNIT;
     }
 
-    pub(super) fn toggle_sort_direction(&mut self, cx: &mut Context<'_, Self>) {
-        if self.local_listing_is_busy() {
-            return;
-        }
-        self.results.table.reverse_primary_sort();
-        self.commit_sort_spec_change(cx);
-    }
-
     pub(crate) fn toggle_query_option(&mut self, toggle: QueryToggle, cx: &mut Context<'_, Self>) {
         if !self.location_profile().supports_query_toggle(toggle) {
             return;
         }
         self.query.toggle(toggle);
-        self.request_result_set(ResultSetChange::InPlace, cx);
-        cx.notify();
-    }
-
-    pub(crate) fn toggle_exclude_hidden(&mut self, cx: &mut Context<'_, Self>) {
-        self.toggle_exclusion_filter(ExclusionFlag::Hidden, cx);
-    }
-
-    pub(crate) fn toggle_exclude_system(&mut self, cx: &mut Context<'_, Self>) {
-        self.toggle_exclusion_filter(ExclusionFlag::System, cx);
-    }
-
-    fn toggle_exclusion_filter(&mut self, flag: ExclusionFlag, cx: &mut Context<'_, Self>) {
-        if !self.location_profile().supports_exclusion_filters {
-            return;
-        }
-        match flag {
-            ExclusionFlag::Hidden => {
-                self.settings.exclude_hidden = !self.settings.exclude_hidden;
-            }
-            ExclusionFlag::System => {
-                self.settings.exclude_system = !self.settings.exclude_system;
-            }
-        }
-        self.save_settings();
         self.request_result_set(ResultSetChange::InPlace, cx);
         cx.notify();
     }
@@ -235,55 +199,6 @@ impl CairnApp {
         self.set_filter(self.query.active_filter.next(), cx);
     }
 
-    pub(super) fn set_theme_mode(&mut self, mode: &str, cx: &mut Context<'_, Self>) {
-        if self.settings.theme == mode && mode != THEME_SYSTEM {
-            return;
-        }
-        self.settings.theme = mode.to_string();
-        if mode == THEME_SYSTEM {
-            self.system_dark = theme::system_prefers_dark();
-        }
-        self.save_settings();
-        cairn_ui::theme::set_dark_mode(self.settings.is_dark(self.system_dark), cx);
-        cx.notify();
-    }
-
-    pub(super) fn set_language(&mut self, language: &str, cx: &mut Context<'_, Self>) {
-        if self.settings.language == language {
-            return;
-        }
-        self.settings.language = language.to_string();
-        let effective = crate::shell::settings::effective_language(language);
-        self.i18n.set_language(&effective);
-        #[cfg(windows)]
-        crate::shell::tray::set_language_with_i18n(&self.i18n);
-        self.sync_tray_update_item();
-        self.save_settings();
-        self.repaint_shell_and_overlays(cx);
-    }
-
-    pub(super) fn set_close_action(&mut self, action: CloseAction, cx: &mut Context<'_, Self>) {
-        if self.settings.close_action == action {
-            return;
-        }
-        self.settings.close_action = action;
-        self.save_settings();
-        cx.notify();
-    }
-
-    pub(super) fn set_autostart(&mut self, enable: bool, cx: &mut Context<'_, Self>) {
-        if self.settings.autostart == enable {
-            return;
-        }
-        if let Err(err) = crate::shell::settings::set_autostart_registry(enable) {
-            tracing::warn!("Failed to update autostart registry entry: {err}");
-            return;
-        }
-        self.settings.autostart = enable;
-        self.save_settings();
-        self.repaint_shell_and_overlays(cx);
-    }
-
     pub fn repaint_shell_and_overlays(&self, cx: &mut Context<'_, Self>) {
         cx.notify();
         cx.refresh_windows();
@@ -316,12 +231,6 @@ impl CairnApp {
     ) {
         self.set_zoom(ZoomPreset::Standard.value(), cx);
     }
-}
-
-#[derive(Clone, Copy)]
-enum ExclusionFlag {
-    Hidden,
-    System,
 }
 
 #[cfg(test)]
@@ -386,13 +295,6 @@ mod tests {
                             this.zoom_level,
                             crate::shell::command_groups::ZoomPreset::Standard.value()
                         );
-
-                        this.settings.exclude_hidden = false;
-                        this.settings.exclude_system = false;
-                        this.toggle_exclude_hidden(cx);
-                        this.toggle_exclude_system(cx);
-                        assert!(this.settings.exclude_hidden);
-                        assert!(this.settings.exclude_system);
 
                         use crate::table::columns::{OptionalColumn, TableColumn};
                         this.settings.columns = Default::default();
@@ -494,7 +396,8 @@ mod tests {
                     let app = cx.new(|cx| CairnApp::new(window, cx));
 
                     app.update(cx, |this, cx| {
-                        use crate::search::{QueryToggle, TextModifier};
+                        use crate::search::QueryToggle;
+                        use crate::search::modifiers::TextModifier;
 
                         this.open_recycle_bin(window, cx);
                         let snapshot = (
@@ -511,9 +414,6 @@ mod tests {
                             QueryToggle::MatchPath,
                             QueryToggle::Regex,
                             QueryToggle::Modifier(TextModifier::Pinyin),
-                            QueryToggle::Modifier(TextModifier::IgnorePunctuation),
-                            QueryToggle::Modifier(TextModifier::IgnoreWhitespace),
-                            QueryToggle::Modifier(TextModifier::IgnoreDiacritics),
                         ] {
                             this.toggle_query_option(blocked, cx);
                         }
@@ -526,18 +426,11 @@ mod tests {
                             snapshot
                         );
 
-                        use crate::shell::command_groups::GroupCommand;
-
                         let loading_sort = this.results.table.primary_sort();
-                        assert!(this.command_is_disabled(GroupCommand::SortBy(SortColumn::Size)));
-                        assert!(this.command_is_disabled(GroupCommand::ReverseOrder));
                         this.shift_toggle_table_sort(SortColumn::Size, cx);
-                        this.toggle_sort_direction(cx);
                         assert_eq!(this.results.table.primary_sort(), loading_sort);
 
                         this.recycle_bin.install_listing(Vec::new());
-                        assert!(!this.command_is_disabled(GroupCommand::SortBy(SortColumn::Size)));
-                        assert!(!this.command_is_disabled(GroupCommand::ReverseOrder));
                         this.toggle_table_sort(SortColumn::Name, cx);
                         this.shift_toggle_table_sort(SortColumn::Size, cx);
                         assert_eq!(this.results.table.sort_spec.keys.len(), 1);
@@ -547,10 +440,7 @@ mod tests {
                         assert_eq!(this.results.table.primary_sort(), (SortColumn::Size, true));
 
                         assert!(this.recycle_bin.begin_mutation().is_some());
-                        assert!(this.command_is_disabled(GroupCommand::SortBy(SortColumn::Path)));
-                        assert!(this.command_is_disabled(GroupCommand::ReverseOrder));
                         this.toggle_table_sort(SortColumn::Path, cx);
-                        this.toggle_sort_direction(cx);
                         assert_eq!(this.results.table.primary_sort(), (SortColumn::Size, true));
                     });
 

@@ -33,14 +33,13 @@
 //! - `ResultsDomain::table_scroll` carries the horizontal axis: its `x` is where the columns stand inside the frame, and it is the single value both the visible scrollbar and the keyboard path write.
 //! - `ServiceDomain::session` is one persistent named-pipe session reused by status, query, page and config RPCs rather than a connection per call.
 //! - `root_focus`: every dropdown menu dispatches its Actions here, so a menu item and its keystroke reach one owner method.
-//! - `system_dark` is read once per run and re-read when `system` is picked in the theme menu; `theme = system` resolves through it.
+//! - `theme = system` resolves once at startup through the startup bundle's `system_dark`; no settings surface re-reads it during a run.
 //! - `_focus_lost` holds the window-level focus-lost subscriptions for the view's lifetime and is never read; dropping the field would cancel focus restoration.
 //! - `query_byte_index_for_point` measures from the painted text origin with GPUI's real glyph advances, so CJK and emoji are hit where they were drawn; it returns a splittable UTF-8 boundary and callers convert to UTF-16 only at the platform boundary.
 
 use crate::search::filters::FilterCategory;
 use crate::search::input::{QueryTextMetrics, SearchInputState};
 use crate::service::{ServiceConnection, SubsystemState};
-use crate::shell::command_groups::MenuGroup;
 use crate::shell::i18n::I18nManager;
 use crate::shell::settings::AppSettings;
 use crate::shell::status_bar::StatusBarModel;
@@ -56,7 +55,6 @@ use cairn_protocol::status::{
 };
 use fluent_bundle::FluentArgs;
 use gpui_kit::component::input::{InputEvent, InputState};
-use gpui_kit::component::menu::PopupMenu;
 use gpui_kit::gpui::*;
 use std::cell::RefCell;
 use std::ops::Range;
@@ -119,12 +117,7 @@ pub mod layout {
     pub const MESSAGE_MAX_WIDTH: f32 = 154.0 * STEP;
     pub const STATE_ACTION_OPTICAL_OFFSET: f32 = 1.5 / theme::BASE_FONT_PX;
     pub const DIALOG_WIDTH: f32 = 96.0 * STEP;
-    pub const DIALOG_FORM_WIDTH: f32 = 128.0 * STEP;
-    pub const DIALOG_WIDE_WIDTH: f32 = 220.0 * STEP;
-    pub const DIALOG_LIST_MAX_HEIGHT: f32 = 64.0 * STEP;
     pub const DIALOG_SEAT_HEIGHT: f32 = 32.0 * STEP;
-    pub const HELP_MENU_MIN_WIDTH: f32 = 50.0 * STEP;
-    pub const MENU_BADGE_SIZE: f32 = 5.0 * STEP;
 
     pub const SIDEBAR_WIDTH: f32 = 52.0 * STEP;
     pub const SIDEBAR_ICON: f32 = theme::UI_ICON_SIZE;
@@ -286,9 +279,6 @@ impl QueryDomain {
             match_path: self.match_path,
             is_regex: self.match_mode.is_regex(),
             pinyin: modifiers.pinyin,
-            ignore_punctuation: modifiers.ignore_punctuation,
-            ignore_whitespace: modifiers.ignore_whitespace,
-            ignore_diacritics: modifiers.ignore_diacritics,
             exclude_hidden,
             exclude_system,
             ..cairn_protocol::message::QueryDefaults::default()
@@ -416,13 +406,6 @@ impl ServiceDomain {
     }
 }
 
-pub(crate) struct OpenGroupMenu {
-    pub group: MenuGroup,
-    pub popup: Entity<PopupMenu>,
-    pub _dismiss: Subscription,
-    pub entered: bool,
-}
-
 pub(crate) struct RenameEditor {
     pub input: Entity<InputState>,
     pub draft: Option<crate::shell::rename::RenameDraft>,
@@ -445,12 +428,12 @@ pub struct CairnApp {
     pub query: QueryDomain,
     pub results: ResultsDomain,
     pub(crate) tabs: crate::app::tabs::TabManager,
+    pub(crate) tab_hover: Option<usize>,
+    pub(crate) scope_popover_open: bool,
     pub service: ServiceDomain,
     pub root_focus: FocusHandle,
     pub zoom_level: f32,
     pub settings: AppSettings,
-    pub system_dark: bool,
-    pub(crate) open_group_menu: Option<OpenGroupMenu>,
     pub(crate) result_menu_dismiss: Option<Subscription>,
     pub(crate) modal_overlay_open: bool,
     pub _focus_lost: Vec<Subscription>,
@@ -507,7 +490,7 @@ impl CairnApp {
         let crate::startup::StartupBundle {
             plan,
             settings,
-            system_dark,
+            system_dark: _,
             i18n,
             session,
         } = startup;
@@ -567,6 +550,8 @@ impl CairnApp {
             query: initial_live.query,
             results: initial_live.results,
             tabs: crate::app::tabs::TabManager::initial(initial_stored),
+            tab_hover: None,
+            scope_popover_open: false,
             service: ServiceDomain {
                 connection: ServiceConnection::initial(),
                 probe_generation: 0,
@@ -586,8 +571,6 @@ impl CairnApp {
             root_focus,
             zoom_level: settings.zoom_level,
             settings,
-            system_dark,
-            open_group_menu: None,
             result_menu_dismiss: None,
             modal_overlay_open: false,
             _focus_lost: vec![focus_lost],
@@ -1351,7 +1334,8 @@ mod tests {
     #[test]
     fn to_query_defaults_clears_text_modifiers_under_regex() {
         with_app(|this, _cx| {
-            use crate::search::{QueryToggle, TextModifier};
+            use crate::search::QueryToggle;
+            use crate::search::modifiers::TextModifier;
 
             this.query
                 .toggle(QueryToggle::Modifier(TextModifier::Pinyin));

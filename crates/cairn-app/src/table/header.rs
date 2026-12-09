@@ -302,6 +302,7 @@ impl CairnApp {
             return cell.into_any_element();
         }
         let app = cx.entity();
+        let reverse_label = self.i18n.get_text("sort_reverse");
         let column_items: Vec<(TableColumn, String, bool, bool)> =
             header_context_menu_entries(&self.settings.columns)
                 .into_iter()
@@ -328,6 +329,17 @@ impl CairnApp {
                 };
                 menu = menu.item(item);
             }
+            let reverse_app = app.clone();
+            menu = menu
+                .separator()
+                .item(
+                    PopupMenuItem::new(reverse_label.clone()).on_click(move |_, _, cx| {
+                        reverse_app.update(cx, |this, cx| {
+                            this.results.table.reverse_primary_sort();
+                            this.commit_sort_spec_change(cx);
+                        });
+                    }),
+                );
             menu
         })
         .into_any_element()

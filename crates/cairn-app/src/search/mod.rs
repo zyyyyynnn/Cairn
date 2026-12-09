@@ -12,5 +12,5 @@ pub(crate) mod input;
 pub(crate) mod modifiers;
 pub(crate) mod query_orchestration;
 
-pub(crate) use modifiers::{QueryMatchMode, QueryToggle, TextModifier};
+pub(crate) use modifiers::{QueryMatchMode, QueryToggle};
 pub(crate) use query_orchestration::ResultSetChange;

@@ -164,7 +164,7 @@ impl CairnApp {
                 || self.results.column_drag.is_some()
                 || self.results.rows_scroll.sync.is_dragging()
                 || self.result_menu_dismiss.is_some()
-                || self.open_group_menu.is_some()
+                || self.scope_popover_open
                 || self.modal_overlay_open
                 || self.query.is_fetching_more,
         }

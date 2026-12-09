@@ -7,43 +7,26 @@
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub(crate) struct TextModifiers {
     pub(crate) pinyin: bool,
-    pub(crate) ignore_punctuation: bool,
-    pub(crate) ignore_whitespace: bool,
-    pub(crate) ignore_diacritics: bool,
 }
 
 impl TextModifiers {
     pub(crate) const fn get(self, modifier: TextModifier) -> bool {
         match modifier {
             TextModifier::Pinyin => self.pinyin,
-            TextModifier::IgnorePunctuation => self.ignore_punctuation,
-            TextModifier::IgnoreWhitespace => self.ignore_whitespace,
-            TextModifier::IgnoreDiacritics => self.ignore_diacritics,
         }
     }
 
     pub(crate) fn toggle(&mut self, modifier: TextModifier) {
         let slot = match modifier {
             TextModifier::Pinyin => &mut self.pinyin,
-            TextModifier::IgnorePunctuation => &mut self.ignore_punctuation,
-            TextModifier::IgnoreWhitespace => &mut self.ignore_whitespace,
-            TextModifier::IgnoreDiacritics => &mut self.ignore_diacritics,
         };
         *slot = !*slot;
     }
 
     pub(crate) const fn with_only(modifier: TextModifier) -> Self {
-        let mut out = Self {
-            pinyin: false,
-            ignore_punctuation: false,
-            ignore_whitespace: false,
-            ignore_diacritics: false,
-        };
+        let mut out = Self { pinyin: false };
         match modifier {
             TextModifier::Pinyin => out.pinyin = true,
-            TextModifier::IgnorePunctuation => out.ignore_punctuation = true,
-            TextModifier::IgnoreWhitespace => out.ignore_whitespace = true,
-            TextModifier::IgnoreDiacritics => out.ignore_diacritics = true,
         }
         out
     }
@@ -52,9 +35,6 @@ impl TextModifiers {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum TextModifier {
     Pinyin,
-    IgnorePunctuation,
-    IgnoreWhitespace,
-    IgnoreDiacritics,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -84,12 +64,7 @@ impl QueryMatchMode {
     pub(crate) const fn text_modifiers(self) -> TextModifiers {
         match self {
             Self::Plain(modifiers) => modifiers,
-            Self::Regex => TextModifiers {
-                pinyin: false,
-                ignore_punctuation: false,
-                ignore_whitespace: false,
-                ignore_diacritics: false,
-            },
+            Self::Regex => TextModifiers { pinyin: false },
         }
     }
 
@@ -127,24 +102,21 @@ mod tests {
         assert!(!mode.is_regex());
 
         mode.toggle_modifier(TextModifier::Pinyin);
-        mode.toggle_modifier(TextModifier::IgnoreWhitespace);
         assert!(mode.modifier(TextModifier::Pinyin));
-        assert!(mode.modifier(TextModifier::IgnoreWhitespace));
 
         mode.toggle_modifier(TextModifier::Pinyin);
         assert!(!mode.modifier(TextModifier::Pinyin));
-        assert!(mode.modifier(TextModifier::IgnoreWhitespace));
 
         mode.toggle_regex();
         assert!(mode.is_regex());
         assert_eq!(mode.text_modifiers(), TextModifiers::default());
-        assert!(!mode.modifier(TextModifier::IgnoreWhitespace));
+        assert!(!mode.modifier(TextModifier::Pinyin));
 
-        mode.toggle_modifier(TextModifier::IgnoreDiacritics);
+        mode.toggle_modifier(TextModifier::Pinyin);
         assert!(!mode.is_regex());
         assert_eq!(
             mode.text_modifiers(),
-            TextModifiers::with_only(TextModifier::IgnoreDiacritics)
+            TextModifiers::with_only(TextModifier::Pinyin)
         );
 
         let mut reset = QueryMatchMode::Regex;

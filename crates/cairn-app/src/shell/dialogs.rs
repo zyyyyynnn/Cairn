@@ -12,7 +12,6 @@
 //! with the footer edge.
 
 use crate::app::layout;
-use crate::shell::accessibility;
 use cairn_ui::brand::HAIRLINE;
 use gpui_kit::component::button::{Button, ButtonVariant, ButtonVariants as _};
 use gpui_kit::component::dialog::{AlertDialog, Cancel, Confirm, DialogEntrance, DialogFooter};
@@ -251,17 +250,6 @@ fn inset_action(button: Button, inset: bool, surface: Hsla, cx: &App) -> AnyElem
                 .border(HAIRLINE)
                 .border_color(surface),
         )
-        .into_any_element()
-}
-
-pub(crate) fn title(title: String, window: &Window) -> AnyElement {
-    let color = window.text_style().color;
-    accessibility::heading(div().id("dialog-title"), title.clone())
-        .text_base()
-        .font_weight(FontWeight::SEMIBOLD)
-        .line_height(relative(1.25))
-        .text_color(color)
-        .child(title)
         .into_any_element()
 }
 

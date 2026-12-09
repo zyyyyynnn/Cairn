@@ -13,7 +13,7 @@
 //! ## Design notes
 //! - `active_window_handle` returns the foreground HWND as a plain `isize` so a worker thread can own it on its own STA without sharing a GPUI handle.
 //! - `RecycleBinItem::fs_path` is the bin payload path (`C:\$Recycle.Bin\...\$R...`); restore and open-from-bin act on it.
-//! - `RecycleBinItem::deleted_ts` is Unix epoch seconds, `0` when unreported, the same unit `FileRowData::modified_ts` and `format_timestamp` use.
+//! - `RecycleBinItem::deleted_ts` is Unix epoch seconds, `0` when unreported, the same unit `FileRowData::modified_ts` and `format_timestamp_cached` use.
 //! - `RecycleBinItem::size` is the logical byte size, `0` when the shell reports none.
 //! - `RecycleBinItem::identity_key` is the stable identity for selection across sort, filter and reload: the payload path when reported, otherwise a composite key so different items never share one empty string.
 //! - `BinOperationError` separates cancellation from failure — a dismissal is a decision, not an error — and a failed batch carries only the items it could not process so the toast does not blame items that succeeded.
@@ -21,7 +21,6 @@
 //! - `list_recycle_bin` returns items as Explorer's 回收站 folder presents them, newest deletion first.
 //! - `restore_from_recycle_bin` moves through `IFileOperation::MoveItem`, the native restore pipeline with its conflict and progress UI, and locates each shell item again by its payload path so the bin namespace — not a raw `$R` parse — is the move source.
 //! - `delete_permanently_from_recycle_bin` passes `FOF_NOCONFIRMATION` because the app already confirmed the irreversible action; progress and error UI stay native.
-//! - `empty_recycle_bin` uses `SHEmptyRecycleBinW` with `SHERB_NOCONFIRMATION` because the unified dialog already confirmed, while native progress and the deletion sound stay.
 //! - `delete_to_recycle_bin` runs the native `IFileOperation` pipeline with `FOF_NOCONFIRMATION` after the app's themed confirmation; directories are deleted whole and progress and error UI stay with Windows.
 //! - `rename_path` writes through `IFileOperation::RenameItem` so the rename gets Explorer's undo and error semantics without the index service; name rules are already enforced by `crate::shell::rename`, and an existing neighbour is returned as `TargetExists` before the shell would accept the collision silently.
 
@@ -109,13 +108,6 @@ pub fn open_file(path: &str) -> Result<(), Box<dyn std::error::Error>> {
         }
     }
     Ok(())
-}
-
-pub fn open_url(url: &str) -> Result<(), Box<dyn std::error::Error>> {
-    if !url.starts_with("https://") && !url.starts_with("http://") {
-        return Err("refusing to open non-HTTP URL".into());
-    }
-    open_file(url)
 }
 
 pub fn open_folder_and_select(path: &str) -> Result<(), Box<dyn std::error::Error>> {
@@ -1345,18 +1337,5 @@ mod tests {
             vec!["CAFÉ.txt".to_string()],
             "the disk keeps the requested casing"
         );
-    }
-
-    #[test]
-    fn open_url_rejects_non_http_schemes() {
-        for rejected in [
-            "",
-            "C:\\Windows\\System32\\cmd.exe",
-            "file:///C:/Windows",
-            "javascript:alert(1)",
-            "ftp://example.com",
-        ] {
-            assert!(open_url(rejected).is_err(), "must reject {rejected:?}");
-        }
     }
 }

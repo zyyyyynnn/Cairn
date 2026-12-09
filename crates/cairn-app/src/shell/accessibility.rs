@@ -23,14 +23,12 @@
 //! - `ControlElement` hides the observation wrapper: a live frame wraps every control in gpui-base's element type, so the alias resolves to `Stateful<Div>` or to the wrapper and the view styles a control without knowing which build observes it.
 //! - `component_name` names component-owned controls (an Input, a picker) whose role and element id come from the component; only the words come from the registry.
 //! - `surface` is for elements the tests must see but the registry does not name; only the window root uses it (it holds focus, so a test reads which node has it), while popups and backdrops belong to `Popover` and `PopupMenu`.
-//! - `CONTROL_SHORTCUTS` is the one table the view reads `aria_keyshortcuts` from and the regression test checks against `init_keymap`, with keys written the way `init_keymap` binds them. Only controls that own keys appear; commands inside a component menu name their key in the menu model, and the test unions both sources.
+//! - `CONTROL_SHORTCUTS` is the one table the view reads `aria_keyshortcuts` from and the regression test checks against `init_keymap`, with keys written the way `init_keymap` binds them. Only controls that own keys appear; commands reached through other surfaces name their key in the command model, and the test unions both sources.
 //! - Labels that embed a Windows mnemonic are rejected (`文件(F)`, `打开(&O)`): written into a label it is visible text that binds nothing, so the key belongs in the keymap and `aria_keyshortcuts`.
 
 use crate::shell::i18n::I18nManager;
 use gpui_kit::base::{ObservedElement, TestSupportExt};
-use gpui_kit::gpui::{
-    Div, InteractiveElement, Role, SharedString, Stateful, StatefulInteractiveElement, div,
-};
+use gpui_kit::gpui::{Div, InteractiveElement, Role, Stateful, StatefulInteractiveElement, div};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct KeyControl {
@@ -74,6 +72,87 @@ pub const KEY_CONTROLS: &[KeyControl] = &[
         indexed: false,
         role: Role::Button,
         messages: &["sidebar_toggle"],
+        named_by: "",
+        requirement: "UI-01",
+    },
+    KeyControl {
+        key: "tab-add",
+        element: "tab-add",
+        indexed: false,
+        role: Role::Button,
+        messages: &["tab_new"],
+        named_by: "",
+        requirement: "UI-01",
+    },
+    KeyControl {
+        key: "settings-gear",
+        element: "settings-gear",
+        indexed: false,
+        role: Role::Button,
+        messages: &["menu_settings"],
+        named_by: "",
+        requirement: "UI-01",
+    },
+    KeyControl {
+        key: "scope-chip",
+        element: "scope-chip",
+        indexed: false,
+        role: Role::Button,
+        messages: &["scope_select"],
+        named_by: "",
+        requirement: "UI-01",
+    },
+    KeyControl {
+        key: "scope-clear",
+        element: "scope-clear",
+        indexed: false,
+        role: Role::Button,
+        messages: &["scope_clear"],
+        named_by: "",
+        requirement: "UI-01",
+    },
+    KeyControl {
+        key: "toggle-case",
+        element: "toggle-case",
+        indexed: false,
+        role: Role::Button,
+        messages: &["toggle_case_label"],
+        named_by: "",
+        requirement: "UI-01",
+    },
+    KeyControl {
+        key: "toggle-whole-word",
+        element: "toggle-whole-word",
+        indexed: false,
+        role: Role::Button,
+        messages: &["toggle_whole_word_label"],
+        named_by: "",
+        requirement: "UI-01",
+    },
+    KeyControl {
+        key: "toggle-match-path",
+        element: "toggle-match-path",
+        indexed: false,
+        role: Role::Button,
+        messages: &["toggle_match_path_label"],
+        named_by: "",
+        requirement: "UI-01",
+    },
+    KeyControl {
+        key: "toggle-regex",
+        element: "toggle-regex",
+        indexed: false,
+        role: Role::Button,
+        messages: &["toggle_regex_label"],
+        named_by: "",
+        requirement: "UI-01",
+    },
+    KeyControl {
+        key: "toggle-pinyin",
+        element: "toggle-pinyin",
+        indexed: false,
+        role: Role::Button,
+        messages: &["toggle_pinyin_label"],
         named_by: "",
         requirement: "UI-01",
     },
@@ -213,33 +292,6 @@ pub const KEY_CONTROLS: &[KeyControl] = &[
         requirement: "UI-01, DSV-08",
     },
     KeyControl {
-        key: "sidebar-folder-sources",
-        element: "sidebar-folder-sources",
-        indexed: false,
-        role: Role::Heading,
-        messages: &["sidebar_folder_sources"],
-        named_by: "",
-        requirement: "UI-01, IDX-11",
-    },
-    KeyControl {
-        key: "sidebar-folder-source",
-        element: "sidebar-folder-source",
-        indexed: true,
-        role: Role::TreeItem,
-        messages: EMPTY,
-        named_by: "source.root_path",
-        requirement: "UI-01, IDX-11",
-    },
-    KeyControl {
-        key: "sidebar-manage-folder-sources",
-        element: "sidebar-manage-folder-sources",
-        indexed: false,
-        role: Role::Button,
-        messages: &["sidebar_manage_folder_sources"],
-        named_by: "",
-        requirement: "UI-01, IDX-11",
-    },
-    KeyControl {
         key: "search-input",
         element: "search-input",
         indexed: false,
@@ -256,69 +308,6 @@ pub const KEY_CONTROLS: &[KeyControl] = &[
         messages: &["query_clear"],
         named_by: "",
         requirement: "UI-01, UI-03",
-    },
-    KeyControl {
-        key: "toolbar-menu-file",
-        element: "toolbar-menu:file",
-        indexed: false,
-        role: Role::Button,
-        messages: &["menu_file"],
-        named_by: "",
-        requirement: "UI-01",
-    },
-    KeyControl {
-        key: "toolbar-menu-edit",
-        element: "toolbar-menu:edit",
-        indexed: false,
-        role: Role::Button,
-        messages: &["menu_edit"],
-        named_by: "",
-        requirement: "UI-01",
-    },
-    KeyControl {
-        key: "toolbar-menu-view",
-        element: "toolbar-menu:view",
-        indexed: false,
-        role: Role::Button,
-        messages: &["menu_view"],
-        named_by: "",
-        requirement: "UI-01",
-    },
-    KeyControl {
-        key: "toolbar-menu-search",
-        element: "toolbar-menu:search",
-        indexed: false,
-        role: Role::Button,
-        messages: &["menu_search"],
-        named_by: "",
-        requirement: "UI-01",
-    },
-    KeyControl {
-        key: "toolbar-menu-index",
-        element: "toolbar-menu:index",
-        indexed: false,
-        role: Role::Button,
-        messages: &["menu_index"],
-        named_by: "",
-        requirement: "UI-01",
-    },
-    KeyControl {
-        key: "toolbar-menu-settings",
-        element: "toolbar-menu:settings",
-        indexed: false,
-        role: Role::Button,
-        messages: &["menu_settings"],
-        named_by: "",
-        requirement: "UI-01, SET-01",
-    },
-    KeyControl {
-        key: "toolbar-menu-help",
-        element: "toolbar-menu:help",
-        indexed: false,
-        role: Role::Button,
-        messages: &["menu_help"],
-        named_by: "",
-        requirement: "UI-01",
     },
     KeyControl {
         key: "result-table",
@@ -678,10 +667,6 @@ pub fn element(control: &KeyControl) -> ControlElement {
     div().id(control.element).role(control.role).test_support()
 }
 
-pub(crate) fn heading(element: Stateful<Div>, label: impl Into<SharedString>) -> Stateful<Div> {
-    element.role(Role::Heading).aria_level(1).aria_label(label)
-}
-
 pub fn component_name(control: &KeyControl, i18n: &I18nManager) -> String {
     name(control, i18n)
 }
@@ -721,9 +706,8 @@ pub fn name_at(control: &KeyControl, index: usize, i18n: &I18nManager) -> String
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::app::test_support::{MenuGroupTestExt, all_commands};
+    use crate::app::test_support::all_commands;
     use crate::service::service_issue::ServiceIssue;
-    use crate::shell::command_groups::menu_groups;
     use gpui_kit::gpui::Keystroke;
     use std::collections::HashSet;
 
@@ -806,13 +790,6 @@ mod tests {
             "sidebar-locations",
             "sidebar-location-all",
             "sidebar-location-folder",
-            "toolbar-menu-file",
-            "toolbar-menu-edit",
-            "toolbar-menu-view",
-            "toolbar-menu-search",
-            "toolbar-menu-index",
-            "toolbar-menu-settings",
-            "toolbar-menu-help",
             "table-header",
             "column-name",
             "column-path",
@@ -832,15 +809,6 @@ mod tests {
             );
         }
 
-        for spec in menu_groups() {
-            let element = format!("toolbar-menu:{}", spec.group.key());
-            let entry = KEY_CONTROLS
-                .iter()
-                .find(|entry| entry.element == element)
-                .unwrap_or_else(|| panic!("{element} is not a registered control"));
-            assert_eq!(entry.role, Role::Button);
-            assert_eq!(entry.message(), spec.group.label_key());
-        }
         for column in ["col_name", "col_path", "col_size", "col_modified"] {
             assert_eq!(
                 control_at(&format!("column-header:{column}")).message(),
@@ -972,14 +940,6 @@ mod tests {
                 "{required} is in this list but no control announces it any more"
             );
         }
-        for spec in menu_groups() {
-            assert!(
-                !spec.group.keys().is_empty(),
-                "{} would be reachable only by pointer",
-                spec.group.label_key()
-            );
-        }
-
         let bindings = crate::shell::commands::key_bindings();
         for shortcut in advertised {
             assert!(
@@ -1028,26 +988,29 @@ mod tests {
                 "{element} promises its keys twice"
             );
         }
-
-        for spec in menu_groups() {
-            let element = format!("toolbar-menu:{}", spec.group.key());
-            assert!(
-                shortcuts_for(&element).is_empty(),
-                "{element} would hold a key in the model and the registry at once"
-            );
-        }
     }
 
     fn advertised_shortcuts() -> Vec<&'static str> {
+        let toggle_actions: Vec<Box<dyn gpui_kit::gpui::Action>> = vec![
+            Box::new(crate::shell::commands::ToggleCaseSensitive),
+            Box::new(crate::shell::commands::ToggleWholeWord),
+            Box::new(crate::shell::commands::ToggleMatchPath),
+            Box::new(crate::shell::commands::ToggleRegex),
+        ];
         let mut found: Vec<&'static str> = CONTROL_SHORTCUTS
             .iter()
             .flat_map(|(_, shortcuts)| shortcuts.iter().copied())
-            .chain(menu_groups().iter().flat_map(|spec| spec.group.keys()))
             .chain(
                 all_commands()
                     .into_iter()
                     .filter_map(crate::app::test_support::GroupCommandTestExt::shortcut),
             )
+            .chain(toggle_actions.iter().filter_map(|action| {
+                crate::shell::commands::key_bindings()
+                    .into_iter()
+                    .find(|entry| entry.action == action.name())
+                    .map(|entry| entry.shortcut)
+            }))
             .collect();
         found.sort_unstable();
         found.dedup();
@@ -1067,11 +1030,6 @@ mod tests {
             name(control("search-input"), &zh),
             name(control("search-input"), &en),
             "switching language must rename the control, not its identity"
-        );
-        assert_eq!(
-            name(control("toolbar-menu-search"), &en),
-            en.try_text("menu_search").unwrap(),
-            "a menu trigger is named by its registered message, not by its glyph"
         );
         assert_ne!(
             name_at(control("result-state"), 0, &zh),

@@ -14,7 +14,7 @@ use crate::table::rows::{RowBand, rows_to_paint};
 use crate::table::scroll::ScrollbarSyncHandle;
 use crate::table::surface::{ResultSurface, ResultSurfaceInputs, result_surface};
 use crate::view::announce_shortcut;
-use gpui_kit::component::menu::ContextMenuExt;
+use gpui_kit::component::menu::{ContextMenuExt, PopupMenuItem};
 use gpui_kit::component::scroll::Scrollbar;
 use gpui_kit::component::{InteractiveElementExt as _, h_flex, v_flex};
 use gpui_kit::gpui::prelude::FluentBuilder as _;
@@ -404,6 +404,47 @@ impl CairnApp {
                     } else {
                         menu.menu(label, action)
                     };
+                    if *command == GroupCommand::RestoreSelected {
+                        let restore_all_app = app.clone();
+                        menu = menu.item(
+                            PopupMenuItem::new(i18n.get_text("ctx_restore_all")).on_click(
+                                move |_, window, cx| {
+                                    restore_all_app.update(cx, |this, cx| {
+                                        this.restore_all_action(
+                                            &crate::shell::commands::RestoreAll,
+                                            window,
+                                            cx,
+                                        );
+                                    });
+                                },
+                            ),
+                        );
+                    }
+                    if *command == GroupCommand::RevealLocation {
+                        let search_app = app.clone();
+                        menu = menu.item(
+                            PopupMenuItem::new(i18n.get_text("ctx_search_in_dir")).on_click(
+                                move |_, window, cx| {
+                                    search_app.update(cx, |this, cx| {
+                                        this.search_in_selected_directory(window, cx);
+                                    });
+                                },
+                            ),
+                        );
+                    }
+                }
+                if profile.kind == crate::shell::location::ActiveLocation::RecycleBin {
+                    let empty_app = app.clone();
+                    let bin_empty = app.read(cx).recycle_bin.all().is_empty();
+                    menu = menu.separator().item(
+                        PopupMenuItem::new(i18n.get_text("ctx_empty_recycle_bin"))
+                            .disabled(bin_empty)
+                            .on_click(move |_, window, cx| {
+                                empty_app.update(cx, |this, cx| {
+                                    this.empty_bin(window, cx);
+                                });
+                            }),
+                    );
                 }
                 menu
             })
