@@ -31,7 +31,21 @@ const TARGET_EXCLUDES = [
   "target/.rustc_info.json",
 ];
 
-export const SOURCES_EXCLUDES = ["registry/src/*/.github", "git/checkouts/*/*/.github"];
+export const SOURCES_EXCLUDES = [
+  "registry/src/*/.github",
+  "registry/src/*/*/.github",
+  "git/checkouts/*/*/.github",
+];
+
+export function classifySaveFailure(err, failOnArchiveError) {
+  if (!isArchiveProcessError(err)) return { kind: "warn" };
+  return failOnArchiveError ? { kind: "archive-fail", exitCode: 1 } : { kind: "archive-warn" };
+}
+
+export function archiveErrorInputEnabled() {
+  const value = getInput("fail-on-archive-error", "true").toLowerCase();
+  return !["false", "0", "no"].includes(value);
+}
 
 export { TARGET_EXCLUDES };
 
@@ -322,15 +336,17 @@ async function main() {
   const { cargoHome, rustupHome, toolchainDirName } = resolveRustPaths(workspace);
 
   const client = new R2Client({ endpoint, bucket, accessKeyId, secretAccessKey });
-  const failOnArchiveError = getInput("fail-on-archive-error", "true") !== "false";
+  const failOnArchiveError = archiveErrorInputEnabled();
   const reportLayerFailure = (label, err) => {
-    if (isArchiveProcessError(err)) {
+    const clean = String(err.message).replace(/\s*\n\s*/g, " ").replaceAll("|", "\\|");
+    const classified = classifySaveFailure(err, failOnArchiveError);
+    if (classified.kind === "archive-fail") {
       logArchiveFailure(`${label} save failed: ${err.message}`);
-      if (failOnArchiveError) process.exitCode = 1;
-      return `archive-error (${err.message})`;
+      process.exitCode = classified.exitCode;
+      return `archive-error (${clean})`;
     }
-    warn(`${label} save failed; continuing: ${err.message}`);
-    return `error (${err.message})`;
+    warn(`${label} save failed; continuing: ${clean}`);
+    return `error (${clean})`;
   };
   let tcSave = "skip";
   let srcSave = "skip";
@@ -433,9 +449,9 @@ async function main() {
 }
 
 main().catch((err) => {
-  if (isArchiveProcessError(err)) {
+  if (isArchiveProcessError(err) && archiveErrorInputEnabled()) {
     logArchiveFailure(`R2 cache save aborted: ${err.message}`);
-    if (getInput("fail-on-archive-error", "true") !== "false") process.exitCode = 1;
+    process.exitCode = 1;
     return;
   }
   warn(`R2 cache save aborted gracefully: ${err.message}`);

@@ -8,9 +8,12 @@ import test from "node:test";
 import zlib from "node:zlib";
 
 import {
+  ArchiveProcessError,
   createTarArchive,
+  extractR2Archive,
   extractTarArchive,
   isArchiveProcessError,
+  probeTarExecutable,
   resolveTarExecutable,
   tarCandidates,
   uploadR2Archive,
@@ -18,7 +21,7 @@ import {
 
 process.env.STATE_slot = "";
 
-const { SOURCES_EXCLUDES, TARGET_EXCLUDES } = await import("./save.mjs");
+const { SOURCES_EXCLUDES, TARGET_EXCLUDES, classifySaveFailure } = await import("./save.mjs");
 
 const EMOJI_RS = "测试-é-🚀.rs";
 const EMOJI_MD = "bug-report-🐛.md";
@@ -41,6 +44,10 @@ function writeFixture(root) {
     [`registry/src/index.crates.io-test/sample-crate/src/${EMOJI_RS}`, "pub fn emoji() {}\n"],
     [`registry/src/index.crates.io-test/sample-crate/.github/ISSUE_TEMPLATE/${EMOJI_MD}`, "template\n"],
     ["registry/src/index.crates.io-test/sample-crate/Cargo.toml", "[package]\nname = \"sample\"\n"],
+    ["registry/src/index.crates.io-test/sample-crate/.cargo-ok", ""],
+    ["registry/src/index.crates.io-test/sample-crate/build.rs", "fn main() {}\n"],
+    ["git/checkouts/sample/rev1/src/lib.rs", "pub fn git_lib() {}\n"],
+    ["git/checkouts/sample/rev1/.github/ISSUE_TEMPLATE/bug.md", "template\n"],
     ["target/debug/deps/libsample.rlib", "rlib-bytes"],
     ["target/debug/deps/sample.pdb", "pdb-bytes"],
     ["target/debug/incremental/object.o", "incremental-bytes"],
@@ -59,7 +66,7 @@ function writeFixture(root) {
 async function roundTrip(root, dest, tarExe) {
   const { stream, done } = await createTarArchive(
     root,
-    ["registry/src", "target"],
+    ["registry/src", "git/checkouts", "target"],
     [...SOURCES_EXCLUDES, ...TARGET_EXCLUDES],
     tarExe ? { tarExe } : {},
   );
@@ -71,28 +78,34 @@ async function roundTrip(root, dest, tarExe) {
   await extractTarArchive(Readable.from([tarBytes]), dest, tarExe ? { tarExe } : {});
 }
 
-function assertRoundTrip(root, dest) {
+function listFiles(dir, base = dir, out = []) {
+  for (const entry of fs.readdirSync(dir, { withFileTypes: true })) {
+    const full = path.join(dir, entry.name);
+    if (entry.isDirectory()) listFiles(full, base, out);
+    else out.push(path.relative(base, full).split(path.sep).join("/"));
+  }
+  return out;
+}
+
+function assertRoundTrip(dest) {
   const crateRel = "registry/src/index.crates.io-test/sample-crate";
   assert.equal(
     fs.readFileSync(path.join(dest, crateRel, "src", EMOJI_RS), "utf8"),
     "pub fn emoji() {}\n",
   );
-  assert.equal(fs.readFileSync(path.join(dest, crateRel, "src/lib.rs"), "utf8"), "pub fn lib() {}\n");
-  assert.equal(fs.existsSync(path.join(dest, crateRel, "Cargo.toml")), true);
-  assert.equal(fs.existsSync(path.join(dest, crateRel, ".github")), false, ".github must be excluded");
-  assert.equal(fs.existsSync(path.join(dest, "target/debug/deps/libsample.rlib")), true);
-  assert.equal(fs.existsSync(path.join(dest, "target/debug/deps/sample.pdb")), false, "pdb must be excluded");
-  assert.equal(fs.existsSync(path.join(dest, "target/doc")), false, "doc must be excluded");
-  assert.equal(fs.existsSync(path.join(dest, "target/debug/incremental")), false, "incremental must be excluded");
-  assert.equal(
-    fs.existsSync(path.join(dest, "target/x86_64-pc-windows-msvc/debug/incremental")),
-    false,
-    "nested incremental must be excluded",
-  );
-  assert.equal(fs.existsSync(path.join(dest, "target/.rustc_info.json")), false);
+  const expected = [
+    "git/checkouts/sample/rev1/src/lib.rs",
+    `registry/src/index.crates.io-test/sample-crate/.cargo-ok`,
+    "registry/src/index.crates.io-test/sample-crate/Cargo.toml",
+    "registry/src/index.crates.io-test/sample-crate/build.rs",
+    "registry/src/index.crates.io-test/sample-crate/src/lib.rs",
+    `registry/src/index.crates.io-test/sample-crate/src/${EMOJI_RS}`,
+    "target/debug/deps/libsample.rlib",
+  ].sort();
+  assert.deepEqual(listFiles(dest).sort(), expected);
 }
 
-test("tar candidates prefer the System32 tar on Windows", { skip: process.platform !== "win32" }, () => {
+test("tar candidates prefer the System32 tar on Windows", { skip: process.platform !== "win32" }, (t) => {
   const saved = {
     CAIRN_TAR_BIN: process.env.CAIRN_TAR_BIN,
     CAIRN_TAR_ARCHIVE_BIN: process.env.CAIRN_TAR_ARCHIVE_BIN,
@@ -104,10 +117,12 @@ test("tar candidates prefer the System32 tar on Windows", { skip: process.platfo
   try {
     const systemRoot = process.env.SystemRoot || "C:\\Windows";
     const expected = path.join(systemRoot, "System32", "tar.exe");
-    if (fs.existsSync(expected)) {
-      assert.equal(tarCandidates("archive")[0], expected);
-      assert.equal(tarCandidates("extract")[0], expected);
+    if (!fs.existsSync(expected)) {
+      t.skip("System32 tar not present on this host");
+      return;
     }
+    assert.equal(tarCandidates("archive")[0], expected);
+    assert.equal(tarCandidates("extract")[0], expected);
   } finally {
     for (const [key, value] of Object.entries(saved)) {
       if (value === undefined) delete process.env[key];
@@ -118,13 +133,13 @@ test("tar candidates prefer the System32 tar on Windows", { skip: process.platfo
 
 test("resolved tar archives and restores non-ASCII names with sources and target excludes", async () => {
   const exe = await resolveTarExecutable("archive");
-  assert.equal(fs.existsSync(exe) || exe === "tar", true, `resolved tar must exist: ${exe}`);
+  assert.equal(await probeTarExecutable(exe), true, `resolved tar must pass the probe: ${exe}`);
   const root = fs.mkdtempSync(path.join(os.tmpdir(), "cairn-r2-fixture-"));
   const dest = path.join(root, "restore");
   try {
     writeFixture(root);
     await roundTrip(root, dest, null);
-    assertRoundTrip(root, dest);
+    assertRoundTrip(dest);
   } finally {
     fs.rmSync(root, { recursive: true, force: true });
   }
@@ -133,7 +148,7 @@ test("resolved tar archives and restores non-ASCII names with sources and target
 test(
   "Git usr bin tar with UTF-8 env round-trips non-ASCII names",
   { skip: process.platform !== "win32" },
-  async () => {
+  async (t) => {
     const gitTar = path.join(
       process.env.ProgramFiles || "C:\\Program Files",
       "Git",
@@ -141,13 +156,16 @@ test(
       "bin",
       "tar.exe",
     );
-    if (!fs.existsSync(gitTar)) return;
+    if (!fs.existsSync(gitTar)) {
+      t.skip("Git usr bin tar not present on this host");
+      return;
+    }
     const root = fs.mkdtempSync(path.join(os.tmpdir(), "cairn-r2-gnu-"));
     const dest = path.join(root, "restore");
     try {
       writeFixture(root);
       await roundTrip(root, dest, gitTar);
-      assertRoundTrip(root, dest);
+      assertRoundTrip(dest);
     } finally {
       fs.rmSync(root, { recursive: true, force: true });
     }
@@ -224,6 +242,63 @@ test("remote upload failure stays a plain error, not an archive process error", 
         "lock-hash": "test",
       }),
       (err) => !isArchiveProcessError(err) && /ETIMEDOUT/.test(err.message),
+    );
+  } finally {
+    fs.rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test("probe rejects a missing executable and accepts the resolved tar", async () => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), "cairn-r2-probe-"));
+  try {
+    assert.equal(await probeTarExecutable(path.join(root, "no-such-tar.exe")), false);
+    const resolved = await resolveTarExecutable("archive");
+    assert.equal(await probeTarExecutable(resolved), true);
+  } finally {
+    fs.rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test("env override is the sole tar candidate", () => {
+  const saved = process.env.CAIRN_TAR_ARCHIVE_BIN;
+  process.env.CAIRN_TAR_ARCHIVE_BIN = "override-tar";
+  try {
+    assert.deepEqual(tarCandidates("archive"), ["override-tar"]);
+  } finally {
+    if (saved === undefined) delete process.env.CAIRN_TAR_ARCHIVE_BIN;
+    else process.env.CAIRN_TAR_ARCHIVE_BIN = saved;
+  }
+});
+
+test("save failure classification separates archive failures from remote failures", () => {
+  const archiveErr = new ArchiveProcessError("tar archive exited with code=1", { code: 1 });
+  assert.deepEqual(classifySaveFailure(archiveErr, true), { kind: "archive-fail", exitCode: 1 });
+  assert.deepEqual(classifySaveFailure(archiveErr, false), { kind: "archive-warn" });
+  assert.deepEqual(classifySaveFailure(new Error("connect ETIMEDOUT"), true), { kind: "warn" });
+});
+
+test("extractR2Archive restores a zstd tar stream through a fake client", async () => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), "cairn-r2-extract-"));
+  const dest = path.join(root, "restore");
+  try {
+    writeFixture(root);
+    const { stream, done } = await createTarArchive(root, ["registry/src"], SOURCES_EXCLUDES, {});
+    const compressed = await collectStream(
+      stream.pipe(zlib.createZstdCompress({ params: { [zlib.constants.ZSTD_c_compressionLevel]: 3 } })),
+    );
+    await done;
+    const client = {
+      async downloadToStream(_key, _size, writable) {
+        await pipeline(Readable.from([compressed]), writable);
+      },
+    };
+    await extractR2Archive(client, "ci-cache/sources/pr/windows-x64.tar.zst", compressed.length, dest);
+    assert.equal(
+      fs.readFileSync(
+        path.join(dest, "registry/src/index.crates.io-test/sample-crate/src", EMOJI_RS),
+        "utf8",
+      ),
+      "pub fn emoji() {}\n",
     );
   } finally {
     fs.rmSync(root, { recursive: true, force: true });
