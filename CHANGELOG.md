@@ -4,6 +4,8 @@ All notable user-facing changes to Cairn are documented in this file.
 
 ## Unreleased
 
+## [0.1.4] - 2026-12-09
+
 ### Improvements
 
 - Replace the title-bar app icon with the vector petals mark, inked with the theme foreground color and scaled with the interface zoom, in the app window and the installer.
