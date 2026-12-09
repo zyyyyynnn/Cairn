@@ -110,34 +110,96 @@ export function resolveRustPaths(workspace) {
   return { cargoHome, rustupHome, channel, toolchainDirName };
 }
 
-function archiveTarExecutable() {
-  if (process.platform === "win32") {
-    const candidates = [
-      process.env.CAIRN_TAR_ARCHIVE_BIN,
-      process.env.CAIRN_TAR_BIN,
-      path.join(process.env.ProgramFiles || "C:\\Program Files", "Git", "usr", "bin", "tar.exe"),
-      path.join(process.env.SystemRoot || "C:\\Windows", "System32", "tar.exe"),
-    ];
-    for (const candidate of candidates) {
-      if (candidate && fs.existsSync(candidate)) return candidate;
-    }
+export class ArchiveProcessError extends Error {
+  constructor(message, { code = null, signal = null, stderr = "" } = {}) {
+    super(message);
+    this.name = "ArchiveProcessError";
+    this.code = code;
+    this.signal = signal;
+    this.stderr = stderr;
   }
-  return "tar";
 }
 
-function extractTarExecutable() {
+export function isArchiveProcessError(err) {
+  return err instanceof ArchiveProcessError;
+}
+
+export function logArchiveFailure(message) {
+  console.log(`::error title=R2 Cache Archive Failure::${message}`);
+}
+
+const TAR_UTF8_ENV = { LC_ALL: "C.UTF-8", LANG: "C.UTF-8" };
+
+function tarEnv() {
+  return { ...process.env, ...TAR_UTF8_ENV };
+}
+
+function tarOverride(kind) {
+  if (kind === "archive") {
+    return process.env.CAIRN_TAR_ARCHIVE_BIN || process.env.CAIRN_TAR_BIN || null;
+  }
+  return process.env.CAIRN_TAR_EXTRACT_BIN || process.env.CAIRN_TAR_BIN || null;
+}
+
+export function tarCandidates(kind) {
+  const override = tarOverride(kind);
+  if (override) return [override];
   if (process.platform === "win32") {
     const candidates = [
-      process.env.CAIRN_TAR_EXTRACT_BIN,
-      process.env.CAIRN_TAR_BIN,
       path.join(process.env.SystemRoot || "C:\\Windows", "System32", "tar.exe"),
       path.join(process.env.ProgramFiles || "C:\\Program Files", "Git", "usr", "bin", "tar.exe"),
     ];
+    return candidates.filter((candidate) => fs.existsSync(candidate));
+  }
+  return ["tar"];
+}
+
+function spawnCollect(exe, args, cwd) {
+  return new Promise((resolve) => {
+    const child = cp.spawn(exe, args, { cwd, stdio: ["ignore", "pipe", "pipe"], env: tarEnv() });
+    const stdout = [];
+    const stderr = [];
+    child.stdout.on("data", (chunk) => stdout.push(chunk));
+    child.stderr.on("data", (chunk) => stderr.push(chunk));
+    child.on("close", (code, signal) =>
+      resolve({ code, signal, stdout: Buffer.concat(stdout), stderr: Buffer.concat(stderr) }),
+    );
+    child.on("error", (err) => resolve({ code: -1, signal: null, stdout: Buffer.alloc(0), stderr: Buffer.from(err.message) }));
+  });
+}
+
+async function probeTarExecutable(exe) {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "cairn-tar-probe-"));
+  try {
+    const probeName = "probe-测试-é-🚀.txt";
+    fs.writeFileSync(path.join(dir, probeName), "probe", "utf8");
+    const created = await spawnCollect(exe, ["-cf", "probe.tar", probeName], dir);
+    if (created.code !== 0) return false;
+    const listed = await spawnCollect(exe, ["-tf", "probe.tar"], dir);
+    return listed.code === 0 && listed.stdout.toString("utf8").includes("测试");
+  } catch {
+    return false;
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+}
+
+const tarResolutionCache = new Map();
+
+export async function resolveTarExecutable(kind) {
+  if (tarResolutionCache.has(kind)) return tarResolutionCache.get(kind);
+  const candidates = tarCandidates(kind);
+  let chosen = candidates[0] || "tar";
+  if (!tarOverride(kind) && candidates.length > 0) {
     for (const candidate of candidates) {
-      if (candidate && fs.existsSync(candidate)) return candidate;
+      if (await probeTarExecutable(candidate)) {
+        chosen = candidate;
+        break;
+      }
     }
   }
-  return "tar";
+  tarResolutionCache.set(kind, chosen);
+  return chosen;
 }
 
 export function formatMiB(bytes) {
@@ -148,77 +210,95 @@ export function formatSec(ms) {
   return `${(ms / 1000).toFixed(1)}s`;
 }
 
-function waitForProcess(child, label, stderrChunks) {
+function waitForProcess(child, label, stderrChunks, { archive = false } = {}) {
+  const fail = (message, code = null, signal = null) => {
+    const stderr = Buffer.concat(stderrChunks).toString("utf8").trim();
+    const detail = stderr ? `: ${stderr.slice(0, 500)}` : "";
+    const full = `${message}${detail}`;
+    return archive ? new ArchiveProcessError(full, { code, signal, stderr }) : new Error(full);
+  };
   return new Promise((resolve, reject) => {
-    child.on("error", (err) => reject(new Error(`${label} failed to spawn: ${err.message}`)));
+    child.on("error", (err) => reject(fail(`${label} failed to spawn: ${err.message}`)));
     child.on("close", (code, signal) => {
       if (code === 0) {
         resolve();
         return;
       }
-      const stderr = Buffer.concat(stderrChunks).toString("utf8").trim();
-      const detail = stderr ? `: ${stderr.slice(0, 500)}` : "";
-      reject(new Error(`${label} exited with code=${code} signal=${signal}${detail}`));
+      reject(fail(`${label} exited with code=${code} signal=${signal}`, code, signal));
     });
   });
 }
 
-export async function extractR2Archive(client, key, totalSize, destDir) {
-  fs.mkdirSync(destDir, { recursive: true });
-  const tar = cp.spawn(extractTarExecutable(), ["-xf", "-"], {
-    cwd: destDir,
-    stdio: ["pipe", "ignore", "pipe"],
-  });
-  const stderrChunks = [];
-  tar.stderr.on("data", (chunk) => stderrChunks.push(chunk));
-
-  const decomp = zlib.createZstdDecompress();
-  const tarExit = waitForProcess(tar, `tar extract (${key})`, stderrChunks);
-  const pipeDone = pipeline(decomp, tar.stdin).catch((err) => {
-    tar.kill();
-    throw err;
-  });
-
-  try {
-    await Promise.all([
-      client.downloadToStream(key, totalSize, decomp),
-      pipeDone,
-      tarExit,
-    ]);
-  } catch (err) {
-    tar.kill();
-    await Promise.allSettled([pipeDone, tarExit]);
-    throw err;
-  }
-}
-
-export async function uploadR2Archive(client, key, cwd, items, excludes, meta) {
+export async function createTarArchive(cwd, items, excludes, { tarExe = null, label = "tar archive" } = {}) {
+  const exe = tarExe || (await resolveTarExecutable("archive"));
   const args = [];
   for (const pattern of excludes) {
     args.push(`--exclude=${pattern}`);
   }
   args.push("-cf", "-", ...items);
-
-  const tar = cp.spawn(archiveTarExecutable(), args, {
+  const tar = cp.spawn(exe, args, {
     cwd,
     stdio: ["ignore", "pipe", "pipe"],
+    env: tarEnv(),
   });
   const stderrChunks = [];
   tar.stderr.on("data", (chunk) => stderrChunks.push(chunk));
+  const done = waitForProcess(tar, label, stderrChunks, { archive: true });
+  done.catch(() => {});
+  return { stream: tar.stdout, done, kill: () => tar.kill() };
+}
 
+export async function extractTarArchive(readable, destDir, { tarExe = null, label = "tar extract" } = {}) {
+  const exe = tarExe || (await resolveTarExecutable("extract"));
+  fs.mkdirSync(destDir, { recursive: true });
+  const tar = cp.spawn(exe, ["-xf", "-"], {
+    cwd: destDir,
+    stdio: ["pipe", "ignore", "pipe"],
+    env: tarEnv(),
+  });
+  const stderrChunks = [];
+  tar.stderr.on("data", (chunk) => stderrChunks.push(chunk));
+  const done = waitForProcess(tar, label, stderrChunks, { archive: true });
+  const pipeDone = pipeline(readable, tar.stdin).catch((err) => {
+    tar.kill();
+    throw err;
+  });
+  try {
+    await Promise.all([pipeDone, done]);
+  } catch (err) {
+    tar.kill();
+    await Promise.allSettled([pipeDone, done]);
+    throw err;
+  }
+}
+
+export async function extractR2Archive(client, key, totalSize, destDir) {
+  const decomp = zlib.createZstdDecompress();
+  const extracted = extractTarArchive(decomp, destDir, { label: `tar extract (${key})` });
+  extracted.catch(() => {});
+  try {
+    await Promise.all([client.downloadToStream(key, totalSize, decomp), extracted]);
+  } catch (err) {
+    decomp.destroy(err);
+    await Promise.allSettled([extracted]);
+    throw err;
+  }
+}
+
+export async function uploadR2Archive(client, key, cwd, items, excludes, meta) {
+  const { stream, done, kill } = await createTarArchive(cwd, items, excludes, {
+    label: `tar archive (${key})`,
+  });
   const comp = zlib.createZstdCompress({
     params: {
       [zlib.constants.ZSTD_c_compressionLevel]: 3,
     },
   });
-
-  const tarExit = waitForProcess(tar, `tar archive (${key})`, stderrChunks);
-  const pipeDone = pipeline(tar.stdout, comp).catch((err) => {
-    tar.kill();
+  const pipeDone = pipeline(stream, comp).catch((err) => {
+    kill();
     comp.destroy(err);
     throw err;
   });
-  tarExit.catch(() => {});
   pipeDone.catch(() => {});
 
   try {
@@ -226,17 +306,16 @@ export async function uploadR2Archive(client, key, cwd, items, excludes, meta) {
       meta: { ...meta, "archive-format": ARCHIVE_FORMAT },
       beforeCommit: async () => {
         await pipeDone;
-        await tarExit;
+        await done;
       },
     });
   } catch (err) {
-    tar.kill();
+    kill();
     comp.destroy(err);
-    await Promise.allSettled([pipeDone, tarExit]);
+    await Promise.allSettled([pipeDone, done]);
     throw err;
   }
 }
-
 export function buildKeys({ slot, isPr }) {
   const writeTier = isPr ? "pr" : "main";
   return {

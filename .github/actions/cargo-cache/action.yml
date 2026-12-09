@@ -18,6 +18,10 @@ inputs:
     description: Whether to save remote and registry caches after the job
     required: false
     default: "true"
+  fail-on-archive-error:
+    description: Pass through to the R2 cache post step archive failure policy
+    required: false
+    default: "true"
   r2-bucket:
     description: Cloudflare R2 bucket name for remote build cache
     required: false
@@ -81,6 +85,7 @@ runs:
         shared-key: ${{ inputs.shared-key }}
         fallback-keys: ${{ inputs.fallback-keys }}
         save-cache: ${{ inputs.save-cache }}
+        fail-on-archive-error: ${{ inputs.fail-on-archive-error }}
         r2-bucket: ${{ inputs.r2-bucket }}
         r2-endpoint: ${{ inputs.r2-endpoint }}
         r2-access-key-id: ${{ inputs.r2-access-key-id }}

@@ -172,6 +172,8 @@ jobs:
         run: actionlint
       - name: Audit GitHub Actions
         run: zizmor -q --no-progress --offline .github/workflows .github/actions
+      - name: Run R2 cache archive tests
+        run: node --test .github/actions/r2-cache/r2-cache.test.mjs
       - name: Install Rust toolchain
         uses: ./.github/actions/setup-ubuntu-rust # zizmor: ignore[self-repository]
       - name: Setup Cargo cache
@@ -212,6 +214,8 @@ jobs:
           r2-endpoint: ${{ secrets.KACHE_R2_ENDPOINT }}
           r2-access-key-id: ${{ secrets.KACHE_R2_ACCESS_KEY_ID }}
           r2-secret-access-key: ${{ secrets.KACHE_R2_SECRET_ACCESS_KEY }}
+      - name: Run R2 cache archive tests
+        run: node --test .github/actions/r2-cache/r2-cache.test.mjs
       - name: Clippy lint
         run: cargo clippy --workspace --all-targets --all-features -- -D warnings
       - name: Rust documentation
