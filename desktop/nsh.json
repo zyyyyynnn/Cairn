@@ -1,0 +1,21 @@
+{
+  "name": "Cairn",
+  "id": "io.github.zyyyyynnn.cairn",
+  "singleInstance": true,
+  "dependencies": {
+    "cairn-maintenance": {
+      "path": "ext/cairn-maintenance"
+    },
+    "cairn-native": {
+      "path": "ext/cairn-native"
+    },
+    "nsh-icon": "0.2.4",
+    "nsh-icon-lucide": "0.2.4"
+  },
+  "theme": "./theme.json",
+  "resolve": {
+    "alias": {
+      "@": "./"
+    }
+  }
+}

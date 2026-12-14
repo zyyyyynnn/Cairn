@@ -1,0 +1,10 @@
+{
+  "registry": "https://raw.githubusercontent.com/aningdev/shadcn-nsh/e59baf9c4359c435d9aa8a65205896805c089a81/public/r/{name}.json",
+  "theme": "theme-winui",
+  "aliases": {
+    "components": "./components",
+    "ui": "./components/ui",
+    "lib": "./lib/ui",
+    "theme": "./lib/ui/theme"
+  }
+}
