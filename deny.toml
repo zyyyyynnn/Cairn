@@ -1,18 +1,11 @@
 # Dependency policy for Cairn (Windows x64).
-# Vulnerabilities and yanked crates remain denied by cargo-deny defaults.
-# The ignores below are transitive, unmaintained dependencies of the locked
-# gpui-kit/gpui-pre stack; no safe upgrade exists in that stack. Remove an
-# ignore as soon as the upstream dependency is upgraded.
 
 [graph]
 targets = ["x86_64-pc-windows-msvc"]
 
 [advisories]
 ignore = [
-    { id = "RUSTSEC-2024-0384", reason = "instant is pulled by gpui-kit/gpui-base; no safe upgrade, no direct use" },
-    { id = "RUSTSEC-2024-0436", reason = "paste is pulled by gpui-component; no safe upgrade, no direct use" },
-    { id = "RUSTSEC-2026-0192", reason = "ttf-parser is pulled by gpui-pre; no safe upstream upgrade, no direct use (https://rustsec.org/advisories/RUSTSEC-2026-0192)" },
-    { id = "RUSTSEC-2026-0543", reason = "chrono is pulled by the locked gpui stack; no safe upstream upgrade, no direct use (https://rustsec.org/advisories/RUSTSEC-2026-0543)" },
+    { id = "RUSTSEC-2026-0543", reason = "cairn-host -> nsh-base -> chrono. NSH requires chrono with no optional feature or maintained release available." },
 ]
 
 [licenses]
@@ -48,4 +41,3 @@ unknown-registry = "deny"
 unknown-git = "deny"
 required-git-spec = "rev"
 allow-registry = ["https://github.com/rust-lang/crates.io-index"]
-allow-git = ["https://github.com/zyyyyynnn/Cairn.git"]

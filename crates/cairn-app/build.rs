@@ -2,16 +2,16 @@
 // Copyright (c) 2026 Cairn Contributors
 // SPDX-License-Identifier: Apache-2.0
 
-include!("../../crates/shared/build_winres.rs");
-include!("../../crates/shared/identity.rs");
+include!("../../crates/cairn-shared/build_winres.rs");
+include!("../../crates/cairn-shared/identity.rs");
 
 fn main() {
     let root = workspace_root();
     let icon = icon_path(&root);
-    emit_rerun_directives(&icon, &root.join("crates/shared/build_winres.rs"));
+    emit_rerun_directives(&icon, &root.join("crates/cairn-shared/build_winres.rs"));
     println!(
         "cargo:rerun-if-changed={}",
-        root.join("crates/shared/identity.rs").display()
+        root.join("crates/cairn-shared/identity.rs").display()
     );
 
     #[cfg(windows)]
