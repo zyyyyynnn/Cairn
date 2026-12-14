@@ -10,7 +10,7 @@
   <p>
     <a href="LICENSE"><img alt="Apache-2.0 许可证" height="24" src="https://img.shields.io/github/license/zyyyyynnn/Cairn?style=for-the-badge&amp;label=LICENSE&amp;labelColor=3F444A&amp;color=6B6E75"></a>
     <img src="https://img.shields.io/badge/-Rust-786B65?style=for-the-badge&amp;logo=rust&amp;logoColor=white&amp;labelColor=3F444A" height="24" alt="Rust" title="Rust">
-    <img src="https://img.shields.io/badge/UI-GPUI%20Kit-5A6F73?style=for-the-badge&amp;labelColor=3F444A" height="24" alt="GPUI Kit" title="GPUI Kit">
+    <img src="https://img.shields.io/badge/UI-NSH-5A6F73?style=for-the-badge&amp;labelColor=3F444A" height="24" alt="NSH" title="NSH">
     <img src="https://img.shields.io/badge/Kernel-NTFS%20%2F%20USN-566778?style=for-the-badge&amp;labelColor=3F444A" height="24" alt="NTFS / USN" title="NTFS / USN">
     <img src="https://img.shields.io/badge/Search-Tantivy-5C6E64?style=for-the-badge&amp;labelColor=3F444A" height="24" alt="Tantivy" title="Tantivy">
   </p>
@@ -20,119 +20,80 @@
   中文 | <a href="README.en.md">English</a>
 </p>
 
-## 项目概览
+## 概览
 
-Cairn 将本地文件检索与多来源索引收敛于同一桌面工作台。底层直接解析 NTFS `$MFT` 主文件表并订阅 USN 变更日志，在低内存占用下完成冷启动加载、目录大小聚合与实时增量同步。
+Cairn 面向 Windows 10/11（x64），由只读后台服务 `CairnService`、隔离子进程 `CairnWorker` 与基于 Native Shell（NSH）的免提权桌面端组成：
 
-桌面端基于 GPUI Kit 构建硬件加速界面，通过异步 Windows 命名管道与后台索引服务 `CairnService` 解耦。可选全文检索由独立子进程 `CairnWorker.exe` 承担文档提取与 Tantivy 索引写入。
-
-## 核心能力
-
-- **NTFS 实时索引**：读取 `$MFT` 记录与非常驻 Runlist，结合 USN Journal 增量回放、缓存校验与离线卷重连恢复。
-- **结构化查询引擎**：支持布尔逻辑、通配符、正则表达式、大小/时间范围、类型过滤与多卷并行施瓦茨变换排序。
-- **进程隔离全文检索**：内置 CJK 双字与拉丁混合分词器，支持纯文本、代码、PDF、DOCX、XLSX 与 PPTX 内容提取。
-- **索引平台**：任意文件夹索引源、可选扩展属性索引与有界只读索引日志均由后台服务统一管理；`CairnCli` 提供来源管理、重扫、属性索引、日志查询与离线 `$MFT` 镜像导入。
-- **原生 Shell 与回收站集成**：提供虚拟滚动结果表、中英双语切换、Windows 回收站枚举还原与系统原生属性对话框联动。
-- **安全与权限边界**：命名管道拒绝远程客户端，按调用方访问令牌实施鉴权，配置文件与索引存储强制绑定系统级安全描述符。
-
-## 技术栈
-
-| 层级 | 技术 | 职责 |
-| --- | --- | --- |
-| 桌面界面 | Rust、GPUI Kit、Fluent | GPU 渲染、固定行高虚拟滚动与中英双语本地化 |
-| 进程通信 | Tokio Named Pipe、Postcard、CRC32 | 定长帧编解码、超时与背压、会话分页与增量状态同步 |
-| 文件系统 | Win32 Storage / IO API、`cairn-ntfs` | `$MFT` 扇区流式解析、USN 轮询与目录大小聚合 |
-| 全文索引 | Tantivy 0.27、lopdf、quick-xml、zip | CJK 双字分词、多格式文本提取与匹配摘要生成 |
-| 系统服务 | `windows-service`、Win32 Security / Shell COM | SCM 托管、客户端令牌鉴权、SDDL 权限加固与回收站操作 |
-| 分发打包 | `xtask`、WiX Toolset v5 | MSI、GPUI 安装程序（`CairnSetup.exe`）、校验清单与构建门禁 |
+- **实时多源索引**：直读 NTFS `$MFT` 与 USN 日志，支持文件夹源、目录大小聚合、可选扩展属性侧表与有界只读索引日志。
+- **结构化检索与全文搜索**：支持布尔逻辑、通配符、正则、大小/时间/属性/拼音过滤及多键排序；可选 Tantivy 全文检索支持纯文本、代码与 PDF/Office 文档。
+- **原生桌面体验**：虚拟滚动结果表、中英双语、中文 IME 适配、Windows 回收站视图与原生文件操作。
+- **严格权限边界**：命名管道拒绝远程客户端并按调用方访问令牌鉴权；服务只读，文件写操作仅在免提权桌面端经 `IFileOperation` 执行。
 
 ## 快速开始
 
 ### 环境要求
 
-- Windows 10 / 11（x64）与 PowerShell 7+
-- Rust nightly（见 `rust-toolchain.toml`；`x86_64-pc-windows-msvc`）
+- Windows 10 / 11（x64）、PowerShell 7+
+- Rust nightly（见 [rust-toolchain.toml](rust-toolchain.toml)，`x86_64-pc-windows-msvc`）
+- NSH CLI 加入 `PATH`（版本锁定见 [前端与 NSH](docs/engineering/frontend.md)）
 - WiX Toolset v5（构建安装包）
 
-### 本地开发与运行
+### 运行与构建
 
 ```powershell
-# 控制台模式启动后台索引服务
+# 启动后台索引服务（开发控制台模式）
 cargo run -p cairn-service -- --console
 
 # 启动桌面客户端
 cargo run --profile dev-ui -p cairn-app
 
-# 命令行检索与状态查询
+# 命令行状态与检索
 cargo run -p cairn-cli -- --status
 cargo run -p cairn-cli -- "ext:rs" --max 50 --sort size-desc
-```
 
-### 构建与打包发布
-
-```powershell
+# 发布构建与打包（输出至 dist/）
 cargo build --workspace --release
 cargo run -p xtask --features package -- package
 ```
 
-打包产物输出至 `dist/`，包含 `CairnSetup.exe`、`cairn.msi` 与 `SHA256SUMS.txt`。完整发布规程见[打包与发布](docs/engineering/release.md)。
+### 本地验证
 
-## 验证
+```powershell
+cargo xtask verify          # fmt、8 项仓库门禁、clippy 与 workspace 测试
+cargo xtask check           # 仅运行 8 项仓库门禁
+cargo deny check            # 许可证与依赖安全策略
+```
 
-| 命令 | 覆盖范围 |
-| --- | --- |
-| `cargo fmt --all --check` | 格式规则 |
-| `cargo clippy --workspace --all-targets --all-features -- -D warnings` | 静态检查，零警告 |
-| `$env:RUSTDOCFLAGS="-D warnings"; cargo doc --workspace --all-features --no-deps` | 文档链接与警告 |
-| `cargo deny check` | 许可证、漏洞与 yanked 依赖 |
-| `cargo xtask check` | 全部仓库门禁（详见 [testing.md](docs/engineering/testing.md)） |
-| `cargo xtask verify` | 一次执行 fmt、仓库门禁、clippy 与 workspace 测试 |
-
-`#[ignore]` 用例及 Worker 端到端测试入口见 [testing.md](docs/engineering/testing.md)。
+更多测试分层、NSH 实窗测试与 `#[ignore]` 入口见 [testing.md](docs/engineering/testing.md)。
 
 ## 仓库结构
 
-| Crate | 职责 |
-| --- | --- |
-| `cairn-core` | 查询语法 AST、过滤评估、自然排序与目录大小聚合 |
-| `cairn-protocol` | Named Pipe 帧协议、Postcard 载荷与状态数据结构 |
-| `cairn-ntfs` | NTFS 引导扇区、`$MFT` 记录、Runlist 与 USN 日志解析 |
-| `cairn-content` | Tantivy 全文索引与 CJK 分词器 |
-| `cairn-client` | 异步 Named Pipe 客户端、版本握手与错误分类 |
-| `cairn-service` | `CairnService` 系统服务、多卷同步引擎、会话缓存与调用方鉴权 |
-| `cairn-worker` | 文档文本提取、扩展属性解析与索引写入隔离子进程 |
-| `cairn-app` | GPUI Kit 桌面客户端、虚拟表格与 Shell 集成 |
-| `cairn-cli` | 命令行检索与 CSV / JSON 导出工具 |
-| `cairn-ui` | 共享品牌、主题令牌与组件主题适配 |
-| `cairn-setup` | GPUI 安装/卸载前端与 MSI 载荷 |
-| `cairn-setup-bin` | `CairnSetup.exe` 与 `CairnUninstall.exe` 入口 |
-| `cairn-install-guard` | `CairnInstallGuard.exe` MSI 安装目录校验入口 |
-
 | 目录 | 职责 |
 | --- | --- |
-| `xtask/` | 国际化对齐校验、基准测试与 WiX 安装包构建自动化 |
-| `assets/icons/` | 应用图标与标题栏花标母版、固定阶梯光栅图标资产 |
-| `docs/` | 产品规格、工程架构与外部调研文档 |
+| `crates/` | Rust 工作区（引擎、协议、NTFS、服务、Worker、桌面后端、CLI、安装器；分层约束见 [architecture.md](docs/engineering/architecture.md)） |
+| `desktop/` | NSH 搜索与安装维护界面、主题与文案、原生扩展（`ext/`）与实窗测试 |
+| `xtask/` | 仓库门禁、性能基准与 WiX 安装包构建 |
+| `assets/` | 图标、字体与空态插图 |
+| `docs/` | 产品规格、工程规范与外部调研 |
 
-## 文档
+## 文档导航
 
 | 文档 | 范围 |
 | --- | --- |
-| [产品规格](docs/SPEC.md) | 产品范围、需求 ID、性能预算与验收标准 |
-| [界面与交互](docs/product/ui.md) | 窗口布局、设计令牌、键盘导航与无障碍规范 |
-| [查询语法](docs/product/search-syntax.md) | 布尔表达式、宏、属性过滤与全文检索语法 |
-| [品牌资产](docs/product/brand.md) | 图标母版、光栅尺寸阶梯与使用位置 |
-| [系统架构](docs/engineering/architecture.md) | Crate 边界、进程拓扑与物理存储布局 |
-| [索引与同步](docs/engineering/indexing.md) | `$MFT` / USN、文件夹源、内容索引、扩展属性与只读日志 |
-| [前端与 GPUI](docs/engineering/frontend.md) | GPUI 布局、窗口生命周期与 IME 工程约束 |
-| [IPC 与安全](docs/engineering/ipc-security.md) | 协议帧限制、管道 ACL、调用方令牌鉴权与配置保护 |
-| [性能与基准](docs/engineering/performance.md) | 非功能指标、内存与流式设计约束、基准方法与实测数据 |
-| [测试与门禁](docs/engineering/testing.md) | 仓库门禁、测试分层、`#[ignore]` 台账与人工验证清单 |
-| [打包与发布](docs/engineering/release.md) | GPUI Setup、WiX MSI、自动发版与版本登记 |
-| [第三方补丁](docs/engineering/third-party-patches.md) | 受补丁第三方依赖的固定、差异审计与升级流程 |
-| [研究与竞品](docs/research/README.md) | 外部产品调研与证据索引 |
-| [变更日志](CHANGELOG.md) | 用户可见版本变更记录 |
-| [贡献指南（English）](CONTRIBUTING.md) | 开发环境、工程规范与 PR 流程 |
+| [产品规格](docs/SPEC.md) | 产品目标、需求 ID、优先级与验收标准 |
+| [界面与交互](docs/product/ui.md) | 布局、交互契约、视觉约束与动效原则 |
+| [查询语法](docs/product/search-syntax.md) | 运算符、修饰符、过滤函数与宏 |
+| [品牌资产](docs/product/brand.md) | 图标母版、光栅阶梯与使用位置 |
+| [系统架构](docs/engineering/architecture.md) | Workspace 分层、进程权限隔离与存储路径 |
+| [索引与同步](docs/engineering/indexing.md) | `$MFT`/USN、锁序、文件夹源、内容与属性索引 |
+| [前端与 NSH](docs/engineering/frontend.md) | 入口封装、锁定约束、状态归属与本地命令 |
+| [IPC 与安全](docs/engineering/ipc-security.md) | 管道协议、错误码、ACL/特权与安全基线 |
+| [性能与基准](docs/engineering/performance.md) | NFR、内存模型、测量口径与基线实测 |
+| [测试与门禁](docs/engineering/testing.md) | 仓库门禁、测试分层、夹具偏移与 `#[ignore]` 台账 |
+| [打包与发布](docs/engineering/release.md) | MSI/Setup 打包、更新链路、自动发版与版本登记 |
+| [竞品研究](docs/research/README.md) | 外部产品研究与权威出处索引 |
+| [变更日志](CHANGELOG.md) | 用户可见版本变更 |
+| [贡献指南](CONTRIBUTING.md) | 开发环境、工程规范与 PR 流程 |
 
 ## 许可证
 
