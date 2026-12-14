@@ -4,6 +4,8 @@ All notable user-facing changes to Cairn are documented in this file.
 
 ## Unreleased
 
+## [0.1.4] - 2026-12-14
+
 ### Improvements
 
 - Rebuild the search window, installer, and uninstaller on Native Shell (NSH). Search scope is chosen from the scope selector at the left of the search box instead of a separate chip.
