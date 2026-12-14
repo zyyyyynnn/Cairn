@@ -561,6 +561,7 @@ fn escape_workflow(value: &str, title: bool) -> String {
 
 #[cfg(test)]
 mod tests {
+    use super::super::strip_ansi;
     use super::*;
 
     fn record(name: &str, status: StepStatus, elapsed: Duration, detail: &str) -> StepRecord {
@@ -572,25 +573,6 @@ mod tests {
             repro: Some(format!("cargo xtask check-{name}")),
             error: (status == StepStatus::Fail).then(|| format!("crates/foo.rs:12: {detail}")),
         }
-    }
-
-    fn strip_ansi(value: &str) -> String {
-        let mut out = String::with_capacity(value.len());
-        let mut chars = value.chars();
-        while let Some(character) = chars.next() {
-            if character != '\x1b' {
-                out.push(character);
-                continue;
-            }
-            if chars.next() == Some('[') {
-                for code in chars.by_ref() {
-                    if code.is_ascii_alphabetic() {
-                        break;
-                    }
-                }
-            }
-        }
-        out
     }
 
     #[test]

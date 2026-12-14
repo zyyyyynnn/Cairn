@@ -3,7 +3,7 @@
 // SPDX-License-Identifier: Apache-2.0
 
 //! Test-quality gate: AST-driven checks for silent skips, bare `is_err` assertions,
-//! real sleeps, conditional assertions and raw GPUI color literals.
+//! real sleeps and conditional assertions.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
@@ -14,8 +14,8 @@ use syn::punctuated::Punctuated;
 use syn::spanned::Spanned;
 use syn::visit::{self, Visit};
 use syn::{
-    Attribute, Expr, ExprCall, ExprIf, ExprLit, ExprStruct, Field, File, ForeignItem, ImplItem,
-    Item, Lit, Meta, StmtMacro, Token, TraitItem, Variant,
+    Attribute, Expr, ExprCall, ExprIf, ExprLit, Field, File, ForeignItem, ImplItem, Item, Lit,
+    Meta, StmtMacro, Token, TraitItem, Variant,
 };
 
 use crate::gate_common::{
@@ -23,14 +23,10 @@ use crate::gate_common::{
 };
 use crate::visibility::has_cfg_test;
 
-const THEME_REL: &str = "crates/cairn-ui/src/theme.rs";
-
 const SILENT_SKIP_EXEMPTIONS: &[(&str, &str)] = &[];
 
 const BARE_IS_ERR_BASELINE: &[(&str, usize)] = &[
-    ("crates/cairn-app/src/shell/bin_commands.rs", 1),
-    ("crates/cairn-app/src/shell/os.rs", 8),
-    ("crates/cairn-app/src/shell/settings.rs", 1),
+    ("crates/cairn-desktop/src/os.rs", 7),
     ("crates/cairn-cli/src/tests.rs", 3),
     ("crates/cairn-ntfs/src/boot_sector.rs", 5),
     ("crates/cairn-ntfs/src/mft_reader/mod.rs", 2),
@@ -200,13 +196,11 @@ fn if_chain_has_final_else(if_expr: &ExprIf) -> bool {
     }
 }
 
-struct FnVisitor<'a> {
-    in_test: bool,
-    rel: &'a str,
+#[derive(Default)]
+struct FnVisitor {
     is_err_lines: Vec<usize>,
     sleep_lines: Vec<usize>,
     cond_lines: Vec<usize>,
-    color_lines: Vec<usize>,
     skip_lines: Vec<usize>,
     has_return: bool,
     cond_depth: usize,
@@ -214,23 +208,7 @@ struct FnVisitor<'a> {
     fn_has_ci_guard: bool,
 }
 
-impl FnVisitor<'_> {
-    fn new(in_test: bool, start_paused: bool, rel: &str) -> FnVisitor<'_> {
-        FnVisitor {
-            in_test,
-            rel,
-            is_err_lines: Vec::new(),
-            sleep_lines: Vec::new(),
-            cond_lines: Vec::new(),
-            color_lines: Vec::new(),
-            skip_lines: Vec::new(),
-            has_return: false,
-            cond_depth: 0,
-            tokio_paused: start_paused,
-            fn_has_ci_guard: false,
-        }
-    }
-
+impl FnVisitor {
     fn record_macro(&mut self, mac: &syn::Macro) {
         let Some(name) = macro_name(mac) else {
             return;
@@ -239,30 +217,28 @@ impl FnVisitor<'_> {
         match name.as_str() {
             "assert" => {
                 if let Some(args) = macro_args(mac)
-                    && self.in_test
                     && args
                         .first()
                         .is_some_and(|expr| is_err_polarity(expr) == Some(true))
                 {
                     self.is_err_lines.push(line);
                 }
-                if self.in_test && self.cond_depth > 0 {
+                if self.cond_depth > 0 {
                     self.cond_lines.push(line);
                 }
             }
             "assert_eq" | "assert_ne" => {
                 if let Some(args) = macro_args(mac)
                     && let (Some(left), Some(right)) = (args.first(), args.iter().nth(1))
-                    && self.in_test
                     && is_err_assertion(&name, left, right)
                 {
                     self.is_err_lines.push(line);
                 }
-                if self.in_test && self.cond_depth > 0 {
+                if self.cond_depth > 0 {
                     self.cond_lines.push(line);
                 }
             }
-            "eprintln" | "println" if self.in_test => {
+            "eprintln" | "println" => {
                 let lower = mac.tokens.to_string().to_lowercase();
                 if lower.contains("skip") || lower.contains("not exercised") {
                     self.skip_lines.push(line);
@@ -284,28 +260,11 @@ impl FnVisitor<'_> {
         } else if path_ends_with(&path, &["time", "resume"]) {
             self.tokio_paused = false;
         }
-        if !self.in_test {
-            return;
-        }
         let thread_sleep = path_ends_with(&path, &["thread", "sleep"]);
         let tokio_sleep = path_ends_with(&path, &["time", "sleep"])
             || path_ends_with(&path, &["time", "sleep_until"]);
         if thread_sleep || (tokio_sleep && !self.tokio_paused) {
             self.sleep_lines.push(call.span().start().line);
-        }
-    }
-
-    fn record_struct(&mut self, expr: &ExprStruct) {
-        if self.in_test || self.rel == THEME_REL {
-            return;
-        }
-        if expr
-            .path
-            .segments
-            .last()
-            .is_some_and(|segment| segment.ident == "Hsla" || segment.ident == "Rgba")
-        {
-            self.color_lines.push(expr.span().start().line);
         }
     }
 
@@ -330,7 +289,7 @@ impl FnVisitor<'_> {
     }
 }
 
-impl<'ast> Visit<'ast> for FnVisitor<'_> {
+impl<'ast> Visit<'ast> for FnVisitor {
     fn visit_expr(&mut self, expr: &'ast Expr) {
         match expr {
             Expr::If(if_expr) => {
@@ -403,11 +362,6 @@ impl<'ast> Visit<'ast> for FnVisitor<'_> {
                 visit::visit_expr_call(self, call);
                 return;
             }
-            Expr::Struct(expr_struct) => {
-                self.record_struct(expr_struct);
-                visit::visit_expr_struct(self, expr_struct);
-                return;
-            }
             Expr::Closure(closure) => {
                 self.isolated(|visitor| visit::visit_expr_closure(visitor, closure));
                 return;
@@ -442,15 +396,18 @@ fn run_fn(
     rel: &str,
     out: &mut FileScan,
 ) {
-    let mut visitor = FnVisitor::new(is_test, attr_start_paused(attrs), rel);
+    if !is_test {
+        return;
+    }
+    let mut visitor = FnVisitor {
+        tokio_paused: attr_start_paused(attrs),
+        ..FnVisitor::default()
+    };
     visitor.visit_block(block);
     out.is_err += visitor.is_err_lines.len();
     out.sleep += visitor.sleep_lines.len();
     out.cond += visitor.cond_lines.len();
-    out.failures.extend(visitor.color_lines.iter().map(|line| {
-        format!("{rel}:{line}: raw GPUI color literal; use cairn_ui::theme semantic tokens")
-    }));
-    if is_test && !visitor.skip_lines.is_empty() && visitor.has_return && !visitor.fn_has_ci_guard {
+    if !visitor.skip_lines.is_empty() && visitor.has_return && !visitor.fn_has_ci_guard {
         if SILENT_SKIP_EXEMPTIONS
             .iter()
             .any(|&(exempt_rel, exempt_name)| exempt_rel == rel && exempt_name == name)
@@ -463,14 +420,6 @@ fn run_fn(
             ));
         }
     }
-}
-
-fn run_production_expr(expr: &Expr, rel: &str, out: &mut FileScan) {
-    let mut visitor = FnVisitor::new(false, true, rel);
-    visitor.visit_expr(expr);
-    out.failures.extend(visitor.color_lines.iter().map(|line| {
-        format!("{rel}:{line}: raw GPUI color literal; use cairn_ui::theme semantic tokens")
-    }));
 }
 
 fn walk_items(items: &[Item], parent_test: bool, rel: &str, out: &mut FileScan) {
@@ -497,52 +446,33 @@ fn walk_item(item: &Item, parent_test: bool, rel: &str, out: &mut FileScan) {
         }
         Item::Impl(i) => {
             for impl_item in &i.items {
-                match impl_item {
-                    ImplItem::Fn(f) => run_fn(
+                if let ImplItem::Fn(f) = impl_item {
+                    run_fn(
                         &f.sig.ident.to_string(),
                         &f.attrs,
                         &f.block,
                         test_item || has_cfg_test(&f.attrs) || is_test_fn(&f.attrs),
                         rel,
                         out,
-                    ),
-                    ImplItem::Const(c) if !(test_item || has_cfg_test(&c.attrs)) => {
-                        run_production_expr(&c.expr, rel, out);
-                    }
-                    _ => {}
+                    );
                 }
             }
         }
         Item::Trait(t) => {
             for trait_item in &t.items {
-                match trait_item {
-                    TraitItem::Fn(f) => {
-                        if let Some(block) = &f.default {
-                            run_fn(
-                                &f.sig.ident.to_string(),
-                                &f.attrs,
-                                block,
-                                test_item || has_cfg_test(&f.attrs) || is_test_fn(&f.attrs),
-                                rel,
-                                out,
-                            );
-                        }
-                    }
-                    TraitItem::Const(c)
-                        if !(test_item || has_cfg_test(&c.attrs))
-                            && let Some((_, expr)) = &c.default =>
-                    {
-                        run_production_expr(expr, rel, out);
-                    }
-                    _ => {}
+                if let TraitItem::Fn(f) = trait_item
+                    && let Some(block) = &f.default
+                {
+                    run_fn(
+                        &f.sig.ident.to_string(),
+                        &f.attrs,
+                        block,
+                        test_item || has_cfg_test(&f.attrs) || is_test_fn(&f.attrs),
+                        rel,
+                        out,
+                    );
                 }
             }
-        }
-        Item::Const(c) if !test_item => {
-            run_production_expr(&c.expr, rel, out);
-        }
-        Item::Static(s) if !test_item => {
-            run_production_expr(&s.expr, rel, out);
         }
         _ => {}
     }
@@ -784,7 +714,7 @@ pub(crate) fn check_tests_with_inventory(
         .into_iter()
         .filter_map(|file| {
             let rel = normalize_rel(workspace, &file);
-            rel.starts_with("crates/").then_some((file, rel))
+            (rel.starts_with("crates/") || rel.starts_with("desktop/ext/")).then_some((file, rel))
         })
         .collect();
     let scanned_files = crate::gate_common::parallel_try_map(&crate_files, |(file, rel)| {
@@ -981,19 +911,12 @@ mod tests {
     }
 
     #[test]
-    fn impl_and_trait_members_respect_cfg_test_and_production_constants() {
+    fn impl_and_trait_methods_respect_cfg_test() {
         let helper = "struct S;\nimpl S {\n    #[cfg(test)]\n    fn helper(res: Result<u8, u8>) { assert!(res.is_err()); }\n}\n";
         assert_eq!(scan("crates/demo/src/lib.rs", helper).is_err, 1);
 
-        let inherent = "struct S;\nimpl S {\n    const C: usize = { let _ = Hsla { h: 0.0, s: 0.0, l: 0.0, a: 1.0 }; 0 };\n}\n";
-        assert_eq!(scan("crates/demo/src/lib.rs", inherent).failures.len(), 1);
-
-        let trait_const =
-            "trait T {\n    const C: usize = { let _ = Rgba { r: 0, g: 0, b: 0, a: 0 }; 0 };\n}\n";
-        assert_eq!(
-            scan("crates/demo/src/lib.rs", trait_const).failures.len(),
-            1
-        );
+        let default = "trait T {\n    #[cfg(test)]\n    fn helper(res: Result<u8, u8>) { assert!(res.is_err()); }\n}\n";
+        assert_eq!(scan("desktop/ext/demo/src/lib.rs", default).is_err, 1);
     }
 
     #[test]
@@ -1038,23 +961,6 @@ mod tests {
         assert_eq!(scan("crates/demo/src/lib.rs", production).is_err, 0);
         let leading_use = "#[cfg(test)]\nuse std::fmt;\nfn live() {\n    assert!(Err::<u8, u8>(1).is_err());\n}\n";
         assert_eq!(scan("crates/demo/src/lib.rs", leading_use).is_err, 0);
-    }
-
-    #[test]
-    fn raw_color_literals_are_rejected_only_in_production() {
-        let literal = "fn f() -> Hsla { Hsla { h: 0.0, s: 0.0, l: 0.0, a: 1.0 } }";
-        let source = format!(
-            "{literal}\n#[cfg(test)]\nmod tests {{\n    fn t() -> Rgba {{ Rgba {{ r: 0, g: 0, b: 0, a: 0 }} }}\n}}\n"
-        );
-        let production = scan("crates/demo/src/lib.rs", &source);
-        assert_eq!(production.failures.len(), 1);
-        assert!(production.failures[0].contains("cairn_ui::theme"));
-        assert!(scan(THEME_REL, literal).failures.is_empty());
-        let signature_only = scan(
-            "crates/demo/src/lib.rs",
-            "fn g() -> Hsla { crate::tokens::surface() }\n",
-        );
-        assert!(signature_only.failures.is_empty());
     }
 
     #[test]

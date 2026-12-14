@@ -111,7 +111,7 @@ pub(crate) fn check_sources(
     } else {
         violations.push(format!("{TESTING_DOC} is missing"));
     }
-    if workspace.join("crates/shared").is_dir() {
+    if workspace.join("crates/cairn-shared").is_dir() {
         violations.extend(super::source_scan::include_inventory_violations(
             &actual_includes,
         ));

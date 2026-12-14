@@ -60,19 +60,20 @@ pub(crate) struct WorkspaceInventory {
 
 impl WorkspaceInventory {
     pub(crate) fn collect(workspace: &Path) -> Result<Self, String> {
-        let mut rust_files: Vec<PathBuf> = crate::hygiene_check::collect_rust_files(workspace)?
+        let mut files: Vec<PathBuf> = crate::hygiene_check::collect_source_files(workspace)?
             .into_iter()
             .map(|file| xtask::versioning::normalize_path(&file))
             .collect();
-        rust_files.sort();
-        rust_files.dedup();
-        let entries = parallel_try_map(&rust_files, |file| {
+        files.sort();
+        files.dedup();
+        let entries = parallel_try_map(&files, |file| {
             let text =
                 std::fs::read_to_string(file).map_err(|err| format!("{}: {err}", file.display()));
             Ok((file.clone(), text.map(std::sync::Arc::new)))
         })?;
+        files.retain(|file| file.extension().is_some_and(|ext| ext == "rs"));
         Ok(Self {
-            rust_files,
+            rust_files: files,
             contents: entries.into_iter().collect(),
         })
     }
@@ -99,8 +100,8 @@ impl WorkspaceInventory {
 
     pub(crate) fn files_under(&self, dir: &Path) -> Vec<PathBuf> {
         let normalized = xtask::versioning::normalize_path(dir);
-        self.rust_files
-            .iter()
+        self.contents
+            .keys()
             .filter(|file| file.starts_with(&normalized))
             .cloned()
             .collect()
@@ -115,6 +116,34 @@ pub(crate) fn normalize_rel(workspace: &Path, path: &Path) -> String {
         .unwrap_or(&norm_path)
         .to_string_lossy()
         .replace('\\', "/")
+}
+
+pub(crate) const DESKTOP_APP: &str = "desktop";
+
+pub(crate) fn catalog_owners(workspace: &Path) -> Vec<(String, PathBuf)> {
+    let mut owners: Vec<(String, PathBuf)> = Vec::new();
+    let desktop = workspace.join(DESKTOP_APP);
+    if desktop.join("locales").is_dir() {
+        owners.push((DESKTOP_APP.to_string(), desktop));
+    }
+    let mut crates: Vec<PathBuf> = std::fs::read_dir(workspace.join("crates"))
+        .map(|entries| {
+            entries
+                .filter_map(Result::ok)
+                .map(|entry| entry.path())
+                .filter(|path| path.is_dir() && path.join("locales").is_dir())
+                .collect()
+        })
+        .unwrap_or_default();
+    crates.sort();
+    owners.extend(crates.into_iter().map(|dir| {
+        let name = dir.file_name().map_or_else(
+            || dir.to_string_lossy().to_string(),
+            |name| name.to_string_lossy().to_string(),
+        );
+        (name, dir)
+    }));
+    owners
 }
 
 pub(crate) fn is_standalone_test_file(rel: &str) -> bool {
@@ -196,49 +225,6 @@ pub(crate) fn zero_baseline_ratchet(
         if actual.get(*rel).copied().unwrap_or(0) == 0 {
             errors.push(format!(
                 "{rel}: stale ratchet entry of {base} {kind} but the file has none"
-            ));
-        }
-    }
-    errors
-}
-
-pub(crate) fn capped_ratchet(
-    kind: &str,
-    guidance: &str,
-    max: usize,
-    actual: &BTreeMap<String, usize>,
-    baseline: &[(&str, usize)],
-) -> Vec<String> {
-    let mut errors = duplicate_baseline_keys(baseline);
-    let mut declared: BTreeMap<&str, usize> = BTreeMap::new();
-    for &(rel, count) in baseline {
-        if count <= max {
-            errors.push(format!(
-                "{rel}: {kind} baseline {count} is within the {max} cap; remove the entry instead of keeping a capped value"
-            ));
-        } else {
-            declared.insert(rel, count);
-        }
-    }
-    for (rel, &count) in actual {
-        match declared.get(rel.as_str()) {
-            None if count > max => errors.push(format!(
-                "{rel}: {kind} is {count} lines (max {max}); {guidance}"
-            )),
-            None => {}
-            Some(&base) if count > base => errors.push(format!(
-                "{rel}: {kind} grew from baseline {base} to {count}; {guidance}"
-            )),
-            Some(&base) if count < base => errors.push(format!(
-                "{rel}: {kind} dropped from baseline {base} to {count}; refresh the ratchet baseline"
-            )),
-            Some(_) => {}
-        }
-    }
-    for (rel, &base) in &declared {
-        if !actual.contains_key(*rel) {
-            errors.push(format!(
-                "{rel}: stale {kind} baseline of {base} but the file has none"
             ));
         }
     }
@@ -339,61 +325,6 @@ mod tests {
             errors
                 .iter()
                 .any(|error| error.contains("stale ratchet entry"))
-        );
-    }
-
-    #[test]
-    fn capped_ratchet_rejects_duplicates_and_in_cap_baselines() {
-        let actual = BTreeMap::from([("a.rs".to_string(), 1200)]);
-        let duplicate: &[(&str, usize)] = &[("a.rs", 1201), ("a.rs", 1202)];
-        let errors = capped_ratchet("production code", "split it", 1000, &actual, duplicate);
-        assert!(errors.iter().any(|error| error.contains("duplicate")));
-
-        let within_cap: &[(&str, usize)] = &[("a.rs", 1000)];
-        let errors = capped_ratchet("production code", "split it", 1000, &actual, within_cap);
-        assert!(
-            errors
-                .iter()
-                .any(|error| error.contains("remove the entry"))
-        );
-    }
-
-    #[test]
-    fn capped_ratchet_reports_over_cap_growth_and_stale_entries() {
-        let baseline: &[(&str, usize)] = &[("crates/a/src/lib.rs", 1200)];
-        let mut actual = BTreeMap::from([
-            ("crates/a/src/lib.rs".to_string(), 1201),
-            ("crates/b/src/lib.rs".to_string(), 1001),
-            ("crates/c/src/lib.rs".to_string(), 1000),
-        ]);
-        let errors = capped_ratchet("production code", "split it", 1000, &actual, baseline);
-        assert_eq!(errors.len(), 2);
-        assert!(errors.iter().any(|error| error.contains("is 1001 lines")));
-        assert!(
-            errors
-                .iter()
-                .any(|error| error.contains("grew from baseline"))
-        );
-
-        actual.insert("crates/a/src/lib.rs".to_string(), 1199);
-        let errors = capped_ratchet("production code", "split it", 1000, &actual, baseline);
-        assert!(
-            errors
-                .iter()
-                .any(|error| error.contains("dropped from baseline"))
-        );
-
-        let errors = capped_ratchet(
-            "production code",
-            "split it",
-            1000,
-            &BTreeMap::new(),
-            baseline,
-        );
-        assert!(
-            errors
-                .iter()
-                .any(|error| error.contains("stale production code"))
         );
     }
 

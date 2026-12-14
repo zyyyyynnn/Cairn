@@ -3,9 +3,8 @@
 // SPDX-License-Identifier: Apache-2.0
 
 //! Source-size gate: the whole file stays under 2000 lines and production code (test modules
-//! stripped) stays under 1000 lines, with an exact ratchet for historical overruns.
+//! stripped) stays under 1000 lines.
 
-use std::collections::BTreeMap;
 #[cfg(test)]
 use std::fs;
 use std::path::Path;
@@ -14,42 +13,15 @@ use syn::punctuated::Punctuated;
 use syn::spanned::Spanned;
 use syn::{Fields, ImplItem, Item, TraitItem};
 
-use crate::gate_common::{capped_ratchet, is_standalone_test_file, item_attrs, normalize_rel};
+use crate::gate_common::{is_standalone_test_file, item_attrs, normalize_rel};
 use crate::visibility::has_cfg_test;
 
 const MAX_LINES: usize = 2000;
 const MAX_PROD_LINES: usize = 1000;
 
-const PROD_BASELINE: &[(&str, usize)] = &[
-    ("crates/cairn-app/src/shell/os.rs", 1117),
-    ("crates/cairn-setup/src/view.rs", 1123),
-];
-
 pub(crate) fn check_size_with_inventory(
     workspace: &Path,
     inventory: &crate::gate_common::WorkspaceInventory,
-) -> Result<String, String> {
-    check_with_baseline_inventory(workspace, inventory, PROD_BASELINE)
-}
-
-#[cfg(test)]
-fn check_with_baseline(workspace: &Path, baseline: &[(&str, usize)]) -> Result<(), String> {
-    check_with_baseline_summary(workspace, baseline).map(|_| ())
-}
-
-#[cfg(test)]
-fn check_with_baseline_summary(
-    workspace: &Path,
-    baseline: &[(&str, usize)],
-) -> Result<String, String> {
-    let inventory = crate::gate_common::WorkspaceInventory::collect(workspace)?;
-    check_with_baseline_inventory(workspace, &inventory, baseline)
-}
-
-fn check_with_baseline_inventory(
-    workspace: &Path,
-    inventory: &crate::gate_common::WorkspaceInventory,
-    baseline: &[(&str, usize)],
 ) -> Result<String, String> {
     let files = inventory.rust_files().to_vec();
 
@@ -73,7 +45,6 @@ fn check_with_baseline_inventory(
 
     let mut errors = Vec::new();
     let mut largest: (usize, String) = (0, String::new());
-    let mut production: BTreeMap<String, usize> = BTreeMap::new();
     for (rel, count, prod, standalone_public) in stats {
         if count > MAX_LINES {
             errors.push(format!("{rel}: {count} lines (max {MAX_LINES})"));
@@ -86,17 +57,14 @@ fn check_with_baseline_inventory(
                 "{rel}: standalone test file exposes production item {public_item}"
             ));
         }
-        if let Some(prod_lines) = prod {
-            production.insert(rel, prod_lines);
+        if let Some(lines) = prod
+            && lines > MAX_PROD_LINES
+        {
+            errors.push(format!(
+                "{rel}: production code is {lines} lines (max {MAX_PROD_LINES}); split the module or reduce production lines"
+            ));
         }
     }
-    errors.extend(capped_ratchet(
-        "production code",
-        "split the module or reduce production lines",
-        MAX_PROD_LINES,
-        &production,
-        baseline,
-    ));
 
     if !errors.is_empty() {
         return Err(format!(
@@ -404,6 +372,11 @@ mod tests {
         source
     }
 
+    fn check_size(workspace: &Path) -> Result<String, String> {
+        let inventory = crate::gate_common::WorkspaceInventory::collect(workspace)?;
+        check_size_with_inventory(workspace, &inventory)
+    }
+
     fn production_of(source: &str) -> usize {
         let parsed = syn::parse_file(source).expect("parse fixture");
         production_lines(&parsed, source.lines().count())
@@ -414,11 +387,11 @@ mod tests {
         let temp = workspace();
         let src = temp.path().join("crates").join("demo").join("src");
         fs::write(src.join("ok.rs"), file_with_prod_and_test(900, 1097)).expect("write at limit");
-        check_with_baseline(temp.path(), &[]).expect("a file at the limit passes");
+        check_size(temp.path()).expect("a file at the limit passes");
 
         fs::write(src.join("big.rs"), file_with_prod_and_test(900, 1098))
             .expect("write over limit");
-        let err = check_with_baseline(temp.path(), &[]).expect_err("an oversized file must fail");
+        let err = check_size(temp.path()).expect_err("an oversized file must fail");
         assert!(
             err.contains("big.rs"),
             "the error must name the file: {err}"
@@ -430,7 +403,7 @@ mod tests {
         let temp = workspace();
         let src = temp.path().join("crates").join("demo").join("src");
         fs::write(src.join("notes.md"), "x\n".repeat(MAX_LINES + 1)).expect("write markdown");
-        check_with_baseline(temp.path(), &[]).expect("only Rust sources are gated");
+        check_size(temp.path()).expect("only Rust sources are gated");
     }
 
     #[test]
@@ -441,8 +414,7 @@ mod tests {
             "[workspace]\nmembers = [\"crates/demo\", \"xtask\"]\n",
         )
         .expect("root manifest");
-        let err = check_with_baseline(temp.path(), &[])
-            .expect_err("a missing member source root must fail");
+        let err = check_size(temp.path()).expect_err("a missing member source root must fail");
         assert!(
             err.contains("crates") && err.contains("demo"),
             "the error must name the missing member: {err}"
@@ -457,7 +429,7 @@ mod tests {
             "pub fn exposed() {}\n",
         )
         .expect("write exposed tests");
-        let err = check_with_baseline(temp.path(), &[]).expect_err("public items must fail");
+        let err = check_size(temp.path()).expect_err("public items must fail");
         assert!(
             err.contains("exposes production item pub fn exposed"),
             "{err}"
@@ -468,7 +440,7 @@ mod tests {
             "pub(crate) fn hidden_prod() {}\n",
         )
         .expect("write pub(crate) tests");
-        let err = check_with_baseline(temp.path(), &[]).expect_err("pub(crate) must fail");
+        let err = check_size(temp.path()).expect_err("pub(crate) must fail");
         assert!(
             err.contains("exposes production item pub(...) fn hidden_prod"),
             "{err}"
@@ -479,7 +451,7 @@ mod tests {
             "#[macro_export]\nmacro_rules! exported { () => {}; }\n",
         )
         .expect("write macro_export tests");
-        let err = check_with_baseline(temp.path(), &[]).expect_err("macro_export must fail");
+        let err = check_size(temp.path()).expect_err("macro_export must fail");
         assert!(err.contains("#[macro_export] exported"), "{err}");
 
         std::fs::write(
@@ -487,7 +459,7 @@ mod tests {
             "impl std::fmt::Display for super::ProdType { fn fmt(&self, _: &mut std::fmt::Formatter<'_>) -> std::fmt::Result { Ok(()) } }\n",
         )
         .expect("write foreign trait impl");
-        let err = check_with_baseline(temp.path(), &[]).expect_err("foreign trait impl must fail");
+        let err = check_size(temp.path()).expect_err("foreign trait impl must fail");
         assert!(err.contains("impl Display"), "{err}");
 
         std::fs::write(
@@ -495,7 +467,7 @@ mod tests {
             "struct LocalDouble;\nimpl std::fmt::Display for LocalDouble { fn fmt(&self, _: &mut std::fmt::Formatter<'_>) -> std::fmt::Result { Ok(()) } }\nimpl super::ProdType { #[cfg(test)] pub fn helper() {} }\n",
         )
         .expect("write cfg(test) impl method and local double");
-        check_with_baseline(temp.path(), &[])
+        check_size(temp.path())
             .expect("cfg(test) impl items and local test-double trait impls must pass");
     }
 
@@ -504,27 +476,8 @@ mod tests {
         let temp = workspace();
         let src = temp.path().join("crates").join("demo").join("src");
         fs::write(src.join("prod.rs"), file_with_prod_and_test(1001, 3)).expect("write");
-        let err =
-            check_with_baseline(temp.path(), &[]).expect_err("oversized production must fail");
+        let err = check_size(temp.path()).expect_err("oversized production must fail");
         assert!(err.contains("is 1001 lines"), "{err}");
-    }
-
-    #[test]
-    fn registered_baselines_ratchet_growth_and_drops() {
-        let temp = workspace();
-        let src = temp.path().join("crates").join("demo").join("src");
-        fs::write(src.join("prod.rs"), file_with_prod_and_test(1002, 3)).expect("write");
-        let baseline: &[(&str, usize)] = &[("crates/demo/src/prod.rs", 1001)];
-        let err = check_with_baseline(temp.path(), baseline).expect_err("growth must fail");
-        assert!(err.contains("grew from baseline 1001 to 1002"), "{err}");
-
-        let drop_baseline: &[(&str, usize)] = &[("crates/demo/src/prod.rs", 1003)];
-        let err = check_with_baseline(temp.path(), drop_baseline).expect_err("drops must fail");
-        assert!(err.contains("dropped from baseline 1003 to 1002"), "{err}");
-
-        let stale: &[(&str, usize)] = &[("crates/demo/src/absent.rs", 1100)];
-        let err = check_with_baseline(temp.path(), stale).expect_err("stale entries must fail");
-        assert!(err.contains("stale production code"), "{err}");
     }
 
     #[test]

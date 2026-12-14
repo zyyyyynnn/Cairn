@@ -2,18 +2,7 @@
 // Copyright (c) 2026 Cairn Contributors
 // SPDX-License-Identifier: Apache-2.0
 
-//! Static i18n validator.
-//!
-//! Three failure modes are checked, because each of them reaches the screen as a raw message
-//! id: the interface falls back to the key itself when a locale has no message for it.
-//!
-//!  - a key one locale defines and the other does not;
-//!  - a key the code asks for that no locale defines; and
-//!  - a key a locale defines that no code asks for.
-//!
-//! The last two need the crate's own source tree: a message id is a string literal in the
-//! crate, and the crate's locale files say which ids exist. Every crate that owns a `locales/`
-//! directory is checked, so the installer and the application cannot drift apart either.
+//! Each desktop entry and its native extension share their product's Fluent catalogs.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt::Write as _;
@@ -27,6 +16,7 @@ use crate::hygiene_check::{
 use xtask::versioning::normalize_path;
 
 const LOCALE_NAMES: [&str; 2] = ["zh-CN", "en-US"];
+const MAINTENANCE: &str = "cairn-setup";
 
 #[cfg(test)]
 pub(crate) fn check_i18n_summary(workspace: &Path) -> Result<String, String> {
@@ -39,67 +29,102 @@ pub(crate) fn check_i18n_with_inventory(
     inventory: &crate::gate_common::WorkspaceInventory,
 ) -> Result<String, String> {
     let mut report = String::new();
-    let mut checked = 0usize;
+    let catalogs = catalogs(workspace, inventory);
+    if catalogs.is_empty() {
+        return Err(format!(
+            "No directory owns a locales directory with {}.",
+            LOCALE_NAMES.join(" and ")
+        ));
+    }
 
-    for crate_dir in crate_dirs(workspace) {
-        let locales = crate_dir.join("locales");
-        if !locales.is_dir() {
-            continue;
-        }
-        checked += 1;
-        if let Err(problems) = check_crate(&crate_dir, &locales, inventory) {
+    let checked = catalogs.len();
+    for (owner, locales, sources) in catalogs {
+        if let Err(problems) = check_catalog(&owner, &locales, sources, inventory) {
             let _ = writeln!(report, "{problems}");
         }
     }
 
-    if checked == 0 {
-        return Err(format!(
-            "No crate under {:?} owns a locales directory with {}.",
-            workspace.join("crates"),
-            LOCALE_NAMES.join(" and ")
-        ));
-    }
     if !report.is_empty() {
         return Err(report.trim_end().to_string());
     }
 
     Ok(format!(
         "{checked} {} aligned ({} / {})",
-        xtask::output::plural(checked, "crate", "crates"),
+        xtask::output::plural(checked, "catalog", "catalogs"),
         LOCALE_NAMES[0],
         LOCALE_NAMES[1]
     ))
 }
 
-fn crate_dirs(workspace: &Path) -> Vec<PathBuf> {
-    let Ok(entries) = fs::read_dir(workspace.join("crates")) else {
-        return Vec::new();
-    };
-    let mut dirs: Vec<PathBuf> = entries
-        .filter_map(Result::ok)
-        .map(|entry| entry.path())
-        .filter(|path| path.is_dir())
-        .collect();
-    dirs.sort();
-    dirs
+fn catalogs(
+    workspace: &Path,
+    inventory: &crate::gate_common::WorkspaceInventory,
+) -> Vec<(String, PathBuf, Vec<PathBuf>)> {
+    crate::gate_common::catalog_owners(workspace)
+        .into_iter()
+        .map(|(owner, dir)| {
+            let sources = owner_sources(workspace, inventory, &owner, &dir);
+            (owner, dir.join("locales"), sources)
+        })
+        .collect()
 }
 
-fn check_crate(
-    crate_dir: &Path,
+fn owner_sources(
+    workspace: &Path,
+    inventory: &crate::gate_common::WorkspaceInventory,
+    owner: &str,
+    owner_dir: &Path,
+) -> Vec<PathBuf> {
+    match owner {
+        crate::gate_common::DESKTOP_APP => {
+            let mut sources = desktop_sources(workspace, inventory, false);
+            sources.extend(inventory.files_under(&workspace.join("crates/cairn-app/src")));
+            sources.extend(inventory.files_under(&workspace.join("crates/cairn-desktop/src")));
+            sources
+        }
+        MAINTENANCE => {
+            let mut sources = inventory.files_under(&owner_dir.join("src"));
+            sources.extend(desktop_sources(workspace, inventory, true));
+            sources
+        }
+        _ => inventory.files_under(&owner_dir.join("src")),
+    }
+}
+
+fn desktop_sources(
+    workspace: &Path,
+    inventory: &crate::gate_common::WorkspaceInventory,
+    maintenance: bool,
+) -> Vec<PathBuf> {
+    let desktop = workspace.join(crate::gate_common::DESKTOP_APP);
+    inventory
+        .files_under(&desktop)
+        .into_iter()
+        .filter(|file| {
+            let rel = crate::gate_common::normalize_rel(&desktop, file);
+            let in_maintenance = rel == "Setup.tsx"
+                || rel.starts_with("src/setup")
+                || rel.starts_with("ext/cairn-maintenance/");
+            maintenance == in_maintenance
+                && !crate::gate_common::is_standalone_test_file(&rel)
+                && !rel.ends_with(".test.tsx")
+                && !rel.ends_with(".test.ts")
+                && !rel.ends_with(".d.ts")
+        })
+        .collect()
+}
+
+fn check_catalog(
+    owner: &str,
     locales_dir: &Path,
+    sources: Vec<PathBuf>,
     inventory: &crate::gate_common::WorkspaceInventory,
 ) -> Result<(), String> {
-    let crate_name = crate_dir.file_name().map_or_else(
-        || crate_dir.to_string_lossy().to_string(),
-        |name| name.to_string_lossy().to_string(),
-    );
-
     let mut messages_by_locale: Vec<BTreeMap<String, BTreeSet<String>>> = Vec::new();
     let mut locale_sources = Vec::new();
     for locale in LOCALE_NAMES {
         let path = locales_dir.join(format!("{locale}.ftl"));
-        let source =
-            fs::read_to_string(&path).map_err(|e| format!("{crate_name}: {path:?}: {e}"))?;
+        let source = fs::read_to_string(&path).map_err(|e| format!("{owner}: {path:?}: {e}"))?;
         messages_by_locale.push(extract_messages(&source));
         locale_sources.push(source);
     }
@@ -115,7 +140,7 @@ fn check_crate(
     if !missing_in_en.is_empty() || !missing_in_zh.is_empty() {
         let _ = writeln!(
             problems,
-            "{crate_name}: the two locales are not aligned.\n  in {} but not {}: {missing_in_en:?}\n  in {} but not {}: {missing_in_zh:?}",
+            "{owner}: the two locales are not aligned.\n  in {} but not {}: {missing_in_en:?}\n  in {} but not {}: {missing_in_zh:?}",
             LOCALE_NAMES[0], LOCALE_NAMES[1], LOCALE_NAMES[1], LOCALE_NAMES[0]
         );
         return Err(problems);
@@ -125,7 +150,7 @@ fn check_crate(
         for key in ellipsis_violations(source) {
             let _ = writeln!(
                 problems,
-                "{crate_name}: {locale} message {key} uses an ellipsis outside ongoing status text."
+                "{owner}: {locale} message {key} uses an ellipsis outside ongoing status text."
             );
         }
     }
@@ -144,14 +169,14 @@ fn check_crate(
     if !var_mismatches.is_empty() {
         let _ = writeln!(
             problems,
-            "{crate_name}: placeholder variables differ between {} and {}:\n{}",
+            "{owner}: placeholder variables differ between {} and {}:\n{}",
             LOCALE_NAMES[0],
             LOCALE_NAMES[1],
             var_mismatches.join("\n")
         );
     }
 
-    let literals = collect_literals(&crate_dir.join("src"), inventory);
+    let literals = collect_literals(sources, inventory)?;
     let namespaces = namespaces(&zh);
 
     let undefined: Vec<&String> = literals
@@ -161,14 +186,10 @@ fn check_crate(
     if !undefined.is_empty() {
         let _ = writeln!(
             problems,
-            "{crate_name}: the code asks for message ids that no locale defines."
+            "{owner}: the code asks for message ids that no locale defines."
         );
         for literal in undefined {
-            let _ = writeln!(
-                problems,
-                "  {literal} ({})",
-                literals[literal].first().map_or("", String::as_str)
-            );
+            let _ = writeln!(problems, "  {literal} ({})", literals[literal].display());
         }
     }
 
@@ -181,7 +202,7 @@ fn check_crate(
     if !orphans.is_empty() {
         let _ = writeln!(
             problems,
-            "{crate_name}: the locale defines message ids that no code asks for."
+            "{owner}: the locale defines message ids that no code asks for."
         );
         for key in orphans {
             let _ = writeln!(problems, "  {key}");
@@ -320,7 +341,7 @@ fn is_message_shaped(literal: &str, namespaces: &BTreeSet<String>) -> bool {
     })
 }
 
-fn composition_prefixes(literals: &BTreeMap<String, Vec<String>>) -> Vec<String> {
+fn composition_prefixes(literals: &BTreeMap<String, PathBuf>) -> Vec<String> {
     let mut prefixes: Vec<String> = literals
         .keys()
         .filter_map(|literal| {
@@ -334,17 +355,15 @@ fn composition_prefixes(literals: &BTreeMap<String, Vec<String>>) -> Vec<String>
 }
 
 fn collect_literals(
-    src_dir: &Path,
+    sources: Vec<PathBuf>,
     inventory: &crate::gate_common::WorkspaceInventory,
-) -> BTreeMap<String, Vec<String>> {
+) -> Result<BTreeMap<String, PathBuf>, String> {
     let mut scanned_files = Vec::new();
     let mut excluded_files = BTreeSet::new();
     let mut excluded_dirs = BTreeSet::new();
 
-    for path in inventory.files_under(src_dir) {
-        let Ok(text) = inventory.text(&path) else {
-            continue;
-        };
+    for path in sources {
+        let text = inventory.text(&path)?;
         let scan = scan_source(&path, &text);
         if scan.whole_file_is_test {
             excluded_files.insert(normalize_path(&path));
@@ -360,21 +379,17 @@ fn collect_literals(
         scanned_files.push((path, scan.literals));
     }
 
-    let mut literals: BTreeMap<String, Vec<String>> = BTreeMap::new();
+    let mut literals = BTreeMap::new();
     for (path, file_literals) in scanned_files {
         let norm = normalize_path(&path);
         if excluded_files.contains(&norm) || excluded_dirs.iter().any(|dir| norm.starts_with(dir)) {
             continue;
         }
-        let location = path.to_string_lossy().to_string();
         for literal in file_literals {
-            let entry = literals.entry(literal).or_default();
-            if !entry.contains(&location) {
-                entry.push(location.clone());
-            }
+            literals.entry(literal).or_insert_with(|| path.clone());
         }
     }
-    literals
+    Ok(literals)
 }
 
 struct ScannedLiterals {
@@ -383,7 +398,32 @@ struct ScannedLiterals {
     whole_file_is_test: bool,
 }
 
+fn skip_ts_regex(chars: &[char], slash: usize) -> Option<usize> {
+    let previous = chars[..slash].iter().rfind(|ch| !ch.is_whitespace());
+    if previous.is_some_and(|ch| !"([{=,:;!&|?>".contains(*ch)) {
+        return None;
+    }
+    let mut in_class = false;
+    let mut i = slash + 1;
+    while i < chars.len() {
+        match chars[i] {
+            '\n' | '\r' => return None,
+            '\\' => i += 1,
+            '[' => in_class = true,
+            ']' => in_class = false,
+            '/' if !in_class => return Some(i + 1),
+            _ => {}
+        }
+        i += 1;
+    }
+    None
+}
+
 fn scan_source(file_path: &Path, text: &str) -> ScannedLiterals {
+    let typescript = matches!(
+        file_path.extension().and_then(|s| s.to_str()),
+        Some("ts" | "tsx")
+    );
     let chars: Vec<char> = text.chars().collect();
     let mut literals = Vec::new();
     let mut excluded_modules = Vec::new();
@@ -392,6 +432,20 @@ fn scan_source(file_path: &Path, text: &str) -> ScannedLiterals {
     while i < chars.len() {
         if let Some(next) = try_skip_comment(&chars, i) {
             i = next;
+            continue;
+        }
+        if typescript {
+            if chars[i] == '/'
+                && let Some(next) = skip_ts_regex(&chars, i)
+            {
+                i = next;
+            } else if matches!(chars[i], '"' | '\'' | '`') {
+                let (literal, next) = scan_quoted_string(&chars, i + 1);
+                literals.push(literal);
+                i = next;
+            } else {
+                i += 1;
+            }
             continue;
         }
         if chars[i] == '#'
@@ -681,8 +735,12 @@ mod tests {
     use super::check_i18n_summary;
 
     fn workspace(zh: &str, en: &str, source: &str) -> TempDir {
+        locale_workspace("demo", zh, en, source)
+    }
+
+    fn locale_workspace(name: &str, zh: &str, en: &str, source: &str) -> TempDir {
         let dir = TempDir::new().expect("a temporary workspace");
-        let crate_dir = dir.path().join("crates").join("demo");
+        let crate_dir = dir.path().join("crates").join(name);
         fs::create_dir_all(crate_dir.join("locales")).expect("the locale directory");
         fs::create_dir_all(crate_dir.join("src")).expect("the source directory");
         fs::write(crate_dir.join("locales").join("zh-CN.ftl"), zh).expect("the zh locale");
@@ -691,9 +749,87 @@ mod tests {
         dir
     }
 
+    fn desktop_workspace(zh: &str, en: &str) -> TempDir {
+        let dir = TempDir::new().expect("a temporary workspace");
+        let locales = dir.path().join("desktop").join("locales");
+        fs::create_dir_all(&locales).expect("the desktop locale directory");
+        fs::write(locales.join("zh-CN.ftl"), zh).expect("the zh locale");
+        fs::write(locales.join("en-US.ftl"), en).expect("the en locale");
+        dir
+    }
+
     const ZH: &str = "menu_scope = 搜索范围\nmenu_about = 关于\n";
     const EN: &str = "menu_scope = Search scope\nmenu_about = About\n";
     const ASKS_FOR_BOTH: &str = "fn main() { let _ = \"menu_scope\"; let _ = \"menu_about\"; }";
+
+    #[test]
+    fn typescript_regex_quotes_do_not_hide_labels_or_create_message_ids() {
+        let source = r#"
+            const match = /"menu_hidden"[/"]/.test(text);
+            text.replace(/parent:(?:"[^"]*(?:"|$)|\S*)/i, " ");
+            item("menu_open");
+            const width = size / label('menu_size').length / 2;
+        "#;
+        let scan = super::scan_source(std::path::Path::new("menu.ts"), source);
+        assert_eq!(scan.literals, [" ", "menu_open", "menu_size"]);
+    }
+
+    #[test]
+    fn desktop_messages_count_only_in_shipping_sources() {
+        let dir = desktop_workspace(ZH, EN);
+        let desktop = dir.path().join("desktop");
+        for (file, code) in [
+            ("App.tsx", "label('menu_scope'); // label(\"menu_about\")"),
+            (
+                "src/view.ts",
+                "const font = `${size}px`; label(\"menu_unknown\")",
+            ),
+            ("src/view.test.tsx", "label(\"menu_about\")"),
+            ("tests/window.tsx", "label(\"menu_about\")"),
+            (".nsh/generated.ts", "label(\"menu_about\")"),
+        ] {
+            let path = desktop.join(file);
+            fs::create_dir_all(path.parent().unwrap()).unwrap();
+            fs::write(path, code).unwrap();
+        }
+        let errors = check_i18n_summary(dir.path()).unwrap_err();
+        assert!(errors.contains("menu_unknown") && errors.contains("menu_about"));
+        assert!(!errors.contains("menu_scope"));
+        fs::write(desktop.join("src/view.ts"), "label(\"menu_scope\")").unwrap();
+        let core = dir.path().join("crates/cairn-desktop/src");
+        fs::create_dir_all(&core).unwrap();
+        fs::write(
+            core.join("rename.rs"),
+            r#"fn key() -> &'static str { "menu_about" }"#,
+        )
+        .unwrap();
+        check_i18n_summary(dir.path()).unwrap();
+    }
+
+    #[test]
+    fn the_search_entry_reads_the_desktop_catalog() {
+        let dir = desktop_workspace(ZH, EN);
+        let entry = dir.path().join("crates/cairn-app/src");
+        fs::create_dir_all(&entry).unwrap();
+        fs::write(entry.join("main.rs"), ASKS_FOR_BOTH).unwrap();
+
+        let report = check_i18n_summary(dir.path()).expect("the search entry is a catalog source");
+        assert!(report.starts_with("1 catalog aligned"), "{report}");
+    }
+
+    #[test]
+    fn setup_messages_belong_to_the_maintenance_entry_and_its_native_bindings() {
+        let dir = locale_workspace("cairn-setup", ZH, EN, "");
+        let desktop = dir.path().join("desktop");
+        let native = desktop.join("ext/cairn-maintenance/src");
+        fs::create_dir_all(&native).unwrap();
+        fs::write(desktop.join("App.tsx"), "label('menu_about')").unwrap();
+        fs::write(desktop.join("Setup.tsx"), "label('menu_scope')").unwrap();
+        let errors = check_i18n_summary(dir.path()).unwrap_err();
+        assert!(errors.contains("menu_about") && !errors.contains("menu_scope"));
+        fs::write(native.join("lib.rs"), r#"const KEY: &str = "menu_about";"#).unwrap();
+        check_i18n_summary(dir.path()).unwrap();
+    }
 
     #[test]
     fn a_workspace_whose_code_and_locales_agree_passes() {

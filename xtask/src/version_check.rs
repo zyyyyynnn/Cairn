@@ -22,6 +22,7 @@ const SKIPPED_DIRS: &[&str] = &[
     "dist",
     ".codegraph",
     ".agents",
+    "desktop/.nsh",
     "node_modules",
     "vendor",
     "docs/research",
@@ -29,6 +30,8 @@ const SKIPPED_DIRS: &[&str] = &[
 ];
 const TEXT_EXTENSIONS: &[&str] = &[
     "rs",
+    "ts",
+    "tsx",
     "toml",
     "md",
     "yml",
@@ -52,7 +55,7 @@ const TEXT_EXTENSIONS: &[&str] = &[
     "vsixmanifest",
 ];
 const EXTERNAL_CONTEXT: &[&str] = &[
-    "gpui",
+    "nsh",
     "tantivy",
     "wix",
     "rustsec",
@@ -254,8 +257,22 @@ fn check_registry(workspace: &Path, violations: &mut Vec<String>) -> Result<(), 
         return Ok(());
     }
     let text = fs::read_to_string(&path).map_err(|err| format!("{}: {err}", path.display()))?;
+    let mut section_level: Option<usize> = None;
+    let mut found_section = false;
     for (index, line) in text.lines().enumerate() {
-        if !line.trim_start().starts_with('|') {
+        let trimmed = line.trim_start();
+        if let Some((level, heading)) = parse_markdown_heading(trimmed) {
+            if heading.contains("版本登记") {
+                section_level = Some(level);
+                found_section = true;
+                continue;
+            }
+            if section_level.is_some_and(|active| level <= active) {
+                section_level = None;
+            }
+            continue;
+        }
+        if section_level.is_none() || !trimmed.starts_with('|') {
             continue;
         }
         for token in line.split('`').skip(1).step_by(2) {
@@ -286,7 +303,22 @@ fn check_registry(workspace: &Path, violations: &mut Vec<String>) -> Result<(), 
             }
         }
     }
+    if !found_section {
+        violations.push(format!(
+            "{}: missing `版本登记` section for version registry validation",
+            path.display()
+        ));
+    }
     Ok(())
+}
+
+fn parse_markdown_heading(line: &str) -> Option<(usize, &str)> {
+    let hashes = line.bytes().take_while(|byte| *byte == b'#').count();
+    if hashes == 0 || hashes > 6 {
+        return None;
+    }
+    let rest = line[hashes..].strip_prefix(' ')?;
+    Some((hashes, rest.trim()))
 }
 
 fn is_registry_path(token: &str) -> bool {
@@ -426,7 +458,7 @@ mod tests {
         let temp = workspace("1.2.3");
         fs::write(
             temp.path().join("README.md"),
-            "gpui-kit 1.2.3\n10.2.3 and 1.2.30\n",
+            "nsh-core 1.2.3\n10.2.3 and 1.2.30\n",
         )
         .expect("readme");
         check_versions_summary(temp.path()).expect("external versions pass");
@@ -541,6 +573,8 @@ mod tests {
             ),
             ("metadata.json", format!("{{\"version\":\"{version}\"}}\n")),
             ("NOTES.md", format!("当前版本：{version}\n")),
+            ("App.tsx", format!("<Text>Cairn {version}</Text>\n")),
+            ("brand.ts", format!("export const version = '{version}';\n")),
             ("VERSION", format!("{version}\n")),
             ("installer.ps1", format!("# Cairn installer {version}\n")),
             ("RELEASE.md", format!("## {version}\n")),
@@ -559,7 +593,7 @@ mod tests {
         let temp = workspace(&version);
         fs::write(
             temp.path().join("README.md"),
-            format!("Cairn uses gpui-kit {version}\n"),
+            format!("Cairn uses nsh-core {version}\n"),
         )
         .expect("readme");
         check_versions_summary(temp.path()).expect("external dependency");
@@ -571,7 +605,7 @@ mod tests {
         let temp = workspace(&version);
         fs::write(
             temp.path().join("README.md"),
-            format!("Cairn {version} uses gpui-kit\n"),
+            format!("Cairn {version} uses nsh-core\n"),
         )
         .expect("readme");
         let err = check_versions_summary(temp.path()).expect_err("product copy still fails");
@@ -584,7 +618,7 @@ mod tests {
         let temp = workspace(&version);
         fs::write(
             temp.path().join("README.md"),
-            format!("gpui is the UI framework used by Cairn {version}\n"),
+            format!("NSH is the UI framework used by Cairn {version}\n"),
         )
         .expect("readme");
         let err =
@@ -593,7 +627,7 @@ mod tests {
 
         fs::write(
             temp.path().join("README.md"),
-            format!("Cairn uses gpui-kit version {version}\n"),
+            format!("Cairn uses nsh-core version {version}\n"),
         )
         .expect("readme");
         check_versions_summary(temp.path()).expect("adjacent external dependency");
@@ -619,14 +653,16 @@ mod tests {
         fs::write(temp.path().join("crates/demo/src/lib.rs"), "").expect("lib");
         fs::write(
             temp.path().join("docs/engineering/release.md"),
-            "| 标识 | 来源 |\n| --- | --- |\n| demo | `crates/demo/src/lib.rs` |\n",
+            "## 1. 产物与构建\n\n| 产物 | 说明 |\n| --- | --- |\n| `SHA256SUMS.txt` | 输出至 `dist/` 与 `cairn.wxs` |\n\n\
+             ## 3. 发布协调\n\n| 条件 | 动作 |\n| --- | --- |\n| 非空 | 在 `release/prepare` 维护 PR |\n\n\
+             ### 4.1 版本登记\n\n| 标识 | 来源 |\n| --- | --- |\n| demo | `crates/demo/src/lib.rs` |\n",
         )
         .expect("registry");
-        check_versions_summary(temp.path()).expect("registry passes");
+        check_versions_summary(temp.path()).expect("registry passes without dist/ directory");
 
         fs::write(
             temp.path().join("docs/engineering/release.md"),
-            "| 标识 | 来源 |\n| --- | --- |\n| demo | `crates/demo/src/missing.rs` |\n",
+            "### 4.1 版本登记\n\n| 标识 | 来源 |\n| --- | --- |\n| demo | `crates/demo/src/missing.rs` |\n",
         )
         .expect("registry");
         let err = check_versions_summary(temp.path()).expect_err("missing registry path fails");
@@ -634,10 +670,18 @@ mod tests {
 
         fs::write(
             temp.path().join("docs/engineering/release.md"),
-            "| 标识 | 来源 |\n| --- | --- |\n| demo | `../outside.rs` |\n",
+            "### 4.1 版本登记\n\n| 标识 | 来源 |\n| --- | --- |\n| demo | `../outside.rs` |\n",
         )
         .expect("registry");
         let err = check_versions_summary(temp.path()).expect_err("escaping registry path fails");
         assert!(err.contains("must stay inside the workspace"), "{err}");
+
+        fs::write(
+            temp.path().join("docs/engineering/release.md"),
+            "## 1. 产物与构建\n\n| 产物 | 说明 |\n| --- | --- |\n| `cairn.msi` | 安装包 |\n",
+        )
+        .expect("missing section");
+        let err = check_versions_summary(temp.path()).expect_err("missing registry section fails");
+        assert!(err.contains("missing `版本登记` section"), "{err}");
     }
 }
