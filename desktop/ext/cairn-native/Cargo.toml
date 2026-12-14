@@ -1,0 +1,22 @@
+[package]
+name = "cairn-native"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[features]
+application = []
+
+[dependencies]
+cairn-client.workspace = true
+cairn-core.workspace = true
+cairn-desktop.workspace = true
+cairn-protocol.workspace = true
+cairn-i18n.workspace = true
+fluent-bundle.workspace = true
+nsh-core.workspace = true
+tokio = { workspace = true, features = ["rt-multi-thread", "net"] }
+
+[lints]
+workspace = true
