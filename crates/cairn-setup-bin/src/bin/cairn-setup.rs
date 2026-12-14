@@ -20,6 +20,10 @@ fn main() {
             arguments.restart_app,
             arguments.expected_sha256,
         )),
-        SetupMode::Window => cairn_setup::run::run_setup(),
+        SetupMode::Window => {
+            cairn_maintenance::run(cairn_setup::maintenance::Launch::Setup, || {
+                cairn_host::run_setup(cairn_maintenance::__nsh_native_module());
+            })
+        }
     }
 }

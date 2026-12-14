@@ -2,15 +2,7 @@
 // Copyright (c) 2026 Cairn Contributors
 // SPDX-License-Identifier: Apache-2.0
 
-//! Flow state shared by the installer and uninstaller. Pure decisions live here so they can be
-//! tested without a window or an MSI.
-//!
-//! ## Design notes
-//! - `Screen::can_cancel` is false on the pages that run the MSI, because closing mid-transaction would leave the machine half-installed; the title-bar X uses the same busy guard.
-//! - `Stage::from_action` keeps the current stage for actions it does not recognise, so installer internals are never shown.
-//! - `InstalledProduct::is_same_build` requires both version and `ProductCode`: a package built from another commit keeps the version but carries a new product code, so it is not "already installed".
-//! - `uninstall_error_key` maps install-side failure keys to uninstall wording; a person removing Cairn must not read installer wording or a claim that an installation was attempted.
-//! - `default_install_dir` comes from the OS-known Program Files folder, never from a user environment variable, and the default agrees with the MSI's `ProgramFiles64Folder`.
+//! Setup decisions shared by the window and unattended installation.
 
 use std::cmp::Ordering;
 use std::path::PathBuf;
@@ -34,12 +26,6 @@ pub enum Screen {
     Uninstall,
     Uninstalling,
     Uninstalled,
-}
-
-impl Screen {
-    pub fn can_cancel(self) -> bool {
-        !matches!(self, Screen::Installing | Screen::Uninstalling)
-    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

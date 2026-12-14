@@ -5,7 +5,7 @@
 //! The installer's two Fluent bundles. The setup window follows the Windows UI language; it has no
 //! language selector of its own.
 
-use cairn_ui::i18n::Messages;
+use cairn_i18n::i18n::Messages;
 use fluent_bundle::FluentArgs;
 
 const ZH_CN_SOURCE: &str = include_str!("../locales/zh-CN.ftl");
@@ -92,51 +92,13 @@ mod tests {
         let text = zh.format("maintenance_installed", &[("version", version)]);
         assert!(text.contains(version));
         assert!(!text.contains("$version"));
-
-        for (lang, label) in [("en-US", "View log"), ("zh-CN", "查看日志")] {
-            let text = I18n::new(lang).format(
-                "error_msi_unknown",
-                &[("has_log", "true"), ("logAction", label)],
-            );
-            assert!(
-                text.contains(label),
-                "{lang} is missing the inline log action"
-            );
-            assert!(!text.contains("$logAction"), "{lang} leaks the placeholder");
-
-            let marked = I18n::new(lang).format(
-                "error_msi_unknown",
-                &[("has_log", "true"), ("logAction", "\u{E000}")],
-            );
-            assert!(marked.contains('\u{E000}'), "{lang} lost the inline slot");
-
-            let plain = I18n::new(lang).format(
-                "error_msi_unknown",
-                &[("has_log", "false"), ("logAction", "\u{E000}")],
-            );
-            assert!(
-                !plain.contains('\u{E000}'),
-                "{lang} exposed an unused log slot"
-            );
-            assert!(
-                !plain.contains(label),
-                "{lang} exposed a log action without a log"
-            );
-        }
     }
 
     #[test]
     fn a_failure_page_never_shows_the_raw_installer_code() {
         for lang in ["zh-CN", "en-US"] {
             let i18n = I18n::new(lang);
-            let text = i18n.format(
-                "error_msi_unknown",
-                &[
-                    ("code", "1603"),
-                    ("has_log", "true"),
-                    ("logAction", "View log"),
-                ],
-            );
+            let text = i18n.format("error_msi_unknown", &[("code", "1603")]);
             assert!(!text.contains("1603"), "{lang} leaks the installer code");
             assert!(!text.contains("$code"), "{lang} leaks a raw placeholder");
         }

@@ -8,13 +8,13 @@
 //! ## Design notes
 //! - `MsiExecutionLock` waits on Windows Installer's global `\_MSIExecute` mutex, which the setup's own mutex does not cover; registration-only cleanup rechecks the product list before deleting anything.
 //! - `InstanceLock::Unavailable` (the check itself failed) lets setup proceed and rely on the MSI's transaction mutex instead of failing closed for a user who cannot open another account's named object. `InstanceLock::Acquired` holds the owned mutex handle until the lock drops.
-//! - `activate_window` finds the window by title because the window class is GPUI's shared class.
 //! - `browse_for_folder` returns `None` for a cancelled picker, which is not an error the window reports.
 //! - `launch_installed_app` launches through the shell (`explorer.exe`) so the app inherits the signed-in user's token instead of the elevated installer's.
 //! - `explorer_executable` resolves `explorer.exe` by absolute path because a bare name would resolve against the setup's own user-writable directory first.
 //! - `create_payload_dir` creates the private staging directory for the extracted MSI; it is removed when the install session ends.
-//! - `remove_product_data` removes every profile's data, the machine data and the autostart values of loaded hives; directories are retried because the service may release its index handles just after the MSI reports success.
-//! - `remove_orphan_registration` treats the ARP key as critical because it owns the visible entry; it stops and deletes the service through `service::remove_service`, hands the install folder to `install_dir::spawn_install_dir_cleanup`, and writes every remaining leftover as a warning to the uninstall log.
+//! - `remove_product_data` removes every profile's data, the machine data and the autostart values of loaded hives; directories are retried because the service may release its index handles just after the MSI reports success. The maintenance window's own data is emptied the same way, and what this process still holds in it goes to `deferred_removal`.
+//! - `remove_orphan_registration` treats the ARP key as critical because it owns the visible entry; it stops and deletes the service through `service::remove_service`, hands the install folder to `deferred_removal::remove_install_dir`, and writes every remaining leftover as a warning to the uninstall log.
+//! - `remove_retired_data` deletes the preferences and logs of the version before the Native Shell window after a successful install; the in-app updater's download directory under the same product folder stays.
 
 use std::ffi::OsStr;
 use std::path::{Path, PathBuf};
@@ -22,7 +22,7 @@ use std::process::Command;
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use crate::fs_cleanup::{OwnedHandle, query_utf16_path};
-use crate::identity::SERVICE_NAME;
+use crate::identity::{APP_ID, PRODUCT_DIR_NAME, SERVICE_NAME, SETUP_APP_ID};
 use crate::registry::{pwstr_to_string, user_profiles};
 
 pub(crate) use crate::fs_cleanup::remove_dir_tree_safe;
@@ -469,16 +469,27 @@ fn product_data_dirs(profiles: &[(String, PathBuf)]) -> Vec<(PathBuf, PathBuf)> 
 
 fn push_user_data_dirs(dirs: &mut Vec<(PathBuf, PathBuf)>, profile: &Path) {
     let app_data = profile.join("AppData");
-    push_unique_pair(
-        dirs,
-        profile.to_path_buf(),
-        app_data.join("Roaming").join("Cairn"),
-    );
-    push_unique_pair(
-        dirs,
-        profile.to_path_buf(),
-        app_data.join("Local").join("Cairn"),
-    );
+    for store in ["Roaming", "Local"] {
+        push_unique_pair(
+            dirs,
+            profile.to_path_buf(),
+            app_data.join(store).join(PRODUCT_DIR_NAME),
+        );
+        push_unique_pair(
+            dirs,
+            profile.to_path_buf(),
+            app_data.join(store).join(APP_ID),
+        );
+    }
+}
+
+fn maintenance_data_dirs(profiles: &[(String, PathBuf)]) -> Vec<PathBuf> {
+    profiles
+        .iter()
+        .flat_map(|(_, profile)| {
+            ["Roaming", "Local"].map(|store| profile.join("AppData").join(store).join(SETUP_APP_ID))
+        })
+        .collect()
 }
 
 fn push_unique_pair(dirs: &mut Vec<(PathBuf, PathBuf)>, root: PathBuf, target: PathBuf) {
@@ -541,7 +552,43 @@ pub fn remove_product_data() -> Vec<String> {
             failures.push(format!("{}: {error}", dir.display()));
         }
     }
+    let mut held = Vec::new();
+    for dir in maintenance_data_dirs(&profiles) {
+        match crate::fs_cleanup::remove_tree_leftovers(&dir) {
+            Ok(leftovers) => held.extend(leftovers),
+            Err(error) => failures.push(format!("{}: {error}", dir.display())),
+        }
+    }
+    if let Err(error) = crate::deferred_removal::remove_after_exit(&held) {
+        failures.push(format!("maintenance data: {error}"));
+    }
     failures.extend(crate::registry::remove_autostart_values_for(&profiles));
+    failures
+}
+
+pub fn remove_retired_data() -> Vec<String> {
+    let profiles = match user_profiles() {
+        Ok(profiles) => profiles,
+        Err(error) => return vec![format!("user profile enumeration: {error}")],
+    };
+    remove_retired_data_of(&profiles)
+}
+
+fn remove_retired_data_of(profiles: &[(String, PathBuf)]) -> Vec<String> {
+    let mut failures = Vec::new();
+    for (_, profile) in profiles {
+        let app_data = profile.join("AppData");
+        let roaming = app_data.join("Roaming").join(PRODUCT_DIR_NAME);
+        let local = app_data.join("Local").join(PRODUCT_DIR_NAME);
+        for path in [roaming.join("settings.toml"), local.join("logs")] {
+            if let Err(error) = remove_dir_tree_safe(profile, &path)
+                && error.kind() != std::io::ErrorKind::NotFound
+            {
+                failures.push(format!("{}: {error}", path.display()));
+            }
+        }
+        let _ = std::fs::remove_dir(&roaming);
+    }
     failures
 }
 
@@ -561,7 +608,7 @@ pub fn remove_orphan_registration(install_dir: &Path) -> Result<Vec<String>, Str
     }
     warnings.extend(remove_orphan_shortcuts());
     warnings.extend(remove_product_data());
-    match crate::install_dir::spawn_install_dir_cleanup(install_dir) {
+    match crate::deferred_removal::remove_install_dir(install_dir) {
         Ok(deferred) => warnings.extend(deferred.residual_warning()),
         Err(error) => warnings.push(format!("install folder: {error}")),
     }
@@ -597,12 +644,20 @@ fn remove_orphan_shortcuts() -> Vec<String> {
 #[cfg(test)]
 mod tests {
     use super::staging::{check_staging_attributes, is_stale_staging_entry, secure_staging_root};
-    use super::{explorer_executable, is_stale_log, push_user_data_dirs};
+    use super::{
+        explorer_executable, is_stale_log, maintenance_data_dirs, push_user_data_dirs,
+        remove_retired_data_of,
+    };
+    use crate::identity::{APP_ID, PRODUCT_DIR_NAME, SETUP_APP_ID};
     use std::path::{Path, PathBuf};
     use std::time::Duration;
     use windows_sys::Win32::Storage::FileSystem::{
         FILE_ATTRIBUTE_DIRECTORY, FILE_ATTRIBUTE_REPARSE_POINT,
     };
+
+    fn app_data(profile: &Path, store: &str) -> PathBuf {
+        profile.join("AppData").join(store)
+    }
 
     #[test]
     fn only_old_installer_logs_are_swept() {
@@ -620,19 +675,103 @@ mod tests {
         let profile = Path::new(r"C:\Users\Alice");
         push_user_data_dirs(&mut dirs, profile);
         push_user_data_dirs(&mut dirs, profile);
-        assert_eq!(
-            dirs,
-            [
-                (
-                    profile.to_path_buf(),
-                    PathBuf::from(r"C:\Users\Alice\AppData\Roaming\Cairn")
-                ),
-                (
-                    profile.to_path_buf(),
-                    PathBuf::from(r"C:\Users\Alice\AppData\Local\Cairn")
-                ),
-            ]
+        let expected = [
+            app_data(profile, "Roaming").join(PRODUCT_DIR_NAME),
+            app_data(profile, "Roaming").join(APP_ID),
+            app_data(profile, "Local").join(PRODUCT_DIR_NAME),
+            app_data(profile, "Local").join(APP_ID),
+        ]
+        .map(|target| (profile.to_path_buf(), target));
+        assert_eq!(dirs, expected);
+    }
+
+    #[test]
+    fn the_maintenance_window_data_is_listed_for_every_profile() {
+        let alice = Path::new(r"C:\Users\Alice");
+        let bob = Path::new(r"C:\Users\Bob");
+        let profiles = [
+            ("Alice".to_string(), alice.to_path_buf()),
+            ("Bob".to_string(), bob.to_path_buf()),
+        ];
+        let expected = [alice, bob]
+            .into_iter()
+            .flat_map(|profile| {
+                [
+                    app_data(profile, "Roaming").join(SETUP_APP_ID),
+                    app_data(profile, "Local").join(SETUP_APP_ID),
+                ]
+            })
+            .collect::<Vec<_>>();
+        assert_eq!(maintenance_data_dirs(&profiles), expected);
+    }
+
+    #[test]
+    fn retired_data_goes_and_the_updater_downloads_stay() {
+        let temp = tempfile::tempdir().expect("temp dir");
+        let profile = temp.path().join("Alice");
+        let settings = app_data(&profile, "Roaming")
+            .join(PRODUCT_DIR_NAME)
+            .join("settings.toml");
+        let logs = app_data(&profile, "Local")
+            .join(PRODUCT_DIR_NAME)
+            .join("logs");
+        let updater_file = app_data(&profile, "Local")
+            .join(PRODUCT_DIR_NAME)
+            .join("updates")
+            .join("CairnSetup.exe");
+        std::fs::create_dir_all(settings.parent().unwrap()).unwrap();
+        std::fs::create_dir_all(&logs).unwrap();
+        std::fs::create_dir_all(updater_file.parent().unwrap()).unwrap();
+        std::fs::write(&settings, b"theme = \"dark\"").unwrap();
+        std::fs::write(logs.join("app.log"), b"line").unwrap();
+        std::fs::write(&updater_file, b"MZ").unwrap();
+
+        let failures = remove_retired_data_of(&[("Alice".to_string(), profile)]);
+
+        assert_eq!(failures, Vec::<String>::new());
+        assert!(
+            !settings.exists(),
+            "the preferences of the replaced version go"
         );
+        assert!(!logs.exists(), "the logs of the replaced version go");
+        assert!(
+            !settings.parent().unwrap().exists(),
+            "a preferences folder left empty goes with them"
+        );
+        assert!(
+            updater_file.is_file(),
+            "the updater still reads its downloads"
+        );
+    }
+
+    #[test]
+    fn preferences_the_replaced_version_still_holds_are_reported() {
+        use std::os::windows::fs::OpenOptionsExt;
+        use windows_sys::Win32::Storage::FileSystem::FILE_SHARE_READ;
+
+        let temp = tempfile::tempdir().expect("temp dir");
+        let profile = temp.path().join("Alice");
+        let settings = app_data(&profile, "Roaming")
+            .join(PRODUCT_DIR_NAME)
+            .join("settings.toml");
+        std::fs::create_dir_all(settings.parent().unwrap()).unwrap();
+        std::fs::write(&settings, b"theme = \"dark\"").unwrap();
+        let _held = std::fs::OpenOptions::new()
+            .read(true)
+            .share_mode(FILE_SHARE_READ)
+            .open(&settings)
+            .unwrap();
+
+        let failures = remove_retired_data_of(&[("Alice".to_string(), profile)]);
+
+        assert_eq!(failures.len(), 1, "{failures:?}");
+        assert!(
+            failures[0].starts_with(&format!("{}:", settings.display())),
+            "{}",
+            failures[0]
+        );
+        assert!(settings.is_file(), "a file in use is never forced");
+        assert!(settings.parent().unwrap().is_dir());
     }
 
     #[test]
