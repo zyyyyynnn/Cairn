@@ -2,79 +2,63 @@
 
 > 需求 ID 见 [SPEC.md](../SPEC.md)。
 
-## 1. 搜索项与运算符优先级
+## 1. 搜索项与优先级
 
-搜索项结构：`[!][修饰符:...[修饰符:]][函数:]<文本>`。
+结构：`[!][修饰符:...][函数:]<文本>`。
 
-- **与（AND）**：空格分隔。`foo bar` 同时包含 `foo` 与 `bar`。
-- **或（OR）**：竖线 `|` 分隔。`foo|bar`。
-- **非（NOT）**：前置 `!`。`!foo`。
-- **分组**：尖括号 `<...>`。`!<foo bar>`。
-- **字面量**：双引号 `"..."`；引号内空格、竖线与感叹号均按纯文本匹配。
-- **优先级**：默认或（`|`）先于与（空格）求值，`apple banana|orange` 等价于 `apple <banana|orange>`。
+- **与（AND）**：空格分隔（`foo bar`）。
+- **或（OR）**：`|` 分隔（`foo|bar`）。
+- **非（NOT）**：前置 `!`（`!foo`）。
+- **分组与字面量**：`<...>` 分组（`!<foo bar>`）；`"..."` 内符号按纯文本匹配。
+- **优先级**：`|` 高于空格，`apple banana|orange` 等价于 `apple <banana|orange>`。
 
 ## 2. 通配符与路径
 
-- `*` 匹配除反斜杠 `\` 外的零个或多个字符。
-- `**` 匹配包含反斜杠的跨层级路径。
-- `?` 匹配除反斜杠外的单个字符。
-- **通配符全词**：搜索项含通配符时自动匹配完整文件名；子串模糊匹配需显式写作 `*foo*`。
-- **路径自适应**：搜索项含 `\` 时切换为完整路径匹配；以 `\` 结尾限定文件夹；支持 `c:`、`c:|d:`、`!e:` 盘符限定。
+- `*` 匹配不含 `\` 的任意字符，`**` 跨层级匹配，`?` 匹配单个非 `\` 字符。
+- 含通配符时匹配完整文件名；子串匹配写作 `*foo*`。
+- 含 `\` 自动切换完整路径匹配；尾随 `\` 限定目录；支持 `c:`、`c:|d:`、`!e:` 盘符限定。
 
-## 3. 修饰符支持矩阵
+## 3. 修饰符
 
-| 修饰符 | 别名 | 行为 | 优先级 |
-| --- | --- | --- | --- |
-| `case:` / `no-case:` | | 开启 / 关闭大小写敏感。 | P0 |
-| `whole-words:` / `no-whole-words:` | `ww:` | 仅匹配独立单词（按非字母数字边界切分）。 | P0 |
-| `whole:` | `wfn:`, `entire:` | 强制匹配完整文件名。 | P0 |
-| `path:` / `no-path:` | `\:` | 开启 / 关闭完整绝对路径匹配。 | P0 |
-| `regex:` | | 将搜索项作为正则表达式求值。 | P0 |
-| `file:` / `folder:` | | 仅匹配文件 / 仅匹配目录。 | P0 |
-| `prefix:` / `suffix:` | | 匹配单词前缀 / 后缀（按单词边界断词）。 | P1 |
-| `start-with:` / `end-with:` | `^:`, `$:` | 匹配文件名最开头 / 最末尾。 | P1 |
-| `diacritics:` / `no-diacritics:` | `diac:` | 区分 / 忽略音标变音符号。 | P1 |
-| `ignore-punctuation:` | `nopunc:` | 检索时忽略所有标点。 | P1 |
-| `ignore-whitespace:` | `nows:` | 检索时忽略所有空白。 | P1 |
-| `pinyin:` | `py:` | 拼音与首字母缩写匹配。 | P1 |
+| 修饰符 | 别名 | 行为 |
+| --- | --- | --- |
+| `case:` / `no-case:` | | 开启 / 关闭大小写敏感。 |
+| `whole-words:` / `no-whole-words:` | `ww:` | 按非字母数字边界匹配整词。 |
+| `whole:` | `wfn:`, `entire:` | 强制匹配完整文件名。 |
+| `path:` / `no-path:` | `\:` | 开启 / 关闭完整绝对路径匹配。 |
+| `regex:` | | 正则表达式匹配（Rust `regex` 引擎，线性时间 $O(M \times N)$，无回溯 ReDoS）。 |
+| `file:` / `folder:` | | 仅匹配文件 / 仅匹配目录。 |
+| `prefix:` / `suffix:` | | 按词边界匹配前缀 / 后缀。 |
+| `start-with:` / `end-with:` | `^:`, `$:` | 匹配文件名开头 / 末尾。 |
+| `diacritics:` / `no-diacritics:` | `diac:`, `no-diac:` | 区分 / 忽略变音符号。 |
+| `ignore-punctuation:` / `no-ignore-punctuation:` | `nopunc:`, `no-punc:`, `punc:` | 忽略 / 保留标点。 |
+| `ignore-whitespace:` / `no-ignore-whitespace:` | `nows:`, `no-ws:`, `ws:` | 忽略 / 保留空白。 |
+| `pinyin:` / `no-pinyin:` | `py:`, `no-py:` | 开启 / 关闭全拼与首字母匹配。 |
 
-P1 条目按目标层级规划。`pinyin:`、`nopunc:`、`nows:` 与 `diacritics:` 已实现，并在“搜索”菜单提供图形开关；实现状态以 [SPEC §3](../SPEC.md) 为准。
-
-## 4. 过滤函数与日期区间
+## 4. 过滤函数
 
 | 函数 | 示例 | 行为 |
 | --- | --- | --- |
-| `ext:` | `ext:rs;toml;md` | 分号分隔多个扩展名；忽略前导点与通配符，如 `ext:*.tar.gz`。 |
-| `size:` | `size:>10mb`、`size:1kb..500mb` | 文件逻辑大小过滤（1KB = 1024 Bytes，支持 B / KB / MB / GB / TB）。 |
-| `date-modified:` | `dm:today`、`dm:2026-01-01..2026-10-15` | 修改日期；支持相对时长（`2days`、`3weeks`、`4hours`）、`YYMMDD`、月份/星期名与 `mtd` / `ytd` / `qtd`。 |
-| `date-created:` | `dc:>2026`、`dc:yesterday` | 创建日期，格式与 `dm:` 一致。 |
-| `parent:` | `parent:C:\Windows` | 仅匹配指定绝对路径的直接子项，忽略末尾反斜杠。 |
-| `content:` | `content:架构`、`content:"error code"` | 触发 Tantivy 全文检索；支持复合分组 `content:<abc 123>`。单条查询至多 16 个内容检索项（含重复与否定），超限在管道边界以 416 拒绝。 |
-| `len:` | `len:>20`、`len:4..16` | 按文件名字符长度过滤。 |
-| `attrib:` | `attrib:HS`、`attrib:!D` | 按 DOS 属性位过滤（`R/H/S/D/A/P/C/L`，支持前导 `!` 取反）。 |
-| `depth:` | `depth:<=3`、`depth:2..4` | 按绝对路径层级过滤。 |
-| `child:` / `childcount:` / `childfilecount:` / `childfoldercount:` / `empty:` | `child:Cargo.toml`、`empty:` | 按目录子项名、直接子项数或空目录过滤。 |
-| `dupe:` / `namedupe:` / `sizedupe:` / `namepartdupe:` / `unique:` | `dupe:name;size`、`unique:` | 按名称、大小、主干或组合检测重复或唯一项。 |
-| `length:` / `author:` / `tags:` / `dimensions:` / `width:` / `height:` / `framerate:` | `author:张三`、`dim:1920x1080` | 扩展属性侧表检索；需先启用属性索引，未启用时明确降级。 |
-| `sort:` | `sort:size-descending;name-ascending` | 声明单键或多键排序（别名含 `date-modified` / `date-created` / `ext` / `dimensions` / `framerate`）。 |
+| `ext:` | `ext:rs;toml;md` | 分号分隔扩展名，忽略前导点与通配符（如 `ext:*.tar.gz`）。 |
+| `size:` | `size:>10mb`、`size:1kb..500mb` | 逻辑大小过滤（1KB = 1024 B，支持 `B/K/KB/M/MB/G/GB/T/TB`）。 |
+| `date-modified:` / `date-created:` | `dm:today`、`dc:>2026`、`dm:2026-01-01..2026-10-15` | 修改/创建日期；支持相对时长（`2days`/`3weeks`/`4hours`）、`YYYY-MM-DD`、`MM/YYYY`、`YYYY-MM`、`YYYY`、`YY`、`YYMMDD`、月/星期名及 `mtd`/`ytd`/`qtd`。 |
+| `parent:` | `parent:C:\Windows` | 匹配绝对路径的直接子项，忽略尾随 `\`。 |
+| `content:` | `content:架构`、`content:<abc 123>` | Tantivy 全文检索；单查询最多 16 项（含重复与否定），超限回 416。 |
+| `len:`（`name-len:`） | `len:>20`、`len:4..16` | 文件名字符长度过滤。 |
+| `attrib:`（`attributes:`） | `attrib:HS`、`attrib:!D` | DOS 属性位过滤（`R/H/S/D/A/P/C/L`，支持 `!` 取反）。 |
+| `depth:`（`parents:`） | `depth:<=3`、`depth:2..4` | 绝对路径层级过滤。 |
+| `child:` / `childcount:` / `childfilecount:` / `childfoldercount:` / `empty:` | `child:Cargo.toml`、`empty:` | 按子项名、直接子项数或空目录过滤。 |
+| `dupe:` / `namedupe:` / `sizedupe:` / `namepartdupe:` / `unique:` | `dupe:name;size`、`unique:` | 按名称、大小、主干或组合去重或取唯一项。 |
+| `length:`（`duration:`）/ `author:`（`artist:`）/ `tags:`（`tag:`）/ `dimensions:`（`dim:`）/ `width:` / `height:` / `framerate:`（`fps:`） | `author:张三`、`dim:1920x1080` | 扩展属性侧表检索；需开启属性索引，未启用时明确降级。 |
+| `sort:` | `sort:size-descending;name-ascending` | 单键或多键排序（支持 `date-modified`/`date-created`/`ext`/`dimensions`/`framerate` 等）。 |
 
 ## 5. 快速过滤器宏
 
-- 内置宏：`audio:`、`doc:`、`exe:`、`image:`、`video:`、`zip:`，扩展名映射与侧栏文件类型分类一致。
-- 宏可用 `|` 组合，例如 `audio:|video:`。
-- `service.toml` 的 `[quick_filter_extensions]` 按宏名替换内置列表。键限六个内置宏名，值为分号分隔的小写字母数字扩展名（最多 64 段，每段至多 24 字符）。
-- 未覆盖的宏保持内置映射；未知宏名不会因此成为可用宏。
+- 内置宏：`audio:`、`doc:`、`exe:`、`image:`、`video:`、`zip:`（与侧栏分类一致），支持 `|` 组合。
+- 可在 `service.toml` 的 `[quick_filter_extensions]` 按内置宏名覆盖（分号分隔小写字母数字扩展名，至多 64 段、每段 ≤ 24 字符）；未覆盖项保持默认，不接受未知宏名。
 
-## 6. 正则与 ReDoS 防护
+## 6. 限制与差异
 
-- 使用 Rust 官方 `regex` 库，匹配时间为 $O(M \times N)$，无回溯型 ReDoS 风险。
-- 正则编译结果进入内存缓存，快速轮询或百万行滚动时复用已编译的有限状态机。
-
-## 7. 与 PCRE / Everything 的差异
-
-- **正则**：使用 Rust `regex` 引擎保证线性时间；不支持环视断言与反向引用。
-- **QRY-10 已实现（输入与边界）**：`pinyin:` / `py:`（全拼/首字母）、`diacritics:` / `no-diacritics:`、`ignore-punctuation:` / `nopunc:`、`ignore-whitespace:` / `nows:`、`len:`、`attrib:` 与 `depth:`。
-- **QRY-10 已实现（结构与排序）**：`child:` 系列、`dupe:` 系列、`unique:` 与 `sort:` 多键排序。
-- **QRY-10 已实现（属性函数）**：`IDX-12` 的 `length:` / `author:` / `tags:` / `dimensions:` / `width:` / `height:` / `framerate:`。
-- **限制**：单条查询最多 8 个不同 `child:` 模式与 8 个排序键；超出 `child:` 上限以 416 拒绝，排序键超出部分由服务端截断。
+- **正则**：不支持环视断言与反向引用。
+- **上限**：单条查询最多 8 个不同 `child:` 模式（超限回 416）与 8 个排序键（超出截断）。
 - **未实现**：字符实体转义（如 `&sp:`）、正则捕获列与自定义宏。
