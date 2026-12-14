@@ -21,31 +21,23 @@ pub enum ElevationError {
 }
 
 #[cfg(windows)]
-pub fn run_elevated_self(parameters: &str) -> Result<u32, ElevationError> {
-    use windows::Win32::Foundation::{CloseHandle, GetLastError, WAIT_OBJECT_0};
-    use windows::Win32::System::Threading::{GetExitCodeProcess, INFINITE, WaitForSingleObject};
-    use windows::Win32::UI::Shell::{SEE_MASK_NOCLOSEPROCESS, SHELLEXECUTEINFOW, ShellExecuteExW};
+fn shell_execute_runas(
+    file: &str,
+    parameters: &str,
+    f_mask: u32,
+) -> Result<windows::Win32::Foundation::HANDLE, ElevationError> {
+    use windows::Win32::Foundation::HWND;
+    use windows::Win32::UI::Shell::{SHELLEXECUTEINFOW, ShellExecuteExW};
     use windows::Win32::UI::WindowsAndMessaging::SW_HIDE;
     use windows::core::PCWSTR;
 
-    let helper_failed =
-        |os_error: Option<u32>, message: String| ElevationError::Failed { os_error, message };
-
-    let Ok(executable) = std::env::current_exe() else {
-        return Err(helper_failed(
-            None,
-            "this executable could not be located".to_string(),
-        ));
-    };
-
-    let wide_file = to_wide_literal(&executable.to_string_lossy());
+    let wide_file = to_wide_literal(file);
     let wide_parameters = to_wide_literal(parameters);
     let wide_verb = to_wide_literal("runas");
-
     let mut exec_info = SHELLEXECUTEINFOW {
         cbSize: size_of::<SHELLEXECUTEINFOW>() as u32,
-        fMask: SEE_MASK_NOCLOSEPROCESS,
-        hwnd: windows::Win32::Foundation::HWND(std::ptr::null_mut()),
+        fMask: f_mask,
+        hwnd: HWND(std::ptr::null_mut()),
         lpVerb: PCWSTR(wide_verb.as_ptr()),
         lpFile: PCWSTR(wide_file.as_ptr()),
         lpParameters: PCWSTR(wide_parameters.as_ptr()),
@@ -61,10 +53,35 @@ pub fn run_elevated_self(parameters: &str) -> Result<u32, ElevationError> {
         if os_error == Some(WIN32_ERROR_USER_CANCELLED) {
             return Err(ElevationError::Cancelled);
         }
-        return Err(helper_failed(os_error, err.message()));
+        return Err(ElevationError::Failed {
+            os_error,
+            message: err.message(),
+        });
     }
+    Ok(exec_info.hProcess)
+}
 
-    let process = exec_info.hProcess;
+#[cfg(windows)]
+pub fn run_elevated_self(parameters: &str) -> Result<u32, ElevationError> {
+    use windows::Win32::Foundation::{CloseHandle, GetLastError, WAIT_OBJECT_0};
+    use windows::Win32::System::Threading::{GetExitCodeProcess, INFINITE, WaitForSingleObject};
+    use windows::Win32::UI::Shell::SEE_MASK_NOCLOSEPROCESS;
+
+    let helper_failed =
+        |os_error: Option<u32>, message: String| ElevationError::Failed { os_error, message };
+
+    let Ok(executable) = std::env::current_exe() else {
+        return Err(helper_failed(
+            None,
+            "this executable could not be located".to_string(),
+        ));
+    };
+
+    let process = shell_execute_runas(
+        &executable.to_string_lossy(),
+        parameters,
+        SEE_MASK_NOCLOSEPROCESS,
+    )?;
     if process.is_invalid() {
         return Err(helper_failed(
             None,
@@ -181,10 +198,6 @@ pub(crate) fn launch_elevated_installer(
     installer: &Path,
     expected_sha256: &str,
 ) -> Result<(), ElevationError> {
-    use windows::Win32::UI::Shell::{SHELLEXECUTEINFOW, ShellExecuteExW};
-    use windows::Win32::UI::WindowsAndMessaging::SW_HIDE;
-    use windows::core::PCWSTR;
-
     if !installer.is_file() {
         return Err(ElevationError::Failed {
             os_error: None,
@@ -195,32 +208,11 @@ pub(crate) fn launch_elevated_installer(
         });
     }
 
-    let wide_file = to_wide_literal(&installer.to_string_lossy());
-    let wide_parameters = to_wide_literal(&installer_parameters(expected_sha256));
-    let wide_verb = to_wide_literal("runas");
-    let mut exec_info = SHELLEXECUTEINFOW {
-        cbSize: size_of::<SHELLEXECUTEINFOW>() as u32,
-        fMask: 0,
-        hwnd: windows::Win32::Foundation::HWND(std::ptr::null_mut()),
-        lpVerb: PCWSTR(wide_verb.as_ptr()),
-        lpFile: PCWSTR(wide_file.as_ptr()),
-        lpParameters: PCWSTR(wide_parameters.as_ptr()),
-        lpDirectory: PCWSTR(std::ptr::null()),
-        nShow: SW_HIDE.0,
-        ..Default::default()
-    };
-
-    // SAFETY: every PCWSTR points at a live null-terminated buffer for the duration of the call.
-    if let Err(err) = unsafe { ShellExecuteExW(&mut exec_info) } {
-        let os_error = win32_code_from_hresult(err.code().0);
-        if os_error == Some(WIN32_ERROR_USER_CANCELLED) {
-            return Err(ElevationError::Cancelled);
-        }
-        return Err(ElevationError::Failed {
-            os_error,
-            message: err.message(),
-        });
-    }
+    shell_execute_runas(
+        &installer.to_string_lossy(),
+        &installer_parameters(expected_sha256),
+        0,
+    )?;
     Ok(())
 }
 

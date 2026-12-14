@@ -326,14 +326,14 @@ function SearchWindow(preferences: WindowPreferences, desktop: ReturnType<typeof
       </View>
     </View>
     <View testID="status-bar" class="flex-row items-center gap-1 px-2" style={{ height: metrics().row }}>
-      <View focusable={false}>
+      <View focusable={false} class="shrink-0">
         <IconButton {...shellLayout.compactIconButton} testID="refresh-results" icon={RefreshCw} size="xs" accessibilityLabel={label("status_refresh")} tooltip={tooltipBubble(label("status_refresh"))} onPress={() => active().reload()} />
       </View>
-      <Text class="flex-1 text-xs text-muted-foreground" style={{ fontVariant: ["tabular-nums"] }}>{preferences.error() || (livePaused() ? label("live_refresh_paused") : active().error()) || (count() != null ? Locale.resultCount(locale(), count()!, active().rows()?.totalSize) : "")}</Text>
+      <Text class="flex-1 min-w-0 text-xs text-muted-foreground" style={{ fontVariant: ["tabular-nums"], numberOfLines: 1, textOverflow: "ellipsis" }}>{preferences.error() || (livePaused() ? label("live_refresh_paused") : active().error()) || (count() != null ? Locale.resultCount(locale(), count()!, active().rows()?.totalSize) : "")}</Text>
       <If when={active().sort()[0].column === "ext"}>
-        <Text testID="sort-ext" class="text-xs text-muted-foreground">{label("col_ext") + (active().sort()[0].descending ? " ↓" : " ↑")}</Text>
+        <Text testID="sort-ext" class="shrink-0 text-xs text-muted-foreground">{label("col_ext") + (active().sort()[0].descending ? " ↓" : " ↑")}</Text>
       </If>
-      <If when={active().selectedCount() > 0}><Text class="px-2 text-xs text-muted-foreground" testID="selected-count"
+      <If when={active().selectedCount() > 0}><Text class="shrink-0 px-2 text-xs text-muted-foreground" testID="selected-count"
         style={{ fontVariant: ["tabular-nums"] }}>{Locale.selectedCount(locale(), active().selectedCount())}</Text></If>
     </View>
     <If when={confirmation()}>{request => <ConfirmationPanel request={request()} cancel={label("delete_confirm_cancel")}
