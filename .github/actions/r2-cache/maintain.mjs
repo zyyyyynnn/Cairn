@@ -27,6 +27,7 @@ const KEEP_ALIVE_PR_SLOTS = new Set([
   "windows-test-engine",
   "windows-test-service-worker",
   "windows-test-desktop",
+  "windows-test-desktop-fixtures",
   "windows-release-engine-pr",
   "windows-release-app-pr",
   "windows-release-setup-pr",

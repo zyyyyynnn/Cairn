@@ -2,7 +2,7 @@ import crypto from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
 
-const MANIFEST_REL_PATH = path.join("target", ".cairn-src-manifest.json");
+const MANIFEST_FILE = ".cairn-src-manifest.json";
 
 const ROOT_FILES = [
   "Cargo.toml",
@@ -10,9 +10,15 @@ const ROOT_FILES = [
   "clippy.toml",
   "rust-toolchain.toml",
   ".cargo/config.toml",
+  "desktop/nsh.json",
+  "desktop/nsh.lock",
 ];
 
-const WALK_DIRS = ["crates", "xtask", "assets"];
+const WALK_DIRS = ["crates", "xtask", "assets", "desktop/ext"];
+
+function manifestPathFor(workspace, targetDir = "target") {
+  return path.join(workspace, targetDir, MANIFEST_FILE);
+}
 
 function toPosix(rel) {
   return rel.split(path.sep).join("/");
@@ -72,7 +78,7 @@ function scanWorkspaceSources(workspace) {
   };
 }
 
-export function writeWorkspaceManifest(workspace, { buildStartMs, savedAtMs, lockHash }) {
+export function writeWorkspaceManifest(workspace, { buildStartMs, savedAtMs, lockHash, targetDir = "target" }) {
   const scanned = scanWorkspaceSources(workspace);
   const manifest = {
     buildStartMs,
@@ -82,7 +88,7 @@ export function writeWorkspaceManifest(workspace, { buildStartMs, savedAtMs, loc
     workspaceSrcHash: scanned.workspaceSrcHash,
     files: scanned.files,
   };
-  const outPath = path.join(workspace, MANIFEST_REL_PATH);
+  const outPath = manifestPathFor(workspace, targetDir);
   fs.mkdirSync(path.dirname(outPath), { recursive: true });
   fs.writeFileSync(outPath, JSON.stringify(manifest), "utf8");
   return scanned;
@@ -100,8 +106,8 @@ function findEnclosingManifest(workspace, relPath) {
   return fs.existsSync(rootManifest) ? rootManifest : null;
 }
 
-export function restoreWorkspaceMtimes(workspace) {
-  const manifestPath = path.join(workspace, MANIFEST_REL_PATH);
+export function restoreWorkspaceMtimes(workspace, { targetDir = "target" } = {}) {
+  const manifestPath = manifestPathFor(workspace, targetDir);
   const scanned = scanWorkspaceSources(workspace);
   if (!fs.existsSync(manifestPath)) {
     return {

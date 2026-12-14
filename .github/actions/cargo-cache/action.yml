@@ -10,6 +10,14 @@ inputs:
     description: Optional comma-separated sibling R2 cache slots to fall back to on cold miss
     required: false
     default: ""
+  target-dir:
+    description: Workspace-relative Cargo target directory archived by the R2 Target layer
+    required: false
+    default: "target"
+  extra-target-paths:
+    description: Optional comma-separated workspace-relative paths archived alongside target-dir
+    required: false
+    default: ""
   cache-workspace-crates:
     description: Pass through cache-workspace-crates to Swatinem/rust-cache fallback
     required: false
@@ -84,6 +92,8 @@ runs:
       with:
         shared-key: ${{ inputs.shared-key }}
         fallback-keys: ${{ inputs.fallback-keys }}
+        target-dir: ${{ inputs.target-dir }}
+        extra-target-paths: ${{ inputs.extra-target-paths }}
         save-cache: ${{ inputs.save-cache }}
         fail-on-archive-error: ${{ inputs.fail-on-archive-error }}
         r2-bucket: ${{ inputs.r2-bucket }}

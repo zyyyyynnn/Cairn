@@ -431,13 +431,39 @@ jobs:
           r2-endpoint: ${{ secrets.KACHE_R2_ENDPOINT }}
           r2-access-key-id: ${{ secrets.KACHE_R2_ACCESS_KEY_ID }}
           r2-secret-access-key: ${{ secrets.KACHE_R2_SECRET_ACCESS_KEY }}
-      - name: Check desktop types and native bindings
-        working-directory: desktop
-        run: nsh check
       - name: Run desktop and setup tests
         run: >-
           cargo nextest run -p cairn-i18n -p cairn-desktop -p cairn-native -p cairn-maintenance
           -p cairn-host -p cairn-setup -p cairn-app --features cairn-setup/gui
+
+  test-desktop-fixtures:
+    name: Test / Desktop Fixtures
+    needs: changes
+    if: needs.changes.outputs.docs_only != 'true' && needs.changes.outputs.run_desktop_tests == 'true'
+    runs-on: windows-latest
+    timeout-minutes: 30
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+      - name: Setup Windows Rust environment
+        uses: ./.github/actions/setup-windows-rust # zizmor: ignore[self-repository]
+        with:
+          install-nsh: "true"
+      - name: Setup Cargo cache
+        uses: ./.github/actions/cargo-cache # zizmor: ignore[self-repository]
+        with:
+          shared-key: windows-test-desktop-fixtures
+          target-dir: desktop/target
+          extra-target-paths: desktop/.nsh/rust
+          r2-bucket: ${{ secrets.KACHE_R2_BUCKET }}
+          r2-endpoint: ${{ secrets.KACHE_R2_ENDPOINT }}
+          r2-access-key-id: ${{ secrets.KACHE_R2_ACCESS_KEY_ID }}
+          r2-secret-access-key: ${{ secrets.KACHE_R2_SECRET_ACCESS_KEY }}
+      - name: Check desktop types and native bindings
+        working-directory: desktop
+        run: nsh check
       - name: Run desktop fixtures on Windows
         working-directory: desktop
         shell: pwsh
@@ -484,7 +510,7 @@ jobs:
 
   test:
     name: Domain & System Test Suite
-    needs: [changes, test-engine, test-service, test-desktop, bench_query]
+    needs: [changes, test-engine, test-service, test-desktop, test-desktop-fixtures, bench_query]
     if: always() && !cancelled()
     runs-on: ubuntu-latest
     timeout-minutes: 5
@@ -501,6 +527,7 @@ jobs:
           ENGINE_RESULT: ${{ needs.test-engine.result }}
           SERVICE_RESULT: ${{ needs.test-service.result }}
           DESKTOP_RESULT: ${{ needs.test-desktop.result }}
+          DESKTOP_FIXTURES_RESULT: ${{ needs.test-desktop-fixtures.result }}
           BENCH_RESULT: ${{ needs.bench_query.result }}
         run: |
           set -euo pipefail
@@ -526,6 +553,10 @@ jobs:
           fi
           if [[ "$RUN_DESKTOP_TESTS" == "true" && "$DESKTOP_RESULT" != "success" ]]; then
             echo "Desktop tests did not succeed."
+            exit 1
+          fi
+          if [[ "$RUN_DESKTOP_TESTS" == "true" && "$DESKTOP_FIXTURES_RESULT" != "success" ]]; then
+            echo "Desktop fixture tests did not succeed."
             exit 1
           fi
           if [[ "$RUN_ENGINE" != "true" && "$RUN_DESKTOP_TESTS" != "true" && "$RUN_TOOLS" != "true" && "$RUN_BENCH" != "true" ]]; then
