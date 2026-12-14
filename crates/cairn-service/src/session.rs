@@ -291,7 +291,7 @@ impl SessionManager {
         }
     }
 
-    fn next_expiration(&self) -> Option<Duration> {
+    fn reap_expired_sessions(&self) -> Option<Duration> {
         let mut sessions = self.sessions.write().unwrap();
         let now = self.clock.now_nanos();
         let mut next = None;
@@ -309,7 +309,7 @@ impl SessionManager {
 
     pub(crate) async fn expire_idle_sessions(&self) -> ! {
         loop {
-            match self.next_expiration() {
+            match self.reap_expired_sessions() {
                 Some(delay) => tokio::time::sleep(delay).await,
                 None => self.session_created.notified().await,
             }
@@ -1028,7 +1028,7 @@ mod tests {
             get_rows(&sessions, &client, s1, 0, 10, &volumes),
             Err(RowsError::UnknownSession)
         );
-        assert_eq!(sessions.next_expiration(), None);
+        assert_eq!(sessions.reap_expired_sessions(), None);
         assert!(sessions.sessions.read().unwrap().is_empty());
     }
 

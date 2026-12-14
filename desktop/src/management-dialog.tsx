@@ -18,7 +18,7 @@ const dialogLayout = {
   folderWidth: 496, toolbarHeight: 36, footerHeight: 32,
   emptyHeight: 44, folderRowHeight: 40, folderFade: 14,
   visibleRows: 6, listInset: 8, rowInset: 6,
-  surface: { borderWidth: 0, boxShadow: "0 1px 4px rgba(0,0,0,0.06), 0 8px 22px rgba(0,0,0,0.115)" },
+  surface: { borderWidth: 0 },
   primaryText: { fontSize: 13, lineHeight: 18 },
   secondaryText: { fontSize: 12, lineHeight: 16 },
 } as const;
