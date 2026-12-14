@@ -194,8 +194,9 @@ pub(crate) fn match_quoted_string_prefix(chars: &[char], idx: usize) -> Option<u
 }
 
 pub(crate) fn scan_quoted_string(chars: &[char], mut i: usize) -> (String, usize) {
+    let quote = chars[i - 1];
     let mut literal = String::new();
-    while i < chars.len() && chars[i] != '"' {
+    while i < chars.len() && chars[i] != quote {
         if chars[i] == '\\' && i + 1 < chars.len() {
             literal.push(chars[i + 1]);
             i += 2;
@@ -204,7 +205,7 @@ pub(crate) fn scan_quoted_string(chars: &[char], mut i: usize) -> (String, usize
         literal.push(chars[i]);
         i += 1;
     }
-    if i < chars.len() && chars[i] == '"' {
+    if i < chars.len() {
         i += 1;
     }
     (literal, i)
@@ -301,7 +302,7 @@ fn skip_raw_string(
     }
     i
 }
-pub(crate) fn collect_rust_files(workspace: &Path) -> Result<Vec<PathBuf>, String> {
+pub(crate) fn collect_source_files(workspace: &Path) -> Result<Vec<PathBuf>, String> {
     if workspace.join("Cargo.toml").is_file() {
         for manifest in xtask::versioning::workspace_members(workspace)? {
             let Some(member) = manifest.parent() else {
@@ -311,13 +312,15 @@ pub(crate) fn collect_rust_files(workspace: &Path) -> Result<Vec<PathBuf>, Strin
         }
     }
     let mut files = Vec::new();
-    collect_rs_recursive(workspace, &mut files)?;
-    files.sort();
-    files.dedup();
+    collect_sources_recursive(workspace, &workspace.join("desktop"), &mut files)?;
     Ok(files)
 }
 
-pub(crate) fn collect_rs_recursive(dir: &Path, files: &mut Vec<PathBuf>) -> Result<(), String> {
+fn collect_sources_recursive(
+    dir: &Path,
+    desktop: &Path,
+    files: &mut Vec<PathBuf>,
+) -> Result<(), String> {
     let entries = fs::read_dir(dir).map_err(|err| format!("{}: {err}", dir.display()))?;
     for entry in entries {
         let entry = entry.map_err(|err| format!("{}: {err}", dir.display()))?;
@@ -328,14 +331,21 @@ pub(crate) fn collect_rs_recursive(dir: &Path, files: &mut Vec<PathBuf>) -> Resu
             continue;
         }
         if metadata.is_dir() {
-            if path
-                .file_name()
-                .is_some_and(|name| name == "target" || name == ".git")
+            if (dir == desktop && entry.file_name() == ".nsh")
+                || path
+                    .file_name()
+                    .is_some_and(|name| name == "target" || name == ".git")
             {
                 continue;
             }
-            collect_rs_recursive(&path, files)?;
-        } else if path.extension().is_some_and(|ext| ext == "rs") {
+            collect_sources_recursive(&path, desktop, files)?;
+        } else if path.extension().is_some_and(|ext| ext == "rs")
+            || (path.starts_with(desktop)
+                && matches!(
+                    path.extension().and_then(|s| s.to_str()),
+                    Some("ts" | "tsx")
+                ))
+        {
             files.push(path);
         }
     }
@@ -345,86 +355,93 @@ pub(crate) fn collect_rs_recursive(dir: &Path, files: &mut Vec<PathBuf>) -> Resu
 pub(crate) const INCLUDE_SITES: &[(&str, &str)] = &[
     (
         "crates/cairn-app/build.rs",
-        "../../crates/shared/build_winres.rs",
+        "../../crates/cairn-shared/build_winres.rs",
     ),
     (
         "crates/cairn-app/build.rs",
-        "../../crates/shared/identity.rs",
+        "../../crates/cairn-shared/identity.rs",
     ),
     (
         "crates/cairn-cli/build.rs",
-        "../../crates/shared/build_winres.rs",
+        "../../crates/cairn-shared/build_winres.rs",
     ),
     (
         "crates/cairn-cli/build.rs",
-        "../../crates/shared/identity.rs",
+        "../../crates/cairn-shared/identity.rs",
     ),
     (
         "crates/cairn-core/src/format.rs",
-        "../../shared/format_count.rs",
+        "../../cairn-shared/format_count.rs",
+    ),
+    (
+        "crates/cairn-host/build.rs",
+        "../../crates/cairn-shared/identity.rs",
     ),
     (
         "crates/cairn-install-guard/build.rs",
-        "../../crates/shared/build_winres.rs",
+        "../../crates/cairn-shared/build_winres.rs",
     ),
     (
         "crates/cairn-protocol/src/lib.rs",
-        "../../shared/identity.rs",
+        "../../cairn-shared/identity.rs",
     ),
     (
         "crates/cairn-service/build.rs",
-        "../../crates/shared/build_winres.rs",
+        "../../crates/cairn-shared/build_winres.rs",
     ),
     (
         "crates/cairn-service/build.rs",
-        "../../crates/shared/identity.rs",
+        "../../crates/cairn-shared/identity.rs",
     ),
     (
         "crates/cairn-service/src/lib.rs",
-        "../../shared/win32_descriptor.rs",
+        "../../cairn-shared/win32_descriptor.rs",
     ),
     (
         "crates/cairn-service/src/lib.rs",
-        "../../shared/win32_wide.rs",
+        "../../cairn-shared/win32_wide.rs",
     ),
     (
         "crates/cairn-setup-bin/build.rs",
-        "../../crates/shared/build_winres.rs",
-    ),
-    ("crates/cairn-setup/src/lib.rs", "../../shared/identity.rs"),
-    (
-        "crates/cairn-setup/src/lib.rs",
-        "../../shared/win32_descriptor.rs",
+        "../../crates/cairn-shared/build_winres.rs",
     ),
     (
         "crates/cairn-setup/src/lib.rs",
-        "../../shared/win32_path.rs",
+        "../../cairn-shared/identity.rs",
     ),
     (
         "crates/cairn-setup/src/lib.rs",
-        "../../shared/win32_wide.rs",
+        "../../cairn-shared/win32_descriptor.rs",
+    ),
+    (
+        "crates/cairn-setup/src/lib.rs",
+        "../../cairn-shared/win32_path.rs",
+    ),
+    (
+        "crates/cairn-setup/src/lib.rs",
+        "../../cairn-shared/win32_wide.rs",
     ),
     (
         "crates/cairn-worker/build.rs",
-        "../../crates/shared/build_winres.rs",
+        "../../crates/cairn-shared/build_winres.rs",
     ),
     (
         "crates/cairn-worker/build.rs",
-        "../../crates/shared/identity.rs",
+        "../../crates/cairn-shared/identity.rs",
     ),
     (
         "crates/cairn-worker/src/lib.rs",
-        "../../shared/win32_path.rs",
+        "../../cairn-shared/win32_path.rs",
     ),
     (
         "crates/cairn-worker/src/lib.rs",
-        "../../shared/win32_wide.rs",
+        "../../cairn-shared/win32_wide.rs",
     ),
-    ("xtask/build.rs", "../crates/shared/build_winres.rs"),
-    ("xtask/build.rs", "../crates/shared/identity.rs"),
+    ("xtask/build.rs", "../crates/cairn-shared/build_winres.rs"),
+    ("xtask/build.rs", "../crates/cairn-shared/identity.rs"),
     (
         "xtask/src/output/mod.rs",
-        "../../../crates/shared/format_count.rs",
+        "../../../crates/cairn-shared/format_count.rs",
     ),
 ];
 
@@ -451,12 +468,12 @@ pub(crate) fn include_paths_in(text: &str) -> Vec<String> {
             if is_include_macro(&mac.path) {
                 if let Ok(lit) = syn::parse2::<syn::LitStr>(mac.tokens.clone()) {
                     let value = lit.value();
-                    if value.contains("shared/") {
+                    if value.contains("cairn-shared/") {
                         self.found.push(value);
                     }
                 } else {
                     let raw = mac.tokens.to_string();
-                    if raw.contains("shared/") {
+                    if raw.contains("cairn-shared/") {
                         self.found.push(raw);
                     }
                 }
@@ -547,16 +564,16 @@ mod tests {
     #[test]
     fn include_paths_handles_multiline_std_include_and_ignores_comments() {
         let source = concat!(
-            "// include!(\"../../shared/commented.rs\");\n",
-            "/* include!(\"../../shared/block_commented.rs\"); */\n",
-            "include!(\n    \"../../shared/multiline.rs\"\n);\n",
-            "std::include!(\"../../shared/qualified.rs\");\n",
+            "// include!(\"../../cairn-shared/commented.rs\");\n",
+            "/* include!(\"../../cairn-shared/block_commented.rs\"); */\n",
+            "include!(\n    \"../../cairn-shared/multiline.rs\"\n);\n",
+            "std::include!(\"../../cairn-shared/qualified.rs\");\n",
         );
         assert_eq!(
             super::include_paths_in(source),
             vec![
-                "../../shared/multiline.rs".to_string(),
-                "../../shared/qualified.rs".to_string(),
+                "../../cairn-shared/multiline.rs".to_string(),
+                "../../cairn-shared/qualified.rs".to_string(),
             ]
         );
     }

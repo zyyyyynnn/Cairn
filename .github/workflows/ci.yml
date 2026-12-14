@@ -109,7 +109,8 @@ jobs:
               xtask/src/bench.rs) bench=true; tools=true ;;
               xtask/src/main.rs) bench=true; packaging=true; tools=true ;;
               xtask/*) tools=true ;;
-              crates/cairn-ui/*|crates/cairn-app/*|assets/*) desktop=true ;;
+              desktop/tests/*|desktop/*.test.ts) desktop_tests=true ;;
+              desktop/*|crates/cairn-i18n/*|crates/cairn-app/*|crates/cairn-desktop/*|crates/cairn-host/*|assets/*) desktop=true ;;
               crates/cairn-core/*|crates/cairn-protocol/*) shared_engine=true; bench=true ;;
               crates/cairn-client/*) shared_engine=true ;;
               crates/cairn-ntfs/*|crates/cairn-content/*|crates/cairn-service/*) engine=true; bench=true ;;
@@ -205,6 +206,8 @@ jobs:
           persist-credentials: false
       - name: Setup Windows Rust environment
         uses: ./.github/actions/setup-windows-rust # zizmor: ignore[self-repository]
+        with:
+          install-nsh: "true"
       - name: Setup Cargo cache
         uses: ./.github/actions/cargo-cache # zizmor: ignore[self-repository]
         with:
@@ -417,6 +420,7 @@ jobs:
       - name: Setup Windows Rust environment
         uses: ./.github/actions/setup-windows-rust # zizmor: ignore[self-repository]
         with:
+          install-nsh: "true"
           install-nextest: "true"
       - name: Setup Cargo cache
         uses: ./.github/actions/cargo-cache # zizmor: ignore[self-repository]
@@ -427,8 +431,23 @@ jobs:
           r2-endpoint: ${{ secrets.KACHE_R2_ENDPOINT }}
           r2-access-key-id: ${{ secrets.KACHE_R2_ACCESS_KEY_ID }}
           r2-secret-access-key: ${{ secrets.KACHE_R2_SECRET_ACCESS_KEY }}
+      - name: Check desktop types and native bindings
+        working-directory: desktop
+        run: nsh check
       - name: Run desktop and setup tests
-        run: cargo nextest run -p cairn-ui -p cairn-setup -p cairn-app --features cairn-setup/gui
+        run: >-
+          cargo nextest run -p cairn-i18n -p cairn-desktop -p cairn-native -p cairn-maintenance
+          -p cairn-host -p cairn-setup -p cairn-app --features cairn-setup/gui
+      - name: Run desktop fixtures on Windows
+        working-directory: desktop
+        shell: pwsh
+        run: |
+          $files = Get-ChildItem tests -File | Where-Object { $_.Name.EndsWith('.test.ts') -or $_.Name.EndsWith('.test.tsx') }
+          if (!$files) { throw 'No NSH fixture tests found' }
+          foreach ($file in $files) {
+            nsh test $file.FullName --target windows
+            if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          }
 
   bench_query:
     name: Benchmark / Query
@@ -569,6 +588,8 @@ jobs:
           persist-credentials: false
       - name: Setup Windows Rust environment
         uses: ./.github/actions/setup-windows-rust # zizmor: ignore[self-repository]
+        with:
+          install-nsh: "true"
       - name: Setup Cargo cache
         uses: ./.github/actions/cargo-cache # zizmor: ignore[self-repository]
         with:
@@ -604,6 +625,8 @@ jobs:
           persist-credentials: false
       - name: Setup Windows Rust environment
         uses: ./.github/actions/setup-windows-rust # zizmor: ignore[self-repository]
+        with:
+          install-nsh: "true"
       - name: Setup Cargo cache
         uses: ./.github/actions/cargo-cache # zizmor: ignore[self-repository]
         with:

@@ -103,7 +103,7 @@ enum Commands {
         #[arg(default_value = ".")]
         workspace: PathBuf,
     },
-    /// Check test-quality rules: silent skips, bare is_err assertions, real sleeps, conditional assertions, and raw GPUI color literals
+    /// Check for silent skips, bare is_err assertions, real sleeps and conditional assertions
     CheckTests {
         /// The workspace root that holds the crates.
         #[arg(default_value = ".")]
@@ -127,7 +127,7 @@ enum Commands {
         #[arg(default_value = ".")]
         workspace: PathBuf,
     },
-    /// Package the GPUI setup (CairnSetup.exe), WiX MSI, and SHA256 checksums
+    /// Package the NSH setup (CairnSetup.exe), WiX MSI, and SHA256 checksums
     #[cfg(feature = "package")]
     Package {
         #[arg(short, long, default_value = "dist")]

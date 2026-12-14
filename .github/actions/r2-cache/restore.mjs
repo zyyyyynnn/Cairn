@@ -84,7 +84,7 @@ async function restoreSources(client, { keys, isPr, lockHash, cargoHome }) {
   if (exact) {
     try {
       await extractR2Archive(client, exact.key, exact.head.size, cargoHome);
-      exportEnv("CARGO_NET_OFFLINE", "true");
+      if (process.env.CARGO_NET_OFFLINE !== "false") exportEnv("CARGO_NET_OFFLINE", "true");
       const ms = Date.now() - start;
       return {
         hit: true,

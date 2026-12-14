@@ -21,7 +21,7 @@ use ignored_registry::TESTING_DOC;
 mod source_scan;
 
 pub(crate) use source_scan::{
-    ScannedSource, collect_rust_files, is_ident_char, match_quoted_string_prefix,
+    ScannedSource, collect_source_files, is_ident_char, match_quoted_string_prefix,
     match_raw_string_start, scan_quoted_string, scan_raw_string, scan_rust_source,
     try_skip_char_literal, try_skip_comment,
 };
@@ -35,6 +35,12 @@ const FORBID_UNSAFE_ENTRYPOINTS: &[&str] = &[
     "crates/cairn-protocol/src/lib.rs",
     "crates/cairn-content/src/lib.rs",
     "crates/cairn-client/src/lib.rs",
+    "crates/cairn-app/src/main.rs",
+    "crates/cairn-desktop/src/index_settings.rs",
+    "crates/cairn-desktop/src/index_watch.rs",
+    "crates/cairn-desktop/src/rename.rs",
+    "crates/cairn-desktop/src/results.rs",
+    "crates/cairn-desktop/src/volume_alerts.rs",
     "crates/cairn-cli/src/main.rs",
     "crates/cairn-worker/src/main.rs",
     "crates/cairn-worker/src/detector.rs",
@@ -46,6 +52,8 @@ const FORBID_UNSAFE_ENTRYPOINTS: &[&str] = &[
     "crates/cairn-setup-bin/src/bin/cairn-setup.rs",
     "crates/cairn-setup-bin/src/bin/cairn-uninstall.rs",
     "crates/cairn-install-guard/src/main.rs",
+    "desktop/ext/cairn-native/src/lib.rs",
+    "desktop/ext/cairn-maintenance/src/lib.rs",
     "xtask/src/lib.rs",
     "xtask/src/main.rs",
 ];
@@ -490,23 +498,15 @@ fn backtick_tokens(text: &str) -> Vec<&str> {
 fn check_copy_symbols(workspace: &Path, violations: &mut Vec<String>) -> Result<usize, String> {
     let mut files = Vec::new();
 
-    let crates_dir = workspace.join("crates");
-    if crates_dir.is_dir() {
-        for entry in
-            fs::read_dir(&crates_dir).map_err(|err| format!("{}: {err}", crates_dir.display()))?
+    for (_, owner) in crate::gate_common::catalog_owners(workspace) {
+        let locales_dir = owner.join("locales");
+        for ftl in
+            fs::read_dir(&locales_dir).map_err(|err| format!("{}: {err}", locales_dir.display()))?
         {
-            let entry = entry.map_err(|err| format!("{}: {err}", crates_dir.display()))?;
-            let locales_dir = entry.path().join("locales");
-            if locales_dir.is_dir() {
-                for ftl in fs::read_dir(&locales_dir)
-                    .map_err(|err| format!("{}: {err}", locales_dir.display()))?
-                {
-                    let ftl = ftl.map_err(|err| format!("{}: {err}", locales_dir.display()))?;
-                    let path = ftl.path();
-                    if path.extension().is_some_and(|ext| ext == "ftl") {
-                        files.push(path);
-                    }
-                }
+            let ftl = ftl.map_err(|err| format!("{}: {err}", locales_dir.display()))?;
+            let path = ftl.path();
+            if path.extension().is_some_and(|ext| ext == "ftl") {
+                files.push(path);
             }
         }
     }
@@ -752,6 +752,21 @@ mod tests {
 
         let err = check_hygiene_summary(temp.path()).expect_err("symbols must fail");
         assert!(err.contains("bad_label") || err.contains("U+00B7"), "{err}");
+    }
+
+    #[test]
+    fn forbidden_copy_symbols_in_the_desktop_catalog_fail() {
+        let temp = tempfile::tempdir().expect("tempdir");
+        seed_valid_workspace(temp.path());
+        let locales = temp.path().join("desktop/locales");
+        fs::create_dir_all(&locales).expect("desktop locales");
+        fs::write(locales.join("zh-CN.ftl"), "bad_label = Item · Detail\n").expect("bad ftl");
+
+        let err = check_hygiene_summary(temp.path()).expect_err("symbols must fail");
+        assert!(
+            err.contains("desktop/locales/zh-CN.ftl"),
+            "the desktop catalog is checked: {err}"
+        );
     }
 
     #[test]
@@ -1409,6 +1424,29 @@ if ($tests -match 'hardware_round_trip') { Write-Host $tests }
         );
         assert!(
             err.contains(&format!("{MAINTAIN_SCRIPT_DOC} is missing")),
+            "{err}"
+        );
+    }
+
+    #[test]
+    fn cairn_shared_guards_enforce_include_inventory_and_publish_false() {
+        let temp = tempfile::tempdir().expect("tempdir");
+        seed_valid_workspace(temp.path());
+        fs::create_dir_all(temp.path().join("crates/cairn-shared")).expect("cairn-shared dir");
+        fs::write(
+            temp.path().join("crates/demo/src/lib.rs"),
+            "include!(\"../../cairn-shared/unlisted.rs\");\n#[test]\n#[ignore = \"requires hardware device\"]\nfn hardware_round_trip() {}\n",
+        )
+        .expect("demo lib");
+        let err = check_hygiene_summary(temp.path()).expect_err(
+            "cairn-shared guards must fail on missing publish=false and unlisted include",
+        );
+        assert!(
+            err.contains("uninventoried shared include `../../cairn-shared/unlisted.rs`"),
+            "{err}"
+        );
+        assert!(
+            err.contains("workspace publish must stay false while crates/cairn-shared sources are included textually"),
             "{err}"
         );
     }

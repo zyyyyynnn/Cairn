@@ -26,7 +26,6 @@ const REQUIRED: &[&str] = &[
     "docs/engineering/performance.md",
     "docs/engineering/release.md",
     "docs/engineering/testing.md",
-    "docs/engineering/third-party-patches.md",
 ];
 
 pub(crate) fn check_docs_summary(workspace: &Path) -> Result<String, String> {
