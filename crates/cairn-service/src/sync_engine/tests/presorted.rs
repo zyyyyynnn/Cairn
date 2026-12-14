@@ -4,21 +4,12 @@
 
 #[cfg(test)]
 mod tests {
-    use crate::sync_engine::{MatchSet, MultiVolumeEngine, VolumeIndex};
+    use crate::sync_engine::{MatchSet, MultiVolumeEngine, VolumeIndex, tests::sort};
     use cairn_core::engine::CancellationToken;
-    use cairn_core::sort::{SortColumn, SortDirection, SortSpec};
+    use cairn_core::sort::SortColumn;
     use cairn_core::syntax::QueryDefaults;
     use cairn_ntfs::mft::ExtractedItem;
     use cairn_ntfs::usn::UsnChange;
-
-    fn sort(column: SortColumn, asc: bool) -> SortSpec {
-        let dir = if asc {
-            SortDirection::Ascending
-        } else {
-            SortDirection::Descending
-        };
-        SortSpec::single(column, dir)
-    }
 
     #[test]
     fn test_usn_polling_marks_presorted_column_stale_and_lazy_builds() {

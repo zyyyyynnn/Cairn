@@ -226,7 +226,7 @@ fn a_folder_source_scope_limits_and_lists_only_that_source() {
     let MatchSet::Items(items) = &scoped.rows else {
         panic!("a text query materializes its matches");
     };
-    assert_eq!(items[0].source_id, left_id);
+    assert_eq!(items.iter().next().unwrap().source_id, left_id);
 
     let scoped_all = engine.execute_search_multi_scoped(
         "",

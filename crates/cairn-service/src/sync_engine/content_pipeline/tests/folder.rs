@@ -153,7 +153,7 @@ fn folder_backfill_indexes_eligible_files_and_pure_folder_scope_hits_content() {
     let outcome = engine.execute_search_multi_scoped(
         "content:needle",
         &QueryDefaults::default(),
-        &sort(SortColumn::Name, true),
+        &SortSpec::default(),
         &cancel,
         Some(sid),
     );
@@ -167,7 +167,7 @@ fn folder_backfill_indexes_eligible_files_and_pure_folder_scope_hits_content() {
     let by_name = engine.execute_search_multi_scoped(
         "note",
         &QueryDefaults::default(),
-        &sort(SortColumn::Name, true),
+        &SortSpec::default(),
         &cancel,
         Some(sid),
     );
@@ -207,7 +207,7 @@ fn search_total(engine: &MultiVolumeEngine, query: &str, scope: Option<SourceId>
         .execute_search_multi_scoped(
             query,
             &QueryDefaults::default(),
-            &sort(SortColumn::Name, true),
+            &SortSpec::default(),
             &CancellationToken::new(),
             scope,
         )

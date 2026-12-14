@@ -765,7 +765,7 @@ fn backfill_marker_for(config: &ServiceConfig) -> BackfillMarker {
         content_excluded_paths: config.content_excluded_paths.clone(),
         folder_sources: Vec::new(),
         documents: 1,
-        completed_ts: unix_now(),
+        completed_ts: unix_now_secs(),
     }
 }
 
@@ -1228,7 +1228,7 @@ fn a_full_backfill_reaches_ready_and_indexes_existing_files() {
     let outcome = engine.execute_search_multi(
         "content:hello",
         &QueryDefaults::default(),
-        &sort(SortColumn::Name, true),
+        &SortSpec::default(),
         &cancel,
     );
     let total = outcome.total;
@@ -1261,7 +1261,7 @@ fn a_full_backfill_reaches_ready_and_indexes_existing_files() {
     let outcome = engine.execute_search_multi(
         "content:needle",
         &QueryDefaults::default(),
-        &sort(SortColumn::Name, true),
+        &SortSpec::default(),
         &cancel,
     );
     let total = outcome.total;
@@ -1281,7 +1281,7 @@ fn a_full_backfill_reaches_ready_and_indexes_existing_files() {
     let outcome = engine.execute_search_multi(
         "content:needle",
         &QueryDefaults::default(),
-        &sort(SortColumn::Name, true),
+        &SortSpec::default(),
         &cancel,
     );
     let total = outcome.total;
@@ -1306,7 +1306,7 @@ fn a_full_backfill_reaches_ready_and_indexes_existing_files() {
     let outcome = engine.execute_search_multi(
         "content:hello",
         &QueryDefaults::default(),
-        &sort(SortColumn::Name, true),
+        &SortSpec::default(),
         &cancel,
     );
     let total = outcome.total;

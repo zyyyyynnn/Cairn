@@ -12,10 +12,10 @@ use cairn_protocol::status::{ContentIndexState, ContentIndexStatus};
 use std::path::PathBuf;
 use std::sync::Arc;
 use std::sync::atomic::Ordering;
-use std::time::{Duration, SystemTime, UNIX_EPOCH};
+use std::time::{Duration, SystemTime};
 
 use crate::config::ServiceConfig;
-use crate::sync_engine::MultiVolumeEngine;
+use crate::sync_engine::{MultiVolumeEngine, unix_now_secs};
 
 fn seed_sources_match(groups: &[(u32, Vec<u64>)], expected: &[(String, u32)]) -> bool {
     let mut seeded: Vec<u32> = groups.iter().map(|(sid, _)| *sid).collect();
@@ -161,7 +161,7 @@ impl ContentPipeline {
             status.state = ContentIndexState::Ready;
             status.indexed_documents = documents;
             status.index_bytes = bytes;
-            status.last_updated_ts = unix_now();
+            status.last_updated_ts = unix_now_secs();
         }
         self.notify_status_changed();
     }
@@ -320,7 +320,7 @@ impl ContentPipeline {
             content_excluded_paths: cfg.content_excluded_paths.clone(),
             folder_sources,
             documents: status.indexed_documents,
-            completed_ts: unix_now(),
+            completed_ts: unix_now_secs(),
         };
         let payload = match serde_json::to_vec_pretty(&marker) {
             Ok(payload) => payload,
@@ -806,13 +806,6 @@ fn decode_folder_document_seed(bytes: &[u8]) -> Option<Vec<(u32, Vec<u64>)>> {
         groups.push((sid, frns));
     }
     (cursor == body.len()).then_some(groups)
-}
-
-pub(super) fn unix_now() -> i64 {
-    SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .unwrap_or_default()
-        .as_secs() as i64
 }
 
 #[cfg(test)]

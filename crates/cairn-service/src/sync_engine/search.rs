@@ -35,8 +35,48 @@ pub struct SearchResultItem {
 /// The rows a query produced. A whole-volume textless query is answered by the volume's
 /// presorted order itself; every other query carries its materialized match list.
 pub enum MatchSet {
-    Items(Vec<SearchResultItem>),
+    Items(MatchedRows),
     AllFiles(AllFilesView),
+}
+
+/// Ordered row references kept for subsequent pages of a filtered query.
+pub enum MatchedRows {
+    SingleSource {
+        source_id: SourceId,
+        generation: u64,
+        indices: Box<[u32]>,
+    },
+    Merged(Box<[SearchResultItem]>),
+}
+
+impl MatchedRows {
+    pub fn len(&self) -> usize {
+        match self {
+            Self::SingleSource { indices, .. } => indices.len(),
+            Self::Merged(items) => items.len(),
+        }
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.len() == 0
+    }
+
+    pub fn iter(
+        &self,
+    ) -> impl ExactSizeIterator<Item = SearchResultItem> + DoubleEndedIterator + '_ {
+        (0..self.len()).map(|i| match self {
+            Self::SingleSource {
+                source_id,
+                generation,
+                indices,
+            } => SearchResultItem {
+                source_id: *source_id,
+                generation: *generation,
+                record_idx: indices[i],
+            },
+            Self::Merged(items) => items[i],
+        })
+    }
 }
 
 /// Which indexed source a whole-source presorted view reads.
@@ -92,8 +132,7 @@ pub(super) struct PreparedSearch {
     pub(super) highlight_terms: Vec<String>,
     pub(super) applied_sort: SortSpec,
     pub(super) drive_scope: Option<char>,
-    pub(super) view_drive: Option<char>,
-    pub(super) folder_view_scope: Option<SourceId>,
+    pub(super) presorted_source: Option<SourceId>,
     pub(super) content_plan: Option<(Arc<ContentSearcher>, ContentHits, Vec<String>)>,
     pub(super) source_scope: Option<SourceId>,
 }
@@ -105,7 +144,7 @@ impl SearchOutcome {
         degraded: Option<QueryDegradedReason>,
     ) -> Self {
         Self {
-            rows: MatchSet::Items(Vec::new()),
+            rows: MatchSet::Items(MatchedRows::Merged(Box::default())),
             total: 0,
             highlight_terms,
             snippets: HashMap::new(),
@@ -567,7 +606,7 @@ fn visit_with_prefix(
 impl MultiVolumeEngine {
     pub(crate) fn test_items(&self, rows: MatchSet) -> Vec<SearchResultItem> {
         match rows {
-            MatchSet::Items(items) => items,
+            MatchSet::Items(items) => items.iter().collect(),
             MatchSet::AllFiles(view) => match view.origin {
                 AllFilesOrigin::Volume { drive_letter } => {
                     let volumes = self.volumes.read().unwrap();
@@ -721,14 +760,7 @@ pub(super) fn collect_content_hits(
 }
 
 impl MultiVolumeEngine {
-    pub(super) fn all_files_view_drive(
-        &self,
-        drive_scope: Option<char>,
-        applied_sort: &SortSpec,
-    ) -> Option<char> {
-        if applied_sort.keys.len() != 1 || !applied_sort.primary().column.supports_presorted() {
-            return None;
-        }
+    pub(super) fn all_files_view_drive(&self, drive_scope: Option<char>) -> Option<char> {
         let excluded_drives = self.config.read().unwrap().excluded_drives.clone();
         let volumes = self.volumes.read().unwrap();
         let folders = self.folder_sources.read().unwrap();
