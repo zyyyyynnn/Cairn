@@ -6,9 +6,7 @@ use std::path::PathBuf;
 
 use crate::installed::{self, InstalledProductState};
 use crate::model::{Launch, Screen, initial_screen};
-use crate::platform;
-#[cfg(debug_assertions)]
-use crate::preview::Preview;
+use crate::{msi, platform};
 
 pub(crate) struct InstallationDiscovery {
     pub(crate) installed: InstalledProductState,
@@ -22,29 +20,12 @@ pub(crate) fn setup_discovery() -> Result<Vec<crate::msi::LegacyUninstall>, u32>
 }
 
 pub(crate) fn discover(launch: Launch) -> InstallationDiscovery {
-    finish_discovery(launch, installed::installed_product(), None)
-}
-
-#[cfg(debug_assertions)]
-pub(crate) fn discover_with_preview(preview: &Preview, launch: Launch) -> InstallationDiscovery {
-    let installed = preview.installed_product().map_or(
-        InstalledProductState::Absent,
-        InstalledProductState::Present,
-    );
-    finish_discovery(launch, installed, Some(preview.screen))
-}
-
-fn finish_discovery(
-    launch: Launch,
-    mut installed: InstalledProductState,
-    preview_screen: Option<Screen>,
-) -> InstallationDiscovery {
+    let mut installed = installed::installed_product();
     let mut log = None;
     if let InstalledProductState::Unavailable { code } = installed {
         log = record_failure(launch, enumeration_failure_detail(code, launch));
     }
-    let legacy_burn = if preview_screen.is_none()
-        && launch == Launch::Setup
+    let legacy_burn = if launch == Launch::Setup
         && !matches!(installed, InstalledProductState::Unavailable { .. })
     {
         match installed::legacy_burn_uninstallers() {
@@ -64,8 +45,7 @@ fn finish_discovery(
     let screen = if matches!(installed, InstalledProductState::Unavailable { .. }) {
         Screen::Failed
     } else {
-        preview_screen
-            .unwrap_or_else(|| initial_screen(launch, installed.installed_product(), legacy_burn))
+        initial_screen(launch, installed.installed_product(), legacy_burn)
     };
     InstallationDiscovery {
         installed,
@@ -103,4 +83,20 @@ pub(crate) fn enumeration_failure_detail(code: u32, launch: Launch) -> String {
         Launch::Uninstall => "uninstall",
     };
     format!("MSI product enumeration failed: {code}\nCairn {action} did not start.\n")
+}
+
+pub(crate) fn cleanup_product(dir: &std::path::Path) -> Vec<String> {
+    let mut failures = platform::remove_product_data();
+    match crate::deferred_removal::remove_install_dir(dir) {
+        Ok(deferred) => failures.extend(deferred.residual_warning()),
+        Err(error) => failures.push(format!("install folder: {error}")),
+    }
+    failures
+}
+
+pub(crate) fn remove_retired_data(log: &std::path::Path) {
+    let failures = platform::remove_retired_data();
+    if !failures.is_empty() {
+        msi::append_log_lines(log, "Cairn setup cleanup incomplete:", &failures);
+    }
 }

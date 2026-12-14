@@ -10,7 +10,6 @@
 
 use std::path::PathBuf;
 
-use crate::install_dir;
 use crate::installation;
 use crate::installed;
 use crate::model::{Launch, default_install_dir, validate_install_path};
@@ -101,6 +100,9 @@ fn quiet_setup_with_discovery(
         legacy,
     };
     let result = msi::run_install(&request, None);
+    if result.is_ok() {
+        installation::remove_retired_data(&log);
+    }
     let code = exit_code(result.as_ref().err(), result.as_ref().ok(), false);
     if restart_app {
         relaunch(&app_dir);
@@ -158,11 +160,7 @@ fn quiet_uninstall_with_discovery(
         return finish_with_cleanup(&product.install_dir, &product_codes, &log);
     }
     let cleanup_failed = if result.is_ok() {
-        let mut failures = platform::remove_product_data();
-        match install_dir::spawn_install_dir_cleanup(&product.install_dir) {
-            Ok(deferred) => failures.extend(deferred.residual_warning()),
-            Err(error) => failures.push(format!("install folder: {error}")),
-        }
+        let failures = installation::cleanup_product(&product.install_dir);
         if !failures.is_empty() {
             msi::append_cleanup_failures(&log, &failures);
         }

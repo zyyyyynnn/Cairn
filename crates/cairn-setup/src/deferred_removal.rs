@@ -2,16 +2,19 @@
 // Copyright (c) 2026 Cairn Contributors
 // SPDX-License-Identifier: Apache-2.0
 
-//! Removing the install folder after this process exits.
+//! Removing what the uninstaller still holds while it runs, after it exits.
 //!
-//! The uninstaller cannot delete its own image and cannot wait for its own exit, so the folder is
-//! removed in two steps: everything that can be deleted now is deleted and verified now, and one
-//! hidden worker retries the rest after this process exits.
+//! The uninstaller cannot delete its own image or the log it is still writing, and cannot wait
+//! for its own exit, so those paths are removed in two steps: everything that can be deleted now
+//! is deleted and verified now, and one hidden worker retries the rest after this process exits.
 //!
 //! ## Design notes
-//! - `spawn_install_dir_cleanup` returns `DeferredCleanup`: `residual_files` lists product files that survived the synchronous pass and are not this process's own image, `folder_remaining` records a folder that non-product content keeps alive, and `result_path` is where the worker records its final outcome.
+//! - `remove_install_dir` returns `DeferredCleanup`: `residual_files` lists product files that survived the synchronous pass and are not this process's own image, `folder_remaining` records a folder that non-product content keeps alive, and `result_path` is where the worker records its final outcome.
+//! - `remove_after_exit` hands the worker the entries a removal pass reported as still held; that pass has already removed every other entry and every reparse point it found.
 //! - The pending manifest is written to `result_path` before the worker starts, so an interrupted worker still leaves the residual state on disk.
-//! - The worker records `complete` or `pending=<names>`; a deletion it cannot perform is never reported as complete.
+//! - The worker records `complete` or `pending=<paths>`; a deletion it cannot perform is never reported as complete.
+//! - The worker removes only the exact paths it is given, each folder last and only when empty, because they lie in directories a standard user can change.
+//! - Paths reach the worker as lines of one environment value: no path separator can be mistaken for part of a name, and non-ASCII names keep their characters.
 
 use std::path::{Path, PathBuf};
 use std::process::Command;
@@ -83,17 +86,19 @@ if ($p -gt 0) { \
         } \
     } \
 }; \
-$d = $env:CAIRN_CLEANUP_DIR; \
-$fs = @($env:CAIRN_CLEANUP_FILES -split ';' | Where-Object { $_ }); \
+$paths = @($env:CAIRN_CLEANUP_PATHS -split \"`n\" | Where-Object { $_ }); \
 $remaining = @(); \
 for ($i = 0; $i -lt 20; $i++) { \
     $remaining = @(); \
-    foreach ($f in $fs) { \
-        $t = Join-Path $d $f; \
-        if ([System.IO.File]::Exists($t)) { \
-            try { Remove-Item -LiteralPath $t -Force -ErrorAction Stop } catch { }; \
-            if ([System.IO.File]::Exists($t)) { $remaining += $f } \
-        } \
+    foreach ($t in $paths) { \
+        try { \
+            if ([System.IO.File]::Exists($t)) { \
+                Remove-Item -LiteralPath $t -Force -ErrorAction Stop \
+            } elseif ([System.IO.Directory]::Exists($t)) { \
+                [System.IO.Directory]::Delete($t, $false) \
+            } \
+        } catch { }; \
+        if ([System.IO.File]::Exists($t) -or [System.IO.Directory]::Exists($t)) { $remaining += $t } \
     }; \
     if ($remaining.Count -eq 0) { break }; \
     Start-Sleep -Milliseconds 250 \
@@ -101,8 +106,6 @@ for ($i = 0; $i -lt 20; $i++) { \
 $outcome = 'complete'; \
 if ($remaining.Count -gt 0) { \
     $outcome = 'pending=' + ($remaining -join ';') \
-} elseif ([System.IO.Directory]::Exists($d)) { \
-    try { [System.IO.Directory]::Delete($d, $false) } catch { $outcome = 'pending=<install folder>' } \
 }; \
 [System.IO.File]::WriteAllText($result, $outcome)";
 
@@ -154,11 +157,29 @@ fn cleanup_residuals(remaining: &[String], own_image: Option<&str>) -> Vec<Strin
         .collect()
 }
 
+fn own_image_name() -> Option<String> {
+    std::env::current_exe().ok().and_then(|exe| {
+        exe.file_name()
+            .and_then(|name| name.to_str())
+            .map(str::to_owned)
+    })
+}
+
+fn line_separated(paths: &[PathBuf]) -> std::ffi::OsString {
+    let mut list = std::ffi::OsString::new();
+    for (index, path) in paths.iter().enumerate() {
+        if index > 0 {
+            list.push("\n");
+        }
+        list.push(path);
+    }
+    list
+}
+
 fn cleanup_command(
-    install_dir: &Path,
+    paths: &[PathBuf],
     waiting_pid: u32,
     waiting_exe: &Path,
-    files: &[String],
     result_path: &Path,
 ) -> Command {
     use std::os::windows::process::CommandExt;
@@ -178,10 +199,9 @@ fn cleanup_command(
             "-Command",
             CLEANUP_SCRIPT,
         ])
-        .env("CAIRN_CLEANUP_DIR", install_dir)
+        .env("CAIRN_CLEANUP_PATHS", line_separated(paths))
         .env("CAIRN_CLEANUP_PID", waiting_pid.to_string())
         .env("CAIRN_CLEANUP_EXE", waiting_exe)
-        .env("CAIRN_CLEANUP_FILES", files.join(";"))
         .env("CAIRN_CLEANUP_RESULT", result_path)
         .current_dir(std::env::temp_dir())
         .stdin(Stdio::null())
@@ -191,55 +211,88 @@ fn cleanup_command(
     command
 }
 
-pub fn spawn_install_dir_cleanup(install_dir: &Path) -> Result<DeferredCleanup, String> {
+fn start_worker(paths: &[PathBuf], record: &str) -> Result<PathBuf, String> {
+    let own_exe = std::env::current_exe().map_err(|error| error.to_string())?;
+    let result_path = crate::platform::log_path(record).map_err(|error| error.to_string())?;
+    let manifest = paths
+        .iter()
+        .map(|path| path.display().to_string())
+        .collect::<Vec<_>>()
+        .join(";");
+    if let Err(error) = std::fs::write(&result_path, format!("pending={manifest}\n")) {
+        return Err(format!("the cleanup record could not be written: {error}"));
+    }
+    cleanup_command(paths, std::process::id(), &own_exe, &result_path)
+        .spawn()
+        .map_err(|error| format!("the deferred cleanup could not start: {error}"))?;
+    Ok(result_path)
+}
+
+pub fn remove_install_dir(install_dir: &Path) -> Result<DeferredCleanup, String> {
     let install_dir = crate::model::validate_install_path(&install_dir.to_string_lossy())
         .map_err(|_| "install folder is outside the administrator-owned root".to_string())?;
-    let own_exe = std::env::current_exe().map_err(|error| error.to_string())?;
-    let own_name = own_exe
-        .file_name()
-        .and_then(|name| name.to_str())
-        .map(str::to_string);
-
     let removal = remove_install_folder_now(&install_dir);
     if removal.nothing_remains() {
         return Ok(DeferredCleanup::default());
     }
-
-    let result_path =
-        crate::platform::log_path("cleanup.log").map_err(|error| error.to_string())?;
-    let manifest = format!("pending={}\n", removal.files.join(";"));
-    if let Err(error) = std::fs::write(&result_path, manifest) {
-        return Err(format!(
-            "{} and the cleanup record could not be written: {error}",
-            removal.describe()
-        ));
-    }
-    cleanup_command(
-        &install_dir,
-        std::process::id(),
-        &own_exe,
-        &removal.files,
-        &result_path,
-    )
-    .spawn()
-    .map_err(|error| {
-        format!(
-            "{} and the deferred cleanup could not start: {error}",
-            removal.describe()
-        )
-    })?;
+    let mut paths: Vec<PathBuf> = removal
+        .files
+        .iter()
+        .map(|name| install_dir.join(name))
+        .collect();
+    paths.push(install_dir);
+    let result_path = start_worker(&paths, "cleanup.log")
+        .map_err(|error| format!("{}; {error}", removal.describe()))?;
 
     Ok(DeferredCleanup {
-        residual_files: cleanup_residuals(&removal.files, own_name.as_deref()),
+        residual_files: cleanup_residuals(&removal.files, own_image_name().as_deref()),
         folder_remaining: removal.folder_remaining,
         result_path: Some(result_path),
     })
 }
 
+pub fn remove_after_exit(paths: &[PathBuf]) -> Result<(), String> {
+    if paths.is_empty() {
+        return Ok(());
+    }
+    start_worker(paths, "data.cleanup.log").map(|_| ())
+}
+
 #[cfg(test)]
 mod tests {
     use super::cleanup_residuals;
-    use std::path::Path;
+    use crate::fs_cleanup::remove_tree_leftovers;
+    use std::path::{Path, PathBuf};
+
+    fn share_delete_file(path: &Path) -> std::fs::File {
+        use std::os::windows::fs::OpenOptionsExt;
+
+        std::fs::OpenOptions::new()
+            .append(true)
+            .share_mode(
+                windows_sys::Win32::Storage::FileSystem::FILE_SHARE_READ
+                    | windows_sys::Win32::Storage::FileSystem::FILE_SHARE_WRITE
+                    | windows_sys::Win32::Storage::FileSystem::FILE_SHARE_DELETE,
+            )
+            .open(path)
+            .expect("hold the file the way a running logger does")
+    }
+
+    fn worker_outcome(paths: &[PathBuf], result: &Path) -> String {
+        let status = super::cleanup_command(paths, 0, Path::new("CairnSetup.exe"), result)
+            .status()
+            .expect("run the cleanup worker");
+        assert!(status.success(), "worker exited with {status}");
+        std::fs::read_to_string(result).expect("worker status")
+    }
+
+    fn host_data_tree(root: &Path) -> PathBuf {
+        let data = root.join("io.github.zyyyyynnn.cairn.setup");
+        std::fs::create_dir_all(data.join("logs")).expect("data dir");
+        std::fs::write(data.join("storage.json"), b"{}").expect("stored preferences");
+        std::fs::write(data.join("logs").join("app.log"), b"line").expect("open log");
+        data
+    }
 
     #[test]
     fn the_running_installer_is_not_a_cleanup_residual() {
@@ -301,18 +354,13 @@ mod tests {
         std::fs::write(install.join("Cairn.exe"), b"MZ").expect("product file");
         std::fs::write(install.join("CairnCli.exe"), b"MZ").expect("product file");
         let result = temp.path().join("cleanup-status.log");
-        let files = vec!["Cairn.exe".to_string(), "CairnCli.exe".to_string()];
+        let paths = vec![
+            install.join("Cairn.exe"),
+            install.join("CairnCli.exe"),
+            install.clone(),
+        ];
 
-        let status =
-            super::cleanup_command(&install, 0, Path::new("CairnSetup.exe"), &files, &result)
-                .status()
-                .expect("run the cleanup worker");
-
-        assert!(status.success(), "worker exited with {status}");
-        assert_eq!(
-            std::fs::read_to_string(&result).expect("worker status"),
-            "complete"
-        );
+        assert_eq!(worker_outcome(&paths, &result), "complete");
         assert!(!install.exists(), "the empty install folder is removed");
     }
 
@@ -325,19 +373,15 @@ mod tests {
         std::fs::write(&locked_path, b"MZ").expect("product file");
         let _lock = lock_file(&locked_path);
         let result = temp.path().join("cleanup-status.log");
-        let files = vec!["Cairn.exe".to_string()];
+        let paths = vec![locked_path.clone(), install.clone()];
 
-        let status =
-            super::cleanup_command(&install, 0, Path::new("CairnSetup.exe"), &files, &result)
-                .status()
-                .expect("run the cleanup worker");
-
-        assert!(status.success(), "worker exited with {status}");
+        let outcome = worker_outcome(&paths, &result);
         assert_eq!(
-            std::fs::read_to_string(&result).expect("worker status"),
-            "pending=Cairn.exe"
+            outcome,
+            format!("pending={};{}", locked_path.display(), install.display())
         );
         assert!(locked_path.is_file());
+        assert!(install.is_dir(), "a folder holding a file is never forced");
     }
 
     #[test]
@@ -347,17 +391,11 @@ mod tests {
         std::fs::create_dir_all(&install).expect("install dir");
         std::fs::write(install.join("Cairn.exe"), b"MZ").expect("product file");
         let result = temp.path().join("cleanup-status.log");
-        let files = vec!["Cairn.exe".to_string()];
+        let paths = vec![install.join("Cairn.exe"), install.clone()];
 
-        let status = super::cleanup_command(
-            &install,
-            999_999,
-            Path::new("CairnSetup.exe"),
-            &files,
-            &result,
-        )
-        .status()
-        .expect("run the cleanup worker");
+        let status = super::cleanup_command(&paths, 999_999, Path::new("CairnSetup.exe"), &result)
+            .status()
+            .expect("run the cleanup worker");
 
         assert!(status.success(), "worker exited with {status}");
         assert_eq!(
@@ -366,6 +404,90 @@ mod tests {
             "an already-exited installer must not block deletion"
         );
         assert!(!install.exists(), "the install folder is removed");
+    }
+
+    #[test]
+    fn a_tree_this_process_still_writes_to_is_emptied_now_and_removed_after_exit() {
+        let temp = tempfile::tempdir().expect("temp dir");
+        let data = host_data_tree(temp.path());
+        let log = data.join("logs").join("app.log");
+        let _open_log = share_delete_file(&log);
+
+        let held = remove_tree_leftovers(&data).expect("empty the data tree");
+        assert_eq!(
+            held,
+            [log.clone(), data.join("logs"), data.clone(),],
+            "the open log, and only the folders holding it, is left for the worker"
+        );
+        assert!(
+            !data.join("storage.json").exists(),
+            "everything this process does not hold is removed now"
+        );
+        drop(_open_log);
+        assert!(!log.exists(), "the released log disappears on its own");
+        let result = temp.path().join("data-cleanup-status.log");
+
+        assert_eq!(worker_outcome(&held, &result), "complete");
+        assert!(
+            !data.exists(),
+            "the data directory is gone once this process released it"
+        );
+    }
+
+    #[test]
+    fn a_file_no_other_process_may_delete_is_left_with_its_folders() {
+        let temp = tempfile::tempdir().expect("temp dir");
+        let data = host_data_tree(temp.path());
+        let log = data.join("logs").join("app.log");
+        let _lock = lock_file(&log);
+
+        let held = remove_tree_leftovers(&data).expect("empty the data tree");
+        assert_eq!(
+            held,
+            [log.clone(), data.join("logs"), data.clone()],
+            "an entry that cannot even be opened for deletion is not an error"
+        );
+        assert!(log.is_file());
+    }
+
+    #[test]
+    fn the_worker_removes_a_swapped_folder_as_a_link_and_never_its_target() {
+        let temp = tempfile::tempdir().expect("temp dir");
+        let data = host_data_tree(temp.path());
+        let outside = temp.path().join("Outside");
+        std::fs::create_dir_all(&outside).expect("outside dir");
+        std::fs::write(outside.join("keep.txt"), b"kept").expect("outside file");
+        remove_tree_leftovers(&data).expect("empty the data tree");
+        let status = std::process::Command::new("cmd")
+            .args(["/C", "mklink", "/J"])
+            .arg(&data)
+            .arg(&outside)
+            .status()
+            .expect("mklink /J");
+        assert!(status.success(), "mklink failed: {status}");
+        let result = temp.path().join("data-cleanup-status.log");
+
+        assert_eq!(
+            worker_outcome(std::slice::from_ref(&data), &result),
+            "complete"
+        );
+        assert!(!data.exists(), "the link is removed");
+        assert!(
+            outside.join("keep.txt").is_file(),
+            "the target is untouched"
+        );
+    }
+
+    #[test]
+    fn a_tree_with_nothing_held_needs_no_worker() {
+        let temp = tempfile::tempdir().expect("temp dir");
+        let data = host_data_tree(temp.path());
+
+        assert_eq!(
+            remove_tree_leftovers(&data).expect("empty the data tree"),
+            Vec::<PathBuf>::new()
+        );
+        assert!(!data.exists());
     }
 
     #[test]

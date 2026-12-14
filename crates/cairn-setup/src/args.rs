@@ -19,7 +19,7 @@ const PROGRAM_FILES_FLAG: &str = "--program-files";
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum SetupMode {
-    /// Open the GPUI installer window.
+    /// Open the installation or removal window.
     Window,
     /// Run the unattended path used by the updater and by `QuietUninstallString`.
     Quiet,
