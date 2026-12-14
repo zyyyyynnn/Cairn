@@ -1,0 +1,60 @@
+import { expect, open, test } from "nsh/test";
+
+const window = { platform: "windows", width: 520, height: 240 } as const;
+
+test("setup validates the folder, locks the transaction and returns from the log to retry", async () => {
+  const app = await open("./setup.tsx", window);
+  await app.waitFor("id:setup-path");
+  const folder = app.value("id:setup-path");
+  await app.press("id:setup-browse");
+  await app.waitUntil(() => app.enabled("id:setup-install"));
+  expect(app.value("id:setup-path")).toBe(folder);
+  await app.keyboard.press("ctrl+a");
+  await app.keyboard.press("Backspace");
+  expect(app.value("id:setup-path")).toBe("");
+  await app.press("id:setup-install");
+  await app.waitFor("id:setup-error");
+  expect(app.shows("id:setup-progress")).toBe(false);
+  await app.type("id:setup-path", folder!);
+  await app.press("id:setup-install");
+  await app.waitFor("id:setup-progress");
+  expect(app.shows("id:setup-percent")).toBe(false);
+  await app.keyboard.press("Escape");
+  expect(app.shows("id:setup-progress")).toBe(true);
+  await app.host.send("progress", 42);
+  await app.waitFor("id:setup-percent");
+  expect(app.texts().some(text => text.replace(/[\u2068\u2069]/g, "") === "42%")).toBe(true);
+  await app.host.send("finish", false);
+  await app.waitFor("id:setup-retry");
+  await app.press("id:setup-view-log");
+  await app.waitFor("text:Event 1");
+  await app.keyboard.press("End");
+  await app.waitFor("text:Event 200");
+  await app.keyboard.press("Home");
+  await app.waitFor("text:Event 1");
+  await app.keyboard.press("Escape");
+  await app.waitFor("id:setup-log", { state: "gone" });
+  await app.press("id:setup-retry");
+  await app.waitFor("id:setup-progress");
+  await app.host.send("finish", true);
+  await app.waitFor("id:setup-open");
+  await app.press("id:setup-open");
+  await app.waitFor("id:setup-error");
+});
+
+test("removal requires confirmation, retains actual progress and never offers to launch", async () => {
+  const app = await open("./setup.tsx", { ...window, host: { params: { uninstall: true } } });
+  await app.waitFor("id:setup-uninstall");
+  expect(app.shows("id:setup-close")).toBe(true);
+  await app.press("id:setup-uninstall");
+  await app.waitFor("id:setup-progress");
+  await app.host.send("progress", 67);
+  await app.waitFor("id:setup-percent");
+  expect(app.texts().some(text => text.replace(/[\u2068\u2069]/g, "") === "67%")).toBe(true);
+  await app.keyboard.press("Escape");
+  expect(app.shows("id:setup-progress")).toBe(true);
+  expect(app.shows("id:setup-close")).toBe(false);
+  await app.host.send("finish", true);
+  await app.waitFor("id:setup-close");
+  expect(app.shows("id:setup-open")).toBe(false);
+});

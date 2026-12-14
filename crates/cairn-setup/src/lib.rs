@@ -2,41 +2,34 @@
 // Copyright (c) 2026 Cairn Contributors
 // SPDX-License-Identifier: Apache-2.0
 
-//! Cairn's privileged maintenance surface: the GPUI installer and uninstaller.
-//!
-//! The MSI remains the transaction engine. This crate owns the visible flow, the elevated shell,
-//! and the few things an MSI cannot express well: one product-owned entry in Apps & features, a
-//! bilingual appearance that follows Windows, a folder picker, and default cleanup of the data the
-//! MSI does not own.
+//! Cairn setup, MSI transactions and product-owned cleanup.
 
-#[cfg(feature = "gui")]
-pub(crate) mod app;
 pub mod args;
+#[cfg(feature = "gui")]
+pub(crate) mod deferred_removal;
 pub(crate) mod fs_cleanup;
 #[cfg(feature = "gui")]
 pub(crate) mod i18n;
-#[cfg(feature = "gui")]
-pub(crate) mod install_dir;
 
 pub mod identity {
-    include!("../../shared/identity.rs");
+    include!("../../cairn-shared/identity.rs");
 }
 
 pub use identity::{MSI_ARTIFACT_NAME, SERVICE_NAME, SHA256SUMS_NAME, encode_lower_hex};
 
 #[cfg(all(windows, feature = "gui"))]
 pub(crate) mod win32_descriptor {
-    include!("../../shared/win32_descriptor.rs");
+    include!("../../cairn-shared/win32_descriptor.rs");
 }
 
 #[cfg(windows)]
 pub(crate) mod win32_wide {
-    include!("../../shared/win32_wide.rs");
+    include!("../../cairn-shared/win32_wide.rs");
 }
 
 #[cfg(windows)]
 pub(crate) mod win32_path {
-    include!("../../shared/win32_path.rs");
+    include!("../../cairn-shared/win32_path.rs");
 }
 
 pub mod install_path;
@@ -45,11 +38,9 @@ pub(crate) mod installation;
 #[cfg(feature = "gui")]
 pub(crate) mod installed;
 #[cfg(feature = "gui")]
-pub(crate) mod log_dialog;
+pub mod maintenance;
 #[cfg(feature = "gui")]
 pub(crate) mod model;
-#[cfg(feature = "gui")]
-pub(crate) mod motion;
 #[cfg(feature = "gui")]
 pub(crate) mod msi;
 #[cfg(windows)]
@@ -106,11 +97,7 @@ pub mod quiet;
 #[cfg(feature = "gui")]
 pub(crate) mod registry;
 #[cfg(feature = "gui")]
-pub mod run;
-#[cfg(feature = "gui")]
 pub(crate) mod service;
-#[cfg(feature = "gui")]
-pub(crate) mod view;
 
 /// The product upgrade code the MSI and the uninstaller agree on.
 pub const MSI_UPGRADE_CODE: &str = "4C65A8E1-7F89-4D12-9A4B-3D8F42D8E6C0";

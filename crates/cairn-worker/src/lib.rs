@@ -8,12 +8,12 @@ pub(crate) mod detector;
 
 #[cfg(windows)]
 pub(crate) mod win32_wide {
-    include!("../../shared/win32_wide.rs");
+    include!("../../cairn-shared/win32_wide.rs");
 }
 
 #[cfg(windows)]
 pub(crate) mod win32_path {
-    include!("../../shared/win32_path.rs");
+    include!("../../cairn-shared/win32_path.rs");
 }
 pub(crate) mod extractor;
 pub mod property_extract;

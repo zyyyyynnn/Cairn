@@ -15,7 +15,9 @@ import {
   formatTitle,
   getInput,
   getOutputMode,
+  normalizeWorkspaceRelPath,
   parseFallbackSlots,
+  parseWorkspaceRelPaths,
   renderTable,
   resolveRustPaths,
   sanitizeSlot,
@@ -84,7 +86,7 @@ async function restoreSources(client, { keys, isPr, lockHash, cargoHome }) {
   if (exact) {
     try {
       await extractR2Archive(client, exact.key, exact.head.size, cargoHome);
-      exportEnv("CARGO_NET_OFFLINE", "true");
+      if (process.env.CARGO_NET_OFFLINE !== "false") exportEnv("CARGO_NET_OFFLINE", "true");
       const ms = Date.now() - start;
       return {
         hit: true,
@@ -122,7 +124,7 @@ async function restoreSources(client, { keys, isPr, lockHash, cargoHome }) {
   return { hit: false, exact: false, status: "miss", bytes: 0, ms: Date.now() - start };
 }
 
-async function selectBestTargetCandidate(client, slot, { isPr, configHash, lockHash }) {
+async function selectBestTargetCandidate(client, slot, { isPr, configHash, lockHash, targetDir }) {
   const probeList = isPr
     ? [
         { tier: "pr", slot, key: `${R2_PREFIX}/target/pr/${slot}.tar.zst` },
@@ -134,7 +136,10 @@ async function selectBestTargetCandidate(client, slot, { isPr, configHash, lockH
     probeList.map(async (item) => ({ ...item, head: await client.headObject(item.key) })),
   );
   const compatible = heads.filter(
-    (entry) => isVerified(entry.head) && entry.head.meta["config-hash"] === configHash,
+    (entry) =>
+      isVerified(entry.head) &&
+      entry.head.meta["config-hash"] === configHash &&
+      (entry.head.meta["target-dir"] || "target") === targetDir,
   );
   if (compatible.length === 0) return null;
 
@@ -151,9 +156,12 @@ async function selectBestTargetCandidate(client, slot, { isPr, configHash, lockH
   return compatible[0];
 }
 
-async function restoreTarget(client, { slot, fallbackSlots, isPr, configHash, lockHash, workspace }) {
+async function restoreTarget(
+  client,
+  { slot, fallbackSlots, isPr, configHash, lockHash, workspace, targetDir, extraTargetPaths },
+) {
   const start = Date.now();
-  let best = await selectBestTargetCandidate(client, slot, { isPr, configHash, lockHash });
+  let best = await selectBestTargetCandidate(client, slot, { isPr, configHash, lockHash, targetDir });
   let fromFallback = false;
 
   if (!best) {
@@ -162,6 +170,7 @@ async function restoreTarget(client, { slot, fallbackSlots, isPr, configHash, lo
         isPr,
         configHash,
         lockHash,
+        targetDir,
       });
       if (candidate) {
         best = candidate;
@@ -188,7 +197,7 @@ async function restoreTarget(client, { slot, fallbackSlots, isPr, configHash, lo
 
   try {
     await extractR2Archive(client, best.key, best.head.size, workspace);
-    const mtime = restoreWorkspaceMtimes(workspace);
+    const mtime = restoreWorkspaceMtimes(workspace, { targetDir });
     const ms = Date.now() - start;
     const matchKind = fromFallback
       ? `sibling:${best.slot}`
@@ -208,8 +217,10 @@ async function restoreTarget(client, { slot, fallbackSlots, isPr, configHash, lo
       mtime,
     };
   } catch (err) {
-    warn(`R2 target restore failed for ${best.key}; starting with clean target/: ${err.message}`);
-    fs.rmSync(path.join(workspace, "target"), { recursive: true, force: true });
+    warn(`R2 target restore failed for ${best.key}; starting with clean ${targetDir}/: ${err.message}`);
+    for (const rel of [targetDir, ...extraTargetPaths]) {
+      fs.rmSync(path.join(workspace, rel), { recursive: true, force: true });
+    }
     return {
       hit: false,
       fromFallback: false,
@@ -217,7 +228,7 @@ async function restoreTarget(client, { slot, fallbackSlots, isPr, configHash, lo
       lockHash: "",
       wsHash: "",
       configHash: "",
-      status: "error (clean target)",
+      status: `error (clean ${targetDir})`,
       bytes: 0,
       ms: Date.now() - start,
       mtime: null,
@@ -253,6 +264,8 @@ async function main() {
   const workspace = process.env.GITHUB_WORKSPACE || process.cwd();
   const sharedKey = getInput("shared-key");
   const fallbackKeysRaw = getInput("fallback-keys");
+  const targetDir = normalizeWorkspaceRelPath(getInput("target-dir", "target"), "target");
+  const extraTargetPaths = parseWorkspaceRelPaths(getInput("extra-target-paths", ""), targetDir);
   const bucket = getInput("r2-bucket");
   const endpoint = getInput("r2-endpoint");
   const accessKeyId = getInput("r2-access-key-id");
@@ -290,7 +303,16 @@ async function main() {
     [tcRes, srcRes, tgtRes] = await Promise.all([
       restoreToolchain(client, { keys, isPr, toolchainHash, rustupHome, toolchainDirName }),
       restoreSources(client, { keys, isPr, lockHash, cargoHome }),
-      restoreTarget(client, { slot, fallbackSlots, isPr, configHash, lockHash, workspace }),
+      restoreTarget(client, {
+        slot,
+        fallbackSlots,
+        isPr,
+        configHash,
+        lockHash,
+        workspace,
+        targetDir,
+        extraTargetPaths,
+      }),
     ]);
   } catch (err) {
     warn(`R2 cache restore encountered an error; continuing without cache: ${err.message}`);
@@ -376,6 +398,8 @@ async function main() {
   );
 
   saveState("slot", slot);
+  saveState("target_dir", targetDir);
+  saveState("extra_target_paths", extraTargetPaths.join(","));
   saveState("toolchain_hash", toolchainHash);
   saveState("lock_hash", lockHash);
   saveState("config_hash", configHash);

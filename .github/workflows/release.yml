@@ -173,6 +173,8 @@ jobs:
           persist-credentials: false
       - name: Setup Windows Rust environment
         uses: ./.github/actions/setup-windows-rust # zizmor: ignore[self-repository]
+        with:
+          install-nsh: "true"
       - name: Setup Cargo cache
         uses: ./.github/actions/cargo-cache # zizmor: ignore[self-repository]
         with:
@@ -208,6 +210,8 @@ jobs:
           persist-credentials: false
       - name: Setup Windows Rust environment
         uses: ./.github/actions/setup-windows-rust # zizmor: ignore[self-repository]
+        with:
+          install-nsh: "true"
       - name: Setup Cargo cache
         uses: ./.github/actions/cargo-cache # zizmor: ignore[self-repository]
         with:

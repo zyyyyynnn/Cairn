@@ -10,7 +10,7 @@
   <p>
     <a href="LICENSE"><img alt="Apache-2.0 License" height="24" src="https://img.shields.io/github/license/zyyyyynnn/Cairn?style=for-the-badge&amp;label=LICENSE&amp;labelColor=3F444A&amp;color=6B6E75"></a>
     <img src="https://img.shields.io/badge/-Rust-786B65?style=for-the-badge&amp;logo=rust&amp;logoColor=white&amp;labelColor=3F444A" height="24" alt="Rust" title="Rust">
-    <img src="https://img.shields.io/badge/UI-GPUI%20Kit-5A6F73?style=for-the-badge&amp;labelColor=3F444A" height="24" alt="GPUI Kit" title="GPUI Kit">
+    <img src="https://img.shields.io/badge/UI-NSH-5A6F73?style=for-the-badge&amp;labelColor=3F444A" height="24" alt="NSH" title="NSH">
     <img src="https://img.shields.io/badge/Kernel-NTFS%20%2F%20USN-566778?style=for-the-badge&amp;labelColor=3F444A" height="24" alt="NTFS / USN" title="NTFS / USN">
     <img src="https://img.shields.io/badge/Search-Tantivy-5C6E64?style=for-the-badge&amp;labelColor=3F444A" height="24" alt="Tantivy" title="Tantivy">
   </p>
@@ -20,55 +20,28 @@
   <a href="README.md">中文</a> | English
 </p>
 
-## Project Overview
+## Overview
 
-Cairn unifies local file search and multi-source indexing in a single desktop workbench.
-It parses the NTFS `$MFT` master file table directly and subscribes to the USN change journal,
-delivering cold-start loading, directory size aggregation, and real-time incremental
-synchronization at low memory cost.
+Cairn is a local file search and indexing workbench for Windows 10/11 (x64), built from a read-only background service (`CairnService`), an isolated extraction worker (`CairnWorker`), and a non-elevated Native Shell (NSH) desktop client:
 
-The desktop client uses GPUI Kit for a hardware-accelerated interface and communicates
-asynchronously with the background indexing service `CairnService` over Windows named pipes.
-Optional full-text search runs in the isolated `CairnWorker.exe` process, which extracts
-document text and writes the Tantivy index.
-
-## Core Capabilities
-
-- **Real-time NTFS indexing**: reads `$MFT` records and non-resident runlists, and combines USN Journal incremental replay, cache validation, and offline volume reconnection recovery.
-- **Structured query engine**: boolean logic, wildcards, regular expressions, size and time ranges, type filters, and parallel multi-volume Schwartzian-transform sorting.
-- **Process-isolated full-text search**: a CJK bigram and Latin mixed tokenizer; extracts text from plain text, source code, PDF, DOCX, XLSX, and PPTX files.
-- **Index platform**: arbitrary folder sources, optional extended-property indexes, and a
-  bounded read-only index journal, all managed by the background service; `CairnCli` manages
-  sources, rescans, property indexes, journal queries, and offline `$MFT` image import.
-- **Native Shell and Recycle Bin integration**: a virtualized results table, Chinese and English
-  switching, Windows Recycle Bin enumeration and restore, and native properties dialog integration.
-- **Security and privilege boundaries**: named pipes reject remote clients, authorization follows
-  the caller access token, and configuration files and index storage are bound to system-level
-  security descriptors.
-
-## Technology Stack
-
-| Layer | Technology | Responsibility |
-| --- | --- | --- |
-| Desktop UI | Rust, GPUI Kit, Fluent | GPU rendering, fixed-row-height virtual scrolling, and Chinese/English localization |
-| Process communication | Tokio Named Pipe, Postcard, CRC32 | Fixed-size frame codec, timeouts and backpressure, session paging, and incremental state sync |
-| File system | Win32 Storage / IO API, `cairn-ntfs` | Streaming `$MFT` sector parsing, USN polling, and directory size aggregation |
-| Full-text index | Tantivy 0.27, lopdf, quick-xml, zip | CJK bigram tokenization, multi-format text extraction, and match snippet generation |
-| System service | `windows-service`, Win32 Security / Shell COM | SCM hosting, caller token authentication, SDDL hardening, and Recycle Bin operations |
-| Distribution | `xtask`, WiX Toolset v5 | MSI, GPUI installer (`CairnSetup.exe`), checksums, and build gates |
+- **Real-time multi-source indexing**: streams NTFS `$MFT` and USN Journal updates, plus folder sources, directory size aggregation, optional extended-property tables, and a bounded read-only index journal.
+- **Structured and full-text search**: boolean logic, wildcards, linear-time regex, size/date/property/pinyin filters, multi-key sorting, and optional Tantivy full-text search across plain text, source code, PDF, and Office files.
+- **Native desktop experience**: virtualized results table, Chinese/English UI, Chinese IME support, Windows Recycle Bin view, and native shell operations.
+- **Privilege boundaries**: named pipes reject remote clients and authorize via caller access tokens; the service stays strictly read-only while writes run non-elevated via `IFileOperation`.
 
 ## Quick Start
 
 ### Requirements
 
-- Windows 10 / 11 (x64) and PowerShell 7+
-- Rust nightly (see `rust-toolchain.toml`; `x86_64-pc-windows-msvc`)
-- WiX Toolset v5 (installer builds)
+- Windows 10 / 11 (x64), PowerShell 7+
+- Rust nightly pinned in [rust-toolchain.toml](rust-toolchain.toml) (`x86_64-pc-windows-msvc`)
+- NSH CLI on `PATH` (pinned version in [Frontend and NSH](docs/engineering/frontend.md))
+- WiX Toolset v5 (for installer builds)
 
-### Local Development
+### Run and Build
 
 ```powershell
-# Start the background indexing service in console mode
+# Start the background service in console mode
 cargo run -p cairn-service -- --console
 
 # Start the desktop client
@@ -77,73 +50,50 @@ cargo run --profile dev-ui -p cairn-app
 # Query status and search from the CLI
 cargo run -p cairn-cli -- --status
 cargo run -p cairn-cli -- "ext:rs" --max 50 --sort size-desc
-```
 
-### Build and Package
-
-```powershell
+# Release build and installer package (output in dist/)
 cargo build --workspace --release
 cargo run -p xtask --features package -- package
 ```
 
-Artifacts are written to `dist/`, including `CairnSetup.exe`, `cairn.msi`, and `SHA256SUMS.txt`. See [Build and Release](docs/engineering/release.md) for the full release procedure.
+### Local Verification
 
-## Verification
+```powershell
+cargo xtask verify          # fmt, 8 repository gates, clippy, and workspace tests
+cargo xtask check           # 8 repository gates only
+cargo deny check            # license and dependency policy
+```
 
-| Command | Coverage |
-| --- | --- |
-| `cargo fmt --all --check` | Formatting rules |
-| `cargo clippy --workspace --all-targets --all-features -- -D warnings` | Static checks with zero warnings |
-| `$env:RUSTDOCFLAGS="-D warnings"; cargo doc --workspace --all-features --no-deps` | Documentation links and warnings |
-| `cargo deny check` | Licenses, advisories, and yanked dependencies |
-| `cargo xtask check` | All repository gates (see [testing.md](docs/engineering/testing.md)) |
-| `cargo xtask verify` | One-stop fmt, repository gates, clippy, and workspace tests |
-
-See [testing.md](docs/engineering/testing.md) for `#[ignore]` cases and Worker end-to-end test entry points.
+See [testing.md](docs/engineering/testing.md) for test layering, NSH tests, and `#[ignore]` cases.
 
 ## Repository Layout
 
-| Crate | Responsibility |
-| --- | --- |
-| `cairn-core` | Query syntax AST, filter evaluation, natural ordering, and directory size aggregation |
-| `cairn-protocol` | Named Pipe frame protocol, Postcard payloads, and status data structures |
-| `cairn-ntfs` | NTFS boot sector, `$MFT` records, runlists, and USN journal parsing |
-| `cairn-content` | Tantivy full-text index and CJK tokenizer |
-| `cairn-client` | Async Named Pipe client, version handshake, and error classification |
-| `cairn-service` | `CairnService` system service, multi-volume sync engine, session cache, and caller authentication |
-| `cairn-worker` | Isolated subprocess for document text extraction, extended-property parsing, and index writes |
-| `cairn-app` | GPUI Kit desktop client, virtual table, and Shell integration |
-| `cairn-cli` | Command-line search and CSV / JSON export tool |
-| `cairn-ui` | Shared brand, theme tokens, and component theme adaptation |
-| `cairn-setup` | GPUI install and uninstall frontend and MSI payload |
-| `cairn-setup-bin` | Entry points for `CairnSetup.exe` and `CairnUninstall.exe` |
-| `cairn-install-guard` | `CairnInstallGuard.exe` MSI install-directory guard entry point |
-
 | Directory | Responsibility |
 | --- | --- |
-| `xtask/` | Internationalization alignment checks, benchmarks, and WiX installer build automation |
-| `assets/icons/` | Application icon and title-bar mark masters, fixed-ladder raster icon assets |
-| `docs/` | Product specification, engineering architecture, and external research documents |
+| `crates/` | Rust workspace (engine, protocol, NTFS, service, worker, desktop backend, CLI, setup; layering boundaries in [architecture.md](docs/engineering/architecture.md)) |
+| `desktop/` | NSH search and maintenance UI, themes, locales, native extensions (`ext/`), and Windows tests |
+| `xtask/` | Repository gates, benchmarks, and WiX installer packaging |
+| `assets/` | Icons, fonts, and empty-state illustrations |
+| `docs/` | Product specifications, engineering guides, and competitor research |
 
 ## Documentation
 
 | Document | Scope |
 | --- | --- |
-| [Product Specification](docs/SPEC.md) | Product scope, requirement IDs, performance budgets, and acceptance criteria |
-| [UI and Interaction](docs/product/ui.md) | Window layout, design tokens, keyboard navigation, and accessibility |
-| [Query Syntax](docs/product/search-syntax.md) | Boolean expressions, macros, property filters, and full-text search syntax |
-| [Brand Assets](docs/product/brand.md) | Icon master, raster size ladder, and usage placement |
-| [Architecture](docs/engineering/architecture.md) | Crate boundaries, process topology, and storage layout |
-| [Indexing and Synchronization](docs/engineering/indexing.md) | `$MFT` / USN, folder sources, content index, properties, and journal |
-| [Frontend and GPUI](docs/engineering/frontend.md) | GPUI layout, window lifecycle, and IME engineering constraints |
-| [IPC and Security](docs/engineering/ipc-security.md) | Frame limits, pipe ACLs, caller-token authentication, and configuration protection |
-| [Performance and Benchmarks](docs/engineering/performance.md) | NFRs, memory and streaming design constraints, benchmark protocol, and baseline measurements |
-| [Testing and Gates](docs/engineering/testing.md) | Repository gates, test layering, the `#[ignore]` ledger, and manual verification |
-| [Build and Release](docs/engineering/release.md) | GPUI Setup, WiX MSI, automated releases, and version registry |
-| [Third-Party Patches](docs/engineering/third-party-patches.md) | Patched dependency pinning, diff audit, and upgrade workflow |
-| [Research and Competitors](docs/research/README.md) | External product research and evidence index |
-| [Changelog](CHANGELOG.md) | User-facing release changelog |
-| [Contributing](CONTRIBUTING.md) | Development environment, engineering standards, and PR workflow |
+| [Product Specification](docs/SPEC.md) | Goals, requirement IDs, priorities, and acceptance criteria |
+| [UI and Interaction](docs/product/ui.md) | Layout, interaction contracts, visual constraints, and motion rules |
+| [Query Syntax](docs/product/search-syntax.md) | Operators, modifiers, filter functions, and macros |
+| [Brand Assets](docs/product/brand.md) | Icon masters, raster ladder, and placement |
+| [Architecture](docs/engineering/architecture.md) | Workspace layering, process isolation, and storage paths |
+| [Indexing and Synchronization](docs/engineering/indexing.md) | `$MFT`/USN, lock order, folder sources, content, and properties |
+| [Frontend and NSH](docs/engineering/frontend.md) | Entry bundles, lock boundaries, state ownership, and local commands |
+| [IPC and Security](docs/engineering/ipc-security.md) | Pipe protocol, error codes, ACL/privileges, and security baseline |
+| [Performance and Benchmarks](docs/engineering/performance.md) | NFRs, memory model, measurement rules, and baseline numbers |
+| [Testing and Gates](docs/engineering/testing.md) | Repository gates, test layering, fixture offsets, and `#[ignore]` ledger |
+| [Build and Release](docs/engineering/release.md) | MSI/Setup packaging, updates, release automation, and version registry |
+| [Research](docs/research/README.md) | External product research and primary references |
+| [Changelog](CHANGELOG.md) | User-facing release history |
+| [Contributing](CONTRIBUTING.md) | Dev setup, engineering standards, and PR workflow |
 
 ## License
 

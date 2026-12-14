@@ -17,7 +17,7 @@ pub mod worker_cli;
 pub mod worker_exit;
 
 pub mod identity {
-    include!("../../shared/identity.rs");
+    include!("../../cairn-shared/identity.rs");
 }
 
 pub use identity::{SERVICE_NAME, encode_lower_hex};

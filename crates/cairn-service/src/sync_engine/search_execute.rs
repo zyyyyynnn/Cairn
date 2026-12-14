@@ -67,27 +67,30 @@ impl MultiVolumeEngine {
         let content_queries = query_expr.extract_content_queries();
 
         let drive_scope = query_expr.drive_scope();
-        let all_files_shape =
-            source_scope.is_none() && (query_expr.is_empty() || drive_scope.is_some());
-        let folder_view_scope = if query_expr.is_empty()
-            && content_queries.is_empty()
+        let presorted_source = if content_queries.is_empty()
             && applied_sort.keys.len() == 1
             && applied_sort.primary().column.supports_presorted()
         {
-            source_scope.filter(|scope| scope.drive_letter().is_none())
+            match source_scope {
+                Some(source) if query_expr.is_empty() => Some(source),
+                None if query_expr.is_empty() || drive_scope.is_some() => self
+                    .all_files_view_drive(drive_scope)
+                    .and_then(SourceId::for_drive),
+                _ => None,
+            }
         } else {
             None
         };
-        let view_drive = if all_files_shape && content_queries.is_empty() {
-            self.all_files_view_drive(drive_scope, &applied_sort)
-        } else {
-            None
-        };
-        if let Some(drive) = view_drive {
-            self.ensure_presorted_column_for(drive, applied_sort.primary().column);
-        }
-        if let Some(scope) = folder_view_scope {
-            self.ensure_folder_presorted_column_for(scope, applied_sort.primary().column);
+        if let Some(source) = presorted_source {
+            match source.drive_letter() {
+                Some(drive) if !excluded_drives.contains(&drive) => {
+                    self.ensure_presorted_column_for(drive, applied_sort.primary().column)
+                }
+                None => {
+                    self.ensure_folder_presorted_column_for(source, applied_sort.primary().column)
+                }
+                Some(_) => {}
+            }
         }
 
         let mut content_plan: Option<(Arc<ContentSearcher>, ContentHits, Vec<String>)> = None;
@@ -127,8 +130,7 @@ impl MultiVolumeEngine {
             highlight_terms,
             applied_sort,
             drive_scope,
-            view_drive,
-            folder_view_scope,
+            presorted_source,
             content_plan,
             source_scope,
         })
@@ -264,13 +266,13 @@ impl MultiVolumeEngine {
             highlight_terms,
             applied_sort,
             drive_scope,
-            view_drive,
-            folder_view_scope,
+            presorted_source,
             content_plan,
             source_scope,
         } = prepared;
         let mut snippet_request: Option<SnippetRequest> = None;
         let mut all_results = Vec::new();
+        let mut single_rows = None;
         let mut total_bytes = 0u64;
         let volumes = tables.volumes;
         let folders = tables.folders;
@@ -292,7 +294,7 @@ impl MultiVolumeEngine {
             .filter(|f| source_scope.is_none_or(|scope| f.source_id == scope))
             .collect();
 
-        if let Some(drive) = view_drive {
+        if let Some(drive) = presorted_source.and_then(SourceId::drive_letter) {
             let folder_conflict = active_folders.iter().any(|f| folder_is_on_drive(f, drive));
             let view_allowed = !folder_conflict
                 && match drive_scope {
@@ -324,7 +326,7 @@ impl MultiVolumeEngine {
             }
         }
 
-        if let Some(scope) = folder_view_scope
+        if let Some(scope) = presorted_source.filter(|id| id.drive_letter().is_none())
             && degraded.is_none()
             && let Some(folder) = active_folders
                 .iter()
@@ -444,6 +446,14 @@ impl MultiVolumeEngine {
                 );
             };
             total_bytes = total_bytes.saturating_add(src_bytes);
+            if single_source {
+                single_rows = Some(MatchedRows::SingleSource {
+                    source_id: sid,
+                    generation,
+                    indices: matched.into_boxed_slice(),
+                });
+                break;
+            }
             all_results.reserve(matched.len());
             for record_idx in matched {
                 all_results.push(SearchResultItem {
@@ -481,15 +491,17 @@ impl MultiVolumeEngine {
             );
         }
 
+        let rows =
+            single_rows.unwrap_or_else(|| MatchedRows::Merged(all_results.into_boxed_slice()));
         if let Some((searcher, _, snippet_terms)) = content_plan
-            && !all_results.is_empty()
+            && !rows.is_empty()
             && !snippet_terms.is_empty()
         {
             let src_by_id: HashMap<SourceId, &QuerySource<'_>> =
                 sources.iter().map(|s| (s.view.source_id, s)).collect();
-            let limit = all_results.len().min(CONTENT_RESULT_TOP_K);
+            let limit = rows.len().min(CONTENT_RESULT_TOP_K);
             let mut keys = Vec::with_capacity(limit);
-            for item in &all_results[..limit] {
+            for item in rows.iter().take(limit) {
                 if let Some(src) = src_by_id.get(&item.source_id)
                     && let Some(rec) = src.view.records.get(item.record_idx as usize)
                 {
@@ -501,10 +513,10 @@ impl MultiVolumeEngine {
             }
         }
 
-        let total = all_results.len();
+        let total = rows.len();
         (
             SearchOutcome {
-                rows: MatchSet::Items(all_results),
+                rows: MatchSet::Items(rows),
                 total,
                 highlight_terms,
                 snippets: HashMap::new(),

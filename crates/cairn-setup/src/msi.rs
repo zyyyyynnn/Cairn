@@ -164,6 +164,10 @@ pub fn start_uninstall_with(
 }
 
 pub(crate) fn append_cleanup_failures(log: &Path, failures: &[String]) {
+    append_log_lines(log, "Cairn uninstall cleanup incomplete:", failures);
+}
+
+pub(crate) fn append_log_lines(log: &Path, heading: &str, lines: &[String]) {
     use std::io::Write as _;
     let mut file = match std::fs::OpenOptions::new()
         .create(true)
@@ -172,23 +176,17 @@ pub(crate) fn append_cleanup_failures(log: &Path, failures: &[String]) {
     {
         Ok(file) => file,
         Err(error) => {
-            tracing::warn!("could not open uninstall log {}: {error}", log.display());
+            tracing::warn!("could not open log {}: {error}", log.display());
             return;
         }
     };
-    if let Err(error) = writeln!(file, "Cairn uninstall cleanup incomplete:") {
-        tracing::warn!(
-            "could not write to uninstall log {}: {error}",
-            log.display()
-        );
+    if let Err(error) = writeln!(file, "{heading}") {
+        tracing::warn!("could not write to log {}: {error}", log.display());
         return;
     }
-    for failure in failures {
+    for failure in lines {
         if let Err(error) = writeln!(file, "  {failure}") {
-            tracing::warn!(
-                "could not append to uninstall log {}: {error}",
-                log.display()
-            );
+            tracing::warn!("could not append to log {}: {error}", log.display());
             break;
         }
     }

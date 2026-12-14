@@ -9,10 +9,10 @@
 use windows_sys::Win32::Foundation::{GetLastError, LocalFree};
 #[cfg(windows)]
 use windows_sys::Win32::Security::Authorization::{
-    ConvertStringSecurityDescriptorToSecurityDescriptorW, SDDL_REVISION_1,
+    ConvertSidToStringSidW, ConvertStringSecurityDescriptorToSecurityDescriptorW, SDDL_REVISION_1,
 };
 #[cfg(windows)]
-use windows_sys::Win32::Security::{PSECURITY_DESCRIPTOR, SECURITY_ATTRIBUTES};
+use windows_sys::Win32::Security::{PSECURITY_DESCRIPTOR, PSID, SECURITY_ATTRIBUTES};
 
 /// SDDL string granting Generic All to SYSTEM and Administrators, and Read/Write to Interactive Users:
 /// `D:(A;;GA;;;SY)(A;;GA;;;BA)(A;;GRGW;;;IU)`
@@ -25,6 +25,27 @@ pub const ADMIN_ONLY_SDDL: &str = "D:(A;;GA;;;SY)(A;;GA;;;BA)";
 /// The DACL is protected so that nothing inherited from `%ProgramData%` — which grants
 /// `BUILTIN\Users:(CI)(WD,AD,WEA,WA)` — survives inside the service data locations.
 pub const RESTRICTED_SDDL: &str = "O:SYG:SYD:P(A;;GA;;;SY)(A;;GA;;;BA)";
+
+#[cfg(windows)]
+/// # Safety
+/// A non-null SID must remain valid for the duration of the call.
+pub(crate) unsafe fn sid_to_string(sid: PSID) -> String {
+    let mut wide = std::ptr::null_mut();
+    // SAFETY: The caller keeps the SID alive. On success Windows returns a null-terminated
+    // UTF-16 buffer owned by this call, released with LocalFree after copying.
+    unsafe {
+        if sid.is_null() || ConvertSidToStringSidW(sid, &raw mut wide) == 0 || wide.is_null() {
+            return "<unrenderable-sid>".to_string();
+        }
+        let mut len = 0;
+        while *wide.add(len) != 0 {
+            len += 1;
+        }
+        let text = String::from_utf16_lossy(std::slice::from_raw_parts(wide, len));
+        let _ = LocalFree(wide.cast());
+        text
+    }
+}
 
 #[cfg(windows)]
 pub struct SafeSecurityDescriptor {

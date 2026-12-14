@@ -221,7 +221,7 @@ pub fn format_mib(bytes: usize) -> String {
 }
 
 mod format_count_source {
-    include!("../../../crates/shared/format_count.rs");
+    include!("../../../crates/cairn-shared/format_count.rs");
 }
 
 pub use format_count_source::format_count;
@@ -490,27 +490,28 @@ pub fn print_gate_pass(mode: OutputMode, gate: &str, detail: &str) {
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-
-    fn strip_ansi(value: &str) -> String {
-        let mut out = String::with_capacity(value.len());
-        let mut chars = value.chars();
-        while let Some(character) = chars.next() {
-            if character != '\x1b' {
-                out.push(character);
-                continue;
-            }
-            if chars.next() == Some('[') {
-                for code in chars.by_ref() {
-                    if code.is_ascii_alphabetic() {
-                        break;
-                    }
+fn strip_ansi(value: &str) -> String {
+    let mut out = String::with_capacity(value.len());
+    let mut chars = value.chars();
+    while let Some(character) = chars.next() {
+        if character != '\x1b' {
+            out.push(character);
+            continue;
+        }
+        if chars.next() == Some('[') {
+            for code in chars.by_ref() {
+                if code.is_ascii_alphabetic() {
+                    break;
                 }
             }
         }
-        out
     }
+    out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
 
     #[test]
     fn duration_and_metric_formatters_are_uniform() {

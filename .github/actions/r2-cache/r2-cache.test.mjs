@@ -17,13 +17,22 @@ import {
   extractR2Archive,
   extractTarArchive,
   isArchiveProcessError,
+  normalizeWorkspaceRelPath,
+  parseWorkspaceRelPaths,
   probeTarExecutable,
   resolveTarExecutable,
   tarCandidates,
   uploadR2Archive,
 } from "./common.mjs";
+import { restoreWorkspaceMtimes, writeWorkspaceManifest } from "./manifest.mjs";
 
-const { SOURCES_EXCLUDES, TARGET_EXCLUDES, classifySaveFailure } = await import("./save.mjs");
+const {
+  SOURCES_EXCLUDES,
+  TARGET_EXCLUDES,
+  buildTargetExcludes,
+  classifySaveFailure,
+  hasTargetWritesSince,
+} = await import("./save.mjs");
 
 const EMOJI_RS = "测试-é-🚀.rs";
 const EMOJI_MD = "bug-report-🐛.md";
@@ -372,5 +381,133 @@ test("running save.mjs as the entry point executes main (direct and linked paths
     assert.ok(linked.stdout.includes("R2 Cache Save"), linked.stdout);
   } finally {
     fs.rmSync(linkRoot, { recursive: true, force: true });
+  }
+});
+
+test("workspace-relative cache paths normalize slashes and reject escapes", () => {
+  assert.equal(normalizeWorkspaceRelPath("desktop\\target/", "target"), "desktop/target");
+  assert.equal(normalizeWorkspaceRelPath("", "target"), "target");
+  assert.deepEqual(
+    parseWorkspaceRelPaths("desktop/.nsh/rust, desktop/target, desktop/.nsh/rust", "desktop/target"),
+    ["desktop/.nsh/rust"],
+  );
+  assert.throws(() => normalizeWorkspaceRelPath("../outside"), /stay inside workspace/);
+  assert.throws(() => normalizeWorkspaceRelPath("C:\\Windows\\System32"), /workspace-relative/);
+});
+
+test("desktop target archive keeps debug/describe and NSH rust workspace while excluding non-test profiles", async () => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), "cairn-desktop-target-"));
+  const dest = path.join(root, "restore");
+  try {
+    const fixture = [
+      ["desktop/target/debug/nsh-app-windows-host.exe", "host-bin"],
+      ["desktop/target/debug/nsh-app-windows-host.pdb", "host-pdb"],
+      ["desktop/target/debug/incremental/obj.o", "inc-1"],
+      ["desktop/target/describe/nsh-app-describe.exe", "desc-bin"],
+      ["desktop/target/release/nsh-app.exe", "rel-bin"],
+      ["desktop/target/runner/nsh-app.exe", "runner-bin"],
+      ["desktop/target/web/app.wasm", "web-bin"],
+      ["desktop/target/web-dev/app.wasm", "web-dev-bin"],
+      ["desktop/target/.rustc_info.json", "{}"],
+      ["desktop/.nsh/rust/Cargo.lock", "lock-data"],
+    ];
+    for (const [rel, content] of fixture) {
+      const full = path.join(root, rel);
+      fs.mkdirSync(path.dirname(full), { recursive: true });
+      fs.writeFileSync(full, content, "utf8");
+    }
+    const excludes = buildTargetExcludes("desktop/target");
+    const { stream, done } = await createTarArchive(
+      root,
+      ["desktop/target", "desktop/.nsh/rust"],
+      excludes,
+      {},
+    );
+    const compressed = await collectStream(
+      stream.pipe(zlib.createZstdCompress({ params: { [zlib.constants.ZSTD_c_compressionLevel]: 3 } })),
+    );
+    await done;
+    const tarBytes = await collectStream(zlib.createZstdDecompress().end(compressed));
+    await extractTarArchive(Readable.from([tarBytes]), dest, {});
+    assert.deepEqual(listFiles(dest).sort(), [
+      "desktop/.nsh/rust/Cargo.lock",
+      "desktop/target/debug/nsh-app-windows-host.exe",
+      "desktop/target/describe/nsh-app-describe.exe",
+    ]);
+  } finally {
+    fs.rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test("workspace manifest in desktop/target tracks and restores desktop/ext and NSH lock mtimes", () => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), "cairn-desktop-manifest-"));
+  try {
+    const extFile = path.join(root, "desktop/ext/cairn-native/src/lib.rs");
+    const nshJson = path.join(root, "desktop/nsh.json");
+    const nshLock = path.join(root, "desktop/nsh.lock");
+    for (const [file, content] of [
+      [extFile, "pub fn hi() {}\n"],
+      [nshJson, "{\"name\":\"Cairn\"}\n"],
+      [nshLock, "lock\n"],
+    ]) {
+      fs.mkdirSync(path.dirname(file), { recursive: true });
+      fs.writeFileSync(file, content, "utf8");
+    }
+    const buildStartMs = Date.now() - 60_000;
+    const oldTime = new Date(buildStartMs - 10_000);
+    for (const file of [extFile, nshJson, nshLock]) {
+      fs.utimesSync(file, oldTime, oldTime);
+    }
+    writeWorkspaceManifest(root, {
+      buildStartMs,
+      savedAtMs: buildStartMs + 5_000,
+      lockHash: "abc123",
+      targetDir: "desktop/target",
+    });
+    assert.equal(fs.existsSync(path.join(root, "desktop/target/.cairn-src-manifest.json")), true);
+
+    const freshNow = new Date();
+    for (const file of [extFile, nshJson, nshLock]) {
+      fs.utimesSync(file, freshNow, freshNow);
+    }
+    const restored = restoreWorkspaceMtimes(root, { targetDir: "desktop/target" });
+    assert.equal(restored.skippedReason, "");
+    assert.equal(restored.restored, 3);
+    assert.equal(restored.modified, 0);
+    assert.ok(fs.statSync(extFile).mtimeMs <= buildStartMs - 5_000);
+  } finally {
+    fs.rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test("hasTargetWritesSince detects writes in Cargo build-dir layout and ignores lock/pdb/incremental files", () => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), "cairn-target-writes-"));
+  try {
+    const targetDir = path.join(root, "desktop", "target");
+    const artifact = path.join(targetDir, "debug", "build", "demo", "abc123", "out", "libdemo.rmeta");
+    const lockFile = path.join(targetDir, "debug", ".cargo-build-lock");
+    const pdbFile = path.join(targetDir, "debug", "demo.pdb");
+    const incFile = path.join(targetDir, "debug", "incremental", "dep.o");
+    for (const file of [artifact, lockFile, pdbFile, incFile]) {
+      fs.mkdirSync(path.dirname(file), { recursive: true });
+      fs.writeFileSync(file, "bytes", "utf8");
+    }
+    const buildStartMs = Date.now() - 10_000;
+    const oldTime = new Date(buildStartMs - 5_000);
+    for (const file of [artifact, lockFile, pdbFile, incFile]) {
+      fs.utimesSync(file, oldTime, oldTime);
+    }
+    assert.equal(hasTargetWritesSince(targetDir, buildStartMs), false);
+
+    const freshNow = new Date();
+    for (const file of [lockFile, pdbFile, incFile]) {
+      fs.utimesSync(file, freshNow, freshNow);
+    }
+    assert.equal(hasTargetWritesSince(targetDir, buildStartMs), false);
+
+    fs.utimesSync(artifact, freshNow, freshNow);
+    assert.equal(hasTargetWritesSince(targetDir, buildStartMs), true);
+  } finally {
+    fs.rmSync(root, { recursive: true, force: true });
   }
 });

@@ -22,7 +22,6 @@
                Z" />
     </clipPath>
 
-    <!-- 2. Cairn 项目配色体系背景底色 (严格对齐 crates/cairn-ui/src/theme.rs 的 16 阶无色中性色阶 NEUTRAL_RAMP) -->
     <!-- 深色端锚定 GRAY_94 (#141414) -> GRAY_91 (#1A1A1A) -> GRAY_88 (#1F1F1F) -> GRAY_81 (#2E2E2E)，避免出现纯黑 -->
     <linearGradient id="bg-main-gradient" x1="18%" y1="4%" x2="82%" y2="96%">
       <stop offset="0%" stop-color="#2E2E2E" />

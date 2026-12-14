@@ -17,6 +17,10 @@ fn main() {
     );
     match arguments.mode {
         SetupMode::Quiet => std::process::exit(cairn_setup::quiet::quiet_uninstall()),
-        SetupMode::Window => cairn_setup::run::run_uninstall(),
+        SetupMode::Window => {
+            cairn_maintenance::run(cairn_setup::maintenance::Launch::Uninstall, || {
+                cairn_host::run_setup(cairn_maintenance::__nsh_native_module());
+            })
+        }
     }
 }

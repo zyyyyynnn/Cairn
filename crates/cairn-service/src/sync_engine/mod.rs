@@ -83,7 +83,9 @@ mod worker_runner;
 pub(crate) use config_apply::ConfigApplyError;
 pub use journal_reconciliation::*;
 pub use post_scan::*;
-pub use search::{AllFilesOrigin, AllFilesView, MatchSet, SearchOutcome, SearchResultItem};
+pub use search::{
+    AllFilesOrigin, AllFilesView, MatchSet, MatchedRows, SearchOutcome, SearchResultItem,
+};
 pub(crate) use volume_index::build_file_row;
 pub use volume_index::{CompactPolicy, CompactionReport, RefreshedRecordMetadata, VolumeIndex};
 

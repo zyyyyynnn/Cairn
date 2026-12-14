@@ -4,6 +4,10 @@
 
 //! Handle-verified deletion shared by the gui platform layer and the always-compiled
 //! payload reader, so both feature builds delete through the same checked path.
+//!
+//! ## Design notes
+//! - A tree is emptied in one pass without following a reparse point: an entry that cannot be removed now is reported instead of ending the pass.
+//! - A deleted file keeps its directory entry until the last handle on it closes, so the pass reports such a file, and every folder that holds it, as still in use.
 
 use std::path::{Path, PathBuf};
 
@@ -240,24 +244,22 @@ fn remove_opened_tree(
     handle: OwnedHandle,
     path: &Path,
     allow_reparse: bool,
+    held: &mut Vec<PathBuf>,
 ) -> std::io::Result<()> {
     let attributes = handle.verify(path)?;
     let is_reparse = attributes & FILE_ATTRIBUTE_REPARSE_POINT != 0;
     let is_dir = attributes & FILE_ATTRIBUTE_DIRECTORY != 0;
-    if is_reparse {
-        if !allow_reparse {
-            return Err(std::io::Error::new(
-                std::io::ErrorKind::InvalidInput,
-                format!(
-                    "refusing to recurse into reparse directory {}",
-                    path.display()
-                ),
-            ));
-        }
-        return handle.delete(is_dir);
+    if is_reparse && !allow_reparse {
+        return Err(std::io::Error::new(
+            std::io::ErrorKind::InvalidInput,
+            format!(
+                "refusing to recurse into reparse directory {}",
+                path.display()
+            ),
+        ));
     }
-    if !is_dir {
-        return handle.delete(false);
+    if is_reparse || !is_dir {
+        return delete_or_hold(handle, path, is_dir, held);
     }
     for entry in std::fs::read_dir(path)? {
         let child = match entry {
@@ -266,18 +268,46 @@ fn remove_opened_tree(
             Err(error) => return Err(error),
         };
         let child_path = child.path();
-        let child_handle = match open_cleanup_handle(&child_path) {
-            Ok(handle) => handle,
-            Err(error) if error.kind() == std::io::ErrorKind::NotFound => continue,
-            Err(error) => return Err(error),
-        };
-        match remove_opened_tree(child_handle, &child_path, true) {
-            Ok(()) => {}
+        match open_cleanup_handle(&child_path) {
+            Ok(handle) => match remove_opened_tree(handle, &child_path, true, held) {
+                Ok(()) => {}
+                Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+                Err(error) => return Err(error),
+            },
             Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
-            Err(error) => return Err(error),
+            Err(_) => held.push(child_path),
         }
     }
-    handle.delete(true)
+    match handle.delete(true) {
+        Ok(()) => {}
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+        Err(_) => held.push(path.to_path_buf()),
+    }
+    Ok(())
+}
+
+#[cfg(windows)]
+fn delete_or_hold(
+    handle: OwnedHandle,
+    path: &Path,
+    is_dir: bool,
+    held: &mut Vec<PathBuf>,
+) -> std::io::Result<()> {
+    match handle.delete(is_dir) {
+        Ok(()) => {}
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(()),
+        Err(_) => {
+            held.push(path.to_path_buf());
+            return Ok(());
+        }
+    }
+    drop(handle);
+    let pending = !is_dir
+        && !matches!(open_cleanup_handle(path), Err(error) if error.kind() == std::io::ErrorKind::NotFound);
+    if pending {
+        held.push(path.to_path_buf());
+    }
+    Ok(())
 }
 
 pub(crate) fn remove_dir_tree_safe(expected_root: &Path, target: &Path) -> std::io::Result<()> {
@@ -291,27 +321,40 @@ pub(crate) fn remove_dir_tree_safe(expected_root: &Path, target: &Path) -> std::
             ),
         )
     })?;
-    remove_tree_inner(target, false)
+    remove_tree(target)
 }
 
 pub(crate) fn remove_tree(path: &Path) -> std::io::Result<()> {
-    remove_tree_inner(path, false)
-}
-
-fn remove_tree_inner(path: &Path, allow_reparse: bool) -> std::io::Result<()> {
     #[cfg(windows)]
     {
-        match open_cleanup_handle(path) {
-            Ok(handle) => remove_opened_tree(handle, path, allow_reparse),
-            Err(err) if err.kind() == std::io::ErrorKind::NotFound => Ok(()),
-            Err(err) => Err(err),
+        let held = remove_tree_leftovers(path)?;
+        if held.is_empty() {
+            Ok(())
+        } else {
+            Err(std::io::Error::other(format!(
+                "still in use: {}",
+                held.iter()
+                    .map(|path| path.display().to_string())
+                    .collect::<Vec<_>>()
+                    .join("; ")
+            )))
         }
     }
     #[cfg(not(windows))]
     {
-        let _ = allow_reparse;
         remove_tree_nonwindows(path)
     }
+}
+
+#[cfg(windows)]
+pub(crate) fn remove_tree_leftovers(path: &Path) -> std::io::Result<Vec<PathBuf>> {
+    let mut held = Vec::new();
+    match open_cleanup_handle(path) {
+        Ok(handle) => remove_opened_tree(handle, path, false, &mut held)?,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+        Err(_) => held.push(path.to_path_buf()),
+    }
+    Ok(held)
 }
 
 #[cfg(not(windows))]
