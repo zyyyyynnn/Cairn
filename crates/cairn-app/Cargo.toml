@@ -10,56 +10,13 @@ publish.workspace = true
 name = "Cairn"
 path = "src/main.rs"
 
-
 [dependencies]
-cairn-client.workspace = true
-cairn-core.workspace = true
-cairn-protocol = { workspace = true, features = ["framed"] }
-cairn-ui.workspace = true
-gpui-kit.workspace = true
-raw-window-handle.workspace = true
-fluent-bundle.workspace = true
-tokio = { workspace = true, features = ["rt-multi-thread", "net"] }
-tracing.workspace = true
-tracing-subscriber.workspace = true
-thiserror.workspace = true
-toml.workspace = true
-serde.workspace = true
-serde_json.workspace = true
-semver.workspace = true
-sha2.workspace = true
-
-[dev-dependencies]
-syn.workspace = true
-gpui-pre = { workspace = true, features = ["test-support"] }
-tempfile.workspace = true
-tokio = { workspace = true, features = ["macros"] }
+cairn-host.workspace = true
+cairn-native = { workspace = true, features = ["application"] }
+cairn-desktop.workspace = true
 
 [target.'cfg(windows)'.build-dependencies]
 winresource.workspace = true
-
-[target.'cfg(windows)'.dependencies]
-windows = { workspace = true, features = [
-    "Win32_Foundation",
-    "Win32_Networking_WinHttp",
-    "Win32_UI_Shell",
-    "Win32_UI_Shell_Common",
-    "Win32_UI_Shell_PropertiesSystem",
-    "Win32_UI_WindowsAndMessaging",
-    "Win32_System_Com",
-    "Win32_System_DataExchange",
-    "Win32_System_LibraryLoader",
-    "Win32_System_Memory",
-    "Win32_Security",
-    "Win32_System_Services",
-    "Win32_System_SystemServices",
-    "Win32_System_Time",
-    "Win32_System_Threading",
-    "Win32_System_Registry",
-    "Win32_Storage_FileSystem",
-] }
-tray-icon = { workspace = true }
-global-hotkey = { workspace = true }
 
 [lints]
 workspace = true

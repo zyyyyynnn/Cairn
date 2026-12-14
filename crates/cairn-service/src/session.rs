@@ -6,7 +6,7 @@
 
 use crate::sync_engine::folder_source::FolderSource;
 use crate::sync_engine::{
-    AllFilesOrigin, AllFilesView, MatchSet, SearchResultItem, VolumeIndex, build_file_row,
+    AllFilesOrigin, AllFilesView, MatchSet, MatchedRows, VolumeIndex, build_file_row,
 };
 use cairn_core::engine::CancellationToken;
 use cairn_core::property_store::{PropertySideTables, SourceId};
@@ -90,6 +90,7 @@ pub struct SessionManager {
     sessions: RwLock<HashMap<u64, QuerySession>>,
     active_queries: RwLock<HashMap<(QueryOwner, u64), CancellationToken>>,
     connections: Mutex<HashMap<QueryOwner, usize>>,
+    session_created: tokio::sync::Notify,
     connection_generation: AtomicU64,
     next_session_id: AtomicU64,
     max_sessions: usize,
@@ -137,6 +138,7 @@ impl SessionManager {
             sessions: RwLock::new(HashMap::new()),
             active_queries: RwLock::new(HashMap::new()),
             connections: Mutex::new(HashMap::new()),
+            session_created: tokio::sync::Notify::new(),
             connection_generation: AtomicU64::new(0),
             next_session_id: AtomicU64::new(1),
             max_sessions,
@@ -282,7 +284,36 @@ impl SessionManager {
             }
         }
 
+        let start_timer = lock.is_empty();
         lock.insert(session_id, session);
+        if start_timer {
+            self.session_created.notify_one();
+        }
+    }
+
+    fn reap_expired_sessions(&self) -> Option<Duration> {
+        let mut sessions = self.sessions.write().unwrap();
+        let now = self.clock.now_nanos();
+        let mut next = None;
+        sessions.retain(|_, session| {
+            let age = now.saturating_sub(session.last_accessed_nanos.load(Ordering::Relaxed));
+            if age >= self.ttl_nanos {
+                return false;
+            }
+            let remaining = Duration::from_nanos(self.ttl_nanos - age);
+            next = Some(next.map_or(remaining, |old: Duration| old.min(remaining)));
+            true
+        });
+        next
+    }
+
+    pub(crate) async fn expire_idle_sessions(&self) -> ! {
+        loop {
+            match self.reap_expired_sessions() {
+                Some(delay) => tokio::time::sleep(delay).await,
+                None => self.session_created.notified().await,
+            }
+        }
     }
 
     pub fn invalidate(&self, session_id: u64) {
@@ -303,9 +334,14 @@ impl SessionManager {
         if session.owner != *owner {
             return Err(RowsError::UnknownSession);
         }
+        let now = self.clock.now_nanos();
+        if now.saturating_sub(session.last_accessed_nanos.load(Ordering::Relaxed)) >= self.ttl_nanos
+        {
+            return Err(RowsError::UnknownSession);
+        }
         session
             .last_accessed_nanos
-            .store(self.clock.now_nanos(), Ordering::Relaxed);
+            .fetch_max(now, Ordering::Relaxed);
         page_session(session, offset, limit, sources)
     }
 }
@@ -379,7 +415,7 @@ fn rows_for_all_files(
 
 fn rows_for_items(
     session: &QuerySession,
-    items: &[SearchResultItem],
+    items: &MatchedRows,
     offset: usize,
     limit: usize,
     sources: &SourceTables<'_>,
@@ -389,10 +425,9 @@ fn rows_for_items(
         return Ok(Vec::new());
     }
 
-    let slice = &items[offset..end];
-    let mut rows = Vec::with_capacity(slice.len());
+    let mut rows = Vec::with_capacity(end - offset);
 
-    for item in slice {
+    for item in items.iter().skip(offset).take(end - offset) {
         let Some(source) = item
             .source_id
             .drive_letter()
@@ -440,6 +475,7 @@ fn rows_for_items(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::sync_engine::SearchResultItem;
     use crate::sync_engine::index_source::IndexSource;
     use cairn_core::property_store::RecordPropertyData;
     use cairn_ntfs::mft::ExtractedItem;
@@ -551,7 +587,12 @@ mod tests {
         owner: QueryOwner,
         items: Vec<SearchResultItem>,
     ) -> u64 {
-        sessions.create_session(owner, MatchSet::Items(items), &[], HashMap::new())
+        sessions.create_session(
+            owner,
+            MatchSet::Items(MatchedRows::Merged(items.into_boxed_slice())),
+            &[],
+            HashMap::new(),
+        )
     }
 
     fn three_file_volume() -> VolumeIndex {
@@ -935,6 +976,31 @@ mod tests {
         assert!(get_rows(&sessions, &client, s3, 0, 10, &volumes).is_ok());
     }
 
+    #[tokio::test(start_paused = true)]
+    async fn an_idle_service_releases_expired_rows_without_another_request() {
+        let clock = TestClock::new();
+        let sessions = std::sync::Arc::new(SessionManager::new(
+            4,
+            DEFAULT_SESSION_TTL,
+            TestClock {
+                now_nanos: clock.now_nanos.clone(),
+            },
+        ));
+        let reaper = tokio::spawn({
+            let sessions = sessions.clone();
+            async move { sessions.expire_idle_sessions().await }
+        });
+        tokio::task::yield_now().await;
+        create_items(&sessions, owner(7), vec![item(0)]);
+        tokio::task::yield_now().await;
+        assert_eq!(sessions.sessions.read().unwrap().len(), 1);
+        clock.advance(DEFAULT_SESSION_TTL);
+        tokio::time::advance(DEFAULT_SESSION_TTL).await;
+        tokio::task::yield_now().await;
+        assert!(sessions.sessions.read().unwrap().is_empty());
+        reaper.abort();
+    }
+
     #[test]
     fn ttl_eviction_respects_injected_clock_boundary() {
         let clock = TestClock::new();
@@ -952,18 +1018,18 @@ mod tests {
         let client = owner(7);
         let s1 = create_items(&sessions, client.clone(), vec![item(generation)]);
         clock.advance(Duration::from_secs(299));
-        let _s2 = create_items(&sessions, client.clone(), vec![item(generation)]);
         assert!(
             get_rows(&sessions, &client, s1, 0, 10, &volumes).is_ok(),
             "session accessed before TTL must stay live"
         );
 
         clock.advance(Duration::from_secs(300));
-        let _s3 = create_items(&sessions, client.clone(), vec![item(generation)]);
         assert_eq!(
             get_rows(&sessions, &client, s1, 0, 10, &volumes),
             Err(RowsError::UnknownSession)
         );
+        assert_eq!(sessions.reap_expired_sessions(), None);
+        assert!(sessions.sessions.read().unwrap().is_empty());
     }
 
     #[test]
@@ -1022,8 +1088,11 @@ mod tests {
         let volumes = HashMap::from([('C', vol)]);
         let client = owner(8);
 
-        let prepared =
-            sessions.prepare_session(client.clone(), MatchSet::Items(vec![item(generation)]), &[]);
+        let prepared = sessions.prepare_session(
+            client.clone(),
+            MatchSet::Items(MatchedRows::Merged(Box::new([item(generation)]))),
+            &[],
+        );
         clock.advance(Duration::from_secs(10));
         let older = create_items(&sessions, client.clone(), vec![item(generation)]);
         clock.advance(Duration::from_secs(10));
@@ -1209,11 +1278,11 @@ mod tests {
         let client = owner(11);
         let session_id = sessions.create_session(
             client.clone(),
-            MatchSet::Items(vec![SearchResultItem {
+            MatchSet::Items(MatchedRows::Merged(Box::new([SearchResultItem {
                 source_id,
                 record_idx: idx,
                 generation,
-            }]),
+            }]))),
             &["report".to_string()],
             snippets,
         );

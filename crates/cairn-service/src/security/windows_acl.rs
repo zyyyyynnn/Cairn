@@ -4,7 +4,7 @@
 
 //! Windows DACL inspection, privilege adjustment, and restricted-descriptor enforcement.
 
-use super::{DataDirectoryError, PathTrust, RESTRICTED_SDDL};
+use super::{DataDirectoryError, PathTrust, RESTRICTED_SDDL, sid_to_string};
 use crate::win32_descriptor::OwnedDescriptor;
 use std::path::{Path, PathBuf};
 use windows_sys::Win32::Foundation::{
@@ -12,9 +12,8 @@ use windows_sys::Win32::Foundation::{
     SetLastError, WIN32_ERROR,
 };
 use windows_sys::Win32::Security::Authorization::{
-    ConvertSidToStringSidW, ConvertStringSecurityDescriptorToSecurityDescriptorW,
-    ConvertStringSidToSidW, GetNamedSecurityInfoW, SDDL_REVISION_1, SE_FILE_OBJECT,
-    SetNamedSecurityInfoW,
+    ConvertStringSecurityDescriptorToSecurityDescriptorW, ConvertStringSidToSidW,
+    GetNamedSecurityInfoW, SDDL_REVISION_1, SE_FILE_OBJECT, SetNamedSecurityInfoW,
 };
 use windows_sys::Win32::Security::{
     ACCESS_ALLOWED_ACE, ACE_HEADER, ACL, AdjustTokenPrivileges, DACL_SECURITY_INFORMATION,
@@ -97,21 +96,6 @@ fn last_os_error() -> String {
     describe_win32(code)
 }
 
-fn wide_to_string(ptr: *const u16) -> Option<String> {
-    if ptr.is_null() {
-        return None;
-    }
-    let mut len = 0usize;
-    // SAFETY: the caller passes a null-terminated string, so the loop stops at its terminator.
-    while unsafe { *ptr.add(len) } != 0 {
-        len += 1;
-    }
-    // SAFETY: the loop established `len` readable UTF-16 units.
-    Some(String::from_utf16_lossy(unsafe {
-        std::slice::from_raw_parts(ptr, len)
-    }))
-}
-
 fn is_reparse_point(path: &Path) -> bool {
     let Some(wide) = to_wide(path) else {
         return false;
@@ -130,20 +114,6 @@ fn trusted_sid(text: &str) -> Option<OwnedSid> {
         return None;
     }
     Some(OwnedSid(sid))
-}
-
-fn sid_to_string(sid: PSID) -> String {
-    let mut wide: *mut u16 = std::ptr::null_mut();
-    // SAFETY: `sid` points at a valid SID inside a descriptor that outlives this call. The
-    // converted string is copied into a Rust String and its LocalAlloc'd buffer is freed.
-    unsafe {
-        if ConvertSidToStringSidW(sid, &raw mut wide) == 0 || wide.is_null() {
-            return "<unrenderable-sid>".to_string();
-        }
-        let text = wide_to_string(wide).unwrap_or_default();
-        let _ = LocalFree(wide.cast());
-        text
-    }
 }
 
 fn is_trusted_sid(sid: PSID, trusted: &[OwnedSid]) -> bool {
@@ -279,15 +249,16 @@ pub fn inspect(path: &Path) -> Result<Option<PathTrust>, DataDirectoryError> {
         let ace = unsafe { &*(entry as *const ACCESS_ALLOWED_ACE) };
         let sid =
             entry.wrapping_byte_add(core::mem::offset_of!(ACCESS_ALLOWED_ACE, SidStart)) as PSID;
-        if !is_trusted_sid(sid, &trusted) {
-            grants.push(format!("{} holds {:#010x}", sid_to_string(sid), ace.Mask));
+        let grant = if !is_trusted_sid(sid, &trusted) {
+            "holds"
         } else if !is_full_control(ace.Mask) {
-            grants.push(format!(
-                "{} holds a partial mask {:#010x}",
-                sid_to_string(sid),
-                ace.Mask
-            ));
-        }
+            "holds a partial mask"
+        } else {
+            continue;
+        };
+        // SAFETY: SidStart belongs to the access-allowed ACE in the live descriptor.
+        let trustee = unsafe { sid_to_string(sid) };
+        grants.push(format!("{trustee} {grant} {:#010x}", ace.Mask));
     }
 
     let acl_compliant =
@@ -295,7 +266,8 @@ pub fn inspect(path: &Path) -> Result<Option<PathTrust>, DataDirectoryError> {
 
     Ok(Some(PathTrust {
         path: path.to_path_buf(),
-        owner: sid_to_string(owner),
+        // SAFETY: The descriptor owns the SID returned by GetSecurityDescriptorOwner.
+        owner: unsafe { sid_to_string(owner) },
         owner_trusted: is_trusted_sid(owner, &trusted),
         acl_compliant,
         untrusted_grants: grants,

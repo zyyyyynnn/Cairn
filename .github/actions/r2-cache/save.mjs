@@ -14,6 +14,8 @@ import {
   getState,
   isArchiveProcessError,
   logArchiveFailure,
+  normalizeWorkspaceRelPath,
+  parseWorkspaceRelPaths,
   renderTable,
   resolveRustPaths,
   uploadR2Archive,
@@ -22,15 +24,24 @@ import {
 import { writeWorkspaceManifest } from "./manifest.mjs";
 import { R2Client } from "./s3.mjs";
 
-const TARGET_EXCLUDES = [
-  "*.pdb",
-  "target/doc",
-  "target/tmp",
-  "target/nextest",
-  "target/*/incremental",
-  "target/*/*/incremental",
-  "target/.rustc_info.json",
-];
+export function buildTargetExcludes(targetDir = "target") {
+  const base = normalizeWorkspaceRelPath(targetDir, "target");
+  const excludes = [
+    "*.pdb",
+    `${base}/doc`,
+    `${base}/tmp`,
+    `${base}/nextest`,
+    `${base}/*/incremental`,
+    `${base}/*/*/incremental`,
+    `${base}/.rustc_info.json`,
+  ];
+  if (base !== "target") {
+    excludes.push(`${base}/release`, `${base}/runner`, `${base}/web`, `${base}/web-dev`);
+  }
+  return excludes;
+}
+
+const TARGET_EXCLUDES = buildTargetExcludes("target");
 
 export const SOURCES_EXCLUDES = [
   "registry/src/*/.github",
@@ -48,7 +59,7 @@ export function archiveErrorInputEnabled() {
   return !["false", "0", "no"].includes(value);
 }
 
-export { TARGET_EXCLUDES };
+export { TARGET_EXCLUDES, hasTargetWritesSince };
 
 async function hasMatchingRemote(client, keys, metaKey, expectedValue) {
   for (const key of keys) {
@@ -199,7 +210,8 @@ function hasTargetWritesSince(targetDir, thresholdMs) {
       if (!stat.isDirectory()) continue;
       if (
         fs.existsSync(path.join(candidate, "deps")) ||
-        fs.existsSync(path.join(candidate, ".fingerprint"))
+        fs.existsSync(path.join(candidate, ".fingerprint")) ||
+        fs.existsSync(path.join(candidate, "build"))
       ) {
         profileDirs.push(candidate);
       } else if (depth < 2) {
@@ -223,6 +235,8 @@ async function saveTarget(
     keys,
     isPr,
     workspace,
+    targetDir,
+    extraTargetPaths,
     buildStartMs,
     configHash,
     lockHash,
@@ -233,12 +247,12 @@ async function saveTarget(
     restoredConfigHash,
   },
 ) {
-  const targetDir = path.join(workspace, "target");
-  if (!fs.existsSync(targetDir)) return "skip (no target/)";
+  const targetDirAbs = path.join(workspace, targetDir);
+  if (!fs.existsSync(targetDirAbs)) return `skip (no ${targetDir}/)`;
 
-  const targetChanged = hasTargetWritesSince(targetDir, buildStartMs);
+  const targetChanged = hasTargetWritesSince(targetDirAbs, buildStartMs);
   const savedAtMs = Date.now();
-  const scanned = writeWorkspaceManifest(workspace, { buildStartMs, savedAtMs, lockHash });
+  const scanned = writeWorkspaceManifest(workspace, { buildStartMs, savedAtMs, lockHash, targetDir });
   const unchanged =
     !fromFallback &&
     !targetChanged &&
@@ -251,11 +265,17 @@ async function saveTarget(
     return "skip (unchanged)";
   }
 
+  const items = [
+    targetDir,
+    ...extraTargetPaths.filter((rel) => fs.existsSync(path.join(workspace, rel))),
+  ];
+  const excludes = buildTargetExcludes(targetDir);
   const start = Date.now();
-  const res = await uploadR2Archive(client, keys.targetWrite, workspace, ["target"], TARGET_EXCLUDES, {
+  const res = await uploadR2Archive(client, keys.targetWrite, workspace, items, excludes, {
     "config-hash": configHash,
     "lock-hash": lockHash,
     "ws-hash": scanned.workspaceSrcHash,
+    "target-dir": targetDir,
     "saved-at": String(savedAtMs),
   });
   return `uploaded ${formatMiB(res.bytes)} (${res.parts}p, ${formatSec(Date.now() - start)})`;
@@ -324,6 +344,8 @@ async function main() {
   if (!bucket || !endpoint || !accessKeyId || !secretAccessKey) return;
 
   const toolchainHash = getState("toolchain_hash");
+  const targetDir = normalizeWorkspaceRelPath(getState("target_dir", "target"), "target");
+  const extraTargetPaths = parseWorkspaceRelPaths(getState("extra_target_paths", ""), targetDir);
   const lockHash = getState("lock_hash");
   const configHash = getState("config_hash");
   const buildStartMs = Number(getState("build_start_ms", String(Date.now())));
@@ -384,6 +406,8 @@ async function main() {
         keys,
         isPr,
         workspace,
+        targetDir,
+        extraTargetPaths,
         buildStartMs,
         configHash,
         lockHash,

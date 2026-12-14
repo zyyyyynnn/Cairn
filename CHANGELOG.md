@@ -6,7 +6,7 @@ All notable user-facing changes to Cairn are documented in this file.
 
 ### Improvements
 
-- Replace the title-bar app icon with the vector petals mark, inked with the theme foreground color and scaled with the interface zoom, in the app window and the installer.
+- Rebuild the search window, installer, and uninstaller on Native Shell (NSH). Search scope is chosen from the scope selector at the left of the search box instead of a separate chip.
 
 ## [0.1.3] - 2026-12-08
 

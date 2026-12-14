@@ -2,16 +2,11 @@
 // Copyright (c) 2026 Cairn Contributors
 // SPDX-License-Identifier: Apache-2.0
 
-//! Debug-only screen preview for the visual review matrix.
-//!
-//! It drives the production views with representative state so every page can be captured without
-//! running an MSI transaction. The module is compiled only with debug assertions, so release
-//! production signatures never see this type.
+//! Debug-only previews with no authority to run transactions.
 
 use std::path::PathBuf;
 
-use crate::PRODUCT_VERSION;
-use crate::model::{InstalledProduct, Launch, Screen, Stage, default_install_dir};
+use crate::model::{Launch, Screen, Stage};
 
 #[derive(Clone, Debug)]
 pub struct Preview {
@@ -19,12 +14,10 @@ pub struct Preview {
     pub launch: Launch,
     pub language: Option<String>,
     pub dark: Option<bool>,
-    pub installed: bool,
     pub progress: Option<f32>,
     pub stage: Stage,
     pub log: Option<PathBuf>,
     pub error: Option<&'static str>,
-    pub uninstall_attempted: bool,
     pub record_remaining: bool,
 }
 
@@ -56,10 +49,6 @@ impl Preview {
         } else {
             Launch::Setup
         };
-        let installed = matches!(
-            screen,
-            Screen::Maintenance | Screen::Uninstall | Screen::Uninstalling | Screen::Uninstalled
-        ) || matches!(key, "uninstall-failed" | "uninstall-staging");
         let log = ((screen == Screen::Failed && launch == Launch::Setup)
             || matches!(key, "uninstall-failed" | "uninstall-invalid"))
         .then(|| {
@@ -93,7 +82,6 @@ impl Preview {
             launch,
             language: non_empty(language),
             dark: theme.map(|theme| theme.eq_ignore_ascii_case("dark")),
-            installed,
             progress: if indeterminate {
                 None
             } else {
@@ -115,21 +103,12 @@ impl Preview {
             },
             log,
             error,
-            uninstall_attempted: launch == Launch::Uninstall,
             record_remaining: key == "uninstalled-record",
         })
     }
 
-    pub fn is_busy(&self) -> bool {
-        matches!(self.screen, Screen::Installing | Screen::Uninstalling)
-    }
-
-    pub fn installed_product(&self) -> Option<InstalledProduct> {
-        self.installed.then(|| InstalledProduct {
-            version: PRODUCT_VERSION.to_string(),
-            install_dir: default_install_dir(),
-            product_code: None,
-        })
+    pub fn location() -> Self {
+        Self::from_key("location", None, None).expect("valid location preview")
     }
 }
 
@@ -166,7 +145,6 @@ mod tests {
         assert_eq!(installing.launch, Launch::Setup);
         assert_eq!(installing.progress, Some(42.0));
         assert_eq!(installing.stage, Stage::Copying);
-        assert!(installing.is_busy());
 
         let installing_indeterminate = Preview::from_key("installing-indeterminate", None, None)
             .expect("installing-indeterminate preview");
@@ -174,7 +152,6 @@ mod tests {
         assert_eq!(installing_indeterminate.launch, Launch::Setup);
         assert_eq!(installing_indeterminate.progress, None);
         assert_eq!(installing_indeterminate.stage, Stage::Preparing);
-        assert!(installing_indeterminate.is_busy());
 
         let uninstalling =
             Preview::from_key("uninstalling", None, None).expect("uninstalling preview");
@@ -182,8 +159,6 @@ mod tests {
         assert_eq!(uninstalling.launch, Launch::Uninstall);
         assert_eq!(uninstalling.progress, Some(67.0));
         assert_eq!(uninstalling.stage, Stage::Finishing);
-        assert!(uninstalling.installed);
-        assert!(uninstalling.is_busy());
 
         let uninstalling_indeterminate =
             Preview::from_key("uninstalling-indeterminate", None, None)
@@ -192,7 +167,5 @@ mod tests {
         assert_eq!(uninstalling_indeterminate.launch, Launch::Uninstall);
         assert_eq!(uninstalling_indeterminate.progress, None);
         assert_eq!(uninstalling_indeterminate.stage, Stage::Preparing);
-        assert!(uninstalling_indeterminate.installed);
-        assert!(uninstalling_indeterminate.is_busy());
     }
 }

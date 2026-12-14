@@ -3,12 +3,8 @@
 // SPDX-License-Identifier: Apache-2.0
 
 //! Cairn release packaging automation.
-//! Builds a WiX v5 MSI and wraps it in the GPUI setup front end (`CairnSetup.exe`). The MSI remains
-//! the transaction engine; the setup binary carries it as a verified payload and owns the visible
-//! maintenance flow. Packaging is fail-closed: a missing WiX toolset, manifest tool, binary, or a
-//! failed build leaves the previous release untouched. Post-link `mt.exe` manifest injection stays
-//! required for `CairnSetup.exe` and `CairnUninstall.exe` because upstream `gpui-pre` embeds an
-//! `asInvoker` manifest inside `gpui.lib` ahead of crate resources.
+//! Builds a WiX MSI and appends it to the NSH setup executable.
+//! Both maintenance binaries receive their elevation manifests before signing.
 
 use crate::output::{
     Cell, KeyValues, OutputMode, Table, clean_path, format_bytes, format_duration, print_section,
@@ -717,7 +713,7 @@ fn msi_placement(name: &str, service_name: &str) -> Result<MsiPlacement, String>
             MsiPlacement::Component {
                 id,
                 xml: format!(
-                    r#"        <!-- The visible maintenance entry. The file is the GPUI uninstaller and the registry block
+                    r#"        <!-- The visible maintenance entry. The file is the NSH uninstaller and the registry block
              is the only Cairn entry Apps & features shows. The cleanup helper removes the folder
              and the data outside the MSI after this process exits. -->
         <Component Id="{id}" Guid="F6A7B8C9-D0E1-4F2A-B3C4-D5E6F7A8B9C0">
@@ -814,7 +810,7 @@ fn generate_wix_template(wxs_path: &Path) -> Result<(), Box<dyn Error>> {
     <Binary Id="CairnInstallGuard" SourceFile="{guard}" />
     <Icon Id="CairnIcon.ico" SourceFile="{icon}" />
     <Property Id="ARPPRODUCTICON" Value="CairnIcon.ico" />
-    <!-- The MSI's own Apps & features entry stays hidden. The GPUI uninstaller owns the one
+    <!-- The MSI's own Apps & features entry stays hidden. The NSH uninstaller owns the one
          visible entry below, so a person never sees two Cairn products or two uninstall paths. -->
     <Property Id="ARPSYSTEMCOMPONENT" Value="1" />
     <Property Id="REBOOT" Value="ReallySuppress" />

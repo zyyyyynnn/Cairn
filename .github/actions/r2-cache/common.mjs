@@ -69,6 +69,35 @@ function hashFileShort(filePath) {
   return sha256Short(fs.readFileSync(filePath));
 }
 
+export function normalizeWorkspaceRelPath(raw, fallback = "") {
+  const cleaned = String(raw || "").trim().replace(/\\/g, "/").replace(/^\/+|\/+$/g, "");
+  if (!cleaned) return fallback;
+  if (/^[a-zA-Z]:/.test(cleaned) || cleaned.startsWith("/")) {
+    throw new Error(`Cache path must be workspace-relative: ${raw}`);
+  }
+  const parts = cleaned.split("/").filter((part) => part.length > 0 && part !== ".");
+  if (parts.length === 0 || parts.some((part) => part === "..")) {
+    throw new Error(`Cache path must stay inside workspace: ${raw}`);
+  }
+  return parts.join("/");
+}
+
+export function parseWorkspaceRelPaths(raw, primaryPath = "") {
+  if (!raw) return [];
+  const seen = new Set(primaryPath ? [normalizeWorkspaceRelPath(primaryPath)] : []);
+  const out = [];
+  for (const token of String(raw).split(/[\r\n,]+/)) {
+    const trimmed = token.trim();
+    if (!trimmed) continue;
+    const normalized = normalizeWorkspaceRelPath(trimmed);
+    if (normalized && !seen.has(normalized)) {
+      seen.add(normalized);
+      out.push(normalized);
+    }
+  }
+  return out;
+}
+
 export function sanitizeSlot(raw) {
   return raw
     .trim()

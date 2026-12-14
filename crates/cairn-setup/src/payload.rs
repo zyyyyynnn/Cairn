@@ -4,12 +4,8 @@
 
 //! The installer payload appended to `CairnSetup.exe`.
 //!
-//! The file is one executable on the release page: the GPUI setup front end, followed by the
-//! MSI and a fixed footer. The footer is deliberately small and self-describing so the setup binary
-//! can find its engine without a second file or a self-extraction directory format. Locked
-//! extraction opens this executable with write and delete denied, verifies the expected hash,
-//! then extracts from that same open handle, so a same-user process cannot swap the file
-//! between verification and extraction.
+//! The single-file installer carries the MSI and a fixed footer after the executable.
+//! Verification and extraction share a handle that denies writes and deletion.
 
 use std::fs::File;
 use std::fs::OpenOptions;
