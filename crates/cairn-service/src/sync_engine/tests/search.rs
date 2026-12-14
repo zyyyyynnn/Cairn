@@ -65,6 +65,30 @@ fn result_names(engine: &MultiVolumeEngine, sort_by: SortColumn, sort_asc: bool)
 }
 
 #[test]
+fn browsing_one_selected_drive_pages_the_shared_order() {
+    let (_dir, engine) = engine_with_sorting_fixture();
+    let mut other = VolumeIndex::new('D');
+    other.ingest_items(vec![sorted_test_item(10, "outside.txt", 0)]);
+    engine.add_volume(other);
+    let source = cairn_core::property_store::SourceId::for_drive('C');
+    let outcome = engine.execute_search_multi_scoped(
+        "",
+        &QueryDefaults::default(),
+        &sort(SortColumn::Name, true),
+        &CancellationToken::new(),
+        source,
+    );
+    assert!(matches!(outcome.rows, MatchSet::AllFiles(_)));
+    assert_eq!(outcome.total, 3);
+    assert!(
+        engine
+            .test_items(outcome.rows)
+            .iter()
+            .all(|item| Some(item.source_id) == source)
+    );
+}
+
+#[test]
 fn a_textless_folder_scope_browse_answers_from_the_presorted_view() {
     let temp_dir = tempfile::tempdir().expect("tempdir");
     let root = temp_dir.path().join("library");
@@ -349,6 +373,15 @@ fn a_filtered_query_keeps_the_presorted_name_order_when_available() {
     let _ = engine.execute_search_multi("", &defaults, &sort_spec, &cancel);
     let outcome = engine.execute_search_multi("ext:txt;md", &defaults, &sort_spec, &cancel);
     assert_eq!(outcome.total, 2);
+    let MatchSet::Items(crate::sync_engine::MatchedRows::SingleSource { indices, .. }) =
+        &outcome.rows
+    else {
+        panic!("one source shares its generation across matched rows");
+    };
+    assert_eq!(
+        std::mem::size_of_val(indices.as_ref()),
+        2 * size_of::<u32>()
+    );
     let items = engine.test_items(outcome.rows);
     let names: Vec<String> = engine.with_volumes(|volumes| {
         let volume = &volumes[&'C'];

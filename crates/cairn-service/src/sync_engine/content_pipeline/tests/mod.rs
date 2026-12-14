@@ -3,16 +3,15 @@
 // SPDX-License-Identifier: Apache-2.0
 
 use super::backfill::ContentRules;
-use super::status::unix_now;
 use super::worker_process::worker_exit_is_transient;
 use super::*;
 use crate::config::ServiceConfig;
 use crate::sync_engine::search::MatchSet;
-use crate::sync_engine::{MultiVolumeEngine, VolumeIndex};
+use crate::sync_engine::{MultiVolumeEngine, VolumeIndex, unix_now_secs};
 use cairn_content::{CONTENT_RESULT_TOP_K, ContentWriter};
 use cairn_core::engine::CancellationToken;
 use cairn_core::property_store::SourceId;
-use cairn_core::sort::{SortColumn, SortDirection, SortSpec};
+use cairn_core::sort::SortSpec;
 use cairn_core::syntax::QueryDefaults;
 use cairn_ntfs::mft::ExtractedItem;
 use cairn_ntfs::usn::{FILE_ATTRIBUTE_REPARSE_POINT, UsnChange};
@@ -20,15 +19,6 @@ use cairn_protocol::status::{ContentIndexState, ContentIndexTask, WorkerBatchSum
 use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 use std::time::{Duration, Instant, SystemTime};
-
-fn sort(column: SortColumn, asc: bool) -> SortSpec {
-    let dir = if asc {
-        SortDirection::Ascending
-    } else {
-        SortDirection::Descending
-    };
-    SortSpec::single(column, dir)
-}
 
 fn wait_for_content_status(
     engine: &MultiVolumeEngine,

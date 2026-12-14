@@ -70,7 +70,7 @@ fn test_content_query_intersection_with_mft() {
     let outcome = engine.execute_search_multi(
         "content:架构",
         &QueryDefaults::default(),
-        &sort(SortColumn::Name, true),
+        &SortSpec::default(),
         &cancel,
     );
     let results = engine.test_items(outcome.rows);
@@ -100,7 +100,7 @@ fn test_content_query_intersection_with_mft() {
     let outcome = engine.execute_search_multi(
         "content:架构",
         &QueryDefaults::default(),
-        &sort(SortColumn::Name, true),
+        &SortSpec::default(),
         &cancel,
     );
     let results_mv = engine.test_items(outcome.rows);
@@ -111,7 +111,7 @@ fn test_content_query_intersection_with_mft() {
     let outcome = engine.execute_search_multi(
         "ext:md content:架构",
         &QueryDefaults::default(),
-        &sort(SortColumn::Name, true),
+        &SortSpec::default(),
         &cancel,
     );
     let results_combined = engine.test_items(outcome.rows);
@@ -122,7 +122,7 @@ fn test_content_query_intersection_with_mft() {
     let outcome = engine.execute_search_multi(
         "ext:txt content:架构",
         &QueryDefaults::default(),
-        &sort(SortColumn::Name, true),
+        &SortSpec::default(),
         &cancel,
     );
     let results_mismatch = engine.test_items(outcome.rows);
@@ -133,7 +133,7 @@ fn test_content_query_intersection_with_mft() {
     let outcome = engine.execute_search_multi(
         "content:不存在的词",
         &QueryDefaults::default(),
-        &sort(SortColumn::Name, true),
+        &SortSpec::default(),
         &cancel,
     );
     let results_none = engine.test_items(outcome.rows);
@@ -178,7 +178,7 @@ fn test_clear_content_index_roundtrip() {
     let outcome = engine.execute_search_multi(
         "content:关键词",
         &QueryDefaults::default(),
-        &sort(SortColumn::Name, true),
+        &SortSpec::default(),
         &cancel,
     );
     let total = outcome.total;
@@ -189,7 +189,7 @@ fn test_clear_content_index_roundtrip() {
     let outcome = engine.execute_search_multi(
         "content:关键词",
         &QueryDefaults::default(),
-        &sort(SortColumn::Name, true),
+        &SortSpec::default(),
         &cancel,
     );
     let total_after = outcome.total;
@@ -283,7 +283,7 @@ fn positive_content_conjunction_never_truncates_beyond_top_k_before_mft_filter()
     let MatchSet::Items(items) = &outcome.rows else {
         panic!("a text query produces a materialized match list");
     };
-    let item = items.last().expect("single matched item");
+    let item = items.iter().next_back().expect("single matched item");
     assert!(
         !outcome
             .snippets

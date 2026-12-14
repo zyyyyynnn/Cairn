@@ -77,6 +77,13 @@ impl PipeServer {
     }
 
     pub async fn run(&self) -> Result<(), Box<dyn std::error::Error>> {
+        tokio::select! {
+            result = self.accept_clients() => result,
+            never = self.sessions.expire_idle_sessions() => never,
+        }
+    }
+
+    async fn accept_clients(&self) -> Result<(), Box<dyn std::error::Error>> {
         self.engine.ensure_folder_sources_loaded();
         self.engine.ensure_content_runtime();
         self.engine.ensure_property_runtime();

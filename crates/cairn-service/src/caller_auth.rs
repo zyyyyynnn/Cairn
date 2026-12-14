@@ -119,12 +119,12 @@ pub fn authorize(
 #[cfg(windows)]
 mod platform {
     use super::{CallerAuthError, CallerAuthorization, CallerIdentity};
+    use crate::security::sid_to_string;
     use std::io;
-    use windows_sys::Win32::Foundation::{CloseHandle, GetLastError, HANDLE, LocalFree};
-    use windows_sys::Win32::Security::Authorization::ConvertSidToStringSidW;
+    use windows_sys::Win32::Foundation::{CloseHandle, GetLastError, HANDLE};
     use windows_sys::Win32::Security::{
-        CheckTokenMembership, CreateWellKnownSid, GetTokenInformation, PSID, RevertToSelf,
-        TOKEN_GROUPS, TOKEN_INFORMATION_CLASS, TOKEN_QUERY, TOKEN_USER, TokenGroups, TokenUser,
+        CheckTokenMembership, CreateWellKnownSid, GetTokenInformation, RevertToSelf, TOKEN_GROUPS,
+        TOKEN_INFORMATION_CLASS, TOKEN_QUERY, TOKEN_USER, TokenGroups, TokenUser,
         WELL_KNOWN_SID_TYPE, WinBuiltinAdministratorsSid, WinLocalSystemSid,
     };
     use windows_sys::Win32::System::Pipes::{
@@ -167,38 +167,6 @@ mod platform {
         // SAFETY: GetLastError reads the calling thread's last error value.
         let code = unsafe { GetLastError() };
         io::Error::from_raw_os_error(code as i32).to_string()
-    }
-
-    fn wide_to_string(ptr: *const u16) -> Option<String> {
-        if ptr.is_null() {
-            return None;
-        }
-        let mut len = 0usize;
-        // SAFETY: the caller passes a null-terminated string, so the loop stops at its terminator.
-        while unsafe { *ptr.add(len) } != 0 {
-            len += 1;
-        }
-        // SAFETY: the loop established `len` readable UTF-16 units.
-        Some(String::from_utf16_lossy(unsafe {
-            std::slice::from_raw_parts(ptr, len)
-        }))
-    }
-
-    pub(super) fn sid_to_string(sid: PSID) -> Option<String> {
-        if sid.is_null() {
-            return None;
-        }
-        let mut wide: *mut u16 = std::ptr::null_mut();
-        // SAFETY: `sid` points at a valid SID inside a caller-owned buffer; the converted string is
-        // copied out and the LocalAlloc'd buffer is freed immediately afterwards.
-        unsafe {
-            if ConvertSidToStringSidW(sid, &raw mut wide) == 0 {
-                return None;
-            }
-            let text = wide_to_string(wide);
-            let _ = LocalFree(wide.cast());
-            text
-        }
     }
 
     pub(super) fn well_known_sid(kind: WELL_KNOWN_SID_TYPE) -> Option<Vec<u8>> {
@@ -344,8 +312,8 @@ mod platform {
                 "TokenUser buffer shorter than TOKEN_USER header".to_string(),
             )
         })?;
-        let user_sid =
-            sid_to_string(user.User.Sid).unwrap_or_else(|| "<unrenderable-sid>".to_string());
+        // SAFETY: user_buffer owns the TOKEN_USER and its SID.
+        let user_sid = unsafe { sid_to_string(user.User.Sid) };
 
         let mut groups_readable = false;
         let mut authorization = CallerAuthorization::StandardUser;
@@ -661,17 +629,15 @@ mod tests {
         let mut system_buf =
             platform::well_known_sid(WinLocalSystemSid).expect("LocalSystem SID must resolve");
         let system_sid = system_buf.as_mut_ptr().cast();
-        assert_eq!(
-            platform::sid_to_string(system_sid).as_deref(),
-            Some("S-1-5-18")
-        );
+        // SAFETY: The well-known SID is backed by system_buf.
+        let text = unsafe { crate::security::sid_to_string(system_sid) };
+        assert_eq!(text, "S-1-5-18");
 
         let mut admins_buf = platform::well_known_sid(WinBuiltinAdministratorsSid)
             .expect("Builtin Administrators SID must resolve");
         let admins_sid = admins_buf.as_mut_ptr().cast();
-        assert_eq!(
-            platform::sid_to_string(admins_sid).as_deref(),
-            Some("S-1-5-32-544")
-        );
+        // SAFETY: The well-known SID is backed by admins_buf.
+        let text = unsafe { crate::security::sid_to_string(admins_sid) };
+        assert_eq!(text, "S-1-5-32-544");
     }
 }

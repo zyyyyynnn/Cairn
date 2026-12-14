@@ -19,10 +19,10 @@ pub mod sync_engine;
 
 #[cfg(windows)]
 pub(crate) mod win32_descriptor {
-    include!("../../shared/win32_descriptor.rs");
+    include!("../../cairn-shared/win32_descriptor.rs");
 }
 
 #[cfg(windows)]
 pub(crate) mod win32_wide {
-    include!("../../shared/win32_wide.rs");
+    include!("../../cairn-shared/win32_wide.rs");
 }
