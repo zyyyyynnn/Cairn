@@ -59,7 +59,7 @@ export function archiveErrorInputEnabled() {
   return !["false", "0", "no"].includes(value);
 }
 
-export { TARGET_EXCLUDES };
+export { TARGET_EXCLUDES, hasTargetWritesSince };
 
 async function hasMatchingRemote(client, keys, metaKey, expectedValue) {
   for (const key of keys) {
@@ -210,7 +210,8 @@ function hasTargetWritesSince(targetDir, thresholdMs) {
       if (!stat.isDirectory()) continue;
       if (
         fs.existsSync(path.join(candidate, "deps")) ||
-        fs.existsSync(path.join(candidate, ".fingerprint"))
+        fs.existsSync(path.join(candidate, ".fingerprint")) ||
+        fs.existsSync(path.join(candidate, "build"))
       ) {
         profileDirs.push(candidate);
       } else if (depth < 2) {

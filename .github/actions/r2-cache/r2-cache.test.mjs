@@ -26,7 +26,13 @@ import {
 } from "./common.mjs";
 import { restoreWorkspaceMtimes, writeWorkspaceManifest } from "./manifest.mjs";
 
-const { SOURCES_EXCLUDES, TARGET_EXCLUDES, buildTargetExcludes, classifySaveFailure } = await import("./save.mjs");
+const {
+  SOURCES_EXCLUDES,
+  TARGET_EXCLUDES,
+  buildTargetExcludes,
+  classifySaveFailure,
+  hasTargetWritesSince,
+} = await import("./save.mjs");
 
 const EMOJI_RS = "测试-é-🚀.rs";
 const EMOJI_MD = "bug-report-🐛.md";
@@ -469,6 +475,38 @@ test("workspace manifest in desktop/target tracks and restores desktop/ext and N
     assert.equal(restored.restored, 3);
     assert.equal(restored.modified, 0);
     assert.ok(fs.statSync(extFile).mtimeMs <= buildStartMs - 5_000);
+  } finally {
+    fs.rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test("hasTargetWritesSince detects writes in Cargo build-dir layout and ignores lock/pdb/incremental files", () => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), "cairn-target-writes-"));
+  try {
+    const targetDir = path.join(root, "desktop", "target");
+    const artifact = path.join(targetDir, "debug", "build", "demo", "abc123", "out", "libdemo.rmeta");
+    const lockFile = path.join(targetDir, "debug", ".cargo-build-lock");
+    const pdbFile = path.join(targetDir, "debug", "demo.pdb");
+    const incFile = path.join(targetDir, "debug", "incremental", "dep.o");
+    for (const file of [artifact, lockFile, pdbFile, incFile]) {
+      fs.mkdirSync(path.dirname(file), { recursive: true });
+      fs.writeFileSync(file, "bytes", "utf8");
+    }
+    const buildStartMs = Date.now() - 10_000;
+    const oldTime = new Date(buildStartMs - 5_000);
+    for (const file of [artifact, lockFile, pdbFile, incFile]) {
+      fs.utimesSync(file, oldTime, oldTime);
+    }
+    assert.equal(hasTargetWritesSince(targetDir, buildStartMs), false);
+
+    const freshNow = new Date();
+    for (const file of [lockFile, pdbFile, incFile]) {
+      fs.utimesSync(file, freshNow, freshNow);
+    }
+    assert.equal(hasTargetWritesSince(targetDir, buildStartMs), false);
+
+    fs.utimesSync(artifact, freshNow, freshNow);
+    assert.equal(hasTargetWritesSince(targetDir, buildStartMs), true);
   } finally {
     fs.rmSync(root, { recursive: true, force: true });
   }
