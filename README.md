@@ -1,18 +1,14 @@
 <div align="center">
-  <h1 align="center" style="border-bottom: none">
-    <picture>
-      <source media="(prefers-color-scheme: dark)" srcset="docs/cairn-header-dark.png">
-      <source media="(prefers-color-scheme: light)" srcset="docs/cairn-header-light.png">
-      <img src="docs/cairn-header-dark.png" alt="Cairn" height="44">
-    </picture>
-  </h1>
-  <p><strong>面向 Windows 10/11 的高性能本地文件搜索与索引工作台</strong></p>
+  <p>
+    <img src="docs/assets/cairn-hero.png" width="100%" alt="Cairn">
+  </p>
+  <p><strong>面向 Windows 10/11 的高性能本地文件搜索与索引工具</strong></p>
   <p>
     <a href="LICENSE"><img alt="Apache-2.0 许可证" height="24" src="https://img.shields.io/github/license/zyyyyynnn/Cairn?style=for-the-badge&amp;label=LICENSE&amp;labelColor=3F444A&amp;color=6B6E75"></a>
-    <img src="https://img.shields.io/badge/-Rust-786B65?style=for-the-badge&amp;logo=rust&amp;logoColor=white&amp;labelColor=3F444A" height="24" alt="Rust" title="Rust">
-    <img src="https://img.shields.io/badge/UI-NSH-5A6F73?style=for-the-badge&amp;labelColor=3F444A" height="24" alt="NSH" title="NSH">
-    <img src="https://img.shields.io/badge/Kernel-NTFS%20%2F%20USN-566778?style=for-the-badge&amp;labelColor=3F444A" height="24" alt="NTFS / USN" title="NTFS / USN">
-    <img src="https://img.shields.io/badge/Search-Tantivy-5C6E64?style=for-the-badge&amp;labelColor=3F444A" height="24" alt="Tantivy" title="Tantivy">
+    <a href="https://www.rust-lang.org/"><img src="https://img.shields.io/badge/-Rust-786B65?style=for-the-badge&amp;logo=rust&amp;logoColor=white&amp;labelColor=3F444A" height="24" alt="Rust" title="Rust"></a>
+    <a href="https://github.com/longbridge/nsh"><img src="https://img.shields.io/badge/UI-NSH-5A6F73?style=for-the-badge&amp;labelColor=3F444A" height="24" alt="NSH" title="NSH"></a>
+    <a href="docs/engineering/indexing.md"><img src="https://img.shields.io/badge/Index-NTFS%20%2F%20USN-566778?style=for-the-badge&amp;labelColor=3F444A" height="24" alt="NTFS / USN" title="NTFS / USN"></a>
+    <a href="https://github.com/quickwit-oss/tantivy"><img src="https://img.shields.io/badge/Search-Tantivy-5C6E64?style=for-the-badge&amp;labelColor=3F444A" height="24" alt="Tantivy" title="Tantivy"></a>
   </p>
 </div>
 
@@ -22,36 +18,40 @@
 
 ## 概览
 
-Cairn 面向 Windows 10/11（x64），由只读后台服务 `CairnService`、隔离子进程 `CairnWorker` 与基于 Native Shell（NSH）的免提权桌面端组成：
+Cairn 由只读后台服务 `CairnService`、隔离子进程 `CairnWorker` 与基于 Native Shell（NSH）的免提权桌面端组成：
 
-- **实时多源索引**：直读 NTFS `$MFT` 与 USN 日志，支持文件夹源、目录大小聚合、可选扩展属性侧表与有界只读索引日志。
-- **结构化检索与全文搜索**：支持布尔逻辑、通配符、正则、大小/时间/属性/拼音过滤及多键排序；可选 Tantivy 全文检索支持纯文本、代码与 PDF/Office 文档。
+- **实时多源索引**：直读 NTFS `$MFT` 与 USN 日志，支持文件夹源、目录大小聚合、可选扩展属性侧表与只读索引日志。
+- **结构化检索与全文搜索**：支持布尔逻辑、通配符、线性时间正则、大小/时间/属性/拼音过滤及多键排序；可选 Tantivy 全文检索支持纯文本、代码与 PDF/Office 文档。
 - **原生桌面体验**：虚拟滚动结果表、中英双语、中文 IME 适配、Windows 回收站视图与原生文件操作。
-- **严格权限边界**：命名管道拒绝远程客户端并按调用方访问令牌鉴权；服务只读，文件写操作仅在免提权桌面端经 `IFileOperation` 执行。
+- **严格权限边界**：命名管道拒绝远程客户端并按调用方访问令牌鉴权；服务只读，文件写操作仅在免提权桌面端执行。
 
 ## 快速开始
+
+### 安装
+
+从 [GitHub Releases](https://github.com/zyyyyynnn/Cairn/releases) 下载 `CairnSetup.exe`。
 
 ### 环境要求
 
 - Windows 10 / 11（x64）、PowerShell 7+
-- Rust nightly（见 [rust-toolchain.toml](rust-toolchain.toml)，`x86_64-pc-windows-msvc`）
-- NSH CLI 加入 `PATH`（版本锁定见 [前端与 NSH](docs/engineering/frontend.md)）
-- WiX Toolset v5（构建安装包）
+- Rust nightly（见 [rust-toolchain.toml](rust-toolchain.toml)）
+- NSH CLI（加入 `PATH`，见 [前端与 NSH](docs/engineering/frontend.md)）
+- WiX Toolset v5 与 `mt.exe`（打包）
 
 ### 运行与构建
 
 ```powershell
-# 启动后台索引服务（开发控制台模式）
+# 后台索引服务（需管理员权限）
 cargo run -p cairn-service -- --console
 
-# 启动桌面客户端
+# 桌面客户端
 cargo run --profile dev-ui -p cairn-app
 
-# 命令行状态与检索
+# 命令行检索
 cargo run -p cairn-cli -- --status
 cargo run -p cairn-cli -- "ext:rs" --max 50 --sort size-desc
 
-# 发布构建与打包（输出至 dist/）
+# 发布构建与打包
 cargo build --workspace --release
 cargo run -p xtask --features package -- package
 ```
@@ -59,19 +59,17 @@ cargo run -p xtask --features package -- package
 ### 本地验证
 
 ```powershell
-cargo xtask verify          # fmt、8 项仓库门禁、clippy 与 workspace 测试
-cargo xtask check           # 仅运行 8 项仓库门禁
+cargo xtask verify          # fmt、仓库门禁、clippy 与测试
+cargo xtask check           # 仅运行仓库门禁
 cargo deny check            # 许可证与依赖安全策略
 ```
-
-更多测试分层、NSH 实窗测试与 `#[ignore]` 入口见 [testing.md](docs/engineering/testing.md)。
 
 ## 仓库结构
 
 | 目录 | 职责 |
 | --- | --- |
-| `crates/` | Rust 工作区（引擎、协议、NTFS、服务、Worker、桌面后端、CLI、安装器；分层约束见 [architecture.md](docs/engineering/architecture.md)） |
-| `desktop/` | NSH 搜索与安装维护界面、主题与文案、原生扩展（`ext/`）与实窗测试 |
+| `crates/` | Rust 工作区（分层见 [architecture.md](docs/engineering/architecture.md)） |
+| `desktop/` | NSH 桌面与安装维护界面、原生扩展（`ext/`）与测试 |
 | `xtask/` | 仓库门禁、性能基准与 WiX 安装包构建 |
 | `assets/` | 图标、字体与空态插图 |
 | `docs/` | 产品规格、工程规范与外部调研 |

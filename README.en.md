@@ -1,18 +1,14 @@
 <div align="center">
-  <h1 align="center" style="border-bottom: none">
-    <picture>
-      <source media="(prefers-color-scheme: dark)" srcset="docs/cairn-header-dark.png">
-      <source media="(prefers-color-scheme: light)" srcset="docs/cairn-header-light.png">
-      <img src="docs/cairn-header-dark.png" alt="Cairn" height="44">
-    </picture>
-  </h1>
-  <p><strong>A high-performance local file search and indexing workbench for Windows 10/11</strong></p>
+  <p>
+    <img src="docs/assets/cairn-hero.png" width="100%" alt="Cairn">
+  </p>
+  <p><strong>A high-performance local file search and indexing tool for Windows 10/11</strong></p>
   <p>
     <a href="LICENSE"><img alt="Apache-2.0 License" height="24" src="https://img.shields.io/github/license/zyyyyynnn/Cairn?style=for-the-badge&amp;label=LICENSE&amp;labelColor=3F444A&amp;color=6B6E75"></a>
-    <img src="https://img.shields.io/badge/-Rust-786B65?style=for-the-badge&amp;logo=rust&amp;logoColor=white&amp;labelColor=3F444A" height="24" alt="Rust" title="Rust">
-    <img src="https://img.shields.io/badge/UI-NSH-5A6F73?style=for-the-badge&amp;labelColor=3F444A" height="24" alt="NSH" title="NSH">
-    <img src="https://img.shields.io/badge/Kernel-NTFS%20%2F%20USN-566778?style=for-the-badge&amp;labelColor=3F444A" height="24" alt="NTFS / USN" title="NTFS / USN">
-    <img src="https://img.shields.io/badge/Search-Tantivy-5C6E64?style=for-the-badge&amp;labelColor=3F444A" height="24" alt="Tantivy" title="Tantivy">
+    <a href="https://www.rust-lang.org/"><img src="https://img.shields.io/badge/-Rust-786B65?style=for-the-badge&amp;logo=rust&amp;logoColor=white&amp;labelColor=3F444A" height="24" alt="Rust" title="Rust"></a>
+    <a href="https://github.com/longbridge/nsh"><img src="https://img.shields.io/badge/UI-NSH-5A6F73?style=for-the-badge&amp;labelColor=3F444A" height="24" alt="NSH" title="NSH"></a>
+    <a href="docs/engineering/indexing.md"><img src="https://img.shields.io/badge/Index-NTFS%20%2F%20USN-566778?style=for-the-badge&amp;labelColor=3F444A" height="24" alt="NTFS / USN" title="NTFS / USN"></a>
+    <a href="https://github.com/quickwit-oss/tantivy"><img src="https://img.shields.io/badge/Search-Tantivy-5C6E64?style=for-the-badge&amp;labelColor=3F444A" height="24" alt="Tantivy" title="Tantivy"></a>
   </p>
 </div>
 
@@ -22,36 +18,40 @@
 
 ## Overview
 
-Cairn is a local file search and indexing workbench for Windows 10/11 (x64), built from a read-only background service (`CairnService`), an isolated extraction worker (`CairnWorker`), and a non-elevated Native Shell (NSH) desktop client:
+Cairn consists of a read-only background service (`CairnService`), an isolated extraction worker (`CairnWorker`), and a non-elevated Native Shell (NSH) desktop client:
 
-- **Real-time multi-source indexing**: streams NTFS `$MFT` and USN Journal updates, plus folder sources, directory size aggregation, optional extended-property tables, and a bounded read-only index journal.
+- **Real-time multi-source indexing**: streams NTFS `$MFT` and USN Journal updates, plus folder sources, directory size aggregation, optional extended-property tables, and a read-only index journal.
 - **Structured and full-text search**: boolean logic, wildcards, linear-time regex, size/date/property/pinyin filters, multi-key sorting, and optional Tantivy full-text search across plain text, source code, PDF, and Office files.
 - **Native desktop experience**: virtualized results table, Chinese/English UI, Chinese IME support, Windows Recycle Bin view, and native shell operations.
-- **Privilege boundaries**: named pipes reject remote clients and authorize via caller access tokens; the service stays strictly read-only while writes run non-elevated via `IFileOperation`.
+- **Privilege boundaries**: named pipes reject remote clients and authorize via caller access tokens; the service stays strictly read-only while file mutations run non-elevated in the desktop client.
 
 ## Quick Start
+
+### Installation
+
+Download `CairnSetup.exe` from [GitHub Releases](https://github.com/zyyyyynnn/Cairn/releases).
 
 ### Requirements
 
 - Windows 10 / 11 (x64), PowerShell 7+
-- Rust nightly pinned in [rust-toolchain.toml](rust-toolchain.toml) (`x86_64-pc-windows-msvc`)
-- NSH CLI on `PATH` (pinned version in [Frontend and NSH](docs/engineering/frontend.md))
-- WiX Toolset v5 (for installer builds)
+- Rust nightly pinned in [rust-toolchain.toml](rust-toolchain.toml)
+- NSH CLI on `PATH` (see [Frontend and NSH](docs/engineering/frontend.md))
+- WiX Toolset v5 and `mt.exe` (packaging)
 
 ### Run and Build
 
 ```powershell
-# Start the background service in console mode
+# Background service (elevated PowerShell)
 cargo run -p cairn-service -- --console
 
-# Start the desktop client
+# Desktop client
 cargo run --profile dev-ui -p cairn-app
 
-# Query status and search from the CLI
+# CLI queries
 cargo run -p cairn-cli -- --status
 cargo run -p cairn-cli -- "ext:rs" --max 50 --sort size-desc
 
-# Release build and installer package (output in dist/)
+# Release build and package
 cargo build --workspace --release
 cargo run -p xtask --features package -- package
 ```
@@ -59,19 +59,17 @@ cargo run -p xtask --features package -- package
 ### Local Verification
 
 ```powershell
-cargo xtask verify          # fmt, 8 repository gates, clippy, and workspace tests
-cargo xtask check           # 8 repository gates only
+cargo xtask verify          # fmt, repository gates, clippy, and tests
+cargo xtask check           # repository gates only
 cargo deny check            # license and dependency policy
 ```
-
-See [testing.md](docs/engineering/testing.md) for test layering, NSH tests, and `#[ignore]` cases.
 
 ## Repository Layout
 
 | Directory | Responsibility |
 | --- | --- |
-| `crates/` | Rust workspace (engine, protocol, NTFS, service, worker, desktop backend, CLI, setup; layering boundaries in [architecture.md](docs/engineering/architecture.md)) |
-| `desktop/` | NSH search and maintenance UI, themes, locales, native extensions (`ext/`), and Windows tests |
+| `crates/` | Rust workspace (layering in [architecture.md](docs/engineering/architecture.md)) |
+| `desktop/` | NSH desktop and maintenance UI, native extensions (`ext/`), and tests |
 | `xtask/` | Repository gates, benchmarks, and WiX installer packaging |
 | `assets/` | Icons, fonts, and empty-state illustrations |
 | `docs/` | Product specifications, engineering guides, and competitor research |
