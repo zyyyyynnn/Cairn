@@ -256,9 +256,8 @@ jobs:
           PY
 
       - name: Install Rust toolchain
+        if: steps.plan.outputs.mode == 'prepare_pr'
         uses: ./.github/actions/setup-ubuntu-rust # zizmor: ignore[self-repository]
-        with:
-          enabled: ${{ steps.plan.outputs.mode == 'prepare_pr' }}
 
       - name: Sync Cargo.lock and validate changelog gates
         if: steps.plan.outputs.mode == 'prepare_pr'
