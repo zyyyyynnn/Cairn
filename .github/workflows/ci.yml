@@ -280,9 +280,9 @@ jobs:
         with:
           persist-credentials: false
       - name: Install Rust toolchain
+        if: needs.changes.outputs.docs_only != 'true'
         uses: ./.github/actions/setup-ubuntu-rust # zizmor: ignore[self-repository]
         with:
-          enabled: ${{ needs.changes.outputs.docs_only != 'true' }}
           components: rustfmt
       - name: Format check
         if: needs.changes.outputs.docs_only != 'true'
@@ -847,9 +847,9 @@ jobs:
           name: package-test-binary
           path: package-test-bin
       - name: Setup WiX Toolset
+        if: needs.changes.result == 'success' && needs.changes.outputs.docs_only != 'true' && needs.changes.outputs.run_package == 'true'
         uses: ./.github/actions/setup-wix # zizmor: ignore[self-repository]
         with:
-          enabled: ${{ needs.changes.result == 'success' && needs.changes.outputs.docs_only != 'true' && needs.changes.outputs.run_package == 'true' }}
           cache-save: "true"
       - name: Build and validate the installer
         if: needs.changes.result == 'success' && needs.changes.outputs.docs_only != 'true' && needs.changes.outputs.run_package == 'true'
