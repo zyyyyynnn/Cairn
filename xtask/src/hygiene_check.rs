@@ -1401,6 +1401,79 @@ if ($tests -match 'hardware_round_trip') { Write-Host $tests }
     }
 
     #[test]
+    fn conditional_checkout_requires_matching_if_on_local_actions() {
+        use super::ci_scan::sparse_checkout_violations;
+
+        let resolve_none = |_: &str| None::<String>;
+        let unguarded = concat!(
+            "jobs:\n",
+            "  deny:\n",
+            "    steps:\n",
+            "      - name: Checkout\n",
+            "        if: needs.changes.outputs.docs_only != 'true'\n",
+            "        uses: actions/checkout@v7\n",
+            "      - name: Install Rust\n",
+            "        uses: ./.github/actions/setup-ubuntu-rust\n",
+            "        with:\n",
+            "          enabled: ${{ needs.changes.outputs.docs_only != 'true' }}\n",
+        );
+        let violations =
+            sparse_checkout_violations(unguarded, ".github/workflows/ci.yml", &resolve_none);
+        assert_eq!(violations.len(), 1, "{violations:?}");
+        assert!(violations[0].contains("`deny`"), "{violations:?}");
+        assert!(
+            violations[0].contains(".github/actions/setup-ubuntu-rust"),
+            "{violations:?}"
+        );
+
+        let guarded_before = concat!(
+            "jobs:\n",
+            "  deny:\n",
+            "    steps:\n",
+            "      - name: Checkout\n",
+            "        if: needs.changes.outputs.docs_only != 'true'\n",
+            "        uses: actions/checkout@v7\n",
+            "      - name: Install Rust\n",
+            "        if: needs.changes.outputs.docs_only != 'true'\n",
+            "        uses: ./.github/actions/setup-ubuntu-rust\n",
+        );
+        assert!(
+            sparse_checkout_violations(guarded_before, ".github/workflows/ci.yml", &resolve_none)
+                .is_empty()
+        );
+
+        let guarded_after = concat!(
+            "jobs:\n",
+            "  deny:\n",
+            "    steps:\n",
+            "      - uses: actions/checkout@v7\n",
+            "        if: needs.changes.outputs.docs_only != 'true'\n",
+            "      - uses: ./.github/actions/setup-ubuntu-rust\n",
+            "        if: needs.changes.outputs.docs_only != 'true' && runner.os == 'Linux'\n",
+        );
+        assert!(
+            sparse_checkout_violations(guarded_after, ".github/workflows/ci.yml", &resolve_none)
+                .is_empty()
+        );
+
+        let mismatched = concat!(
+            "jobs:\n",
+            "  deny:\n",
+            "    steps:\n",
+            "      - name: Checkout\n",
+            "        if: needs.changes.outputs.docs_only != 'true'\n",
+            "        uses: actions/checkout@v7\n",
+            "      - name: Install Rust\n",
+            "        if: always()\n",
+            "        uses: ./.github/actions/setup-ubuntu-rust\n",
+        );
+        assert_eq!(
+            sparse_checkout_violations(mismatched, ".github/workflows/ci.yml", &resolve_none).len(),
+            1
+        );
+    }
+
+    #[test]
     fn missing_gate_inputs_are_all_reported() {
         let temp = tempfile::tempdir().expect("tempdir");
         seed_valid_workspace(temp.path());
