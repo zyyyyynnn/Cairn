@@ -340,15 +340,24 @@ pub(super) fn sparse_checkout_violations(
     workflow_path: &str,
     resolve_action: &dyn Fn(&str) -> Option<String>,
 ) -> Vec<String> {
+    #[derive(Default)]
+    struct StepScan {
+        if_expr: Option<String>,
+        is_checkout: bool,
+        sparse: Option<Vec<String>>,
+        local_action: Option<(usize, String)>,
+    }
     struct JobScan {
         name: String,
-        segments: Vec<Option<Vec<String>>>,
-        local_uses: Vec<(usize, String, usize)>,
+        steps: Vec<StepScan>,
     }
     let mut violations = Vec::new();
     let mut jobs: Vec<JobScan> = Vec::new();
     let mut in_jobs = false;
     let mut job_indent: Option<usize> = None;
+    let mut in_steps = false;
+    let mut steps_indent = 0usize;
+    let mut step_prop_indent: Option<usize> = None;
     let mut in_sparse = false;
     let mut sparse_indent = 0usize;
     let mut in_block: Option<usize> = None;
@@ -370,6 +379,8 @@ pub(super) fn sparse_checkout_violations(
             } else {
                 in_jobs = false;
             }
+            in_steps = false;
+            step_prop_indent = None;
             in_sparse = false;
             in_block = None;
             continue;
@@ -393,9 +404,10 @@ pub(super) fn sparse_checkout_violations(
             }
             jobs.push(JobScan {
                 name: name.to_string(),
-                segments: vec![None],
-                local_uses: Vec::new(),
+                steps: Vec::new(),
             });
+            in_steps = false;
+            step_prop_indent = None;
             in_sparse = false;
             in_block = None;
             continue;
@@ -405,7 +417,7 @@ pub(super) fn sparse_checkout_violations(
         };
         if in_sparse {
             if indent > sparse_indent {
-                if let Some(entries) = job.segments.last_mut().and_then(|s| s.as_mut()) {
+                if let Some(entries) = job.steps.last_mut().and_then(|s| s.sparse.as_mut()) {
                     entries.push(normalize_sparse_entry(trimmed));
                 }
                 continue;
@@ -418,39 +430,76 @@ pub(super) fn sparse_checkout_violations(
             }
             in_block = None;
         }
+        if in_steps && indent <= steps_indent {
+            in_steps = false;
+            step_prop_indent = None;
+        }
+        if !in_steps {
+            if trimmed == "steps:" {
+                in_steps = true;
+                steps_indent = indent;
+                step_prop_indent = None;
+            }
+            continue;
+        }
+        let starts_dash = trimmed.starts_with("- ") || trimmed == "-";
+        if starts_dash && step_prop_indent.is_none_or(|p| indent <= p) {
+            job.steps.push(StepScan::default());
+            step_prop_indent = Some(indent + 2);
+        }
         let step = trimmed.strip_prefix('-').map_or(trimmed, str::trim_start);
-        if let Some(rest) = step.strip_prefix("sparse-checkout:") {
-            job.segments.push(Some(Vec::new()));
-            in_sparse = true;
-            sparse_indent = indent;
-            let rest = rest.trim();
-            if let Some(list) = rest.strip_prefix('[') {
-                let inner = list.trim_end_matches(']');
-                for entry in inner.split(',') {
-                    let entry = normalize_sparse_entry(entry);
-                    if !entry.is_empty()
-                        && let Some(entries) = job.segments.last_mut().and_then(|s| s.as_mut())
-                    {
-                        entries.push(entry);
-                    }
+        if let Some(rest) = step.strip_prefix("if:") {
+            let at_step_level = starts_dash || step_prop_indent.is_none_or(|p| indent <= p);
+            if at_step_level {
+                let cond = rest.trim().trim_matches(['\'', '"']).to_string();
+                if job.steps.is_empty() {
+                    job.steps.push(StepScan::default());
                 }
-            } else if !rest.is_empty() && !matches!(rest, "|" | ">" | "|-" | ">-" | "|+" | ">+") {
-                let entry = normalize_sparse_entry(rest);
-                if let Some(entries) = job.segments.last_mut().and_then(|s| s.as_mut()) {
-                    entries.push(entry);
+                if let Some(cur) = job.steps.last_mut() {
+                    cur.if_expr = (!cond.is_empty()).then_some(cond);
+                }
+            }
+            continue;
+        }
+        if let Some(rest) = step.strip_prefix("sparse-checkout:") {
+            if job.steps.is_empty() {
+                job.steps.push(StepScan::default());
+            }
+            if let Some(cur) = job.steps.last_mut() {
+                let entries = cur.sparse.get_or_insert_with(Vec::new);
+                in_sparse = true;
+                sparse_indent = indent;
+                let rest = rest.trim();
+                if let Some(list) = rest.strip_prefix('[') {
+                    let inner = list.trim_end_matches(']');
+                    for entry in inner.split(',') {
+                        let entry = normalize_sparse_entry(entry);
+                        if !entry.is_empty() {
+                            entries.push(entry);
+                        }
+                    }
+                } else if !rest.is_empty() && !matches!(rest, "|" | ">" | "|-" | ">-" | "|+" | ">+")
+                {
+                    entries.push(normalize_sparse_entry(rest));
                 }
             }
             continue;
         }
         if let Some(rest) = step.strip_prefix("uses:") {
             let value = rest.trim();
-            if value.contains("actions/checkout") {
-                job.segments.push(None);
-                continue;
+            let need_new = job
+                .steps
+                .last()
+                .is_none_or(|cur| cur.is_checkout || cur.local_action.is_some());
+            if need_new {
+                job.steps.push(StepScan::default());
             }
-            if let Some(local) = local_action_path(value) {
-                let segment = job.segments.len() - 1;
-                job.local_uses.push((line_no, local, segment));
+            if let Some(cur) = job.steps.last_mut() {
+                if value.contains("actions/checkout") {
+                    cur.is_checkout = true;
+                } else if let Some(local) = local_action_path(value) {
+                    cur.local_action = Some((line_no, local));
+                }
             }
             continue;
         }
@@ -461,33 +510,77 @@ pub(super) fn sparse_checkout_violations(
             }
         }
     }
+    struct LocalUse<'a> {
+        line_no: usize,
+        root_local: String,
+        sparse_entries: Option<&'a Vec<String>>,
+        checkout_if: Option<&'a str>,
+        step_if: Option<&'a str>,
+    }
     for job in &jobs {
-        let mut visited: BTreeSet<String> = BTreeSet::new();
-        let mut queue: Vec<(usize, String, usize)> = job.local_uses.clone();
-        let mut head = 0;
-        while head < queue.len() {
-            let (line_no, local, segment_idx) = queue[head].clone();
-            head += 1;
-            if !visited.insert(local.clone()) {
+        let mut active_sparse: Option<&Vec<String>> = None;
+        let mut active_checkout_if: Option<&str> = None;
+        let mut local_uses: Vec<LocalUse<'_>> = Vec::new();
+        for step in &job.steps {
+            if step.is_checkout {
+                active_sparse = step.sparse.as_ref();
+                active_checkout_if = step.if_expr.as_deref();
                 continue;
             }
-            let covered = match job.segments.get(segment_idx) {
-                Some(Some(entries)) => entries.iter().any(|entry| {
-                    let entry = entry.trim_end_matches('/');
-                    entry == "." || local == entry || local.starts_with(&format!("{entry}/"))
-                }),
-                _ => true,
-            };
-            if !covered {
-                violations.push(format!(
-                    "{workflow_path}:{line_no}: job `{}` sparse-checkout does not include local action `{local}`",
-                    job.name
-                ));
+            if let Some((line_no, local)) = &step.local_action {
+                local_uses.push(LocalUse {
+                    line_no: *line_no,
+                    root_local: local.clone(),
+                    sparse_entries: active_sparse,
+                    checkout_if: active_checkout_if,
+                    step_if: step.if_expr.as_deref(),
+                });
             }
-            if let Some(action_text) = resolve_action(&local) {
-                for nested in local_uses_in(&action_text) {
-                    if !visited.contains(&nested) {
-                        queue.push((line_no, nested, segment_idx));
+        }
+        for LocalUse {
+            line_no,
+            root_local,
+            sparse_entries,
+            checkout_if,
+            step_if,
+        } in local_uses
+        {
+            if let Some(cond) = checkout_if {
+                let guarded = step_if.is_some_and(|expr| expr.contains(cond));
+                if !guarded {
+                    violations.push(format!(
+                        "{workflow_path}:{line_no}: job `{}` uses local action `{root_local}` without a step `if` matching conditional checkout `{cond}`",
+                        job.name
+                    ));
+                }
+            }
+            let mut visited: BTreeSet<String> = BTreeSet::new();
+            let mut queue: Vec<String> = vec![root_local];
+            let mut head = 0;
+            while head < queue.len() {
+                let local = queue[head].clone();
+                head += 1;
+                if !visited.insert(local.clone()) {
+                    continue;
+                }
+                let covered = match sparse_entries {
+                    Some(entries) => entries.iter().any(|entry| {
+                        let entry = entry.trim_end_matches('/');
+                        entry == "." || local == entry || local.starts_with(&format!("{entry}/"))
+                    }),
+                    None => true,
+                };
+                if !covered {
+                    violations.push(format!(
+                        "{workflow_path}:{line_no}: job `{}` sparse-checkout does not include local action `{local}`",
+                        job.name
+                    ));
+                }
+                if let Some(action_text) = resolve_action(&local) {
+                    for nested in local_uses_in(&action_text) {
+                        if !visited.contains(&nested) {
+                            queue.push(nested);
+                        }
                     }
                 }
             }
