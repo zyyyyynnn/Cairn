@@ -143,7 +143,7 @@ enum Commands {
         corpus: PathBuf,
         #[arg(short, long, default_value_t = 6)]
         runs: usize,
-        /// Run the fixed 100k fixture as the CI regression gate
+        /// Run the fixed 100k fixture with at least 100 samples per query
         #[arg(long, default_value_t = false)]
         check: bool,
         /// In-memory fixture size for report mode (the check gate stays at 100k)
