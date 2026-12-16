@@ -99,6 +99,10 @@ fn p95(latencies: &[Duration]) -> Duration {
     latencies[rank - 1]
 }
 
+fn max_latency(latencies: &[Duration]) -> Duration {
+    latencies[latencies.len() - 1]
+}
+
 fn trace_stage(stage: &str) {
     if std::env::var_os("CAIRN_BENCH_TRACE").is_some() {
         let timestamp = SystemTime::now()
@@ -386,7 +390,7 @@ fn measure_property_index(
             mode,
             &format!("Property Query Latency (warmup 2x · samples {runs}x)"),
         );
-        let mut table = Table::new(&["MATCHES", "MEDIAN", "P95", "QUERY"]);
+        let mut table = Table::new(&["MATCHES", "MEDIAN", "P95", "MAX", "QUERY"]);
 
         for &q in &property_queries {
             let expr = parse_query_with(q, &defaults);
@@ -402,6 +406,7 @@ fn measure_property_index(
                 Cell::plain(format_count(matches)),
                 Cell::plain(format_latency_ms(median(&latencies))),
                 Cell::plain(format_latency_ms(p95(&latencies))),
+                Cell::plain(format_latency_ms(max_latency(&latencies))),
                 Cell::plain(q),
             ]);
         }
@@ -422,6 +427,7 @@ fn measure_property_index(
             )),
             Cell::plain(format_latency_ms(median(&latencies))),
             Cell::plain(format_latency_ms(p95(&latencies))),
+            Cell::plain(format_latency_ms(max_latency(&latencies))),
             Cell::plain("<all sorted by author>"),
         ]);
         print!("{}", table.render(mode, 2));
@@ -653,7 +659,7 @@ pub fn run_benchmark(
             Cell::plain(format_count(match_count)),
             Cell::plain(format_latency_ms(median_dur)),
             Cell::plain(format_latency_ms(p95_dur)),
-            Cell::plain(format_latency_ms(latencies[effective_runs - 1])),
+            Cell::plain(format_latency_ms(max_latency(&latencies))),
             Cell::plain(label),
         ]);
         measurements.push(QueryMeasurement {

@@ -3,6 +3,8 @@ name: Forge Validation
 on:
   pull_request:
     paths:
+      - Cargo.lock
+      - crates/cairn-core/**
       - xtask/src/forge.rs
       - xtask/src/main.rs
       - xtask/src/lib.rs

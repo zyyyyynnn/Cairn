@@ -456,6 +456,9 @@ test("fixture profile and module changes invalidate only the desktop fixture arc
   assert.notEqual(before.configHashFor("desktop/target"), tuned.configHashFor("desktop/target"));
   assert.notEqual(tuned.configHashFor("desktop/target"), updated.configHashFor("desktop/target"));
   assert.equal(before.configHashFor("target"), updated.configHashFor("target"));
+  assert.equal(before.configHashFor(undefined), before.configHashFor("target"));
+  assert.equal(before.configHashFor("../outside"), null);
+  assert.equal(before.configHashFor("C:\\Windows\\System32"), null);
 });
 
 function recordingClient() {
@@ -530,6 +533,24 @@ test("a clean checkout reuses embedded UI bundles but an edit, addition or delet
     change();
     restoreWorkspaceMtimes(root);
     assert.ok(fs.statSync(host).mtimeMs > buildStartMs);
+  }
+});
+
+test("editing only desktop/App.tsx preserves cairn-host/build.rs and Setup.tsx mtimes for setup-only builds", (t) => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), "cairn-entry-scope-"));
+  t.after(() => fs.rmSync(root, { recursive: true, force: true }));
+  const buildStartMs = Date.now() - 60_000;
+  const files = ["crates/cairn-host/build.rs", "desktop/App.tsx", "desktop/Setup.tsx", "desktop/src/shared.ts"];
+  for (const rel of files) {
+    fs.mkdirSync(path.dirname(path.join(root, rel)), { recursive: true });
+    fs.writeFileSync(path.join(root, rel), "original");
+  }
+  writeWorkspaceManifest(root, { buildStartMs, savedAtMs: Date.now() });
+  fs.writeFileSync(path.join(root, "desktop/App.tsx"), "app-only edit");
+  restoreWorkspaceMtimes(root);
+  assert.ok(fs.statSync(path.join(root, "desktop/App.tsx")).mtimeMs > buildStartMs);
+  for (const rel of ["crates/cairn-host/build.rs", "desktop/Setup.tsx", "desktop/src/shared.ts", "desktop/src"]) {
+    assert.ok(fs.statSync(path.join(root, rel)).mtimeMs < buildStartMs, rel);
   }
 });
 

@@ -7,7 +7,7 @@
 use clap::{Args, Subcommand};
 use std::env;
 use std::fs;
-use std::path::{Path, PathBuf};
+use std::path::{Component, Path, PathBuf};
 use std::process::Command;
 
 #[derive(Debug, Args)]
@@ -46,10 +46,79 @@ fn parse_package(value: &str) -> Result<String, String> {
     Ok(value.to_owned())
 }
 
-fn directory(path: &Path) -> Result<PathBuf, String> {
-    fs::create_dir_all(path)
-        .and_then(|()| path.canonicalize())
-        .map_err(|err| format!("prepare {}: {err}", path.display()))
+fn resolve_path(path: &Path) -> Result<PathBuf, String> {
+    resolve_path_depth(path, 0)
+}
+
+fn resolve_path_depth(path: &Path, depth: u8) -> Result<PathBuf, String> {
+    const MAX_LINK_DEPTH: u8 = 32;
+    let mut current = PathBuf::new();
+    for component in path.components() {
+        match component {
+            Component::CurDir => {}
+            Component::ParentDir => match current.components().next_back() {
+                Some(Component::Normal(_)) => {
+                    current.pop();
+                }
+                Some(Component::RootDir) => {}
+                _ => current.push(Component::ParentDir.as_os_str()),
+            },
+            Component::Prefix(_) => {
+                current.push(component.as_os_str());
+            }
+            Component::RootDir => {
+                current.push(component.as_os_str());
+                if let Ok(canonical) = current.canonicalize() {
+                    current = canonical;
+                }
+            }
+            Component::Normal(part) => {
+                current.push(part);
+                if fs::symlink_metadata(&current).is_ok() {
+                    if let Ok(target) = fs::read_link(&current) {
+                        if depth >= MAX_LINK_DEPTH {
+                            return Err(format!("symlink loop resolving {}", path.display()));
+                        }
+                        let joined = if target.is_absolute() {
+                            target
+                        } else {
+                            current
+                                .parent()
+                                .map_or_else(|| target.clone(), |parent| parent.join(&target))
+                        };
+                        current = resolve_path_depth(&joined, depth + 1)?;
+                    } else if let Ok(canonical) = current.canonicalize() {
+                        current = canonical;
+                    }
+                }
+            }
+        }
+    }
+    if let Ok(canonical) = current.canonicalize() {
+        current = canonical;
+    }
+    Ok(current)
+}
+
+fn paths_overlap(left: &Path, right: &Path) -> bool {
+    let parts = |path: &Path| -> Vec<String> {
+        path.components()
+            .map(|component| {
+                let text = component.as_os_str().to_string_lossy();
+                #[cfg(windows)]
+                {
+                    text.to_lowercase()
+                }
+                #[cfg(not(windows))]
+                {
+                    text.into_owned()
+                }
+            })
+            .collect()
+    };
+    let left = parts(left);
+    let right = parts(right);
+    left.starts_with(&right) || right.starts_with(&left)
 }
 
 impl ForgeArgs {
@@ -80,9 +149,9 @@ impl ForgeArgs {
             None => root.join("store"),
             Some(path) => {
                 let path = workspace.join(path);
-                let build_dir = directory(&target)?;
-                let store_dir = directory(&path)?;
-                if store_dir.starts_with(&build_dir) || build_dir.starts_with(&store_dir) {
+                let build_dir = resolve_path(&target)?;
+                let store_dir = resolve_path(&path)?;
+                if paths_overlap(&store_dir, &build_dir) {
                     return Err("Forge store and build directories must be separate".into());
                 }
                 path
@@ -193,9 +262,13 @@ mod tests {
             "-p",
             "cairn-ntfs"
         ]));
-        assert!(run(&["test"]).is_err());
-        assert!(run(&["build", "--release"]).is_err());
-        assert!(run(&["build", "-p=--target-dir=x"]).is_err());
+        let missing_pkg = run(&["test"]).expect_err("test requires at least one package");
+        assert!(missing_pkg.contains("--package"), "{missing_pkg}");
+        let release_flag = run(&["build", "--release"]).expect_err("release build is disallowed");
+        assert!(release_flag.contains("--release"), "{release_flag}");
+        let flag_pkg =
+            run(&["build", "-p=--target-dir=x"]).expect_err("flag-like package is disallowed");
+        assert!(flag_pkg.contains("invalid package name"), "{flag_pkg}");
     }
 
     #[test]
@@ -204,11 +277,58 @@ mod tests {
         let external = tempfile::tempdir().unwrap();
         let run = |store: &str| invocation(root.path(), &["build", "--store", store]);
         assert!(run(external.path().to_str().unwrap()).is_ok());
-        assert!(run("target/forge").is_err());
-        assert!(run("target/forge/target/nested").is_err());
         assert!(run("target/forge/target/../store").is_ok());
-        assert!(run("target/forge/store/../target").is_err());
+        for overlapping in [
+            "target/forge",
+            "target/forge/target/nested",
+            "target/forge/store/../target",
+            #[cfg(windows)]
+            "TARGET/FORGE/TARGET",
+        ] {
+            let err = run(overlapping).expect_err("overlapping store must be rejected");
+            assert_eq!(err, "Forge store and build directories must be separate");
+        }
+        assert!(
+            !root.path().join("target/forge").exists(),
+            "store validation must not create directories on disk"
+        );
         #[cfg(windows)]
-        assert!(run("TARGET/FORGE/TARGET").is_err());
+        {
+            let target_dir = root.path().join("target").join("forge").join("target");
+            let alias = root.path().join("store-alias");
+            let status = Command::new("cmd")
+                .args(["/C", "mklink", "/J"])
+                .arg(&alias)
+                .arg(&target_dir)
+                .status()
+                .expect("create junction for alias test");
+            assert!(status.success(), "mklink /J failed: {status}");
+            let err = run("store-alias").expect_err("dangling junction to target must be rejected");
+            assert_eq!(err, "Forge store and build directories must be separate");
+            let nested_err = run("store-alias/sub")
+                .expect_err("path beneath dangling junction to target must be rejected");
+            assert_eq!(
+                nested_err,
+                "Forge store and build directories must be separate"
+            );
+            let sub_alias = root.path().join("sub-alias");
+            let sub_status = Command::new("cmd")
+                .args(["/C", "mklink", "/J"])
+                .arg(&sub_alias)
+                .arg(target_dir.join("sub"))
+                .status()
+                .expect("create nested junction for parent traversal test");
+            assert!(sub_status.success(), "mklink /J failed: {sub_status}");
+            let parent_err = run("sub-alias/..")
+                .expect_err("parent traversal through junction to target must be rejected");
+            assert_eq!(
+                parent_err,
+                "Forge store and build directories must be separate"
+            );
+            assert!(
+                !root.path().join("target").join("forge").exists(),
+                "dangling junction validation must not create target directories"
+            );
+        }
     }
 }

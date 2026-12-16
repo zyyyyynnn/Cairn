@@ -4,7 +4,6 @@ import { fileURLToPath } from "node:url";
 
 import {
   ARCHIVE_FORMAT,
-  FIXTURE_TARGET,
   appendSummary,
   buildKeys,
   formatMiB,
@@ -19,6 +18,7 @@ import {
   parseWorkspaceRelPaths,
   renderTable,
   resolveRustPaths,
+  targetCacheProfile,
   uploadR2Archive,
   warn,
 } from "./common.mjs";
@@ -26,8 +26,9 @@ import { writeWorkspaceManifest } from "./manifest.mjs";
 import { R2Client } from "./s3.mjs";
 
 export function buildTargetExcludes(targetDir = "target") {
-  const base = normalizeWorkspaceRelPath(targetDir, "target");
-  const excludes = [
+  const profile = targetCacheProfile(targetDir);
+  const base = profile.targetDir;
+  return [
     "*.pdb",
     `${base}/doc`,
     `${base}/tmp`,
@@ -35,12 +36,8 @@ export function buildTargetExcludes(targetDir = "target") {
     `${base}/*/incremental`,
     `${base}/*/*/incremental`,
     `${base}/.rustc_info.json`,
+    ...profile.extraExcludes,
   ];
-  if (base !== "target") {
-    excludes.push(`${base}/release`, `${base}/runner`, `${base}/web`, `${base}/web-dev`);
-  }
-  if (base === FIXTURE_TARGET) excludes.push(`${base}/describe`);
-  return excludes;
 }
 
 const TARGET_EXCLUDES = buildTargetExcludes("target");
@@ -250,35 +247,42 @@ export async function saveTarget(
     restoredConfigHash,
   },
 ) {
-  const targetDirAbs = path.join(workspace, targetDir);
-  if (!fs.existsSync(targetDirAbs)) return `skip (no ${targetDir}/)`;
+  const profile = targetCacheProfile(targetDir);
+  const normalizedTargetDir = profile.targetDir;
+  const targetDirAbs = path.join(workspace, normalizedTargetDir);
+  if (!fs.existsSync(targetDirAbs)) return `skip (no ${normalizedTargetDir}/)`;
 
   const reusable =
     !fromFallback &&
     restoredConfigHash === configHash &&
     restoredLockHash === lockHash &&
     (restoredTier === keys.writeTier || (isPr && restoredTier === "main"));
-  if (reusable && targetDir !== FIXTURE_TARGET && !hasTargetWritesSince(targetDirAbs, buildStartMs)) {
+  if (reusable && !profile.skipByWsHash && !hasTargetWritesSince(targetDirAbs, buildStartMs)) {
     return "skip (unchanged)";
   }
   const savedAtMs = Date.now();
-  const scanned = writeWorkspaceManifest(workspace, { buildStartMs, savedAtMs, lockHash, targetDir });
+  const scanned = writeWorkspaceManifest(workspace, {
+    buildStartMs,
+    savedAtMs,
+    lockHash,
+    targetDir: normalizedTargetDir,
+  });
   // NSH relinks the generated dev host on a fresh runner even when its sources and lock are identical.
-  if (reusable && targetDir === FIXTURE_TARGET && restoredWsHash === scanned.workspaceSrcHash) {
+  if (reusable && profile.skipByWsHash && restoredWsHash === scanned.workspaceSrcHash) {
     return "skip (unchanged)";
   }
 
   const items = [
-    targetDir,
+    normalizedTargetDir,
     ...extraTargetPaths.filter((rel) => fs.existsSync(path.join(workspace, rel))),
   ];
-  const excludes = buildTargetExcludes(targetDir);
+  const excludes = buildTargetExcludes(normalizedTargetDir);
   const start = Date.now();
   const res = await uploadR2Archive(client, keys.targetWrite, workspace, items, excludes, {
     "config-hash": configHash,
     "lock-hash": lockHash,
     "ws-hash": scanned.workspaceSrcHash,
-    "target-dir": targetDir,
+    "target-dir": normalizedTargetDir,
     "saved-at": String(savedAtMs),
   });
   return `uploaded ${formatMiB(res.bytes)} (${res.parts}p, ${formatSec(Date.now() - start)})`;

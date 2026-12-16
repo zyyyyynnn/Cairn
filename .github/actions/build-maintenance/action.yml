@@ -12,14 +12,15 @@ runs:
       env:
         BUILD_GROUP: ${{ inputs.group }}
       run: |
-        $targets = switch ($env:BUILD_GROUP) {
-          'setup'     { 'CairnSetup', 'CairnInstallGuard' }
-          'uninstall' { 'CairnUninstall' }
-          'both'      { 'CairnSetup', 'CairnInstallGuard', 'CairnUninstall' }
+        $packages, $targets = switch ($env:BUILD_GROUP) {
+          'setup'     { @('cairn-setup-bin', 'cairn-install-guard'), @('CairnSetup', 'CairnInstallGuard') }
+          'uninstall' { @('cairn-setup-bin'), @('CairnUninstall') }
+          'both'      { @('cairn-setup-bin', 'cairn-install-guard'), @('CairnSetup', 'CairnInstallGuard', 'CairnUninstall') }
           default     { throw "Unknown maintenance build group: $env:BUILD_GROUP" }
         }
-        $bins = foreach ($target in $targets) { '--bin'; $target }
-        cargo build --locked --release -p cairn-setup-bin -p cairn-install-guard @bins
+        $pkgArgs = foreach ($pkg in $packages) { '-p'; $pkg }
+        $binArgs = foreach ($target in $targets) { '--bin'; $target }
+        cargo build --locked --release @pkgArgs @binArgs
         if ($LASTEXITCODE) { exit $LASTEXITCODE }
     - name: Upload setup and guard
       if: inputs.group != 'uninstall'

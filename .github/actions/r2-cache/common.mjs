@@ -12,6 +12,33 @@ export const ARCHIVE_FORMAT = "tar-zstd-verified";
 const TARGET_LAYOUT = "runner-temp-cargo";
 export const FIXTURE_TARGET = "desktop/target";
 
+export function targetCacheProfile(targetDir = "target") {
+  const normalized = normalizeWorkspaceRelPath(targetDir, "target");
+  const isFixture = normalized === FIXTURE_TARGET;
+  const isDefault = normalized === "target";
+  const extraExcludes = [];
+  if (!isDefault) {
+    extraExcludes.push(
+      `${normalized}/release`,
+      `${normalized}/runner`,
+      `${normalized}/web`,
+      `${normalized}/web-dev`,
+    );
+  }
+  if (isFixture) extraExcludes.push(`${normalized}/describe`);
+  return {
+    targetDir: normalized,
+    useFixtureConfig: isFixture,
+    skipByWsHash: isFixture,
+    syncHostDesktopMtimes: !isFixture,
+    extraExcludes,
+    scanRoots: isFixture
+      ? ["desktop/nsh.json", "desktop/nsh.lock", "desktop/.nsh/rust/Cargo.lock"]
+      : [],
+    scanDirs: isFixture ? ["crates", "desktop/ext"] : ["crates", "xtask", "assets", "desktop"],
+  };
+}
+
 export function computeWorkspaceHashes(workspace) {
   const toolchainHash = hashFileShort(path.join(workspace, "rust-toolchain.toml"));
   const lockHash = hashFileShort(path.join(workspace, "Cargo.lock"));
@@ -23,7 +50,13 @@ export function computeWorkspaceHashes(workspace) {
   return {
     toolchainHash,
     lockHash,
-    configHashFor: (targetDir) => targetDir === FIXTURE_TARGET ? fixtureHash : configHash,
+    configHashFor: (targetDir) => {
+      try {
+        return targetCacheProfile(targetDir).useFixtureConfig ? fixtureHash : configHash;
+      } catch {
+        return null;
+      }
+    },
   };
 }
 
