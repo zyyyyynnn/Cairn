@@ -39,7 +39,7 @@ cairn-service = { path = "crates/cairn-service" }
 cairn-client = { path = "crates/cairn-client" }
 cairn-desktop = { path = "crates/cairn-desktop" }
 cairn-i18n = { path = "crates/cairn-i18n" }
-cairn-host = { path = "crates/cairn-host" }
+cairn-host = { path = "crates/cairn-host", default-features = false }
 cairn-native = { path = "desktop/ext/cairn-native" }
 cairn-maintenance = { path = "desktop/ext/cairn-maintenance" }
 cairn-setup = { path = "crates/cairn-setup" }

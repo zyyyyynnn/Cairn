@@ -138,12 +138,15 @@ fn shared_key_value(line: &str) -> Option<&str> {
     rest.strip_prefix(':')
 }
 
-fn branch_literals(expr: &str) -> Option<(&str, &str)> {
-    let (_, after_and) = expr.split_once("&&")?;
-    let pr_literal = after_and.split("||").next()?.split('\'').nth(1)?;
-    let (_, after_or) = after_and.split_once("||")?;
-    let main_literal = after_or.split('\'').nth(1)?;
-    Some((pr_literal, main_literal))
+fn branch_literals(expr: &str) -> Option<Vec<&str>> {
+    let (branches, default) = expr.strip_suffix("}}")?.rsplit_once("||")?;
+    let mut values = Vec::new();
+    for branch in branches.split("||") {
+        let (_, value) = branch.rsplit_once("&&")?;
+        values.push(value.trim().strip_prefix('\'')?.strip_suffix('\'')?);
+    }
+    values.push(default.trim().strip_prefix('\'')?.strip_suffix('\'')?);
+    Some(values)
 }
 
 fn definition_start(text: &str) -> Option<usize> {
@@ -265,8 +268,9 @@ pub(super) fn keep_alive_slot_violations(ci_yml: &str, maintain_mjs: &str) -> Ve
         }
         if let Some((pre, expr)) = value.split_once("${{") {
             match branch_literals(expr) {
-                Some((pr_literal, main_literal)) => {
-                    for slot in [format!("{pre}{pr_literal}"), format!("{pre}{main_literal}")] {
+                Some(literals) => {
+                    for literal in literals {
+                        let slot = format!("{pre}{literal}");
                         if slot.starts_with("windows-")
                             && slot != MUTANTS_SLOT
                             && !slot.ends_with("-main")

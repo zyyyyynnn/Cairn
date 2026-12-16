@@ -1169,12 +1169,14 @@ if ($tests -match 'hardware_round_trip') { Write-Host $tests }
             "shared-key: windows-lint\n",
             "shared-key: windows-mutants\n",
             "shared-key: windows-release-engine-${{ github.event_name == 'pull_request' && 'pr' || 'main' }}\n",
+            "shared-key: windows-release-${{ matrix.group == 'both' && 'setup-pr' || matrix.group == 'setup' && 'setup-main' || 'uninstall-main' }}\n",
             "shared-key: windows-bench-query-${{ github.event_name == 'pull_request' && 'pr' || 'main' }}\n",
         );
         let maintain = concat!(
             "const KEEP_ALIVE_PR_SLOTS = new Set([\n",
             "  \"windows-lint\",\n",
             "  \"windows-release-engine-pr\",\n",
+            "  \"windows-release-setup-pr\",\n",
             "]);\n",
         );
         let violations = keep_alive_slot_violations(ci, maintain);

@@ -1,0 +1,42 @@
+name: Build maintenance executables
+description: Build and upload the selected Windows installer entry points.
+inputs:
+  group:
+    description: "setup (including guard), uninstall, or both"
+    required: true
+runs:
+  using: composite
+  steps:
+    - name: Build maintenance binaries
+      shell: pwsh
+      env:
+        BUILD_GROUP: ${{ inputs.group }}
+      run: |
+        $packages, $targets = switch ($env:BUILD_GROUP) {
+          'setup'     { @('cairn-setup-bin', 'cairn-install-guard'), @('CairnSetup', 'CairnInstallGuard') }
+          'uninstall' { @('cairn-setup-bin'), @('CairnUninstall') }
+          'both'      { @('cairn-setup-bin', 'cairn-install-guard'), @('CairnSetup', 'CairnInstallGuard', 'CairnUninstall') }
+          default     { throw "Unknown maintenance build group: $env:BUILD_GROUP" }
+        }
+        $pkgArgs = foreach ($pkg in $packages) { '-p'; $pkg }
+        $binArgs = foreach ($target in $targets) { '--bin'; $target }
+        cargo build --locked --release @pkgArgs @binArgs
+        if ($LASTEXITCODE) { exit $LASTEXITCODE }
+    - name: Upload setup and guard
+      if: inputs.group != 'uninstall'
+      uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+      with:
+        name: release-bin-setup
+        path: |
+          target/release/CairnSetup.exe
+          target/release/CairnInstallGuard.exe
+        if-no-files-found: error
+        retention-days: 1
+    - name: Upload uninstaller
+      if: inputs.group != 'setup'
+      uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+      with:
+        name: release-bin-uninstall
+        path: target/release/CairnUninstall.exe
+        if-no-files-found: error
+        retention-days: 1

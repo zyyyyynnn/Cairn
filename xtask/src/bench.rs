@@ -28,6 +28,7 @@ use xtask::output::{
 };
 
 const CHECK_FIXTURE_COUNT: usize = 100_000;
+const CHECK_MIN_SAMPLES: usize = 100;
 const SYNTHETIC_4M_MEMORY_BUDGET_BYTES_PER_RECORD: f64 = 110.0;
 const CHECK_MEMORY_BUDGET_BYTES_PER_RECORD: f64 = 125.0;
 const PRESORTED_BUDGET_BYTES_PER_RECORD: f64 = 4.0;
@@ -94,7 +95,12 @@ fn median(latencies: &[Duration]) -> Duration {
 }
 
 fn p95(latencies: &[Duration]) -> Duration {
-    latencies[((latencies.len() as f64 * 0.95) as usize).min(latencies.len() - 1)]
+    let rank = (latencies.len() * 95).div_ceil(100);
+    latencies[rank - 1]
+}
+
+fn max_latency(latencies: &[Duration]) -> Duration {
+    latencies[latencies.len() - 1]
 }
 
 fn trace_stage(stage: &str) {
@@ -384,7 +390,7 @@ fn measure_property_index(
             mode,
             &format!("Property Query Latency (warmup 2x · samples {runs}x)"),
         );
-        let mut table = Table::new(&["MATCHES", "MEDIAN", "P95", "QUERY"]);
+        let mut table = Table::new(&["MATCHES", "MEDIAN", "P95", "MAX", "QUERY"]);
 
         for &q in &property_queries {
             let expr = parse_query_with(q, &defaults);
@@ -400,6 +406,7 @@ fn measure_property_index(
                 Cell::plain(format_count(matches)),
                 Cell::plain(format_latency_ms(median(&latencies))),
                 Cell::plain(format_latency_ms(p95(&latencies))),
+                Cell::plain(format_latency_ms(max_latency(&latencies))),
                 Cell::plain(q),
             ]);
         }
@@ -420,6 +427,7 @@ fn measure_property_index(
             )),
             Cell::plain(format_latency_ms(median(&latencies))),
             Cell::plain(format_latency_ms(p95(&latencies))),
+            Cell::plain(format_latency_ms(max_latency(&latencies))),
             Cell::plain("<all sorted by author>"),
         ]);
         print!("{}", table.render(mode, 2));
@@ -556,7 +564,7 @@ pub fn run_benchmark(
 ) -> Result<(), Box<dyn std::error::Error>> {
     let bench_started = Instant::now();
     let mode = OutputMode::from_env();
-    let effective_runs = runs.max(1);
+    let effective_runs = runs.max(if check { CHECK_MIN_SAMPLES } else { 1 });
     let fixture_count = if check {
         CHECK_FIXTURE_COUNT
     } else {
@@ -635,7 +643,7 @@ pub fn run_benchmark(
     let cancel = CancellationToken::new();
     let _ = engine.execute_search_multi("", &defaults, &sort_spec, &cancel);
     let mut measurements = Vec::with_capacity(benchmark_queries.len());
-    let mut query_table = Table::new(&["MATCHES", "MEDIAN", "P95", "QUERY"]);
+    let mut query_table = Table::new(&["MATCHES", "MEDIAN", "P95", "MAX", "QUERY"]);
 
     for &q in &benchmark_queries {
         let mut match_count = 0usize;
@@ -651,6 +659,7 @@ pub fn run_benchmark(
             Cell::plain(format_count(match_count)),
             Cell::plain(format_latency_ms(median_dur)),
             Cell::plain(format_latency_ms(p95_dur)),
+            Cell::plain(format_latency_ms(max_latency(&latencies))),
             Cell::plain(label),
         ]);
         measurements.push(QueryMeasurement {
@@ -924,6 +933,16 @@ mod property_bench_tests {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn p95_is_the_first_latency_covering_at_least_95_percent_of_samples() {
+        let mut samples = vec![Duration::from_millis(3); 100];
+        samples[95..].fill(Duration::from_millis(23));
+        assert_eq!(p95(&samples), Duration::from_millis(3));
+        samples[94] = Duration::from_millis(23);
+        assert_eq!(p95(&samples), Duration::from_millis(23));
+        assert_eq!(p95(&samples[89..95]), Duration::from_millis(23));
+    }
 
     #[test]
     fn benchmark_cache_round_trip_persists_complete_baseline() {

@@ -23,9 +23,13 @@ inputs:
     required: false
     default: "false"
   save-cache:
-    description: Whether to save remote and registry caches after the job
+    description: Whether to save shared archives and registry caches after the job
     required: false
     default: "true"
+  save-compiler-cache:
+    description: Allow a read-only archive consumer to populate sccache for its own compilations
+    required: false
+    default: "false"
   fail-on-archive-error:
     description: Pass through to the R2 cache post step archive failure policy
     required: false
@@ -67,11 +71,12 @@ runs:
         SCCACHE_REGION: auto
         SCCACHE_S3_USE_SSL: "true"
         SCCACHE_S3_KEY_PREFIX: sccache/win-x64
-        SCCACHE_S3_RW_MODE: ${{ inputs.save-cache == 'true' && 'READ_WRITE' || 'READ_ONLY' }}
+        SCCACHE_S3_RW_MODE: ${{ (inputs.save-cache == 'true' || inputs.save-compiler-cache == 'true') && (github.event_name != 'workflow_dispatch' || github.ref == 'refs/heads/main') && 'READ_WRITE' || 'READ_ONLY' }}
         SCCACHE_IDLE_TIMEOUT: "0"
         AWS_ACCESS_KEY_ID: ${{ inputs.r2-access-key-id }}
         AWS_SECRET_ACCESS_KEY: ${{ inputs.r2-secret-access-key }}
       run: |
+        echo "cache-mode=$SCCACHE_S3_RW_MODE" >> "$GITHUB_OUTPUT"
         if ! sccache --start-server; then
           echo "::warning::sccache failed to start; continuing without sccache."
           echo "probe-ok=false" >> "$GITHUB_OUTPUT"
@@ -94,7 +99,7 @@ runs:
         fallback-keys: ${{ inputs.fallback-keys }}
         target-dir: ${{ inputs.target-dir }}
         extra-target-paths: ${{ inputs.extra-target-paths }}
-        save-cache: ${{ inputs.save-cache }}
+        save-cache: ${{ inputs.save-cache == 'true' && steps.sccache-configure.outputs.cache-mode == 'READ_WRITE' }}
         fail-on-archive-error: ${{ inputs.fail-on-archive-error }}
         r2-bucket: ${{ inputs.r2-bucket }}
         r2-endpoint: ${{ inputs.r2-endpoint }}

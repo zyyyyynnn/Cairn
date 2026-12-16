@@ -33,6 +33,10 @@ cargo run -p xtask --features package -- package
 | [cache-gc.yml](../../.github/workflows/cache-gc.yml) | 每 4 天定时、`workflow_dispatch` | 保活 R2 槽位、LRU 回收 `sccache` 并清理已关闭 PR 缓存。 |
 | [mutants.yml](../../.github/workflows/mutants.yml) | `workflow_dispatch` | 按需变异测试。 |
 
+完整优化构建将安装器与 Guard 分为一组，卸载器独立运行。两组并行执行 ThinLTO，各自缓存链接产物。PR 预检在同一任务构建三者。两条路径共用[维护程序构建步骤](../../.github/actions/build-maintenance/action.yml)，打包前汇合所有产物。
+
+实窗测试按编译配置和 NSH 模块锁隔离 R2 目标缓存。相同输入下重新链接宿主可复用已有归档。非主线分支手动运行 CI 时只读访问 R2。
+
 ### 发布协调状态机
 
 `release-coordinator.yml` 先以只读权限评估状态，仅写操作时 fail-closed 校验 `RELEASE_APP_CLIENT_ID` 与 `RELEASE_APP_PRIVATE_KEY`（私有单仓 GitHub App，最小权限 `Contents` + `Pull requests` 读写，短效令牌作业结束自动撤销）：

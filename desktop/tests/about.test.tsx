@@ -1,25 +1,18 @@
 import { expect, open, test } from "nsh/test";
+import { aboutWindow, offer, openInstantUpdate, transitions } from "./about-fixture";
 
-const options = { width: 1280, height: 800, platform: "windows" } as const;
 const fixture = (language = "zh-CN") => open("./about.tsx", {
-  ...options, host: { params: { language } },
+  ...aboutWindow, host: { params: { language } },
 });
-const offer = { version: [2, 1, 0].join("."), size: "26.0 MB" };
 
-for (const [first, second] of [["check", "download"], ["download", "install"]] as const) {
-  test("a double-click on " + first + " cannot trigger " + second, async () => {
-    const app = await open("./about.tsx", { ...options, host: {}, clock: {} });
-    const available = { outcome: "available", ...offer };
-    await app.host.send("instant", first === "check"
-      ? { result: available }
-      : { initial: available, result: { outcome: "ready", ...offer } });
-    await app.waitFor("id:update-" + first);
+for (const [first, second] of transitions) {
+  test("distinct presses advance from " + first + " to " + second, async () => {
+    const app = await openInstantUpdate(first);
     const bounds = app.layout("id:update-" + first)!;
-    await app.clock!.pause();
-    await app.press("id:update-" + first);
-    await app.press("id:update-" + second);
+    await app.press("id:update-" + first, { position: { x: 4, y: bounds.height / 2 } });
+    await app.press("id:update-" + second, { position: { x: bounds.width - 4, y: bounds.height / 2 } });
     expect(app.layout("id:update-" + second)).toEqual(bounds);
-    expect(app.texts()).toContain(first);
+    expect(app.texts()).toContain(first + " → " + second);
   });
 }
 
@@ -92,7 +85,7 @@ test("a background download keeps its ring, version and action position through 
 });
 
 test("a download with an unknown total reports received bytes once, inline", async () => {
-  const app = await open("./about.tsx", { ...options, host: { params: { language: "en-US" } }, clock: {} });
+  const app = await open("./about.tsx", { ...aboutWindow, host: { params: { language: "en-US" } }, clock: {} });
   await app.waitFor("id:update-check");
   await app.keyboard.press("enter");
   await app.host.send("result", { outcome: "available", version: offer.version });

@@ -10,13 +10,54 @@ export const R2_PREFIX = "ci-cache";
 export const TARGET_PLATFORM = "x86_64-pc-windows-msvc";
 export const ARCHIVE_FORMAT = "tar-zstd-verified";
 const TARGET_LAYOUT = "runner-temp-cargo";
+export const FIXTURE_TARGET = "desktop/target";
+
+export function targetCacheProfile(targetDir = "target") {
+  const normalized = normalizeWorkspaceRelPath(targetDir, "target");
+  const isFixture = normalized === FIXTURE_TARGET;
+  const isDefault = normalized === "target";
+  const extraExcludes = [];
+  if (!isDefault) {
+    extraExcludes.push(
+      `${normalized}/release`,
+      `${normalized}/runner`,
+      `${normalized}/web`,
+      `${normalized}/web-dev`,
+    );
+  }
+  if (isFixture) extraExcludes.push(`${normalized}/describe`);
+  return {
+    targetDir: normalized,
+    useFixtureConfig: isFixture,
+    skipByWsHash: isFixture,
+    syncHostDesktopMtimes: !isFixture,
+    extraExcludes,
+    scanRoots: isFixture
+      ? ["desktop/nsh.json", "desktop/nsh.lock", "desktop/.nsh/rust/Cargo.lock"]
+      : [],
+    scanDirs: isFixture ? ["crates", "desktop/ext"] : ["crates", "xtask", "assets", "desktop"],
+  };
+}
 
 export function computeWorkspaceHashes(workspace) {
   const toolchainHash = hashFileShort(path.join(workspace, "rust-toolchain.toml"));
   const lockHash = hashFileShort(path.join(workspace, "Cargo.lock"));
   const cargoConfigHash = hashFileShort(path.join(workspace, ".cargo", "config.toml"));
   const configHash = sha256Short(`${toolchainHash}:${cargoConfigHash}:${TARGET_LAYOUT}`);
-  return { toolchainHash, lockHash, configHash };
+  const fixtureProfile = hashFileShort(path.join(workspace, ".github", "nsh-fixture-cargo.toml"));
+  const modules = hashFileShort(path.join(workspace, "desktop", "nsh.lock"));
+  const fixtureHash = sha256Short(`${configHash}:${fixtureProfile}:${modules}`);
+  return {
+    toolchainHash,
+    lockHash,
+    configHashFor: (targetDir) => {
+      try {
+        return targetCacheProfile(targetDir).useFixtureConfig ? fixtureHash : configHash;
+      } catch {
+        return null;
+      }
+    },
+  };
 }
 
 export function getInput(name, fallback = "") {

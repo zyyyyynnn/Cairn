@@ -18,6 +18,8 @@
 | **NFR-10** | 隐私 | 零遥测；除手动检查更新外不联网；内容索引默认关闭 | [ipc-security.md](ipc-security.md) |
 | **NFR-11** | 无障碍 | 核心交互控件具备可访问名称与角色 | 无头与实机检查 |
 
+`bench-query --check` 对每条查询预热 2 次，正式采样至少 100 次。P95 取升序排列后第 ⌈0.95 × 样本数⌉ 个值，逐条执行 10ms 门禁。MAX 保留单次峰值。
+
 ```powershell
 cargo run --release -p xtask --features bench -- bench-query --check
 cargo run --release -p xtask --features bench -- bench-query --corpus synthetic-4m.tsv --records 4000000 --property-index --property-ratio 1 --runs 6
