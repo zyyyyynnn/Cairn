@@ -690,9 +690,8 @@ jobs:
       - name: Setup Cargo cache
         uses: ./.github/actions/cargo-cache # zizmor: ignore[self-repository]
         with:
-          shared-key: windows-release-setup-${{ github.event_name == 'pull_request' && 'pr' || 'main' }}
-          save-cache: ${{ matrix.group != 'uninstall' }}
-          fallback-keys: windows-release-app-${{ github.event_name == 'pull_request' && 'pr' || 'main' }}
+          shared-key: windows-release-${{ matrix.group == 'both' && 'setup-pr' || matrix.group == 'setup' && 'setup-main' || 'uninstall-main' }}
+          fallback-keys: windows-release-${{ matrix.group == 'both' && 'app-pr' || matrix.group == 'setup' && 'app-main' || 'setup-main' }}
           r2-bucket: ${{ secrets.KACHE_R2_BUCKET }}
           r2-endpoint: ${{ secrets.KACHE_R2_ENDPOINT }}
           r2-access-key-id: ${{ secrets.KACHE_R2_ACCESS_KEY_ID }}

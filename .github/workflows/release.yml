@@ -218,8 +218,8 @@ jobs:
       - name: Setup Cargo cache
         uses: ./.github/actions/cargo-cache # zizmor: ignore[self-repository]
         with:
-          shared-key: windows-release-setup-main
-          fallback-keys: windows-release-app-main
+          shared-key: windows-release-${{ matrix.group }}-main
+          fallback-keys: ${{ matrix.group == 'uninstall' && 'windows-release-setup-main' || 'windows-release-app-main' }}
           save-cache: "false"
           r2-bucket: ${{ secrets.KACHE_R2_BUCKET }}
           r2-endpoint: ${{ secrets.KACHE_R2_ENDPOINT }}
