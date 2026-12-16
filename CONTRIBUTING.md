@@ -5,9 +5,9 @@ Cairn is a local file search and indexing workbench for Windows built with Rust 
 ## Prerequisites
 
 - Windows 10 / 11 (x64) and PowerShell 7+
-- Rust nightly pinned in [rust-toolchain.toml](rust-toolchain.toml)
+- Rust stable pinned in [rust-toolchain.toml](rust-toolchain.toml)
 - NSH CLI on `PATH` (pinned version in [Frontend and NSH](docs/engineering/frontend.md))
-- WiX 5 (`dotnet tool install --global wix`) for installer packaging
+- WiX 7 (`dotnet tool install --global wix --version 7.0.1`; `wix extension add -g WixToolset.Util.wixext/7.0.1 -acceptEula wix7`) for installer packaging
 
 ## Local Checks
 

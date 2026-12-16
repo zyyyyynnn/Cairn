@@ -12,8 +12,7 @@ nsh-core.workspace = true
 nsh-base = { version = "=0.9.0", default-features = false }
 nsh-engine = { version = "=0.9.0", default-features = false }
 nsh-platform-windows = { version = "=0.9.0", default-features = false, features = ["js", "svg"] }
-nsh-icon = "=0.2.4"
-nsh-icon-lucide = "=0.2.4"
+nsh-icon.workspace = true
 
 [build-dependencies]
 serde_json.workspace = true

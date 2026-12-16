@@ -34,9 +34,9 @@ Download `CairnSetup.exe` from [GitHub Releases](https://github.com/zyyyyynnn/Ca
 ### Requirements
 
 - Windows 10 / 11 (x64), PowerShell 7+
-- Rust nightly pinned in [rust-toolchain.toml](rust-toolchain.toml)
+- Rust stable pinned in [rust-toolchain.toml](rust-toolchain.toml)
 - NSH CLI on `PATH` (see [Frontend and NSH](docs/engineering/frontend.md))
-- WiX Toolset v5 and `mt.exe` (packaging)
+- WiX Toolset v7 and `mt.exe` (packaging)
 
 ### Run and Build
 

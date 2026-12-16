@@ -193,21 +193,11 @@ fn failed_builds_preserve_the_previous_release() {
 
     let args_log = temp_dir.path().join("wix-args.txt");
     let fake_wix = temp_dir.path().join("fake-wix.cmd");
-    fs::write(
-        &fake_wix,
-        format!(
-            "@echo off\r\n\
-                 if \"%~1\"==\"--version\" (\r\n\
-                   echo 5.0.2\r\n\
-                   exit /b 0\r\n\
-                 )\r\n\
-                 echo %* > \"{}\"\r\n\
-                 echo simulated WiX build failure 1>&2\r\n\
-                 exit /b 1\r\n",
-            args_log.display()
-        ),
-    )
-    .expect("write fake WiX");
+    let mut lines = wix_probe("7.0.1", "WixToolset.Util.wixext 7.0.1", 0);
+    lines.push(format!("echo %* > \"{}\"", args_log.display()));
+    lines.push("echo simulated WiX build failure 1>&2".to_string());
+    lines.push("exit /b 1".to_string());
+    fs::write(&fake_wix, lines.join("\r\n")).expect("write fake WiX");
 
     let dist = temp_dir.path().join("dist");
     let (old_msi, old_setup) = write_old_release(&dist);
@@ -227,6 +217,14 @@ fn failed_builds_preserve_the_previous_release() {
         "unexpected error: {err}"
     );
     let recorded_args = fs::read_to_string(&args_log).expect("read recorded wix args");
+    assert!(
+        recorded_args.contains("-acceptEula wix7"),
+        "expected `-acceptEula wix7` in WiX args, got: {recorded_args}"
+    );
+    assert!(
+        recorded_args.contains("-ext WixToolset.Util.wixext/7.0.1"),
+        "expected versioned -ext WixToolset.Util.wixext/7.0.1 in WiX args, got: {recorded_args}"
+    );
     assert!(
         recorded_args.contains("-dcl none"),
         "expected `-dcl none` in WiX args, got: {recorded_args}"
@@ -273,6 +271,36 @@ fn failing_wix_version_check_returns_error() {
     .expect_err("a failing WiX process must fail packaging");
 
     assert!(err.to_string().contains("WiX"), "unexpected error: {err}");
+}
+
+#[test]
+fn wix_requires_a_stable_toolset_and_matching_healthy_extension() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let path = dir.path().join("wix.cmd");
+    let probe = |version, extension, code| {
+        fs::write(&path, wix_probe(version, extension, code).join("\r\n"))
+            .expect("write WiX probe");
+        check_wix(&path)
+    };
+    let valid = "WixToolset.Util.wixext 7.0.1";
+    for version in ["5.0.2", "7.0.0", "7.1.0-beta.1", "8.0.0", "invalid"] {
+        let err = probe(version, valid, 0).unwrap_err();
+        assert!(err.to_string().contains(version), "{version}: {err}");
+    }
+    for (output, code) in [
+        ("WixToolset.Util.wixext 7.0.0", 0),
+        ("WixToolset.Util.wixext 7.0.1 (damaged)", 0),
+        ("warning: WixToolset.Util.wixext 7.0.1", 0),
+        (valid, 1),
+    ] {
+        let err = probe("7.0.1", output, code).unwrap_err();
+        assert!(
+            err.to_string().contains("WixToolset.Util.wixext/7.0.1"),
+            "{err}"
+        );
+    }
+    let wix = probe("7.0.1+642f1a0", valid, 0).expect("WiX build metadata");
+    assert_eq!(wix.util_extension, "WixToolset.Util.wixext/7.0.1");
 }
 
 #[test]
@@ -404,31 +432,42 @@ fn fake_signer(dir: &Path, log: &Path, fail_sign: bool) -> PathBuf {
     path
 }
 
+fn wix_probe(version: &str, extension: &str, code: u8) -> Vec<String> {
+    vec![
+        "@echo off".into(),
+        "if \"%~1\"==\"--version\" (".into(),
+        format!("  echo {version}"),
+        "  exit /b 0".into(),
+        ")".into(),
+        "if not \"%~1\"==\"extension\" goto build".into(),
+        "if not \"%~2 %~3 %~4 %~5 %~6\"==\"list -g WixToolset.Util.wixext/7.0.1 -acceptEula wix7\" exit /b 1".into(),
+        format!("echo {extension}"),
+        format!("exit /b {code}"),
+        ":build".into(),
+    ]
+}
+
 fn fake_wix_success(dir: &Path, log: &Path) -> PathBuf {
     let path = dir.join("fake-wix-success.cmd");
-    let lines = [
-            "@echo off".to_string(),
-            format!("echo WIX %* >> \"{}\"", log.display()),
-            "if \"%~1\"==\"--version\" (".to_string(),
-            "  echo 5.0.2".to_string(),
-            "  exit /b 0".to_string(),
-            ")".to_string(),
-            "set \"out=\"".to_string(),
-            "set \"prev=\"".to_string(),
-            "for %%a in (%*) do (".to_string(),
-            "  if defined prev (".to_string(),
-            "    set \"out=%%a\"".to_string(),
-            "  )".to_string(),
-            "  if \"%%~a\"==\"-o\" (".to_string(),
-            "    set \"prev=1\"".to_string(),
-            "  ) else (".to_string(),
-            "    set \"prev=\"".to_string(),
-            "  )".to_string(),
-            ")".to_string(),
-            "> \"%out%\" echo fake MSI".to_string(),
-            "for %%f in (Cairn.exe CairnService.exe CairnCli.exe CairnWorker.exe CairnUninstall.exe CairnInstallGuard.exe) do type \"%%f\" >> \"%out%\"".to_string(),
-            "exit /b 0".to_string(),
-        ];
+    let mut lines = wix_probe("7.0.1", "WixToolset.Util.wixext 7.0.1", 0);
+    lines.insert(1, format!("echo WIX %* >> \"{}\"", log.display()));
+    lines.extend([
+        "set \"out=\"".to_string(),
+        "set \"prev=\"".to_string(),
+        "for %%a in (%*) do (".to_string(),
+        "  if defined prev (".to_string(),
+        "    set \"out=%%a\"".to_string(),
+        "  )".to_string(),
+        "  if \"%%~a\"==\"-o\" (".to_string(),
+        "    set \"prev=1\"".to_string(),
+        "  ) else (".to_string(),
+        "    set \"prev=\"".to_string(),
+        "  )".to_string(),
+        ")".to_string(),
+        "> \"%out%\" echo fake MSI".to_string(),
+        "for %%f in (Cairn.exe CairnService.exe CairnCli.exe CairnWorker.exe CairnUninstall.exe CairnInstallGuard.exe) do type \"%%f\" >> \"%out%\"".to_string(),
+        "exit /b 0".to_string(),
+    ]);
     fs::write(&path, lines.join("\r\n")).expect("write fake wix");
     path
 }
@@ -802,7 +841,7 @@ fn required_signing_without_credentials_fails_before_wix() {
 }
 
 #[test]
-#[ignore = "requires WiX 5, mt.exe, signtool.exe, pwsh, a reachable RFC3161 timestamp service, and release binaries in target/release"]
+#[ignore = "requires WiX 7, mt.exe, signtool.exe, pwsh, a reachable RFC3161 timestamp service, and release binaries in target/release"]
 fn real_signed_package_builds_signed_msi_and_setup() {
     let temp_dir = tempfile::tempdir().expect("tempdir");
     let dist = temp_dir.path().join("dist");
@@ -869,7 +908,7 @@ fn real_signed_package_builds_signed_msi_and_setup() {
     assert_eq!(authenticode_signature(&tampered).0, "HashMismatch");
 }
 #[test]
-#[ignore = "requires WiX 5, mt.exe, and release binaries in target/release"]
+#[ignore = "requires WiX 7, mt.exe, and release binaries in target/release"]
 fn real_package_builds_msi_and_setup() {
     let temp_dir = tempfile::tempdir().expect("tempdir");
     let dist = temp_dir.path().join("dist");
@@ -904,7 +943,9 @@ fn real_package_builds_msi_and_setup() {
     let wix = wix_executable();
 
     let mut validate = Command::new(&wix);
-    validate.args(["msi", "validate"]).arg(&msi_path);
+    validate
+        .args(["msi", "validate", "-acceptEula", "wix7"])
+        .arg(&msi_path);
     run_command(&mut validate, "WiX MSI validation").expect("MSI must pass `wix msi validate`");
 
     let extracted_msi = temp_dir.path().join("payload.msi");
@@ -973,7 +1014,7 @@ fn real_package_builds_msi_and_setup() {
     let decompiled_path = temp_dir.path().join("decompiled.wxs");
     let mut decompile = Command::new(&wix);
     decompile
-        .args(["msi", "decompile"])
+        .args(["msi", "decompile", "-acceptEula", "wix7"])
         .arg(&msi_path)
         .arg("-o")
         .arg(&decompiled_path);

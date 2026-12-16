@@ -3,7 +3,7 @@ import { ContextMenu } from "nsh/base";
 import type { MenuItem } from "nsh/desktop";
 import { Locale, Shell, type SearchRow } from "cairn-native";
 import { Icon } from "nsh-icon";
-import { ChevronDown, ChevronUp } from "nsh-icon-lucide";
+import { ChevronDown, ChevronUp } from "../lib/icons";
 import { DataTable, type DataTableColumn, type DataTableRef } from "../components/ui/data-table";
 import { MenuCheckboxItem, MenuItem as MenuRow, menuPopup, MenuSeparator } from "../components/ui/menu";
 import { ToolbarInput } from "../components/toolbar-input";

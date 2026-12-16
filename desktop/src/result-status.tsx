@@ -1,7 +1,7 @@
 import { computed, signal, Text, View } from "nsh";
 import { Locale, type ResultArtwork } from "cairn-native";
 import { Icon } from "nsh-icon";
-import { Play, RefreshCw, RotateCw } from "nsh-icon-lucide";
+import { Play, RefreshCw, RotateCw } from "../lib/icons";
 import { IconButton } from "../components/ui/button";
 import { tooltipBubble } from "../components/ui/tooltip";
 import { feedback } from "../lib/ui/theme";

@@ -1,7 +1,7 @@
 import { AnimatedValue, Canvas, computed, effect, pixelRatio, Scroll, signal, Text, untracked, View, type CanvasRenderingContext2D, type ScrollRef } from "nsh";
 import { windowState } from "nsh/desktop";
 import { Icon } from "nsh-icon";
-import { ChevronLeft, ChevronRight, Plus, Search, X } from "nsh-icon-lucide";
+import { ChevronLeft, ChevronRight, Plus, Search, X } from "../lib/icons";
 import { IconButton } from "../components/ui/button";
 import { Tabs, TabsList, TabsTrigger } from "../components/ui/tabs";
 import { tooltipBubble } from "../components/ui/tooltip";

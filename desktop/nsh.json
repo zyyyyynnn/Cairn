@@ -9,8 +9,9 @@
     "cairn-native": {
       "path": "ext/cairn-native"
     },
-    "nsh-icon": "0.2.4",
-    "nsh-icon-lucide": "0.2.4"
+    "nsh-icon": {
+      "path": "ext/nsh-icon"
+    }
   },
   "theme": "./theme.json",
   "resolve": {

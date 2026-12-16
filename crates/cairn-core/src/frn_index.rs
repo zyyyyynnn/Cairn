@@ -414,7 +414,7 @@ mod tests {
             state ^= state >> 7;
             state ^= state << 17;
             let frn = state % 4_096;
-            if state % 11 == 0 {
+            if state.is_multiple_of(11) {
                 let removed = lookup.remove(frn);
                 assert_eq!(
                     removed,

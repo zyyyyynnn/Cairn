@@ -37,7 +37,7 @@ jobs:
           r2-access-key-id: ${{ secrets.KACHE_R2_ACCESS_KEY_ID }}
           r2-secret-access-key: ${{ secrets.KACHE_R2_SECRET_ACCESS_KEY }}
       - name: Install cargo-mutants
-        uses: taiki-e/install-action@43dc658ea8a4fa76c68a84c0acd17c34169b6e2a # v2
+        uses: taiki-e/install-action@796b71f44efba433c90f3fb578eeb2fc2e0c364c # v2
         with:
           tool: cargo-mutants
       - name: Run mutation testing

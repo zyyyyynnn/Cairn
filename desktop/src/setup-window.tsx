@@ -3,7 +3,7 @@ import { Progress } from "nsh/base";
 import { Application, Window } from "nsh/desktop";
 import { Setup, type SetupAction, type SetupProgress, type SetupState } from "cairn-maintenance";
 import { Icon } from "nsh-icon";
-import { CircleAlert, CircleCheck, X } from "nsh-icon-lucide";
+import { CircleAlert, CircleCheck, X } from "../lib/icons";
 import { Button, IconButton } from "../components/ui/button";
 import { Panel } from "../components/panel";
 import { Scrollbar } from "../components/ui/scrollbar";

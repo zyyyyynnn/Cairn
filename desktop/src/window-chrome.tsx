@@ -1,6 +1,6 @@
 import { effect, reduceMotion, signal, View, type ViewRef, type ViewStyle } from "nsh";
 import { Icon } from "nsh-icon";
-import { ArrowLeft, ArrowRight, ChevronDown, ChevronUp, PanelLeftClose } from "nsh-icon-lucide";
+import { ArrowLeft, ArrowRight, ChevronDown, ChevronUp, PanelLeftClose } from "../lib/icons";
 import { IconButton } from "../components/ui/button";
 import { Menu, MenuContent, MenuCheckboxItem, MenuItem, MenuRadioItem, MenuSeparator, MenuSub, MenuSubContent, MenuSubTrigger, MenuTrigger } from "../components/ui/menu";
 import { TitleBar } from "../components/title-bar";

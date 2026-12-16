@@ -4,7 +4,7 @@ import {
   Presentation, FileSpreadsheet, FileCode, FileBraces, FileTerminal, FileArchive,
   Disc, FileImage, Palette, FileVideoCamera, FileMusic, FileType,
   Database, FileSymlink, Logs, File,
-} from "nsh-icon-lucide";
+} from "../lib/icons";
 
 export const resultIcons: Record<ResultIcon, string> = {
   folder: Folder,

@@ -3,7 +3,7 @@
 // SPDX-License-Identifier: Apache-2.0
 
 #[cfg(windows)]
-use super::{ComApartment, to_wide_path};
+use super::to_wide_path;
 #[cfg(windows)]
 use crate::win32::{WIN32_ERROR_USER_CANCELLED, win32_code_from_hresult};
 #[cfg(windows)]
@@ -18,12 +18,12 @@ use windows::Win32::UI::Shell::{
 #[cfg(windows)]
 use windows::Win32::UI::WindowsAndMessaging::SW_SHOWNORMAL;
 #[cfg(windows)]
-use windows::core::PCWSTR;
+use windows::core::{PCWSTR, init_sta};
 
 pub fn open_file(path: &str) -> Result<(), Box<dyn std::error::Error>> {
     #[cfg(windows)]
     {
-        let _com = ComApartment::enter();
+        let _sta = init_sta().map_err(|err| format!("init_sta: {err}"))?;
         let wide_path: Vec<u16> = to_wide_path(path);
         let wide_verb: Vec<u16> = crate::win32::to_wide_literal("open");
 
@@ -67,7 +67,7 @@ pub fn open_folder_and_select(path: &str) -> Result<(), Box<dyn std::error::Erro
             }
         }
 
-        let _com = ComApartment::enter();
+        let _sta = init_sta().map_err(|err| format!("init_sta: {err}"))?;
         let wide_path = to_wide_path(path);
         let mut pidl = std::ptr::null_mut();
         // SAFETY: `wide_path` is null-terminated; `pidl` is freed by `PidlGuard`.
@@ -91,7 +91,7 @@ pub fn open_folder_and_select(path: &str) -> Result<(), Box<dyn std::error::Erro
 pub fn show_properties_dialog(path: &str) -> Result<(), Box<dyn std::error::Error>> {
     #[cfg(windows)]
     {
-        let _com = ComApartment::enter();
+        let _sta = init_sta().map_err(|err| format!("init_sta: {err}"))?;
         let wide_path = to_wide_path(path);
         // SAFETY: `wide_path` is null-terminated and outlives the synchronous call, which
         // blocks until the property sheet is dismissed.

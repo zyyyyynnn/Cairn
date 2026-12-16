@@ -10,7 +10,7 @@ inputs:
   wix-version:
     description: WiX toolset version to install and key the cache by
     required: false
-    default: "5.0.2"
+    default: "7.0.1"
 
 outputs:
   cache-hit:
@@ -38,25 +38,36 @@ runs:
           ~/.dotnet/tools
           ~/.wix
         key: wix-${{ inputs.wix-version }}-win-x64
-    - name: Install WiX
-      if: (inputs.cache-save == 'true' && steps.wix-cache.outputs.cache-hit != 'true') || (inputs.cache-save != 'true' && steps.wix-cache-restore.outputs.cache-hit != 'true')
+    - name: Ensure matching WiX and Util extension
       shell: pwsh
       env:
         WIX_VERSION: ${{ inputs.wix-version }}
-      run: |
+      run: | # zizmor: ignore[github-env]
         $ErrorActionPreference = 'Stop'
         $toolsDir = Join-Path $env:USERPROFILE '.dotnet\tools'
         $wixExe = Join-Path $toolsDir 'wix.exe'
-        if (-not (Test-Path -LiteralPath $wixExe)) {
-          dotnet tool install --global wix --version $env:WIX_VERSION
-          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+        $util = "WixToolset.Util.wixext/$env:WIX_VERSION"
+        function Test-WixVersion {
+          $reported = & $wixExe --version | Out-String
+          return $LASTEXITCODE -eq 0 -and $reported.Trim() -cmatch ('^' + [regex]::Escape($env:WIX_VERSION) + '(?:\+[\w.-]+)?$')
         }
-        $exts = & $wixExe extension list -g 2>&1 | Out-String
-        if ($LASTEXITCODE -ne 0 -or -not ($exts -match 'WixToolset\.Util\.wixext')) {
-          & $wixExe extension add -g "WixToolset.Util.wixext/$env:WIX_VERSION"
-          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+        function Test-WixToolsetUtil {
+          $extensions = & $wixExe extension list -g $util -acceptEula wix7
+          return $LASTEXITCODE -eq 0 -and $extensions -ccontains "WixToolset.Util.wixext $env:WIX_VERSION"
         }
-    - name: Add WiX to PATH
-      shell: pwsh
-      run: | # zizmor: ignore[github-env]
-        Join-Path $env:USERPROFILE '.dotnet\tools' | Out-File -FilePath $env:GITHUB_PATH -Encoding utf8 -Append
+        $installed = Test-Path -LiteralPath $wixExe -PathType Leaf
+        if (-not $installed -or -not (Test-WixVersion)) {
+          if ($installed) {
+            dotnet tool update --global wix --version $env:WIX_VERSION --allow-downgrade
+          } else {
+            dotnet tool install --global wix --version $env:WIX_VERSION
+          }
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          if (-not (Test-WixVersion)) { throw "Expected WiX $env:WIX_VERSION after installation." }
+        }
+        if (-not (Test-WixToolsetUtil)) {
+          & $wixExe extension add -g $util -acceptEula wix7
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          if (-not (Test-WixToolsetUtil)) { throw "WiX could not load $util after installation." }
+        }
+        $toolsDir | Out-File -FilePath $env:GITHUB_PATH -Encoding utf8 -Append
