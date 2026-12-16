@@ -281,7 +281,8 @@ async function main() {
   const keys = buildKeys({ slot, isPr });
   const { cargoHome, rustupHome, toolchainDirName } = resolveRustPaths(workspace);
 
-  const { toolchainHash, lockHash, configHash } = computeWorkspaceHashes(workspace);
+  const { toolchainHash, lockHash, configHashFor } = computeWorkspaceHashes(workspace);
+  const configHash = configHashFor(targetDir);
 
   const client = new R2Client({ endpoint, bucket, accessKeyId, secretAccessKey });
   let tcRes = { hit: false, status: "miss", bytes: 0, ms: 0 };

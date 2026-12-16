@@ -1,6 +1,7 @@
 import crypto from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
+import { FIXTURE_TARGET } from "./common.mjs";
 
 const MANIFEST_FILE = ".cairn-src-manifest.json";
 
@@ -10,57 +11,45 @@ const ROOT_FILES = [
   "clippy.toml",
   "rust-toolchain.toml",
   ".cargo/config.toml",
-  "desktop/nsh.json",
-  "desktop/nsh.lock",
 ];
-
-const WALK_DIRS = ["crates", "xtask", "assets", "desktop/ext"];
 
 function manifestPathFor(workspace, targetDir = "target") {
   return path.join(workspace, targetDir, MANIFEST_FILE);
-}
-
-function toPosix(rel) {
-  return rel.split(path.sep).join("/");
 }
 
 function sha256File(absPath) {
   return crypto.createHash("sha256").update(fs.readFileSync(absPath)).digest("hex");
 }
 
-function walkFiles(workspace, relDir, out) {
+function walkFiles(workspace, relDir, out, desktopDirs) {
   const absDir = path.join(workspace, relDir);
   if (!fs.existsSync(absDir)) return;
   const entries = fs.readdirSync(absDir, { withFileTypes: true });
   for (const entry of entries) {
-    if (entry.name === ".git" || entry.name === "target" || entry.name === "node_modules") {
+    if (entry.name === ".git" || entry.name === ".nsh" || entry.name === "target" || entry.name === "node_modules") {
       continue;
     }
-    const childRel = path.join(relDir, entry.name);
+    const childRel = `${relDir}/${entry.name}`;
+    if (childRel === "desktop/tests") continue;
     if (entry.isDirectory()) {
-      walkFiles(workspace, childRel, out);
+      if (childRel.startsWith("desktop/")) desktopDirs.push(childRel);
+      walkFiles(workspace, childRel, out, desktopDirs);
     } else if (entry.isFile()) {
-      out.push(toPosix(childRel));
+      out.push(childRel);
     }
   }
 }
 
-function collectTrackedFiles(workspace) {
-  const files = [];
-  for (const rel of ROOT_FILES) {
-    if (fs.existsSync(path.join(workspace, rel))) {
-      files.push(rel);
-    }
-  }
-  for (const dir of WALK_DIRS) {
-    walkFiles(workspace, dir, files);
-  }
-  files.sort();
-  return files;
-}
-
-function scanWorkspaceSources(workspace) {
-  const relFiles = collectTrackedFiles(workspace);
+function scanWorkspaceSources(workspace, targetDir) {
+  const fixtures = targetDir === FIXTURE_TARGET;
+  const roots = fixtures
+    ? [...ROOT_FILES, "desktop/nsh.json", "desktop/nsh.lock", "desktop/.nsh/rust/Cargo.lock"]
+    : ROOT_FILES;
+  const relFiles = roots.filter((rel) => fs.existsSync(path.join(workspace, rel)));
+  const desktopDirs = [];
+  const dirs = fixtures ? ["crates", "desktop/ext"] : ["crates", "xtask", "assets", "desktop"];
+  for (const dir of dirs) walkFiles(workspace, dir, relFiles, desktopDirs);
+  relFiles.sort();
   const files = {};
   const wsHasher = crypto.createHash("sha256");
   for (const rel of relFiles) {
@@ -73,13 +62,14 @@ function scanWorkspaceSources(workspace) {
   const clippyHash = files["clippy.toml"] ? files["clippy.toml"].sha256.slice(0, 16) : "none";
   return {
     files,
+    desktopDirs,
     clippyHash,
     workspaceSrcHash: wsHasher.digest("hex").slice(0, 16),
   };
 }
 
 export function writeWorkspaceManifest(workspace, { buildStartMs, savedAtMs, lockHash, targetDir = "target" }) {
-  const scanned = scanWorkspaceSources(workspace);
+  const scanned = scanWorkspaceSources(workspace, targetDir);
   const manifest = {
     buildStartMs,
     savedAtMs,
@@ -108,7 +98,7 @@ function findEnclosingManifest(workspace, relPath) {
 
 export function restoreWorkspaceMtimes(workspace, { targetDir = "target" } = {}) {
   const manifestPath = manifestPathFor(workspace, targetDir);
-  const scanned = scanWorkspaceSources(workspace);
+  const scanned = scanWorkspaceSources(workspace, targetDir);
   if (!fs.existsSync(manifestPath)) {
     return {
       restored: 0,
@@ -166,6 +156,7 @@ export function restoreWorkspaceMtimes(workspace, { targetDir = "target" } = {})
   let modified = 0;
   let added = 0;
   let deleted = 0;
+  let desktopChanged = false;
 
   for (const [rel, cur] of Object.entries(scanned.files)) {
     const abs = path.join(workspace, rel);
@@ -176,6 +167,7 @@ export function restoreWorkspaceMtimes(workspace, { targetDir = "target" } = {})
       fs.utimesSync(abs, freshDate, freshDate);
       restored++;
     } else {
+      if (rel.startsWith("desktop/")) desktopChanged = true;
       if (prev) modified++;
       else added++;
     }
@@ -185,11 +177,23 @@ export function restoreWorkspaceMtimes(workspace, { targetDir = "target" } = {})
   for (const prevRel of Object.keys(prevFiles)) {
     if (!Object.prototype.hasOwnProperty.call(scanned.files, prevRel)) {
       deleted++;
+      if (prevRel.startsWith("desktop/")) desktopChanged = true;
       const crateToml = findEnclosingManifest(workspace, prevRel);
       if (crateToml && !touchedManifests.has(crateToml)) {
         fs.utimesSync(crateToml, dirtyDate, dirtyDate);
         touchedManifests.add(crateToml);
       }
+    }
+  }
+
+  // Cargo's rerun-if-changed watches directory mtimes as well as the files beneath them.
+  if (targetDir !== FIXTURE_TARGET) {
+    if (desktopChanged) {
+      const hostBuild = path.join(workspace, "crates/cairn-host/build.rs");
+      if (fs.existsSync(hostBuild)) fs.utimesSync(hostBuild, dirtyDate, dirtyDate);
+    } else {
+      const freshDate = new Date(safeFreshMs);
+      for (const dir of scanned.desktopDirs) fs.utimesSync(path.join(workspace, dir), freshDate, freshDate);
     }
   }
 

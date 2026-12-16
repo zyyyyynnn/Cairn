@@ -10,13 +10,21 @@ export const R2_PREFIX = "ci-cache";
 export const TARGET_PLATFORM = "x86_64-pc-windows-msvc";
 export const ARCHIVE_FORMAT = "tar-zstd-verified";
 const TARGET_LAYOUT = "runner-temp-cargo";
+export const FIXTURE_TARGET = "desktop/target";
 
 export function computeWorkspaceHashes(workspace) {
   const toolchainHash = hashFileShort(path.join(workspace, "rust-toolchain.toml"));
   const lockHash = hashFileShort(path.join(workspace, "Cargo.lock"));
   const cargoConfigHash = hashFileShort(path.join(workspace, ".cargo", "config.toml"));
   const configHash = sha256Short(`${toolchainHash}:${cargoConfigHash}:${TARGET_LAYOUT}`);
-  return { toolchainHash, lockHash, configHash };
+  const fixtureProfile = hashFileShort(path.join(workspace, ".github", "nsh-fixture-cargo.toml"));
+  const modules = hashFileShort(path.join(workspace, "desktop", "nsh.lock"));
+  const fixtureHash = sha256Short(`${configHash}:${fixtureProfile}:${modules}`);
+  return {
+    toolchainHash,
+    lockHash,
+    configHashFor: (targetDir) => targetDir === FIXTURE_TARGET ? fixtureHash : configHash,
+  };
 }
 
 export function getInput(name, fallback = "") {

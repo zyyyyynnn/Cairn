@@ -4,6 +4,7 @@ import { fileURLToPath } from "node:url";
 
 import {
   ARCHIVE_FORMAT,
+  FIXTURE_TARGET,
   appendSummary,
   buildKeys,
   formatMiB,
@@ -38,6 +39,7 @@ export function buildTargetExcludes(targetDir = "target") {
   if (base !== "target") {
     excludes.push(`${base}/release`, `${base}/runner`, `${base}/web`, `${base}/web-dev`);
   }
+  if (base === FIXTURE_TARGET) excludes.push(`${base}/describe`);
   return excludes;
 }
 
@@ -229,7 +231,7 @@ function hasTargetWritesSince(targetDir, thresholdMs) {
   return false;
 }
 
-async function saveTarget(
+export async function saveTarget(
   client,
   {
     keys,
@@ -250,16 +252,16 @@ async function saveTarget(
   const targetDirAbs = path.join(workspace, targetDir);
   if (!fs.existsSync(targetDirAbs)) return `skip (no ${targetDir}/)`;
 
-  const targetChanged = hasTargetWritesSince(targetDirAbs, buildStartMs);
   const savedAtMs = Date.now();
   const scanned = writeWorkspaceManifest(workspace, { buildStartMs, savedAtMs, lockHash, targetDir });
+  // NSH relinks the generated dev host on a fresh runner even when its sources and lock are identical.
   const unchanged =
     !fromFallback &&
-    !targetChanged &&
     restoredConfigHash === configHash &&
     restoredLockHash === lockHash &&
     restoredWsHash === scanned.workspaceSrcHash &&
-    (restoredTier === keys.writeTier || (isPr && restoredTier === "main"));
+    (restoredTier === keys.writeTier || (isPr && restoredTier === "main")) &&
+    (targetDir === FIXTURE_TARGET || !hasTargetWritesSince(targetDirAbs, buildStartMs));
 
   if (unchanged) {
     return "skip (unchanged)";

@@ -180,7 +180,7 @@ async function main() {
   }
 
   const workspace = process.env.GITHUB_WORKSPACE || process.cwd();
-  const { toolchainHash, lockHash, configHash } = computeWorkspaceHashes(workspace);
+  const { toolchainHash, lockHash, configHashFor } = computeWorkspaceHashes(workspace);
 
   const client = new R2Client({ endpoint, bucket, accessKeyId, secretAccessKey });
   try {
@@ -232,6 +232,7 @@ async function main() {
 
     await runPool(ciCacheObjects, 8, async (obj) => {
       const head = await client.headObject(obj.key);
+      const configHash = configHashFor(head.meta?.["target-dir"]);
       const decision = classifyObject(obj.key, head, { toolchainHash, lockHash, configHash, mainHashes });
       if (decision.action === "delete") {
         await client.deleteObject(obj.key);

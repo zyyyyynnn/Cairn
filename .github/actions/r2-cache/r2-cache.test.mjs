@@ -13,6 +13,7 @@ const __dirname = path.dirname(fileURLToPath(import.meta.url));
 
 import {
   ArchiveProcessError,
+  computeWorkspaceHashes,
   createTarArchive,
   extractR2Archive,
   extractTarArchive,
@@ -32,6 +33,7 @@ const {
   buildTargetExcludes,
   classifySaveFailure,
   hasTargetWritesSince,
+  saveTarget,
 } = await import("./save.mjs");
 
 const EMOJI_RS = "测试-é-🚀.rs";
@@ -395,7 +397,7 @@ test("workspace-relative cache paths normalize slashes and reject escapes", () =
   assert.throws(() => normalizeWorkspaceRelPath("C:\\Windows\\System32"), /workspace-relative/);
 });
 
-test("desktop target archive keeps debug/describe and NSH rust workspace while excluding non-test profiles", async () => {
+test("desktop fixture archives contain the dev host and its generated workspace, not standalone describe builds", async () => {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), "cairn-desktop-target-"));
   const dest = path.join(root, "restore");
   try {
@@ -432,10 +434,93 @@ test("desktop target archive keeps debug/describe and NSH rust workspace while e
     assert.deepEqual(listFiles(dest).sort(), [
       "desktop/.nsh/rust/Cargo.lock",
       "desktop/target/debug/nsh-app-windows-host.exe",
-      "desktop/target/describe/nsh-app-describe.exe",
     ]);
   } finally {
     fs.rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test("fixture profile and module changes invalidate only the desktop fixture archive", (t) => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), "cairn-profile-"));
+  t.after(() => fs.rmSync(root, { recursive: true, force: true }));
+  const profile = path.join(root, ".github", "nsh-fixture-cargo.toml");
+  const modules = path.join(root, "desktop", "nsh.lock");
+  fs.mkdirSync(path.dirname(profile));
+  fs.mkdirSync(path.dirname(modules));
+  fs.writeFileSync(profile, "opt-level = 3");
+  const before = computeWorkspaceHashes(root);
+  fs.writeFileSync(profile, "opt-level = 0");
+  const tuned = computeWorkspaceHashes(root);
+  fs.writeFileSync(modules, "new local module");
+  const updated = computeWorkspaceHashes(root);
+  assert.notEqual(before.configHashFor("desktop/target"), tuned.configHashFor("desktop/target"));
+  assert.notEqual(tuned.configHashFor("desktop/target"), updated.configHashFor("desktop/target"));
+  assert.equal(before.configHashFor("target"), updated.configHashFor("target"));
+});
+
+test("the fixture archive follows resolved dependencies, not host relinks or TSX edits", async (t) => {
+  const workspace = fs.mkdtempSync(path.join(os.tmpdir(), "cairn-fixture-relink-"));
+  t.after(() => fs.rmSync(workspace, { recursive: true, force: true }));
+  const targetDir = "desktop/target";
+  const buildStartMs = Date.now() - 60_000;
+  const lock = path.join(workspace, "desktop/.nsh/rust/Cargo.lock");
+  fs.mkdirSync(path.dirname(lock), { recursive: true });
+  fs.writeFileSync(lock, "original");
+  const { workspaceSrcHash } = writeWorkspaceManifest(workspace, { targetDir, buildStartMs });
+  const out = path.join(workspace, targetDir, "debug", "build", "host", "out");
+  fs.mkdirSync(out, { recursive: true });
+  fs.writeFileSync(path.join(out, "host.exe"), "relinked");
+  fs.writeFileSync(path.join(workspace, "desktop/App.tsx"), "new view");
+  const options = {
+    keys: { writeTier: "pr", targetWrite: "fixture.tar.zst" }, workspace, targetDir, buildStartMs, restoredTier: "pr",
+    extraTargetPaths: ["desktop/.nsh/rust"],
+    lockHash: "lock", restoredLockHash: "lock", configHash: "profile", restoredConfigHash: "profile",
+    restoredWsHash: workspaceSrcHash,
+  };
+  const uploads = [];
+  const client = {
+    async uploadFromStream(key, stream, { beforeCommit }) {
+      const bytes = await collectStream(stream);
+      await beforeCommit();
+      uploads.push(key);
+      return { bytes: bytes.length, parts: 1 };
+    },
+  };
+  assert.equal(await saveTarget(client, options), "skip (unchanged)");
+  assert.deepEqual(uploads, []);
+  fs.writeFileSync(lock, "updated");
+  await saveTarget(client, options);
+  assert.deepEqual(uploads, ["fixture.tar.zst"]);
+});
+
+test("a clean checkout reuses embedded UI bundles but an edit, addition or deletion invalidates them", (t) => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), "cairn-embedded-"));
+  t.after(() => fs.rmSync(root, { recursive: true, force: true }));
+  const buildStartMs = Date.now() - 60_000;
+  const files = ["crates/cairn-host/build.rs", "desktop/Setup.tsx", "desktop/src/setup.tsx", "desktop/theme.json"];
+  for (const rel of files) {
+    fs.mkdirSync(path.dirname(path.join(root, rel)), { recursive: true });
+    fs.writeFileSync(path.join(root, rel), "original");
+  }
+  const saved = writeWorkspaceManifest(root, { buildStartMs, savedAtMs: Date.now() });
+  const src = path.join(root, "desktop/src");
+  const host = path.join(root, files[0]);
+  fs.mkdirSync(path.join(root, "desktop/.nsh/rust"), { recursive: true });
+  fs.writeFileSync(path.join(root, "desktop/.nsh/rust/Cargo.toml"), "generated");
+  const restored = restoreWorkspaceMtimes(root);
+  assert.equal(restored.workspaceSrcHash, saved.workspaceSrcHash);
+  for (const rel of [...files, "desktop/src"]) {
+    assert.ok(fs.statSync(path.join(root, rel)).mtimeMs < buildStartMs, rel);
+  }
+  for (const change of [
+    () => fs.writeFileSync(path.join(src, "setup.tsx"), "modified"),
+    () => fs.writeFileSync(path.join(src, "new.tsx"), "new"),
+    () => fs.unlinkSync(path.join(src, "setup.tsx")),
+  ]) {
+    writeWorkspaceManifest(root, { buildStartMs, savedAtMs: Date.now() });
+    change();
+    restoreWorkspaceMtimes(root);
+    assert.ok(fs.statSync(host).mtimeMs > buildStartMs);
   }
 });
 
