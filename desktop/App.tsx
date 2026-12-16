@@ -2,7 +2,7 @@ import { appInfo, batch, cleanup, computed, effect, keymap, mount, signal, untra
 import { Application, currentWindow, Menu as DesktopMenu, Window } from "nsh/desktop";
 import { Button as ToggleButton } from "nsh/base";
 import { IndexClient, Locale, UpdateClient, type Source } from "cairn-native";
-import { AppWindow, FileArchive, FileAudio, FileImage, FileText, FileVideo, Folder, LayoutGrid, Recycle, RefreshCw, X } from "nsh-icon-lucide";
+import { AppWindow, FileArchive, FileAudio, FileImage, FileText, FileVideo, Folder, LayoutGrid, Recycle, RefreshCw, X } from "./lib/icons";
 import { IconButton } from "./components/ui/button";
 import { ShortcutHint } from "./components/shortcut-hint";
 import { ToolbarInput } from "./components/toolbar-input";

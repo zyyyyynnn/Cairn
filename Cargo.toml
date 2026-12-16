@@ -18,6 +18,7 @@ members = [
     "crates/cairn-install-guard",
     "desktop/ext/cairn-native",
     "desktop/ext/cairn-maintenance",
+    "desktop/ext/nsh-icon",
     "xtask",
 ]
 
@@ -72,6 +73,7 @@ lopdf = { version = "0.48", default-features = false }
 
 # GUI & Desktop
 nsh-core = "=0.9.0"
+nsh-icon = { path = "desktop/ext/nsh-icon" }
 fluent-bundle = "0.16"
 unic-langid = "0.9"
 

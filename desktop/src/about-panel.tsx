@@ -1,7 +1,7 @@
 import { computed, fontScale, Image, OffscreenCanvas, openUrl, signal, Text, View, type TextStyle, type ViewRef } from "nsh";
 import { Brand } from "cairn-native";
 import { Icon } from "nsh-icon";
-import { ArrowRight, ArrowUpRight, Check, CircleAlert, Download, RefreshCw, RotateCw } from "nsh-icon-lucide";
+import { ArrowRight, ArrowUpRight, Check, CircleAlert, Download, RefreshCw, RotateCw } from "../lib/icons";
 import { IconButton, iconButtonGlyph, iconButtonLook } from "../components/ui/button";
 import { Panel } from "../components/panel";
 import { ProgressRing } from "../components/progress-ring";

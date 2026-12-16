@@ -1,5 +1,5 @@
 import { Text, type ViewRef } from "nsh";
-import { ListFilter } from "nsh-icon-lucide";
+import { ListFilter } from "../lib/icons";
 import { IconButton } from "../components/ui/button";
 import { Menu, MenuContent, MenuItem, MenuRadioItem, MenuSeparator, MenuTrigger, menuItemLabel } from "../components/ui/menu";
 import { tooltipBubble } from "../components/ui/tooltip";

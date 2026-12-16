@@ -434,7 +434,7 @@ jobs:
       - name: Run desktop and setup tests
         run: >-
           cargo nextest run -p cairn-i18n -p cairn-desktop -p cairn-native -p cairn-maintenance
-          -p cairn-host -p cairn-setup -p cairn-app --features cairn-setup/gui
+          -p cairn-host -p cairn-setup -p cairn-app -p nsh-icon --features cairn-setup/gui
 
   test-desktop-fixtures:
     name: Test / Desktop Fixtures (${{ matrix.shard }}/3)
@@ -466,34 +466,6 @@ jobs:
           r2-endpoint: ${{ secrets.KACHE_R2_ENDPOINT }}
           r2-access-key-id: ${{ secrets.KACHE_R2_ACCESS_KEY_ID }}
           r2-secret-access-key: ${{ secrets.KACHE_R2_SECRET_ACCESS_KEY }}
-      - name: Cache NSH native packages
-        id: nshms-save
-        if: matrix.shard == 1
-        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9
-        with:
-          path: ~/.nsh/nshms
-          key: nsh-nshms-${{ runner.os }}-${{ hashFiles('desktop/nsh.lock') }}
-      - name: Restore NSH native packages
-        id: nshms-restore
-        if: matrix.shard != 1
-        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9
-        with:
-          path: ~/.nsh/nshms
-          key: nsh-nshms-${{ runner.os }}-${{ hashFiles('desktop/nsh.lock') }}
-      - name: Align NSH native package timestamps
-        if: steps.nshms-save.outputs.cache-hit == 'true' || steps.nshms-restore.outputs.cache-hit == 'true'
-        shell: pwsh
-        run: |
-          $nshms = Join-Path $env:USERPROFILE '.nsh\nshms'
-          $lock = Get-Item -LiteralPath 'desktop\nsh.lock' -ErrorAction SilentlyContinue
-          if ((Test-Path -LiteralPath $nshms) -and $lock) {
-            $refTime = $lock.LastWriteTimeUtc
-            Get-ChildItem -LiteralPath $nshms -Recurse -File | ForEach-Object {
-              if ($_.LastWriteTimeUtc -gt $refTime) {
-                $_.LastWriteTimeUtc = $refTime
-              }
-            }
-          }
       - name: Check desktop types and native bindings
         if: matrix.shard == 1
         working-directory: desktop

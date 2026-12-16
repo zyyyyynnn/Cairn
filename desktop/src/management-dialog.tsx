@@ -3,7 +3,7 @@ import { Checkbox, type InputProps } from "nsh/base";
 import { IndexClient, Locale, Shell, type JournalEntry, type JournalPage, type Source } from "cairn-native";
 import { createToasts, Toaster } from "../components/ui/toast";
 import { Icon } from "nsh-icon";
-import { Check, FolderOpen, ListFilter, Plus, RefreshCw, Search, Trash2 } from "nsh-icon-lucide";
+import { Check, FolderOpen, ListFilter, Plus, RefreshCw, Search, Trash2 } from "../lib/icons";
 import { IconButton, Button } from "../components/ui/button";
 import { alpha, colors, feedback } from "../lib/ui/theme";
 import { Panel } from "../components/panel";

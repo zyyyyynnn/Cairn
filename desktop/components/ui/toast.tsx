@@ -3,7 +3,7 @@
 import { AnimatedValue, cleanup, effect, Overlay, reduceMotion, signal, Text, View } from "nsh";
 import { Toast, ToastManager, ToastStack, type ToastEntry } from "nsh/base";
 import { Icon } from "nsh-icon";
-import { X } from "nsh-icon-lucide";
+import { X } from "../../lib/icons";
 import { colors, feedback, isDark, motion } from "../../lib/ui/theme";
 import { ProgressRing } from "../progress-ring";
 import { tooltipBubble } from "./tooltip";

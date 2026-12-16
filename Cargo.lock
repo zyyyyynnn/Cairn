@@ -499,7 +499,6 @@ dependencies = [
  "nsh-core",
  "nsh-engine",
  "nsh-icon",
- "nsh-icon-lucide",
  "nsh-platform-windows",
  "serde_json",
 ]
@@ -2321,21 +2320,9 @@ checksum = "3fdbf74676d25880061befe982ebc46a060e48c7777153113ba5d11fc68ff15e"
 
 [[package]]
 name = "nsh-icon"
-version = "0.2.5"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "a432f0b1c3d327f27edc24ceef7cb7b7c964f1eea99ef06e311978ac7d2e81cf"
+version = "0.1.4"
 dependencies = [
  "nsh-core",
-]
-
-[[package]]
-name = "nsh-icon-lucide"
-version = "0.2.5"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "a8ca069318be77d76a5a703c8bd88d9160d388a19266fb59dc42de152ff3e163"
-dependencies = [
- "nsh-core",
- "nsh-icon",
 ]
 
 [[package]]

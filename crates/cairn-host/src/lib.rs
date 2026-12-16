@@ -40,7 +40,6 @@ fn launch(bytes: &'static [u8], id: &str, single_instance: bool, native: Registr
         nsh_base::registry(),
         native,
         nsh_icon::__nsh_native_module(),
-        nsh_icon_lucide::__nsh_native_module(),
     ]);
     let mut logging = nsh_engine::logging::LogOptions::default();
     logging.directory = nsh_engine::logging::log_dir(id);
