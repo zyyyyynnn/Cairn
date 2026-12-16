@@ -435,6 +435,13 @@ jobs:
         run: >-
           cargo nextest run -p cairn-i18n -p cairn-desktop -p cairn-native -p cairn-maintenance
           -p cairn-host -p cairn-setup -p cairn-app -p nsh-icon --features cairn-setup/gui
+      - name: Check desktop types and native bindings
+        working-directory: desktop
+        shell: pwsh
+        run: |
+          $env:CARGO_TARGET_DIR = Join-Path $PWD 'target'
+          nsh check
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
 
   test-desktop-fixtures:
     name: Test / Desktop Fixtures (${{ matrix.shard }}/3)
@@ -466,14 +473,11 @@ jobs:
           r2-endpoint: ${{ secrets.KACHE_R2_ENDPOINT }}
           r2-access-key-id: ${{ secrets.KACHE_R2_ACCESS_KEY_ID }}
           r2-secret-access-key: ${{ secrets.KACHE_R2_SECRET_ACCESS_KEY }}
-      - name: Check desktop types and native bindings
-        if: matrix.shard == 1
-        working-directory: desktop
+      - name: Tune NSH fixture Cargo profile
         shell: pwsh
         run: |
-          $env:CARGO_TARGET_DIR = Join-Path $PWD 'target'
-          nsh check
-          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          $ErrorActionPreference = 'Stop'
+          Copy-Item -LiteralPath '.github/nsh-fixture-cargo.toml' -Destination (Join-Path $env:CARGO_HOME 'config.toml')
       - name: Run desktop fixtures on Windows
         working-directory: desktop
         shell: pwsh
