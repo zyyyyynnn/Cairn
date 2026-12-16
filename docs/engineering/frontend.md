@@ -33,6 +33,7 @@
 | `nsh check` | 校验原生扩展与 TypeScript 类型 |
 | `nsh run --target windows` | 启动开发宿主并连接本机 `CairnService` |
 | `nsh test --target windows tests/<file>.test.tsx` | 运行单个受控实窗用例 |
-| `nsh test --target windows` | 运行全量测试（含 `tests/integration`，需中文 Windows 与运行中服务） |
+| `nsh test tests/update-clicks.test.tsx` | 用可控时钟验证双击边界。Windows 实窗驱动按系统时间计算点击次数 |
+| `nsh test --target windows tests/integration` | 运行服务集成测试，需中文 Windows 与运行中服务 |
 
 IME（搜索框、文件夹路径、行内重命名）、150%/200% 多屏缩放与测试分层见 [testing.md](testing.md)。

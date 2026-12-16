@@ -483,6 +483,7 @@ jobs:
           $shard = [int]$env:FIXTURE_SHARD
           $pinned = @{
             'about.test.tsx'              = 2
+            'update-clicks.test.tsx'      = 2
             'setup.test.tsx'              = 2
             'management-dialogs.test.tsx' = 3
             'index-settings.test.tsx'     = 3
@@ -497,7 +498,8 @@ jobs:
           if (!$files) { throw "No NSH fixture tests assigned to shard $shard" }
           Write-Host "Shard $shard running $($files.Count) file(s): $(($files | ForEach-Object Name) -join ', ')"
           foreach ($file in $files) {
-            nsh test $file.FullName --target windows
+            $runner = @(if ($file.Name -ne 'update-clicks.test.tsx') { '--target', 'windows' })
+            nsh test $file.FullName @runner
             if ($LASTEXITCODE) { exit $LASTEXITCODE }
           }
 
