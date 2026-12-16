@@ -4,7 +4,7 @@
 
 | 产物 | 说明 |
 | --- | --- |
-| `cairn.msi` | WiX v5 构建（v4 schema），安装 `Cairn.exe`、`CairnService.exe`、`CairnCli.exe`、`CairnWorker.exe`、`CairnUninstall.exe`，内嵌 `CairnInstallGuard.exe`（拒绝 Program Files 外路径）与 `cairn.ico`。 |
+| `cairn.msi` | WiX v7 构建（v4 schema），安装 `Cairn.exe`、`CairnService.exe`、`CairnCli.exe`、`CairnWorker.exe`、`CairnUninstall.exe`，内嵌 `CairnInstallGuard.exe`（拒绝 Program Files 外路径）与 `cairn.ico`。 |
 | `CairnSetup.exe` | NSH 单文件安装器，尾部追加 `cairn.msi` 载荷，负责路径、进度与提权启动。 |
 | `SHA256SUMS.txt` | `dist/` 校验清单；GitHub Release 上传 `CairnSetup.exe`、`cairn.msi` 与校验清单（`dist/` 另含 `cairn.ico`、`cairn-64.png` 与生成的 WiX 源码 `cairn.wxs`）。 |
 
@@ -13,7 +13,7 @@ cargo run -p xtask --features package -- package
 ```
 
 - 需将匹配版本的 `nsh.exe` 加入 `PATH`（见 [frontend.md](frontend.md)）；默认输出 `dist/`，`CAIRN_MSI_COMPRESSION`（`none`/`low`/`medium`/`high`/`mszip`）可覆盖压缩级别（PR 预检用 `none`）。
-- 流程：生成 `cairn.wxs` → `mt.exe` 注入 `installer.manifest` → WiX v5 构建 MSI → 追加载荷至 `CairnSetup.exe`（配证书时签名）→ 写出 `SHA256SUMS.txt`；任一步失败保留上次成功产物。
+- 流程：生成 `cairn.wxs` → `mt.exe` 注入 `installer.manifest` → WiX v7 构建 MSI → 追加载荷至 `CairnSetup.exe`（配证书时签名）→ 写出 `SHA256SUMS.txt`；任一步失败保留上次成功产物。
 
 ## 2. 安装模式与更新
 
@@ -62,6 +62,7 @@ cargo run -p xtask --features package -- package
 | installer payload | `crates/cairn-setup/src/payload.rs` | 无版本，与同次构建配套。 |
 | MSI 升级码 | `crates/cairn-setup/src/lib.rs` | 固定不变，用于升级识别。 |
 | MSI 产品码 | WiX 每构建生成 | 无常量，区分同版本不同构建。 |
+| WiX Toolset | `.github/actions/setup-wix/action.yml` 的 `wix-version` 输入默认 | CI 精确锁定该版本；`xtask check_wix` 以源码字面量 `Version::new(7, 0, 1)` 校验非预发行 7.x 下限（不从该默认派生），改版须同步该字面量、错误提示与 `CONTRIBUTING.md` 中的数值。 |
 | 服务端配置与客户端偏好 | 无版本；`crates/cairn-service/src/config.rs` 与 `desktop/src/preferences.ts` | 仅做向后兼容字段增补。 |
 | `skills-lock.json` `version` | 外部技能锁工具生成 | 不参与运行时版本。 |
 | Common Controls assembly version | `crates/cairn-setup-bin/installer.manifest` | Windows 程序集版本，不参与项目版本。 |

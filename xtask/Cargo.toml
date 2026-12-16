@@ -16,7 +16,7 @@ path = "src/main.rs"
 [features]
 default = []
 bench = ["dep:cairn-core", "dep:cairn-ntfs", "dep:cairn-service", "dep:tempfile"]
-package = ["dep:cairn-setup", "dep:sha2"]
+package = ["dep:cairn-setup", "dep:semver", "dep:sha2"]
 
 [dependencies]
 clap.workspace = true
@@ -27,6 +27,7 @@ cairn-core = { workspace = true, optional = true }
 cairn-ntfs = { workspace = true, optional = true }
 cairn-service = { workspace = true, optional = true }
 cairn-setup = { workspace = true, optional = true }
+semver = { workspace = true, optional = true }
 sha2 = { workspace = true, optional = true }
 tempfile = { workspace = true, optional = true }
 

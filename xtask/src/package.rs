@@ -197,11 +197,11 @@ fn run_package_with(
     print!("{}", cfg.render(mode, 2));
 
     check_binaries(&bin_dir)?;
-    check_wix(wix)?;
+    let wix = check_wix(wix)?;
     signer.prepare()?;
 
     let staging_dir = create_staging_dir(&out_dir)?;
-    let outcome = build_package(&staging_dir, &bin_dir, wix, mt, msi_compression, &signer)
+    let outcome = build_package(&staging_dir, &bin_dir, &wix, mt, msi_compression, &signer)
         .and_then(|metrics| publish_package(&staging_dir, &out_dir).map(|()| metrics));
     let succeeded = outcome.is_ok();
     let backup_remaining = staging_dir
@@ -266,7 +266,7 @@ fn run_package_with(
 fn build_package(
     staging_dir: &Path,
     bin_dir: &Path,
-    wix: &Path,
+    wix: &WixToolset<'_>,
     mt: &Path,
     msi_compression: Option<&str>,
     signer: &signing::Signer,
@@ -318,10 +318,11 @@ fn build_package(
 
     let msi_started = Instant::now();
     let msi_path = staging_dir.join(MSI_NAME);
-    let mut msi_cmd = Command::new(wix);
+    let mut msi_cmd = Command::new(wix.executable);
     msi_cmd
         .current_dir(staging_dir)
         .arg("build")
+        .args(["-acceptEula", "wix7"])
         .args(["-arch", "x64"])
         .args(["-pdbtype", "none"]);
     if let Some(level) = msi_compression {
@@ -333,7 +334,7 @@ fn build_package(
     }
     msi_cmd
         .arg("-ext")
-        .arg("WixToolset.Util.wixext")
+        .arg(&wix.util_extension)
         .arg("-bindpath")
         .arg(staging_dir)
         .arg("-o")
@@ -558,18 +559,24 @@ fn check_binaries(bin_dir: &Path) -> Result<(), Box<dyn Error>> {
     Ok(())
 }
 
-fn check_wix(wix: &Path) -> Result<(), Box<dyn Error>> {
+#[derive(Debug)]
+struct WixToolset<'a> {
+    executable: &'a Path,
+    util_extension: String,
+}
+
+fn check_wix(wix: &Path) -> Result<WixToolset<'_>, Box<dyn Error>> {
     let output = Command::new(wix).arg("--version").output().map_err(|err| {
         format!(
-            "WiX Toolset 5 executable `{}` could not be started: {err}. \
-             Install WiX 5 (`dotnet tool install --global wix --version 5.0.2`) and ensure it is on PATH, \
+            "WiX Toolset 7 executable `{}` could not be started: {err}. \
+             Install WiX 7 (`dotnet tool install --global wix --version 7.0.1`) and ensure it is on PATH, \
              or set CAIRN_WIX to wix.exe.",
             wix.display()
         )
     })?;
     if !output.status.success() {
         return Err(format!(
-            "WiX Toolset 5 executable `{}` failed `--version` ({}): {}",
+            "WiX Toolset 7 executable `{}` failed `--version` ({}): {}",
             wix.display(),
             output.status,
             String::from_utf8_lossy(&output.stderr).trim()
@@ -577,7 +584,43 @@ fn check_wix(wix: &Path) -> Result<(), Box<dyn Error>> {
         .into());
     }
 
-    Ok(())
+    let reported = std::str::from_utf8(&output.stdout)?.trim();
+    let mut version = semver::Version::parse(reported)
+        .map_err(|err| format!("Invalid WiX version `{reported}`: {err}"))?;
+    version.build = semver::BuildMetadata::EMPTY;
+    if version.major != 7 || !version.pre.is_empty() || version < semver::Version::new(7, 0, 1) {
+        return Err(format!(
+            "Expected stable WiX 7.0.1 or later in the 7.x series, found {reported}"
+        )
+        .into());
+    }
+
+    let util_extension = format!("WixToolset.Util.wixext/{version}");
+    let list = Command::new(wix)
+        .args([
+            "extension",
+            "list",
+            "-g",
+            &util_extension,
+            "-acceptEula",
+            "wix7",
+        ])
+        .output()?;
+    let expected = format!("WixToolset.Util.wixext {version}");
+    if !list.status.success()
+        || !std::str::from_utf8(&list.stdout)?
+            .lines()
+            .any(|line| line.trim() == expected)
+    {
+        return Err(format!(
+            "WiX {version} requires a matching global Util extension. Run `wix extension add -g {util_extension} -acceptEula wix7`. {}",
+            String::from_utf8_lossy(&list.stderr).trim()
+        ).into());
+    }
+    Ok(WixToolset {
+        executable: wix,
+        util_extension,
+    })
 }
 
 fn require_artifact(path: &Path, what: &str) -> Result<(), Box<dyn Error>> {
