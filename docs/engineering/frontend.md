@@ -7,7 +7,7 @@
 | `Cairn.exe` | `desktop/App.tsx` | `cairn-native`（纯安全桥接，委托 `cairn-desktop` 执行系统操作与服务通信） |
 | `CairnSetup.exe` / `CairnUninstall.exe` | `desktop/Setup.tsx` | `cairn-maintenance`（纯安全桥接，按启动模式驱动 `cairn-setup` 事务） |
 
-`cairn-host` 构建期调用锁定版本的 NSH CLI 将两套 TSX 编译为字节码并内嵌为 `Bundle`，由 `nsh_platform_windows::run_app` 启动。各入口仅注册自身扩展，主程序与卸载器可同目录安装而能力隔离；静默命令行参数在创建窗口前处理。
+`cairn-host` 按调用方启用的 Cargo 特性编译和嵌入对应的 NSH 字节码。单独构建主程序或维护程序时只生成相应入口，联合构建时生成两套。各入口只注册自身扩展，静默命令行参数在创建窗口前处理。
 
 ## 2. 依赖锁定与源码边界
 

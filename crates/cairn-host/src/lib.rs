@@ -4,11 +4,13 @@
 
 //! Windows host for the search and maintenance applications.
 
+#![cfg(all(windows, any(feature = "app", feature = "setup")))]
+
 use nsh_core::element::Registry;
 use std::process::ExitCode;
 
 /// Runs the single-instance search application.
-#[cfg(windows)]
+#[cfg(feature = "app")]
 pub fn run_app(native: Registry) -> ExitCode {
     launch(
         include_bytes!(concat!(env!("OUT_DIR"), "/App/bundle.nshc")),
@@ -19,7 +21,7 @@ pub fn run_app(native: Registry) -> ExitCode {
 }
 
 /// Runs setup or uninstall while the maintenance process holds its instance lock.
-#[cfg(windows)]
+#[cfg(feature = "setup")]
 pub fn run_setup(native: Registry) {
     let status = launch(
         include_bytes!(concat!(env!("OUT_DIR"), "/Setup/bundle.nshc")),
@@ -32,7 +34,6 @@ pub fn run_setup(native: Registry) {
     }
 }
 
-#[cfg(windows)]
 fn launch(bytes: &'static [u8], id: &str, single_instance: bool, native: Registry) -> ExitCode {
     use nsh_platform_windows::{AppOptions, AppSource, Bundle, Limits};
 

@@ -8,14 +8,19 @@ use std::env;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
+const ENTRIES: &[&str] = &[
+    #[cfg(feature = "app")]
+    "App",
+    #[cfg(feature = "setup")]
+    "Setup",
+];
+
 fn main() {
-    if env::var("CARGO_CFG_TARGET_OS").as_deref() != Ok("windows") {
+    if env::var("CARGO_CFG_TARGET_OS").as_deref() != Ok("windows") || ENTRIES.is_empty() {
         return;
     }
     let desktop = Path::new("../../desktop");
     for input in [
-        "App.tsx",
-        "Setup.tsx",
         "src",
         "components",
         "lib",
@@ -52,11 +57,13 @@ fn main() {
         "the NSH compiler and embedded QuickJS runtime must match"
     );
     let out = PathBuf::from(env::var_os("OUT_DIR").unwrap());
-    for entry in ["App", "Setup"] {
+    for entry in ENTRIES {
+        let source = format!("{entry}.tsx");
+        println!("cargo:rerun-if-changed={}", desktop.join(&source).display());
         let status = Command::new("nsh")
             .current_dir(desktop)
             .arg("build")
-            .arg(format!("{entry}.tsx"))
+            .arg(&source)
             .arg("--release")
             .arg("--out")
             .arg(out.join(entry))
