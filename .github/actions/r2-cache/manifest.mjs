@@ -157,12 +157,14 @@ export function restoreWorkspaceMtimes(workspace, { targetDir = "target" } = {})
   let added = 0;
   let deleted = 0;
   let desktopChanged = false;
+  let desktopFreshMs = safeFreshMs;
 
   for (const [rel, cur] of Object.entries(scanned.files)) {
     const abs = path.join(workspace, rel);
     const prev = prevFiles[rel];
     if (prev && prev.sha256 === cur.sha256) {
       const targetMs = Math.min(Number(prev.mtimeMs || safeFreshMs), safeFreshMs);
+      if (rel.startsWith("desktop/")) desktopFreshMs = Math.min(desktopFreshMs, targetMs);
       const freshDate = new Date(targetMs);
       fs.utimesSync(abs, freshDate, freshDate);
       restored++;
@@ -192,7 +194,8 @@ export function restoreWorkspaceMtimes(workspace, { targetDir = "target" } = {})
       const hostBuild = path.join(workspace, "crates/cairn-host/build.rs");
       if (fs.existsSync(hostBuild)) fs.utimesSync(hostBuild, dirtyDate, dirtyDate);
     } else {
-      const freshDate = new Date(safeFreshMs);
+      // A repacked cache can contain a bundle older than its most recent build start.
+      const freshDate = new Date(desktopFreshMs);
       for (const dir of scanned.desktopDirs) fs.utimesSync(path.join(workspace, dir), freshDate, freshDate);
     }
   }

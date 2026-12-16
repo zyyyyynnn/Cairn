@@ -517,6 +517,10 @@ test("a clean checkout reuses embedded UI bundles but an edit, addition or delet
   for (const rel of [...files, "desktop/src"]) {
     assert.ok(fs.statSync(path.join(root, rel)).mtimeMs < buildStartMs, rel);
   }
+  writeWorkspaceManifest(root, { buildStartMs: buildStartMs + 30_000, savedAtMs: Date.now() });
+  fs.utimesSync(src, new Date(), new Date());
+  restoreWorkspaceMtimes(root);
+  assert.ok(fs.statSync(src).mtimeMs < buildStartMs, "a later archive still contains the original bundle");
   for (const change of [
     () => fs.writeFileSync(path.join(src, "setup.tsx"), "modified"),
     () => fs.writeFileSync(path.join(src, "new.tsx"), "new"),
