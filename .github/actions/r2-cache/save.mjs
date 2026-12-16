@@ -160,6 +160,7 @@ function hasArtifactWritesSince(dir, thresholdMs, depth = 0, seen = new Set()) {
     if (
       depth === 0 &&
       (entry.name.startsWith(".cargo-") ||
+        entry.name.endsWith(".d") ||
         entry.name.startsWith("doc-") ||
         entry.name === ".cairn-src-manifest.json" ||
         entry.name === ".rustc_info.json" ||
@@ -252,18 +253,18 @@ export async function saveTarget(
   const targetDirAbs = path.join(workspace, targetDir);
   if (!fs.existsSync(targetDirAbs)) return `skip (no ${targetDir}/)`;
 
-  const savedAtMs = Date.now();
-  const scanned = writeWorkspaceManifest(workspace, { buildStartMs, savedAtMs, lockHash, targetDir });
-  // NSH relinks the generated dev host on a fresh runner even when its sources and lock are identical.
-  const unchanged =
+  const reusable =
     !fromFallback &&
     restoredConfigHash === configHash &&
     restoredLockHash === lockHash &&
-    restoredWsHash === scanned.workspaceSrcHash &&
-    (restoredTier === keys.writeTier || (isPr && restoredTier === "main")) &&
-    (targetDir === FIXTURE_TARGET || !hasTargetWritesSince(targetDirAbs, buildStartMs));
-
-  if (unchanged) {
+    (restoredTier === keys.writeTier || (isPr && restoredTier === "main"));
+  if (reusable && targetDir !== FIXTURE_TARGET && !hasTargetWritesSince(targetDirAbs, buildStartMs)) {
+    return "skip (unchanged)";
+  }
+  const savedAtMs = Date.now();
+  const scanned = writeWorkspaceManifest(workspace, { buildStartMs, savedAtMs, lockHash, targetDir });
+  // NSH relinks the generated dev host on a fresh runner even when its sources and lock are identical.
+  if (reusable && targetDir === FIXTURE_TARGET && restoredWsHash === scanned.workspaceSrcHash) {
     return "skip (unchanged)";
   }
 

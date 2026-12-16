@@ -458,6 +458,19 @@ test("fixture profile and module changes invalidate only the desktop fixture arc
   assert.equal(before.configHashFor("target"), updated.configHashFor("target"));
 });
 
+function recordingClient() {
+  const uploads = [];
+  return {
+    uploads,
+    async uploadFromStream(key, stream, { beforeCommit }) {
+      const bytes = await collectStream(stream);
+      await beforeCommit();
+      uploads.push(key);
+      return { bytes: bytes.length, parts: 1 };
+    },
+  };
+}
+
 test("the fixture archive follows resolved dependencies, not host relinks or TSX edits", async (t) => {
   const workspace = fs.mkdtempSync(path.join(os.tmpdir(), "cairn-fixture-relink-"));
   t.after(() => fs.rmSync(workspace, { recursive: true, force: true }));
@@ -477,20 +490,12 @@ test("the fixture archive follows resolved dependencies, not host relinks or TSX
     lockHash: "lock", restoredLockHash: "lock", configHash: "profile", restoredConfigHash: "profile",
     restoredWsHash: workspaceSrcHash,
   };
-  const uploads = [];
-  const client = {
-    async uploadFromStream(key, stream, { beforeCommit }) {
-      const bytes = await collectStream(stream);
-      await beforeCommit();
-      uploads.push(key);
-      return { bytes: bytes.length, parts: 1 };
-    },
-  };
+  const client = recordingClient();
   assert.equal(await saveTarget(client, options), "skip (unchanged)");
-  assert.deepEqual(uploads, []);
+  assert.deepEqual(client.uploads, []);
   fs.writeFileSync(lock, "updated");
   await saveTarget(client, options);
-  assert.deepEqual(uploads, ["fixture.tar.zst"]);
+  assert.deepEqual(client.uploads, ["fixture.tar.zst"]);
 });
 
 test("a clean checkout reuses embedded UI bundles but an edit, addition or deletion invalidates them", (t) => {
@@ -563,6 +568,28 @@ test("workspace manifest in desktop/target tracks and restores desktop/ext and N
   } finally {
     fs.rmSync(root, { recursive: true, force: true });
   }
+});
+
+test("Cargo keeps the target archive when only unrelated sources and top-level dep-info change", async (t) => {
+  const workspace = fs.mkdtempSync(path.join(os.tmpdir(), "cairn-cargo-reuse-"));
+  t.after(() => fs.rmSync(workspace, { recursive: true, force: true }));
+  const profile = path.join(workspace, "target/release");
+  fs.mkdirSync(path.join(profile, "build"), { recursive: true });
+  const buildStartMs = Date.now() - 10_000;
+  fs.writeFileSync(path.join(profile, "CairnSetup.d"), "dep-info");
+  fs.mkdirSync(path.join(workspace, "xtask"));
+  fs.writeFileSync(path.join(workspace, "xtask/main.rs"), "fn main() {}");
+  const client = recordingClient();
+  const options = {
+    keys: { writeTier: "pr", targetWrite: "release.tar.zst" }, workspace, targetDir: "target", buildStartMs, restoredTier: "pr",
+    extraTargetPaths: [], lockHash: "lock", restoredLockHash: "lock", configHash: "profile",
+    restoredConfigHash: "profile", restoredWsHash: "previous-workspace",
+  };
+  assert.equal(await saveTarget(client, options), "skip (unchanged)");
+  assert.deepEqual(client.uploads, []);
+  fs.writeFileSync(path.join(profile, "CairnSetup.exe"), "linked");
+  await saveTarget(client, options);
+  assert.deepEqual(client.uploads, ["release.tar.zst"]);
 });
 
 test("hasTargetWritesSince detects writes in Cargo build-dir layout and ignores lock/pdb/incremental files", () => {
