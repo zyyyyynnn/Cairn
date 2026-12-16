@@ -61,6 +61,6 @@ runs:
         Expand-Archive -LiteralPath $archive -DestinationPath $env:RUNNER_TEMP
     - name: Install cargo-nextest
       if: inputs.install-nextest == 'true'
-      uses: taiki-e/install-action@43dc658ea8a4fa76c68a84c0acd17c34169b6e2a
+      uses: taiki-e/install-action@796b71f44efba433c90f3fb578eeb2fc2e0c364c
       with:
         tool: cargo-nextest

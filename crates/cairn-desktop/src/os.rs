@@ -18,10 +18,7 @@ pub use clipboard::{copy_lines, get_clipboard_text, set_clipboard_text};
 #[cfg(windows)]
 use windows::Win32::Foundation::{FILETIME, HWND, PROPERTYKEY};
 #[cfg(windows)]
-use windows::Win32::System::Com::{
-    CLSCTX_ALL, COINIT_APARTMENTTHREADED, CoCreateInstance, CoInitializeEx, CoTaskMemFree,
-    CoUninitialize,
-};
+use windows::Win32::System::Com::{CLSCTX_ALL, CoCreateInstance, CoTaskMemFree};
 #[cfg(windows)]
 use windows::Win32::System::SystemServices::{SFGAO_FLAGS, SFGAO_FOLDER};
 #[cfg(windows)]
@@ -36,9 +33,7 @@ use windows::Win32::UI::Shell::{
 #[cfg(windows)]
 use windows::Win32::UI::WindowsAndMessaging::GetForegroundWindow;
 #[cfg(windows)]
-use windows::core::PCWSTR;
-#[cfg(windows)]
-use windows::core::{Interface as _, PWSTR};
+use windows::core::{Interface as _, PCWSTR, PWSTR, StaApartment, init_sta};
 
 use crate::rename::RenameError;
 
@@ -222,34 +217,10 @@ fn property_key(name: &str) -> Result<PROPERTYKEY, String> {
 }
 
 #[cfg(windows)]
-struct ComApartment {
-    initialized: bool,
-}
-
-#[cfg(windows)]
-impl ComApartment {
-    fn enter() -> Self {
-        // SAFETY: initializes COM on the calling thread; `ComApartment::drop` pairs cleanup on `Ok`.
-        let initialized = unsafe { CoInitializeEx(None, COINIT_APARTMENTTHREADED) }.is_ok();
-        Self { initialized }
-    }
-}
-
-#[cfg(windows)]
-impl Drop for ComApartment {
-    fn drop(&mut self) {
-        if self.initialized {
-            // SAFETY: this guard owns the matching successful CoInitializeEx call.
-            unsafe { CoUninitialize() };
-        }
-    }
-}
-
-#[cfg(windows)]
-struct BinEntry<'com> {
+struct BinEntry<'sta> {
     item: RecycleBinItem,
     shell_item: IShellItem,
-    _com: std::marker::PhantomData<&'com ComApartment>,
+    _sta: std::marker::PhantomData<&'sta StaApartment>,
 }
 
 /// # Safety
@@ -267,7 +238,7 @@ unsafe fn shell_string(value: PWSTR) -> String {
 }
 
 #[cfg(windows)]
-fn enumerate_recycle_bin(_com: &ComApartment) -> Result<Vec<BinEntry<'_>>, String> {
+fn enumerate_recycle_bin(_sta: &StaApartment) -> Result<Vec<BinEntry<'_>>, String> {
     // SAFETY: the known-folder GUID is a constant; the returned PIDL is
     // consumed by SHCreateItemFromIDList and freed with CoTaskMemFree.
     let bin_pidl = unsafe { SHGetKnownFolderIDList(&FOLDERID_RecycleBinFolder, 0, None) }
@@ -369,7 +340,7 @@ fn enumerate_recycle_bin(_com: &ComApartment) -> Result<Vec<BinEntry<'_>>, Strin
                     is_dir,
                 },
                 shell_item,
-                _com: std::marker::PhantomData,
+                _sta: std::marker::PhantomData,
             });
         }
     }
@@ -381,8 +352,8 @@ fn enumerate_recycle_bin(_com: &ComApartment) -> Result<Vec<BinEntry<'_>>, Strin
 pub fn list_recycle_bin() -> Result<Vec<RecycleBinItem>, String> {
     #[cfg(windows)]
     {
-        let _com = ComApartment::enter();
-        let entries = enumerate_recycle_bin(&_com)?;
+        let _sta = init_sta().map_err(|err| format!("init_sta: {err}"))?;
+        let entries = enumerate_recycle_bin(&_sta)?;
         Ok(entries.into_iter().map(|entry| entry.item).collect())
     }
     #[cfg(not(windows))]
@@ -459,9 +430,11 @@ pub fn restore_from_recycle_bin(
         if items.is_empty() {
             return Ok(());
         }
-        let _com = ComApartment::enter();
         let requested: Vec<String> = items.iter().map(|item| item.name.clone()).collect();
-        let entries = enumerate_recycle_bin(&_com)
+        let _sta = init_sta().map_err(|err| {
+            BinOperationError::failed(format!("init_sta: {err}"), dedup_names(requested.clone()))
+        })?;
+        let entries = enumerate_recycle_bin(&_sta)
             .map_err(|reason| BinOperationError::failed(reason, dedup_names(requested.clone())))?;
         let mut by_fs_path: std::collections::HashMap<&str, &BinEntry<'_>> =
             std::collections::HashMap::new();
@@ -618,9 +591,11 @@ pub fn delete_permanently_from_recycle_bin(
         if items.is_empty() {
             return Ok(());
         }
-        let _com = ComApartment::enter();
         let requested: Vec<String> = items.iter().map(|item| item.name.clone()).collect();
-        let entries = enumerate_recycle_bin(&_com)
+        let _sta = init_sta().map_err(|err| {
+            BinOperationError::failed(format!("init_sta: {err}"), dedup_names(requested.clone()))
+        })?;
+        let entries = enumerate_recycle_bin(&_sta)
             .map_err(|reason| BinOperationError::failed(reason, dedup_names(requested.clone())))?;
         let mut by_fs_path: std::collections::HashMap<&str, &BinEntry<'_>> =
             std::collections::HashMap::new();
@@ -723,7 +698,8 @@ pub fn delete_permanently_from_recycle_bin(
 pub fn empty_recycle_bin(owner: isize) -> Result<(), BinOperationError> {
     #[cfg(windows)]
     {
-        let _com = ComApartment::enter();
+        let _sta = init_sta()
+            .map_err(|err| BinOperationError::failed(format!("init_sta: {err}"), Vec::new()))?;
         const SHERB_NOCONFIRMATION: u32 = 0x00000001;
         // SAFETY: the app's live window owns the shell call; no root-path restriction, so
         // this empties all recycle bins across drives.
@@ -756,7 +732,6 @@ pub fn delete_to_recycle_bin(paths: &[String], owner: isize) -> Result<(), BinOp
         if paths.is_empty() {
             return Ok(());
         }
-        let _com = ComApartment::enter();
         let requested: Vec<String> = paths
             .iter()
             .map(|path| {
@@ -767,6 +742,9 @@ pub fn delete_to_recycle_bin(paths: &[String], owner: isize) -> Result<(), BinOp
                     .to_string()
             })
             .collect();
+        let _sta = init_sta().map_err(|err| {
+            BinOperationError::failed(format!("init_sta: {err}"), requested.clone())
+        })?;
 
         // SAFETY: in-proc COM activation of the shell file-operation handler,
         // released with the interface.
@@ -867,7 +845,9 @@ pub fn delete_to_recycle_bin(paths: &[String], owner: isize) -> Result<(), BinOp
 pub fn rename_path(path: &std::path::Path, new_name: &str) -> Result<(), RenameError> {
     #[cfg(windows)]
     {
-        let _com = ComApartment::enter();
+        let _sta = init_sta().map_err(|err| RenameError::Shell {
+            message: format!("init_sta: {err}"),
+        })?;
         let target = path.with_file_name(new_name);
         if target.exists() && !same_file(path, &target) {
             return Err(RenameError::TargetExists);

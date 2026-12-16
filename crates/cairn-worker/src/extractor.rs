@@ -483,22 +483,18 @@ mod tests {
         assert!(matches!(err, ExtractError::ExpansionLimitExceeded));
     }
 
-    fn build_minimal_pdf(text: &str) -> Vec<u8> {
-        let escaped = text
-            .replace('\\', "\\\\")
-            .replace('(', "\\(")
-            .replace(')', "\\)");
-        let stream_body = format!("BT /F1 12 Tf 72 720 Td ({escaped}) Tj ET");
-        let objects = [
+    fn build_pdf_with_font(content: &str, font_obj: &str, extra: &[String]) -> Vec<u8> {
+        let mut objects = vec![
             "1 0 obj\n<< /Type /Catalog /Pages 2 0 R >>\nendobj\n".to_string(),
             "2 0 obj\n<< /Type /Pages /Kids [3 0 R] /Count 1 >>\nendobj\n".to_string(),
             "3 0 obj\n<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Contents 4 0 R /Resources << /Font << /F1 5 0 R >> >> >>\nendobj\n".to_string(),
             format!(
-                "4 0 obj\n<< /Length {} >>\nstream\n{stream_body}\nendstream\nendobj\n",
-                stream_body.len()
+                "4 0 obj\n<< /Length {} >>\nstream\n{content}\nendstream\nendobj\n",
+                content.len()
             ),
-            "5 0 obj\n<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>\nendobj\n".to_string(),
+            font_obj.to_string(),
         ];
+        objects.extend(extra.iter().cloned());
 
         let mut pdf = Vec::from(b"%PDF-1.4\n".as_slice());
         let mut offsets = vec![0usize];
@@ -521,6 +517,19 @@ mod tests {
             .as_bytes(),
         );
         pdf
+    }
+
+    fn build_minimal_pdf(text: &str) -> Vec<u8> {
+        let escaped = text
+            .replace('\\', "\\\\")
+            .replace('(', "\\(")
+            .replace(')', "\\)");
+        let stream_body = format!("BT /F1 12 Tf 72 720 Td ({escaped}) Tj ET");
+        build_pdf_with_font(
+            &stream_body,
+            "5 0 obj\n<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>\nendobj\n",
+            &[],
+        )
     }
 
     #[test]
@@ -566,6 +575,44 @@ mod tests {
         let extracted = extract_file_text(&valid_pdf, 64).expect("extract valid pdf");
         assert!(extracted.len() <= 64, "len was {}", extracted.len());
         assert!(extracted.contains("Cairn PDF test"), "{extracted:?}");
+    }
+
+    #[test]
+    fn pdf_type0_font_with_predefined_unicode_cmap_extracts_chinese() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let path = dir.path().join("chinese_type0.pdf");
+        let font = "5 0 obj\n<< /Type /Font /Subtype /Type0 /BaseFont /STSong-Light /Encoding /UniGB-UCS2-H >>\nendobj\n";
+        let pdf = build_pdf_with_font("BT /F1 12 Tf 72 720 Td <4E2D6587> Tj ET", font, &[]);
+        std::fs::write(&path, pdf).expect("write pdf");
+
+        let text = extract_file_text(&path, 4096).expect("extract chinese pdf");
+        assert!(text.contains("中文"), "{text:?}");
+
+        let truncated = extract_file_text(&path, 4).expect("extract truncated pdf");
+        assert_eq!(truncated.trim(), "中");
+        assert!(truncated.len() <= 4, "len was {}", truncated.len());
+    }
+
+    #[test]
+    fn pdf_simple_font_tounicode_chinese_wins_over_winansi_encoding() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let path = dir.path().join("chinese_tounicode.pdf");
+        let cmap = "/CIDInit /ProcSet findresource begin\n12 dict begin\nbegincmap\n\
+            /CMapName /Adobe-Identity-UCS def\n/CMapType 2 def\n\
+            1 begincodespacerange\n<00> <FF>\nendcodespacerange\n\
+            1 beginbfchar\n<41> <4E2D>\nendbfchar\n\
+            endcmap\nCMapName currentdict /CMap defineresource pop\nend\nend\n";
+        let tounicode = format!(
+            "6 0 obj\n<< /Length {} >>\nstream\n{cmap}\nendstream\nendobj\n",
+            cmap.len()
+        );
+        let font = "5 0 obj\n<< /Type /Font /Subtype /TrueType /BaseFont /Arial /Encoding /WinAnsiEncoding /ToUnicode 6 0 R >>\nendobj\n";
+        let pdf = build_pdf_with_font("BT /F1 12 Tf 72 720 Td (AB) Tj ET", font, &[tounicode]);
+        std::fs::write(&path, pdf).expect("write pdf");
+
+        let text = extract_file_text(&path, 4096).expect("extract chinese pdf");
+        assert!(text.contains("中B"), "{text:?}");
+        assert!(!text.contains("AB"), "{text:?}");
     }
 
     #[test]

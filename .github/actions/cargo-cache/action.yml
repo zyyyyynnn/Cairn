@@ -52,7 +52,7 @@ runs:
   steps:
     - name: Install sccache
       if: inputs.r2-bucket != '' && inputs.r2-endpoint != '' && inputs.r2-access-key-id != '' && inputs.r2-secret-access-key != ''
-      uses: taiki-e/install-action@43dc658ea8a4fa76c68a84c0acd17c34169b6e2a # v2
+      uses: taiki-e/install-action@796b71f44efba433c90f3fb578eeb2fc2e0c364c # v2
       with:
         tool: sccache
     # SCCACHE_CACHE_SIZE is deliberately unset: the S3 backend ignores the local-disk

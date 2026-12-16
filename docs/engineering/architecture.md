@@ -66,8 +66,8 @@ flowchart TD
 
 | 领域 | 选型与约束 |
 | --- | --- |
-| 工具链 | Rust nightly（锁定于 `rust-toolchain.toml`，Edition 2024），全工作区继承 `[workspace.lints]` 与 `clippy.toml` |
+| 工具链 | Rust stable（锁定于 `rust-toolchain.toml`，Edition 2024），全工作区继承 `[workspace.lints]` 与 `clippy.toml` |
 | 桌面 UI | Native Shell（NSH，版本锁定见 [frontend.md](frontend.md)）+ `fluent-bundle` 中英双语 |
 | Win32 绑定 | `cairn-desktop` 统一使用强类型 `windows` crate；其余含 FFI 的底层 crate 使用 `windows-sys` |
 | 检索与并发 | `cairn-core`（`rayon` + `memchr` + 线性时间 `regex`）、`tantivy`（全文）、`postcard`（IPC） |
-| 安装分发 | NSH Setup 单文件安装器 + WiX v5 MSI（详见 [release.md](release.md)） |
+| 安装分发 | NSH Setup 单文件安装器 + WiX v7 MSI（详见 [release.md](release.md)） |

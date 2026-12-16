@@ -156,7 +156,7 @@ jobs:
         with:
           persist-credentials: false
       - name: Install zizmor
-        uses: taiki-e/install-action@43dc658ea8a4fa76c68a84c0acd17c34169b6e2a # v2
+        uses: taiki-e/install-action@796b71f44efba433c90f3fb578eeb2fc2e0c364c # v2
         with:
           tool: zizmor@1.33.1
       - name: Install actionlint
@@ -289,7 +289,7 @@ jobs:
         run: cargo fmt --all --check
       - name: Install cargo-deny
         if: needs.changes.outputs.docs_only != 'true'
-        uses: taiki-e/install-action@43dc658ea8a4fa76c68a84c0acd17c34169b6e2a # v2
+        uses: taiki-e/install-action@796b71f44efba433c90f3fb578eeb2fc2e0c364c # v2
         with:
           tool: cargo-deny
       - name: Dependency policy

@@ -34,9 +34,9 @@ Cairn 由只读后台服务 `CairnService`、隔离子进程 `CairnWorker` 与�
 ### 环境要求
 
 - Windows 10 / 11（x64）、PowerShell 7+
-- Rust nightly（见 [rust-toolchain.toml](rust-toolchain.toml)）
+- Rust stable（见 [rust-toolchain.toml](rust-toolchain.toml)）
 - NSH CLI（加入 `PATH`，见 [前端与 NSH](docs/engineering/frontend.md)）
-- WiX Toolset v5 与 `mt.exe`（打包）
+- WiX Toolset v7 与 `mt.exe`（打包）
 
 ### 运行与构建
 
