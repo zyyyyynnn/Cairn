@@ -30,6 +30,22 @@
 - **CI 分流**（[.github/workflows/ci.yml](../../.github/workflows/ci.yml)）：按改动路径跳过无关引擎/基准作业，启用 `NEXTEST_PROFILE=ci`；PR 打包预检降级优化与 MSI 压缩（`CAIRN_MSI_COMPRESSION=none`）以缩短反馈，`merge_group` 与 [release.yml](../../.github/workflows/release.yml) 保持全优化发布配置；Windows 作业接入 R2 槽位缓存与 `sccache`（无凭据自动回退）。
 - **本机构建开关**：开发调试需完整局部变量时临时设 `CARGO_PROFILE_DEV_DEBUG=true`，快速验包可用 `[profile.release-fast]`，开发期需嵌入图标资源时设非零 `CAIRN_EMBED_WINRES`。建议将仓库目录、`$env:CARGO_HOME` 与 `$env:RUSTUP_HOME` 加入 Windows Defender 排除列表。
 
+### Forge 开发构建与定向测试
+
+Windows x64 MSVC 可选用 [Forge](https://github.com/0xtlt/forge) 实验后端。安装脚本将固定版本的官方发行包校验后解压到 `target/tools`。在仓库根目录用 PowerShell 7 运行：
+
+```powershell
+$env:FORGE_HOME = ./scripts/install-forge.ps1
+cargo xtask forge build -p cairn-core
+cargo xtask forge test -p cairn-core
+```
+
+`build` 省略 `-p` 时构建整个工作区。`test` 使用 Forge 快速测试运行器，要求指定包，可用 `--list` 列出测试。通过 `--store <目录>` 可在多个工作树间复用编译缓存。默认缓存与产物分别位于 `target/forge/store` 和 `target/forge/target`。
+
+[Forge 验证工作流](../../.github/workflows/forge.yml) 和本地共用 `./scripts/forge-validation.ps1`。脚本需要 `cargo-nextest`，记录两次构建和定向测试的耗时，按目标和测试名比对清单。两次构建都沿用各自已有缓存。
+
+Forge 禁用隐式 LLVM 回退。全量验收仍运行 `cargo xtask verify`，发布和安装器打包仍使用 Cargo/LLVM 产物。
+
 ## 2. 测试分层与规则
 
 | 层 | 适用对象 | 位置 |

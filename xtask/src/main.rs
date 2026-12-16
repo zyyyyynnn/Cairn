@@ -11,6 +11,7 @@ mod bench;
 mod changelog_check;
 mod comment_check;
 mod docs_check;
+mod forge;
 mod gate_common;
 mod hygiene_check;
 mod i18n_check;
@@ -127,6 +128,8 @@ enum Commands {
         #[arg(default_value = ".")]
         workspace: PathBuf,
     },
+    /// Run the isolated Forge development workflow
+    Forge(forge::ForgeArgs),
     /// Package the NSH setup (CairnSetup.exe), WiX MSI, and SHA256 checksums
     #[cfg(feature = "package")]
     Package {
@@ -796,6 +799,7 @@ fn main() -> ExitCode {
         Commands::CheckComments { workspace } => {
             run_gate_command(&workspace, mode, "check-comments", &[&GATE_COMMENTS])
         }
+        Commands::Forge(args) => finish_standalone(mode, "forge", None, args.run()),
         #[cfg(feature = "package")]
         Commands::Package { out_dir } => finish_standalone(
             mode,
