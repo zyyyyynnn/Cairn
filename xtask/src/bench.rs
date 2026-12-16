@@ -28,10 +28,15 @@ use xtask::output::{
 };
 
 const CHECK_FIXTURE_COUNT: usize = 100_000;
-const MEMORY_BUDGET_BYTES_PER_RECORD: f64 = 125.0;
+const SYNTHETIC_4M_MEMORY_BUDGET_BYTES_PER_RECORD: f64 = 110.0;
+const CHECK_MEMORY_BUDGET_BYTES_PER_RECORD: f64 = 125.0;
 const PRESORTED_BUDGET_BYTES_PER_RECORD: f64 = 4.0;
-const PROPERTY_BUDGET_BYTES_PER_RECORD: f64 = 160.0;
-const CHECK_P95_BUDGET_MS: u64 = 250;
+const SYNTHETIC_4M_PROPERTY_BUDGET_BYTES_PER_RECORD: f64 = 145.0;
+const CHECK_P95_BUDGET_MS: u64 = 10;
+const INDEX_BUILD_BUDGET_MS: u64 = 3_000;
+const CACHE_LOAD_BUDGET_MS: u64 = 600;
+const SYNTHETIC_4M_RECORDS: usize = 4_000_000;
+const PROPERTY_DEFAULT_BUDGET_BYTES_PER_RECORD: f64 = 160.0;
 const ROOT_FRN: u64 = 5;
 
 const BENCHMARK_PREFIXES: [&str; 15] = [
@@ -311,6 +316,7 @@ fn measure_property_index(
     cancel: &CancellationToken,
     property_ratio: f64,
     unique_strings: bool,
+    budget_b_per_record: f64,
     mode: OutputMode,
 ) -> Result<(bool, String), Box<dyn std::error::Error>> {
     let coverage_stride = (1.0 / property_ratio).round() as u64;
@@ -435,14 +441,13 @@ fn measure_property_index(
     );
     mem_kv.push(
         "Combined",
-        format!("{per_record:.2} B/rec (budget <= {PROPERTY_BUDGET_BYTES_PER_RECORD:.2} B/rec)"),
+        format!("{per_record:.2} B/rec (budget <= {budget_b_per_record:.2} B/rec)"),
     );
     print!("{}", mem_kv.render(mode, 2));
 
-    let ok = per_record <= PROPERTY_BUDGET_BYTES_PER_RECORD;
-    let detail = format!(
-        "combined {per_record:.2} B/rec (budget <= {PROPERTY_BUDGET_BYTES_PER_RECORD:.2} B/rec)"
-    );
+    let ok = per_record <= budget_b_per_record;
+    let detail =
+        format!("combined {per_record:.2} B/rec (budget <= {budget_b_per_record:.2} B/rec)");
     Ok((ok, detail))
 }
 
@@ -467,6 +472,26 @@ fn presorted_bytes_per_record(fp: &IndexMemoryFootprint) -> f64 {
     fp.presorted_bytes as f64 / fp.record_count.max(1) as f64
 }
 
+fn synthetic_4m(records: usize, synthetic: bool) -> bool {
+    synthetic && records == SYNTHETIC_4M_RECORDS
+}
+
+fn within_budget(load: Duration, enforced: bool, budget_ms: u64) -> bool {
+    !enforced || load <= Duration::from_millis(budget_ms)
+}
+
+fn memory_within_limits(
+    idle: &IndexMemoryFootprint,
+    warm: &IndexMemoryFootprint,
+    base_budget_b_per_record: f64,
+) -> bool {
+    idle.record_count > 0
+        && idle.presorted_bytes == 0
+        && base_bytes_per_record(idle) <= base_budget_b_per_record
+        && base_bytes_per_record(warm) <= base_budget_b_per_record
+        && presorted_bytes_per_record(warm) <= PRESORTED_BUDGET_BYTES_PER_RECORD
+}
+
 fn validate_check_thresholds(
     idle: &IndexMemoryFootprint,
     warm: &IndexMemoryFootprint,
@@ -481,17 +506,17 @@ fn validate_check_thresholds(
             idle.presorted_bytes
         ));
     }
-    if idle.bytes_per_record() > MEMORY_BUDGET_BYTES_PER_RECORD {
+    if idle.bytes_per_record() > CHECK_MEMORY_BUDGET_BYTES_PER_RECORD {
         return Err(format!(
             "Memory regression: idle footprint {:.2} B/record exceeds {:.2} B/record ({idle:?})",
             idle.bytes_per_record(),
-            MEMORY_BUDGET_BYTES_PER_RECORD
+            CHECK_MEMORY_BUDGET_BYTES_PER_RECORD
         ));
     }
     let warm_base = base_bytes_per_record(warm);
-    if warm_base > MEMORY_BUDGET_BYTES_PER_RECORD {
+    if warm_base > CHECK_MEMORY_BUDGET_BYTES_PER_RECORD {
         return Err(format!(
-            "Memory regression: single-column warm base footprint {warm_base:.2} B/record exceeds {MEMORY_BUDGET_BYTES_PER_RECORD:.2} B/record ({warm:?})"
+            "Memory regression: single-column warm base footprint {warm_base:.2} B/record exceeds {CHECK_MEMORY_BUDGET_BYTES_PER_RECORD:.2} B/record ({warm:?})"
         ));
     }
     let warm_presorted = presorted_bytes_per_record(warm);
@@ -539,7 +564,9 @@ pub fn run_benchmark(
     };
     let use_corpus = if check { None } else { Some(corpus_path) };
 
-    let fixture_desc = match use_corpus.filter(|p| p.exists()) {
+    let corpus = use_corpus.filter(|p| p.exists());
+    let synthetic = corpus.is_none();
+    let fixture_desc = match corpus {
         Some(p) => format!("corpus ({})", clean_path(p)),
         None => "synthetic in-memory".to_string(),
     };
@@ -573,13 +600,15 @@ pub fn run_benchmark(
             size_of::<FileRecord>()
         ),
     );
+    let synthetic_4m_run = synthetic_4m(idle_footprint.record_count, synthetic);
+    let timing_gated = synthetic_4m_run && !cfg!(debug_assertions);
     meta.push("Index Build", format_duration(load_dur));
     meta.push(
         "Cache I/O",
         format!(
             "save {} · load+rebuild {}",
             format_latency_ms(cache_save_dur),
-            format_latency_ms(cache_load_dur),
+            format_latency_ms(cache_load_dur)
         ),
     );
     print!("{}", meta.render(mode, 2));
@@ -632,15 +661,14 @@ pub fn run_benchmark(
     }
 
     let warm_footprint = engine.memory_footprint();
-    let mem_ok = idle_footprint.record_count > 0
-        && idle_footprint.presorted_bytes == 0
-        && base_bytes_per_record(&idle_footprint) <= MEMORY_BUDGET_BYTES_PER_RECORD
-        && (!check
-            || (base_bytes_per_record(&warm_footprint) <= MEMORY_BUDGET_BYTES_PER_RECORD
-                && presorted_bytes_per_record(&warm_footprint)
-                    <= PRESORTED_BUDGET_BYTES_PER_RECORD));
+    let mem_budget = if synthetic_4m_run {
+        SYNTHETIC_4M_MEMORY_BUDGET_BYTES_PER_RECORD
+    } else {
+        CHECK_MEMORY_BUDGET_BYTES_PER_RECORD
+    };
+    let mem_ok = memory_within_limits(&idle_footprint, &warm_footprint, mem_budget);
     let mem_detail = format!(
-        "idle {:.2} B/rec · warm {:.2} base + {:.2} presorted B/rec (budgets <= {MEMORY_BUDGET_BYTES_PER_RECORD:.2} + <= {PRESORTED_BUDGET_BYTES_PER_RECORD:.2} B/rec)",
+        "idle {:.2} B/rec · warm {:.2} base + {:.2} presorted B/rec (budgets <= {mem_budget:.2} + <= {PRESORTED_BUDGET_BYTES_PER_RECORD:.2} B/rec)",
         base_bytes_per_record(&idle_footprint),
         base_bytes_per_record(&warm_footprint),
         presorted_bytes_per_record(&warm_footprint)
@@ -670,10 +698,33 @@ pub fn run_benchmark(
     let latency_ok = measurements
         .iter()
         .all(|m| m.matches > 0 && (!check || m.p95 <= latency_budget));
-    let latency_detail = format!(
-        "{} queries · worst P95 {} (budget <= {CHECK_P95_BUDGET_MS}.00ms)",
-        measurements.len(),
-        format_latency_ms(worst_p95)
+    let latency_detail = if check {
+        format!(
+            "{} queries · worst P95 {} (budget <= {CHECK_P95_BUDGET_MS}.00ms)",
+            measurements.len(),
+            format_latency_ms(worst_p95)
+        )
+    } else {
+        format!(
+            "{} queries · worst P95 {}",
+            measurements.len(),
+            format_latency_ms(worst_p95)
+        )
+    };
+
+    let build_budget = Duration::from_millis(INDEX_BUILD_BUDGET_MS);
+    let build_ok = within_budget(load_dur, timing_gated, INDEX_BUILD_BUDGET_MS);
+    let build_detail = format!(
+        "index build {} (budget <= {})",
+        format_duration(load_dur),
+        format_duration(build_budget)
+    );
+    let cache_budget = Duration::from_millis(CACHE_LOAD_BUDGET_MS);
+    let cache_ok = within_budget(cache_load_dur, timing_gated, CACHE_LOAD_BUDGET_MS);
+    let cache_detail = format!(
+        "cache load+rebuild {} (budget <= {})",
+        format_latency_ms(cache_load_dur),
+        format_duration(cache_budget)
     );
 
     print_section(
@@ -683,12 +734,19 @@ pub fn run_benchmark(
     print!("{}", query_table.render(mode, 2));
 
     let property_result = if property_index {
+        let property_budget =
+            if synthetic_4m_run && property_ratio == 1.0 && !unique_property_strings {
+                SYNTHETIC_4M_PROPERTY_BUDGET_BYTES_PER_RECORD
+            } else {
+                PROPERTY_DEFAULT_BUDGET_BYTES_PER_RECORD
+            };
         Some(measure_property_index(
             &engine,
             effective_runs,
             &cancel,
             property_ratio,
             unique_property_strings,
+            property_budget,
             mode,
         )?)
     } else {
@@ -699,7 +757,7 @@ pub fn run_benchmark(
     summary.push_row(vec![
         if mem_ok { Cell::pass() } else { Cell::fail() },
         Cell::plain("memory"),
-        Cell::plain(mem_detail),
+        Cell::plain(mem_detail.clone()),
     ]);
     summary.push_row(vec![
         if latency_ok {
@@ -710,8 +768,27 @@ pub fn run_benchmark(
         Cell::plain("latency"),
         Cell::plain(latency_detail),
     ]);
-    let mut total_checks = 2usize;
-    let mut passed_checks = usize::from(mem_ok) + usize::from(latency_ok);
+    if timing_gated {
+        summary.push_row(vec![
+            if build_ok { Cell::pass() } else { Cell::fail() },
+            Cell::plain("index build"),
+            Cell::plain(build_detail.clone()),
+        ]);
+        summary.push_row(vec![
+            if cache_ok { Cell::pass() } else { Cell::fail() },
+            Cell::plain("cache load"),
+            Cell::plain(cache_detail.clone()),
+        ]);
+    }
+    let timed_checks = if timing_gated { 2usize } else { 0usize };
+    let mut total_checks = 2usize + timed_checks;
+    let mut passed_checks = usize::from(mem_ok)
+        + usize::from(latency_ok)
+        + if timing_gated {
+            usize::from(build_ok) + usize::from(cache_ok)
+        } else {
+            0
+        };
     if let Some((prop_ok, ref prop_detail)) = property_result {
         total_checks += 1;
         passed_checks += usize::from(prop_ok);
@@ -738,16 +815,17 @@ pub fn run_benchmark(
     if let Some((false, prop_detail)) = property_result {
         return Err(format!("Property budget exceeded: {prop_detail}").into());
     }
+    if !build_ok {
+        return Err(format!("Index build budget exceeded: {build_detail}").into());
+    }
+    if !cache_ok {
+        return Err(format!("Cache load budget exceeded: {cache_detail}").into());
+    }
     if check {
         validate_check_thresholds(&idle_footprint, &warm_footprint, &measurements)
             .map_err(|err| -> Box<dyn std::error::Error> { err.into() })?;
-    } else if idle_footprint.bytes_per_record() > MEMORY_BUDGET_BYTES_PER_RECORD {
-        return Err(format!(
-            "Memory regression: idle full-ledger {:.2} B/record exceeds {:.2} B/record",
-            idle_footprint.bytes_per_record(),
-            MEMORY_BUDGET_BYTES_PER_RECORD
-        )
-        .into());
+    } else if !mem_ok {
+        return Err(format!("Memory regression: {mem_detail}").into());
     }
 
     Ok(())
@@ -757,6 +835,49 @@ pub fn run_benchmark(
 mod property_bench_tests {
     use super::*;
     use crate::parse_property_ratio;
+
+    #[test]
+    fn timing_gate_applies_only_to_the_synthetic_4m_caliber() {
+        assert!(synthetic_4m(4_000_000, true));
+        assert!(!synthetic_4m(999_999, true));
+        assert!(!synthetic_4m(3_999_999, true));
+        assert!(!synthetic_4m(4_000_001, true));
+        assert!(!synthetic_4m(4_000_000, false));
+        assert!(within_budget(Duration::from_millis(3_000), true, 3_000));
+        assert!(!within_budget(Duration::from_millis(3_001), true, 3_000));
+        assert!(within_budget(Duration::from_millis(600), true, 600));
+        assert!(!within_budget(Duration::from_millis(601), true, 600));
+        assert!(within_budget(Duration::from_millis(60_000), false, 3_000));
+    }
+
+    #[test]
+    fn memory_limits_accept_exactly_at_budget_and_reject_above() {
+        let footprint = |records_bytes: usize, presorted_bytes: usize| IndexMemoryFootprint {
+            record_count: 10_000,
+            live_count: 10_000,
+            records_bytes,
+            arena_bytes: 0,
+            folded_arena_bytes: 0,
+            frn_lookup_bytes: 0,
+            presorted_bytes,
+            property_store_bytes: 0,
+            path_cache_bytes: 0,
+            scratch_bytes: 0,
+        };
+        let idle = footprint(1_100_000, 0);
+        let warm = footprint(1_100_000, 40_000);
+        assert!(memory_within_limits(&idle, &warm, 110.0));
+        assert!(!memory_within_limits(
+            &idle,
+            &footprint(1_100_001, 40_000),
+            110.0
+        ));
+        assert!(!memory_within_limits(
+            &idle,
+            &footprint(1_100_000, 40_001),
+            110.0
+        ));
+    }
 
     #[test]
     fn the_ratio_boundary_refuses_zero_and_out_of_range_values() {
@@ -888,6 +1009,19 @@ mod tests {
         }];
         let slow_err = validate_check_thresholds(&base_idle, &base_warm, &slow).unwrap_err();
         assert!(slow_err.contains("regression ceiling"), "{slow_err}");
+
+        let at_p95_budget = vec![QueryMeasurement {
+            query: "cairn",
+            matches: 100,
+            p95: Duration::from_millis(10),
+        }];
+        assert!(validate_check_thresholds(&base_idle, &base_warm, &at_p95_budget).is_ok());
+        let over_p95_budget = vec![QueryMeasurement {
+            query: "cairn",
+            matches: 100,
+            p95: Duration::from_millis(11),
+        }];
+        assert!(validate_check_thresholds(&base_idle, &base_warm, &over_p95_budget).is_err());
     }
 
     #[test]

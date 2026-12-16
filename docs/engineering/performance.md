@@ -6,11 +6,11 @@
 
 | 编号 | 类别 | 门槛 / 预算 | 验证口径 |
 | --- | --- | --- | --- |
-| **NFR-01** | 首次全量索引 | 400 万条、NVMe **≤ 15 秒** | 发布前 release 实测 |
-| **NFR-02** | 缓存加载 | 400 万条加载与校验 **≤ 3 秒** | 发布前 release 实测 |
-| **NFR-03** | 查询响应 | 命中 ≤ 10 万典型查询首屏 **P95 ≤ 30ms**；全量匹配 **P95 ≤ 100ms**；10 万合成门禁 **P95 ≤ 250ms** | 400 万条文件名/元数据查询；`!`/`\|` 内容查询属慢路径（§2.3） |
+| **NFR-01** | 首次全量索引 | 400 万条、NVMe **≤ 15 秒**；合成构建门禁 **≤ 3 秒**（仅合成 400 万条 release 口径） | 发布前 release 实测；`bench-query` |
+| **NFR-02** | 缓存加载 | 400 万条加载与校验 **≤ 3 秒**；合成加载+重建门禁 **≤ 600ms**（同口径） | 发布前 release 实测；`bench-query` |
+| **NFR-03** | 查询响应 | 命中 ≤ 10 万典型查询首屏 **P95 ≤ 30ms**；全量匹配 **P95 ≤ 100ms**；10 万合成门禁 **P95 ≤ 10ms** | 400 万条文件名/元数据查询；`!`/`\|` 内容查询属慢路径（§2.3） |
 | **NFR-04** | 界面渲染 | 输入到首屏像素（含 50ms 防抖与 IPC）**P95 ≤ 80ms**；100 万行滚动 **≥ 60 FPS** | UI 基准 |
-| **NFR-05** | 服务内存 | 基础常驻 **≤ 125 B/record**；单列预排序 **4 B/record**；3–5 项属性索引低基数 **≤ 160 B/record**（未启用零分配） | `bench-query --check` + 400 万条复核 |
+| **NFR-05** | 服务内存 | 基础常驻：产品目标 **≤125 B/record**，合成门禁 100k ≤125、400 万 ≤110 B/record；单列预排序 **≤4 B/record**；属性综合：产品目标 ≤160 B/record，合成全覆盖低基数门禁 ≤145 B/record（未启用零分配） | `bench-query --check` + 合成 400 万条复核 |
 | **NFR-06** | GUI 内存 | 免提权客户端空闲常驻 **≤ 150 MB** | 启动与托盘基准 |
 | **NFR-07** | 空闲 CPU | 无变更时服务与 Worker **< 1%** | 真机观测 |
 | **NFR-08** | 增量延迟 | 文件变更到内存索引可见 **P95 ≤ 1.5 秒** | 集成 / 真机实测 |
@@ -20,7 +20,7 @@
 
 ```powershell
 cargo run --release -p xtask --features bench -- bench-query --check
-cargo run --release -p xtask --features bench -- bench-query --records 4000000 --property-index --property-ratio 1 --runs 6
+cargo run --release -p xtask --features bench -- bench-query --corpus synthetic-4m.tsv --records 4000000 --property-index --property-ratio 1 --runs 6
 ```
 
 ## 2. 性能与内存约束
@@ -47,11 +47,12 @@ cargo run --release -p xtask --features bench -- bench-query --records 4000000 -
 
 - 统一使用 release 构建，对比用独立 target 目录，10% 内波动视为噪声；测量值与目标值分列，不以均值代分位数。
 - 合成语料预热 2 次采 P50/P95；真机使用安装版服务预热 5 次采 30 次 `CairnCli`；常驻账本用 `VolumeIndex::memory_footprint()`（属性侧表与 Worker 单列）；GUI 启动以 UIA `search-input` 可交互为准（不含 UAC）。
+- 内存门禁按口径分档：100k `--check` 基础 ≤125 B/record，合成 400 万条基础 ≤110 B/record、预排序 ≤4 B/record、全覆盖属性综合 ≤145 B/record，自备语料保持产品值 125/160 B/record。构建/缓存耗时门禁仅适用于合成 400 万条 release 运行（≤3 秒 / ≤600ms），400 万条命令以 `--corpus synthetic-4m.tsv`（不存在）强制合成语料。
 
 | 触发条件 | 回退动作 |
 | --- | --- |
 | 属性语义差分失败 | 回退该优化 |
-| 属性低基数账本 > 160 B/record | 回退属性内存优化 |
+| 属性综合账本超过对应门禁（合成全覆盖 ≤145 B/record） | 回退属性内存优化 |
 | 同口径连续两次查询/启动/渲染 P95 回退 > 10% | 回退对应优化 |
 | `bench-query --check` 失败 | 阻断合入 |
 
@@ -83,6 +84,17 @@ cargo run --release -p xtask --features bench -- bench-query --records 4000000 -
 | 空闲常驻账本 | 183.38 MB（104.47 B/record） |
 | 单列预热账本 | 190.40 MB（108.47 B/record） |
 | 缓存保存 / 加载校验与 FRN 重建 | 172.23 ms / 147.39 ms |
+
+400 万条合成预算复核（release `bench-query`）：
+
+| 指标 | 实测 | 预算 |
+| --- | ---: | ---: |
+| 10 万条最差查询 P95（`--check` 门禁） | 3.45 ms | ≤ 10 ms |
+| 基础常驻账本 | 104.47 B/record | ≤ 110 B/record |
+| 单列预排序（warm） | 4.00 B/record | ≤ 4 B/record |
+| 全覆盖低基数属性综合账本 | 139.73 B/record | ≤ 145 B/record |
+| 索引构建 | 1.86 秒 | ≤ 3 秒（合成 400 万条 release 口径） |
+| 缓存加载 + FRN 重建 | 364.27 ms | ≤ 600ms（同口径） |
 
 ### 4.2 真机查询与服务内存（1,847,233 条，预热 5 次采样 30 次 CLI）
 
