@@ -169,6 +169,22 @@ test("rename operates on the sole selected row even when another row has focus",
   expect(renamed).toEqual(["fictional-1.txt"]);
 });
 
+test("result menu advertises the primary shortcut of each bound command", () => {
+  const tab = fictionalTab(fakeRows(2, new Set([0, 1])));
+  const label = (key: string) => key;
+  const shortcuts = (items: ReturnType<typeof resultMenu>) => Object.fromEntries(items.flatMap(item =>
+    "label" in item && item.shortcut ? [[item.label, item.shortcut]] : []));
+  const row = fictionalRow(0);
+  expect(shortcuts(resultMenu({ target: row, rows: [row] }, tab, label, actions))).toEqual({
+    ctx_rename: "f2", ctx_open_path: "ctrl+enter", ctx_copy_path: "ctrl+c",
+    ctx_copy_name: "ctrl+shift+n", ctx_delete: "delete", ctx_properties: "alt+enter",
+  });
+  const trashed = fictionalRow(0, true);
+  expect(shortcuts(resultMenu({ target: trashed, rows: [trashed] }, tab, label, actions))).toEqual({
+    ctx_copy_original_location: "ctrl+c", ctx_copy_name: "ctrl+shift+n", ctx_delete_permanently: "delete",
+  });
+});
+
 test("reveal targets keep the first row per parent folder", () => {
   const at = (path: string, name: string): SearchRow => ({ ...fictionalRow(0), path, name });
   const rows = [at("C:\\fictional\\a", "one.txt"), at("C:\\fictional\\a", "two.txt"),

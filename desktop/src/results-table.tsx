@@ -15,7 +15,7 @@ import { shellLayout, searchMetrics, type SearchMetrics } from "../lib/shell-lay
 import { fadeTiming } from "../lib/shell-motion";
 import type { Confirmation } from "../components/panel";
 import type { ToastSink } from "../components/ui/toast";
-import { fileActionFailed, resultCommands, resultMenu, resultPath, type ResultActions } from "./result-menu";
+import { fileActionFailed, resultCommands, resultCommandKeys, resultMenu, resultPath, type ResultActions, type ResultCommand } from "./result-menu";
 import { ContentPreview, createPreview } from "./content-preview";
 import { resultIcons } from "./result-icon";
 import { highlightSegments } from "./highlights";
@@ -217,16 +217,14 @@ export function ResultsTable(props: { tab: SearchTab; label: Labels; language: s
     rename: beginName, confirm: props.confirm, language: props.language, toasts,
     revealLimit: (count, limit) => Locale.revealLimit(props.language, count, limit),
   };
-  const bindings = {
-    f2: "rename", delete: "remove", "ctrl+enter": "reveal", "alt+enter": "properties",
-    "ctrl+c": "copyPath", "ctrl+insert": "copyPath", "ctrl+shift+c": "copyPath", "ctrl+shift+n": "copyName",
-  } as const;
-  for (const [key, command] of Object.entries(bindings)) {
-    keymap.bind(key, () => {
-      if (props.blocked || contextMenu() || editing()) return;
-      const targets = props.tab.selectionTargets();
-      if (targets) resultCommands(targets, props.tab, props.label, actions)[command]?.();
-    }, { when: "notEditing", overFocused: true });
+  for (const [command, keys] of Object.entries(resultCommandKeys) as [ResultCommand, readonly string[]][]) {
+    for (const key of keys) {
+      keymap.bind(key, () => {
+        if (props.blocked || contextMenu() || editing()) return;
+        const targets = props.tab.selectionTargets();
+        if (targets) resultCommands(targets, props.tab, props.label, actions)[command]?.();
+      }, { when: "notEditing", overFocused: true });
+    }
   }
   return <View ref={node => { surface = node; }} class="flex-1" style={{ minHeight: 0 }}
     onLayout={() => syncDegraded(tab.rows())}
@@ -384,9 +382,9 @@ export function ResultsTable(props: { tab: SearchTab; label: Labels; language: s
       }}
       trigger={<View style={{ position: "absolute", left: menuAnchor().x, top: menuAnchor().y, width: 0, height: 0 }} />}>
       {menuItems()?.map((item, index) => "type" in item ? <MenuSeparator /> :
-        item.checked != null ? <MenuCheckboxItem testID={"context-menu-item-" + index} accessibilityLabel={item.label} checked={item.checked} disabled={item.disabled}
+        item.checked != null ? <MenuCheckboxItem testID={"context-menu-item-" + index} accessibilityLabel={item.label} checked={item.checked} disabled={item.disabled} shortcut={item.shortcut}
           onSelect={() => item.onSelect?.()}>{item.label}</MenuCheckboxItem> :
-        <MenuRow testID={"context-menu-item-" + index} accessibilityLabel={item.label} disabled={item.disabled} onSelect={() => item.onSelect?.()}>{item.label}</MenuRow>)}
+        <MenuRow testID={"context-menu-item-" + index} accessibilityLabel={item.label} disabled={item.disabled} shortcut={item.shortcut} onSelect={() => item.onSelect?.()}>{item.label}</MenuRow>)}
     </ContextMenu>
   </View>;
 }

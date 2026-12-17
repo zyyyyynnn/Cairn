@@ -117,20 +117,40 @@ export function resultCommands(targets: ResultTargets, tab: SearchTab, label: La
   };
 }
 
+export type ResultCommand = keyof ReturnType<typeof resultCommands>;
+
+/** Keyboard chords per result command: the first is shown in the context menu, the rest are aliases. */
+export const resultCommandKeys: Record<ResultCommand, readonly string[]> = {
+  open: [],
+  rename: ["f2"],
+  reveal: ["ctrl+enter"],
+  searchHere: [],
+  properties: ["alt+enter"],
+  copyPath: ["ctrl+c", "ctrl+insert", "ctrl+shift+c"],
+  copyName: ["ctrl+shift+n"],
+  remove: ["delete"],
+  restore: [],
+  restoreAll: [],
+  empty: [],
+};
+
 export function resultMenu(targets: ResultTargets, tab: SearchTab, label: Label, actions: ResultActions): MenuItem[] {
   const commands = resultCommands(targets, tab, label, actions);
   const bin = targets.target.binKey != null;
-  const item = (key: string, onSelect?: () => void): MenuItem => ({ label: label(key), disabled: !onSelect, onSelect });
-  const items = [item("ctx_open", commands.open)];
+  const item = (key: string, command: ResultCommand, onSelect?: () => void): MenuItem => {
+    const shortcut = resultCommandKeys[command][0];
+    return { label: label(key), disabled: !onSelect, onSelect, ...(shortcut !== undefined ? { shortcut } : {}) };
+  };
+  const items = [item("ctx_open", "open", commands.open)];
   if (bin) {
-    items.push(item("ctx_restore", commands.restore), item("ctx_restore_all", commands.restoreAll));
+    items.push(item("ctx_restore", "restore", commands.restore), item("ctx_restore_all", "restoreAll", commands.restoreAll));
   } else {
-    items.push(item("ctx_rename", commands.rename), item("ctx_open_path", commands.reveal),
-      item("ctx_search_in_dir", commands.searchHere));
+    items.push(item("ctx_rename", "rename", commands.rename), item("ctx_open_path", "reveal", commands.reveal),
+      item("ctx_search_in_dir", "searchHere", commands.searchHere));
   }
-  items.push(item(bin ? "ctx_copy_original_location" : "ctx_copy_path", commands.copyPath),
-    item("ctx_copy_name", commands.copyName), { type: "separator" },
-    item(bin ? "ctx_delete_permanently" : "ctx_delete", commands.remove), { type: "separator" },
-    bin ? item("ctx_empty_recycle_bin", commands.empty) : item("ctx_properties", commands.properties));
+  items.push(item(bin ? "ctx_copy_original_location" : "ctx_copy_path", "copyPath", commands.copyPath),
+    item("ctx_copy_name", "copyName", commands.copyName), { type: "separator" },
+    item(bin ? "ctx_delete_permanently" : "ctx_delete", "remove", commands.remove), { type: "separator" },
+    bin ? item("ctx_empty_recycle_bin", "empty", commands.empty) : item("ctx_properties", "properties", commands.properties));
   return items;
 }

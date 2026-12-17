@@ -133,6 +133,15 @@ test("whole bin commands ask about all items and allow cancellation", async () =
   }
 });
 
+test("row context menu shows the shortcut beside each bound command", async () => {
+  const app = await results("all");
+  await app.rightClick("id:result-row-0");
+  await app.waitFor("text:F2");
+  for (const label of ["Del", "Ctrl+Enter", "Alt+Enter", "Ctrl+C", "Ctrl+Shift+N"]) {
+    expect(app.shows("text:" + label)).toBe(true);
+  }
+});
+
 test("renaming one result keeps the name hint on a namesake in another folder", async () => {
   const app = await open("./result-name-hints.tsx", { platform: "windows", width: 800, height: 600, clock: {} });
   await app.rightClick("id:result-row-0");
