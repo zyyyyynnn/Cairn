@@ -19,6 +19,23 @@ test("query arrows enter the table and search shortcuts return to the input", as
   await app.waitFor("id:selected-count", { state: "gone" });
 });
 
+test("an input method composition holds global shortcuts until the query commits", async () => {
+  const app = await open("../../App.tsx", { platform: "windows", width: 1280, height: 800 });
+  await app.waitFor("id:search-input");
+  await app.compose("id:search-input", "cairn_nsh_migration.md");
+  await app.keyboard.press("ctrl+t");
+  expect(app.layout("id:search-tab-2")).toBeNull();
+  await app.keyboard.press("Enter");
+  await app.waitFor("cairn_nsh_migration.md");
+  await app.keyboard.press("ctrl+t");
+  await app.waitFor("id:search-tab-2");
+  await app.compose("id:search-input", "husky");
+  await app.keyboard.press("Escape");
+  expect(app.layout("id:search-tab-2")).not.toBeNull();
+  await app.keyboard.press("ctrl+w");
+  await app.waitFor("cairn_nsh_migration.md");
+});
+
 test("paging across a service boundary keeps the viewport and selection per tab", async () => {
   const app = await open("../../App.tsx", { platform: "windows", width: 1280, height: 800 });
   await app.waitFor("id:result-row-0");
