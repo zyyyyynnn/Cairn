@@ -12,6 +12,9 @@ const raisedPress = { ...raisedHover, background: { color: "foreground", alpha: 
 const primary = { background: "primary", border: null, borderBottom: null } as const;
 
 const cairn = defineTheme({
+  id: "cairn",
+  label: "Cairn",
+  accent: "theme",
   extends: winui.spec,
   tokens: {
     radius: { curve: "circular" },
@@ -21,9 +24,9 @@ const cairn = defineTheme({
     },
   },
   surfaces: {
-    overlay: { light: floating, dark: floating },
-    modal: { light: floating, dark: floating },
-    hint: { light: floating, dark: floating },
+    overlay: { material: null, light: floating, dark: floating },
+    modal: { material: null, light: floating, dark: floating },
+    hint: { material: null, light: floating, dark: floating },
     primary: { light: primary, dark: primary },
   },
   feedback: {
@@ -40,12 +43,11 @@ const cairn = defineTheme({
     list: { item: { hover, highlight: "accent" } },
   },
   motion: {
-    state: { duration: 150, easing: "decelerate" },
     fast: { duration: 150, easing: "decelerate" },
-    default: { duration: 180, easing: "decelerate" },
+    base: { duration: 180, easing: "decelerate" },
     slow: { duration: 200, easing: "decelerate" },
     presets: {
-      dialogEnter: { fromScale: 1, fromY: 0, fromBlur: 0, timing: "default", spring: false },
+      dialogEnter: { fromScale: 1, fromY: 0, fromBlur: 0, timing: "base", spring: false },
       popoverEnter: { fromScale: 1, fromY: 0, fromBlur: 0, timing: "fast", spring: false },
     },
   },

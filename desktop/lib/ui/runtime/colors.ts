@@ -1,7 +1,9 @@
 // Derived from NSH examples/nsh-gallery-ui (Apache-2.0, © Longbridge); modified. See NOTICE.
+
 import type { Tokens } from "nsh";
 import { token } from "nsh";
 
+import { replaceRelativeColors } from "../relative-color";
 import type { ColorExpr, Mode, ModeOrFlat, ToneColorKey } from "../schema";
 import { activeSpec, cache, isDark, readMode } from "./state";
 
@@ -36,6 +38,7 @@ export interface Palette {
   mutedForeground: string;
   primary: string;
   primaryForeground: string;
+  primaryInk: string;
   secondary: string;
   secondaryForeground: string;
   accent: string;
@@ -45,16 +48,10 @@ export interface Palette {
   input: string;
   ring: string;
   info: string;
-  infoForeground: string;
   success: string;
-  successForeground: string;
   warning: string;
-  warningForeground: string;
   destructive: string;
-  destructiveForeground: string;
   scrim: string;
-  media: string;
-  onMedia: string;
 }
 
 type ColorRole = keyof Palette;
@@ -70,6 +67,7 @@ const COLOR_TOKENS = {
   mutedForeground: "muted-foreground",
   primary: "primary",
   primaryForeground: "primary-foreground",
+  primaryInk: "primary-ink",
   secondary: "secondary",
   secondaryForeground: "secondary-foreground",
   accent: "accent",
@@ -79,27 +77,18 @@ const COLOR_TOKENS = {
   input: "input",
   ring: "ring",
   info: "info",
-  infoForeground: "info-foreground",
   success: "success",
-  successForeground: "success-foreground",
   warning: "warning",
-  warningForeground: "warning-foreground",
   destructive: "destructive",
-  destructiveForeground: "destructive-foreground",
   scrim: "scrim",
-  media: "media",
-  onMedia: "on-media",
 } as unknown as Record<ColorRole, keyof Tokens>;
 
 const INK_FALLBACKS: Partial<Record<ColorRole, ColorRole>> = {
+  primaryInk: "primary",
   cardForeground: "foreground",
   popoverForeground: "foreground",
   secondaryForeground: "foreground",
   accentForeground: "foreground",
-  infoForeground: "foreground",
-  successForeground: "foreground",
-  warningForeground: "foreground",
-  destructiveForeground: "foreground",
 };
 
 export const colors: Palette = tokenGetters(COLOR_TOKENS, INK_FALLBACKS);
@@ -125,12 +114,29 @@ export function resolveTokenAliases(value: string): string {
   return out;
 }
 
+const UNRESOLVED_OPEN = "\uE000";
+const UNRESOLVED_CLOSE = "\uE001";
+
 function aliases(value: string): string {
-  return value
-    .replace(relativeAlpha, (whole, name: string, a: string) => {
+  const kept: string[] = [];
+  const keep = (expression: string) => {
+    kept.push(expression);
+    return `${UNRESOLVED_OPEN}${kept.length - 1}${UNRESOLVED_CLOSE}`;
+  };
+  const oldAlpha = (whole: string, name: string, a: string) => {
+    const c = readToken(name);
+    return typeof c === "string" ? alpha(c, Number(a)) : whole;
+  };
+  const oldResolved = value.replace(relativeAlpha, oldAlpha);
+  const replaced = replaceRelativeColors(
+    oldResolved,
+    (name) => {
       const c = readToken(name);
-      return typeof c === "string" ? alpha(c, Number(a)) : whole;
-    })
+      return typeof c === "string" ? c : undefined;
+    },
+    keep,
+  );
+  const resolved = replaced
     .replace(/var\(--([a-z0-9-]+)\)/g, (whole, name: string) => {
       const c = readToken(name);
       return typeof c === "string" ? c : whole;
@@ -139,6 +145,10 @@ function aliases(value: string): string {
       const c = readToken(name);
       return typeof c === "string" ? c : whole;
     });
+  return resolved.replace(
+    new RegExp(`${UNRESOLVED_OPEN}(\\d+)${UNRESOLVED_CLOSE}`, "g"),
+    (_, i: string) => kept[Number(i)]!,
+  );
 }
 
 function resolveTintValue(role: "primary" | ToneColorKey, customAlpha?: number): string {
@@ -180,55 +190,35 @@ export const tints: Record<"primary" | ToneColorKey, string> = {
   },
 };
 
+export type Tone = "neutral" | "primary" | ToneColorKey;
+
 const PAIRED_INK = {
   secondary: "secondaryForeground",
   accent: "accentForeground",
-  info: "infoForeground",
-  success: "successForeground",
-  warning: "warningForeground",
-  destructive: "destructiveForeground",
-} as const satisfies Record<"secondary" | "accent" | ToneColorKey, ColorRole>;
+} as const satisfies Record<"secondary" | "accent", ColorRole>;
 
 export function pairedInk(
   fill: string | null | undefined,
-  role: "secondary" | "accent" | ToneColorKey,
+  role: "secondary" | "accent",
 ): string | undefined {
   if (fill === null || fill === undefined) return undefined;
   if (resolveColor(fill) !== resolveColor(colors[role])) return undefined;
   return colors[PAIRED_INK[role]];
 }
 
-const THEME_COLOR_TOKENS = new Set<string>([
-  "background",
-  "card",
-  "card-foreground",
-  "popover",
-  "popover-foreground",
-  "muted",
-  "foreground",
-  "muted-foreground",
-  "primary",
-  "primary-foreground",
-  "secondary",
-  "secondary-foreground",
-  "accent",
-  "accent-foreground",
-  "border",
-  "line",
-  "input",
-  "ring",
-  "info",
-  "info-foreground",
-  "success",
-  "success-foreground",
-  "warning",
-  "warning-foreground",
-  "destructive",
-  "destructive-foreground",
-  "scrim",
-  "media",
-  "on-media",
-]);
+export const toneColor = (tone: Tone): string =>
+  tone === "neutral"
+    ? colors.mutedForeground
+    : tone === "primary"
+      ? colors.primaryInk
+      : colors[tone];
+
+export const toneTint = (tone: Tone): string =>
+  tone === "neutral"
+    ? alpha(colors.mutedForeground, activeSpec().tokens.tintAlpha[isDark() ? "dark" : "light"])
+    : tints[tone];
+
+const THEME_COLOR_TOKENS = new Set<string>(Object.values(COLOR_TOKENS));
 
 export function resolveColor(
   expr: ModeOrFlat<ColorExpr | "none" | null> | undefined,
@@ -255,6 +245,8 @@ function resolveColor0(expr: ModeOrFlat<ColorExpr | "none" | null> | undefined):
   const unwrapped = readMode(expr);
   if (unwrapped === null || unwrapped === "none") return null;
   if (typeof unwrapped === "string") {
+    if (unwrapped === "primary-ink")
+      return (readToken(unwrapped) ?? readToken("primary")) as string;
     if (THEME_COLOR_TOKENS.has(unwrapped)) return readToken(unwrapped) as string;
     return resolveTokenAliases(unwrapped);
   }
@@ -262,10 +254,100 @@ function resolveColor0(expr: ModeOrFlat<ColorExpr | "none" | null> | undefined):
     return resolveTintValue(unwrapped.tint, unwrapped.alpha);
   }
   if ("color" in unwrapped) {
-    const base = THEME_COLOR_TOKENS.has(unwrapped.color)
-      ? (readToken(unwrapped.color) as string)
-      : resolveTokenAliases(unwrapped.color);
+    const base =
+      unwrapped.color === "primary-ink"
+        ? ((readToken("primary-ink") ?? readToken("primary")) as string)
+        : THEME_COLOR_TOKENS.has(unwrapped.color)
+          ? (readToken(unwrapped.color) as string)
+          : resolveTokenAliases(unwrapped.color);
     return unwrapped.alpha === undefined ? base : alpha(base, unwrapped.alpha);
   }
   return null;
+}
+
+function chartAt(index: 0 | 1 | 2 | 3 | 4): string {
+  const m = cache();
+  const cached = m.charts.get(index);
+  if (cached !== undefined) return cached;
+  const value = chartAt0(index);
+  m.charts.set(index, value);
+  return value;
+}
+
+function chartAt0(index: 0 | 1 | 2 | 3 | 4): string {
+  return [colors.primary, colors.info, colors.success, colors.warning, colors.destructive][index]!;
+}
+
+export const chart = {
+  get chart1() {
+    return chartAt(0);
+  },
+  get chart2() {
+    return chartAt(1);
+  },
+  get chart3() {
+    return chartAt(2);
+  },
+  get chart4() {
+    return chartAt(3);
+  },
+  get chart5() {
+    return chartAt(4);
+  },
+};
+
+export function identityColor(key: string): {
+  background: string;
+  foreground: string;
+  border: string;
+} {
+  const h = identityHue(key);
+  return isDark()
+    ? {
+        background: oklchHex(0.3, 0.05, h),
+        foreground: oklchHex(0.82, 0.11, h),
+        border: oklchHex(0.36, 0.06, h),
+      }
+    : {
+        background: oklchHex(0.97, 0.032, h),
+        foreground: oklchHex(0.5, 0.145, h),
+        border: oklchHex(0.89, 0.05, h),
+      };
+}
+
+const IDENTITY_HUES = 12;
+
+function fnv1a(text: string): number {
+  let h = 2166136261;
+  for (const c of text) {
+    h ^= c.codePointAt(0) ?? 0;
+    h = Math.imul(h, 16777619);
+  }
+  return h >>> 0;
+}
+
+function identityHue(key: string): number {
+  return (fnv1a(key) % IDENTITY_HUES) * (360 / IDENTITY_HUES);
+}
+
+function oklchHex(l: number, c: number, h: number): string {
+  const r = (h * Math.PI) / 180;
+  const a = c * Math.cos(r);
+  const b = c * Math.sin(r);
+  const l3 = (l + 0.3963377774 * a + 0.2158037573 * b) ** 3;
+  const m3 = (l - 0.1055613458 * a - 0.0638541728 * b) ** 3;
+  const s3 = (l - 0.0894841775 * a - 1.291485548 * b) ** 3;
+  const channel = (x: number) => {
+    const v = Math.min(1, Math.max(0, x));
+    const encoded = v <= 0.0031308 ? 12.92 * v : 1.055 * v ** (1 / 2.4) - 0.055;
+    return Math.round(encoded * 255)
+      .toString(16)
+      .padStart(2, "0");
+  };
+  return (
+    "#" +
+    channel(4.0767416621 * l3 - 3.3077115913 * m3 + 0.2309699292 * s3) +
+    channel(-1.2684380046 * l3 + 2.6097574011 * m3 - 0.3413193965 * s3) +
+    channel(-0.0041960863 * l3 - 0.7034186147 * m3 + 1.707614701 * s3)
+  );
 }

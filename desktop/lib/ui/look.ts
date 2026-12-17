@@ -1,6 +1,10 @@
 // Derived from NSH examples/nsh-gallery-ui (Apache-2.0, © Longbridge); modified. See NOTICE.
 
-import type { ImageStyle, TextStyle, ViewStyle } from "nsh";
+import type { AccessibilityState, ImageStyle, TextStyle, ViewProps, ViewStyle } from "nsh";
+
+import { type Live, read } from "./utils";
+
+export const selectionClass = "selection:bg-primary/25";
 
 export type PartMap = { [name: string]: string | null | undefined };
 
@@ -136,6 +140,14 @@ export function stateClass(classes: string | null | undefined, state: LookVarian
     .join(" ");
 }
 
+export function lookStateClass<T extends ViewStyle | TextStyle | ImageStyle>(
+  style: T | null | undefined,
+  on: boolean,
+  state?: LookState,
+): string {
+  return on ? lookClasses(style, state).class : "";
+}
+
 export function inkClass(color: TextStyle["color"], state?: LookState): string {
   return lookClasses({ color }, state).class;
 }
@@ -178,7 +190,7 @@ export function lookClasses<T extends ViewStyle | TextStyle | ImageStyle>(
   };
 }
 
-export type StrokeSide = "all" | "top" | "right" | "bottom" | "left" | "start" | "end";
+type StrokeSide = "all" | "top" | "right" | "bottom" | "left" | "start" | "end";
 
 const STROKE_KEYS = {
   all: "borderWidth",
@@ -192,4 +204,37 @@ const STROKE_KEYS = {
 
 export function strokeWidthClass(side: StrokeSide, width: number): string {
   return lookClasses({ [STROKE_KEYS[side]]: width } as ViewStyle).class;
+}
+
+export function hairlineSize(width: number, axis: "height" | "width" = "height"): string {
+  return `${axis === "height" ? "h" : "w"}-[${width}px]`;
+}
+
+export function arbitraryValue(value: string): string {
+  return value.replace(/\s+/g, "_");
+}
+
+type OrGetter<T> = Live<T | undefined>;
+
+export function stateProps(
+  state: OrGetter<AccessibilityState>,
+  options?: { decorative?: OrGetter<boolean>; accessibilityState?: OrGetter<AccessibilityState> },
+): Pick<
+  ViewProps,
+  "accessibilityState" | "accessibilityElementsHidden" | "importantForAccessibility"
+> {
+  return {
+    get accessibilityState() {
+      const own = read(state) ?? {};
+      const app = read(options?.accessibilityState);
+      return app ? { ...own, ...app } : own;
+    },
+    get accessibilityElementsHidden() {
+      return read(options?.decorative);
+    },
+    get importantForAccessibility() {
+      const decorative = read(options?.decorative);
+      return decorative === undefined ? undefined : decorative ? "no-hide-descendants" : "auto";
+    },
+  };
 }

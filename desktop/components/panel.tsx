@@ -3,11 +3,12 @@ import { Button } from "./ui/button";
 import { Dialog, DialogContent } from "./ui/dialog";
 
 export function Panel(props: {
-  name: string; width: number; close: () => void; onOpen?: () => void; locked?: boolean; style?: ViewStyle; children?: JSX.Element;
+  name: string; width: number; close: () => void; onOpen?: () => void; locked?: boolean; style?: ViewStyle; boxStyle?: ViewStyle; children?: JSX.Element;
 }) {
   return <Dialog open onOpen={props.onOpen} onOpenChange={open => { if (!open && !props.locked) props.close(); }}>
     <DialogContent accessibilityLabel={props.name} backdropTestID="panel-backdrop" width={props.width} scroll={false}
       closeOnEscape={!props.locked} closeOnBackdropPress={!props.locked}
+      boxStyle={props.boxStyle}
       style={{ padding: 0, overflow: "hidden", ...props.style }}>{props.children}</DialogContent>
   </Dialog>;
 }

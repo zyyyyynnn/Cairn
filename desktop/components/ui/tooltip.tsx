@@ -1,13 +1,14 @@
 // Derived from NSH examples/nsh-gallery-ui (Apache-2.0, © Longbridge); modified. See NOTICE.
 
 import type { Bounds, JSX, TextStyle, ViewStyle } from "nsh";
-import { signal, split } from "nsh";
+import { computed, linkedSignal, signal, split } from "nsh";
 import { Tooltip as BaseTooltip, type TooltipProps as BaseTooltipProps } from "nsh/base";
 
-import { font, surface, surfaceBorderWidth } from "../../lib/ui/theme";
+import { font, layerSurface, surfaceBorderWidth } from "../../lib/ui/theme";
 import { ShortcutHint } from "../shortcut-hint";
+import { layerMaterial } from "../../lib/ui/layer";
 import { joinClass, lookClasses } from "../../lib/ui/look";
-import { popInStyles, type PopupPositioning, type PopupSide } from "../../lib/ui/popup";
+import { popInStyles, type PopupAlign, type PopupPositioning, type PopupSide } from "../../lib/ui/popup";
 import { AsText } from "../../lib/ui/utils";
 
 export type TooltipContentProps = Omit<
@@ -19,18 +20,33 @@ export type TooltipContentProps = Omit<
     children?: string | JSX.Element;
   };
 
+export type TooltipBubbleOptions = {
+  shortcut?: string;
+  side?: PopupSide;
+  placement?: PopupSide;
+  align?: PopupAlign;
+  sideOffset?: number;
+  collisionPadding?: number;
+  class?: string;
+};
+
 export function TooltipContent(props: TooltipContentProps) {
   return <Bubble {...props} placement={props.side} offset={props.sideOffset} margin={props.collisionPadding} />;
 }
 
-export function tooltipBubble(label: string, options?: { shortcut?: string; placement?: PopupSide }): JSX.Element {
-  return <Bubble shortcut={options?.shortcut} placement={options?.placement}>{label}</Bubble>;
+export function tooltipBubble(label: string, options?: TooltipBubbleOptions): JSX.Element {
+  return <Bubble {...options}>{label}</Bubble>;
 }
 
-export function createScrollHints() {
+export function createScrollHints(reset?: () => unknown) {
   type State = { kind: "idle" | "scrolled" } | { kind: "hover" | "focus"; id: symbol };
-  const state = signal<State>({ kind: "idle" });
-  const onScroll = () => { if (state().kind !== "scrolled") state.set({ kind: "scrolled" }); };
+  const state = linkedSignal<State>(() => {
+    reset?.();
+    return { kind: "idle" };
+  });
+  const onScroll = () => {
+    if (state().kind !== "scrolled") state.set({ kind: "scrolled" });
+  };
   function Hint(props: Omit<TooltipContentProps, "open" | "defaultOpen" | "onOpenChange" | "onLayout">) {
     const id = Symbol();
     let frame: Bounds | undefined;
@@ -38,17 +54,24 @@ export function createScrollHints() {
       const current = state();
       return "id" in current && current.id === id;
     };
-    return <Bubble {...props} open={visible()} onLayout={({ bounds }) => {
-      if (!visible()) return;
-      if (frame && frame.size.height === bounds.size.height && frame.origin.y !== bounds.origin.y) onScroll();
-      frame = bounds;
-    }} onOpenChange={({ open, reason }) => {
-      frame = undefined;
-      if (!open) {
-        if (visible()) state.set({ kind: "idle" });
-      } else if (reason === "focus") state.set({ kind: "focus", id });
-      else if (state().kind !== "scrolled") state.set({ kind: "hover", id });
-    }} />;
+    return (
+      <Bubble
+        {...props}
+        open={visible()}
+        onLayout={({ bounds }) => {
+          if (!visible()) return;
+          if (frame && frame.size.height === bounds.size.height && frame.origin.y !== bounds.origin.y) onScroll();
+          frame = bounds;
+        }}
+        onOpenChange={({ open, reason }) => {
+          frame = undefined;
+          if (!open) {
+            if (visible()) state.set({ kind: "idle" });
+          } else if (reason === "focus") state.set({ kind: "focus", id });
+          else if (state().kind !== "scrolled") state.set({ kind: "hover", id });
+        }}
+      />
+    );
   }
   return {
     Hint,
@@ -61,26 +84,22 @@ export function createScrollHints() {
   };
 }
 
-function tooltipLook() {
-  return {
-    class: "flex-row items-center gap-2 rounded-(--radius-md) px-2 py-1",
-    style: {
-      get boxShadow() {
-        return surface("hint").style.boxShadow ?? "none";
-      },
-    } satisfies ViewStyle,
-  };
-}
-
-function bubbleColors(): string {
-  const look = surface("hint");
-  const edge = look.style.borderColor;
-  return lookClasses({
-    backgroundColor: look.style.backgroundColor,
+function tooltipLook(material: ViewStyle) {
+  const { backgroundColor, borderColor: edge, borderWidth: _borderWidth, ...rest } = material;
+  const face = lookClasses({
+    backgroundColor,
     borderColor: edge,
     borderWidth: surfaceBorderWidth(typeof edge === "string" ? edge : undefined),
-    color: look.ink,
-  }).class;
+    color: layerSurface("tooltip").ink,
+  });
+  return {
+    class: joinClass("flex-row items-center gap-2 rounded-(--radius-md) px-2 py-1", face.class),
+    style: {
+      ...rest,
+      ...(face.rest ?? {}),
+      boxShadow: material.boxShadow ?? "none",
+    } as ViewStyle,
+  };
 }
 
 function tooltipLabel(): TextStyle {
@@ -101,26 +120,45 @@ function Bubble(props: BubbleProps) {
     "side",
     "sideOffset",
     "collisionPadding",
+    "align",
+    "style",
+    "placement",
+    "offset",
+    "margin",
     "onOpenChange",
   ]);
   const shown = signal(false);
-  const look = tooltipLook();
-  const popIn = () => popInStyles(props.placement ?? props.side ?? "top");
+  const material = computed(() => layerMaterial("tooltip"));
+  const look = computed(() => tooltipLook(material().style));
+  const placement = () => props.placement ?? props.side ?? "top";
   return (
     <BaseTooltip
+      {...(material().popupMacos ? { macos: material().popupMacos } : {})}
+      {...(material().popupWindows ? { windows: material().popupWindows } : {})}
       {...rest}
-      onOpenChange={event => {
+      onOpenChange={(event) => {
         shown.set(event.open);
         props.onOpenChange?.(event);
       }}
-      class={joinClass(`${look.class} ${bubbleColors()}`, props.class)}
-      style={[look.style, popIn().style, props.style ?? null]}
-      startingStyle={props.startingStyle ?? popIn().starting}
+      placement={placement()}
+      align={props.align ?? "center"}
+      offset={props.offset ?? props.sideOffset}
+      margin={props.margin ?? props.collisionPadding}
+      class={joinClass(look().class, props.class)}
+      style={[look().style, props.style ?? null, popInStyles(placement()).style]}
+      startingStyle={props.startingStyle ?? popInStyles(placement()).starting}
+      endingStyle={props.endingStyle}
     >
       <AsText style={tooltipLabel()}>{props.children}</AsText>
-      <If when={props.shortcut}>{chord =>
-        <ShortcutHint chord={chord()} visible={props.open ?? shown()} ink={surface("hint").ink} />
-      }</If>
+      <If when={props.shortcut}>
+        {(chord) => (
+          <ShortcutHint
+            chord={chord()}
+            visible={props.open ?? shown()}
+            ink={layerSurface("tooltip").ink}
+          />
+        )}
+      </If>
     </BaseTooltip>
   );
 }

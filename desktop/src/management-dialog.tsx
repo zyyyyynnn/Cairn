@@ -335,7 +335,8 @@ function IndexJournal(props: DialogProps) {
   }, value => page.set(value));
   void refresh();
   return <Panel name={props.label("journal_dialog_title")} width={journalLayout.width} close={props.close}
-    style={{ ...dialogLayout.surface, marginTop: journalTop(page()?.entries.length ?? dialogLayout.visibleRows) }}>
+    style={dialogLayout.surface}
+    boxStyle={{ marginTop: journalTop(page()?.entries.length ?? dialogLayout.visibleRows) }}>
     <ManagementToolbar close={props.close} testID="journal-filter" value={keyword()}
         leading={<Icon testID="journal-filter-icon" icon={Search} size={journalLayout.searchSize} strokeWidth={1.7} class="shrink-0 text-muted-foreground" />}
         accessibilityLabel={props.label("settings_journal_keyword_label")} placeholder={props.label("settings_journal_keyword_label")}
@@ -348,7 +349,7 @@ function IndexJournal(props: DialogProps) {
         </If>
       </MenuTrigger>
         <MenuContent collisionPadding={8}><Each of={kinds}>{key =>
-          <MenuRadioItem testID={"journal-kind-" + key()} checked={kind() === key()} onSelect={() => kind.set(key())}>{kindName(key())}</MenuRadioItem>
+          <MenuRadioItem testID={"journal-kind-" + key()} value={key()} checked={kind() === key()} onSelect={() => kind.set(key())}>{kindName(key())}</MenuRadioItem>
         }</Each></MenuContent></Menu>
       <IconButton size="sm" icon={RefreshCw} accessibilityLabel={props.label("journal_dialog_refresh")} tooltip={tooltipBubble(props.label("journal_dialog_refresh"))} disabled={task.busy()} onPress={() => void refresh()} />
     </ManagementToolbar>

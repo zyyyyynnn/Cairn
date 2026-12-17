@@ -1,6 +1,6 @@
 import { effect, keymap, signal, Text, View } from "nsh";
 import type { ContentSnippet } from "cairn-native";
-import { Popover, PopoverContent, PopoverTrigger } from "../components/ui/popover";
+import { HoverCard, HoverCardContent, HoverCardTrigger } from "../components/ui/hover-card";
 import { feedback } from "../lib/ui/theme";
 import { highlightSegments } from "./highlights";
 import type { ResultRows } from "./search-rows";
@@ -60,16 +60,16 @@ export function ContentPreview(props: { preview: ReturnType<typeof createPreview
     return active?.row === props.row ? active : null;
   };
   const label = () => props.count > 1 ? props.label + " (" + props.count + ")" : props.label;
-  return <Popover openOnHover open={!!current()} openDelay={180} closeDelay={current()?.mode === "pinned" ? Infinity : 120}
+  return <HoverCard open={!!current()} openDelay={180} closeDelay={current()?.mode === "pinned" ? Infinity : 120}
     onOpenChange={(open, details) => props.preview.change(props.row, open, details.reason)}>
-    <PopoverTrigger>
+    <HoverCardTrigger>
       <View role="button" testID={"content-match-" + props.row} accessibilityLabel={label()}
         class={"shrink-0 rounded-sm px-1.5 py-0.5 focus-visible:bg-accent " + feedback.hoverClass + " " + feedback.pressClass}
         classList={{ "bg-accent": !!current() }} onPress={() => props.preview.pin(props.row)}>
         <Text class={current() ? "text-foreground" : "text-muted-foreground"} style={{ fontSize: shellLayout.labelSize }}>{label()}</Text>
       </View>
-    </PopoverTrigger>
-    <PopoverContent testID="content-preview" compact width={360} align="end" sideOffset={4} collisionPadding={8}
+    </HoverCardTrigger>
+    <HoverCardContent testID="content-preview" compact width={360} align="end" sideOffset={4} collisionPadding={8}
       class="bg-popover rounded-lg" style={{ gap: 8 }}>
       {current()?.snippets.map((snippet, index) =>
         <View class={index === 0 ? "" : "border-t border-line pt-2"}>
@@ -78,6 +78,6 @@ export function ContentPreview(props: { preview: ReturnType<typeof createPreview
               ? <Text class="text-foreground" style={{ fontWeight: "600" }}>{segment.text}</Text> : segment.text)}
           </Text>
         </View>)}
-    </PopoverContent>
-  </Popover>;
+    </HoverCardContent>
+  </HoverCard>;
 }

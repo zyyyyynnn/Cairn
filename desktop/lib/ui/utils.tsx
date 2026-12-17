@@ -14,7 +14,7 @@ export type Live<T> = T | (() => T);
 export const read = <T,>(v: Live<T> | undefined): T | undefined =>
   typeof v === "function" ? (v as () => T)() : v;
 
-export type AsTextProps = Omit<TextProps, "children"> & {
+type AsTextProps = Omit<TextProps, "children"> & {
   children?: string | number | JSX.Element;
 };
 
@@ -45,7 +45,6 @@ export function AsText(props: AsTextProps) {
   return (
     <>
       {(() => {
-        // Read children at the render site so style changes preserve child identity.
         return draw(props.children, props, extra);
       })()}
     </>
