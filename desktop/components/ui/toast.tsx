@@ -1,7 +1,7 @@
 // Derived from NSH examples/nsh-gallery-ui (Apache-2.0, © Longbridge); modified. See NOTICE.
 
 import { AnimatedValue, cleanup, effect, Overlay, reduceMotion, signal, Text, View } from "nsh";
-import { Toast, ToastManager, ToastStack, type ToastEntry } from "nsh/base";
+import { Toast, ToastManager, ToastStack, type ToastEntry, type ToastProps } from "nsh/base";
 import { Icon } from "nsh-icon";
 import { X } from "../../lib/icons";
 import { hasModalRoot, registerLayer } from "../../lib/ui/layer";
@@ -30,6 +30,10 @@ export type ToastMessage = {
 export type ToastSink = { show(message: ToastMessage): void; dismiss(id: string): void };
 type NoticeEntry = Pick<ToastEntry, "id" | "status"> & { message: ToastMessage };
 type ToastRecord = { message: ToastMessage; duration: number; start?: number };
+
+function toastRole(kind: ToastMessage["kind"]): ToastProps["role"] {
+  return kind === "error" ? "alert" : "status";
+}
 
 export function createToasts() {
   const manager = new ToastManager(stackMotion());
@@ -182,7 +186,7 @@ function Notice(props: ToastControls & { entry: NoticeEntry; front: boolean; inc
     return reduceMotion() ? "opacity-0" : "opacity-0 translate-y-2";
   }
   return <Toast testID={"toast-" + id} transitionStatus={props.entry.status}
-    accessibilityLabel={accessibleName()}
+    accessibilityLabel={accessibleName()} role={toastRole(message().kind)}
     startingClass={enter()}
     endingClass="opacity-0"
     swipingClass="transition-none" onDismissRequest={() => queue.dismiss(id)}

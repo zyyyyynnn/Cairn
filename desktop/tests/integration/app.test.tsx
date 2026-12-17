@@ -111,6 +111,7 @@ test("the closed tab toast restores its search, history and place between other 
   await app.press("id:close-tab-2");
   await app.clock!.runFor(250);
   expect(app.value("id:search-input")).toBe("");
+  expect(app.accessibility("id:toast-2")?.role).toBe("status");
   await app.press("id:toast-action-2");
   expect(app.value("id:search-input")).toBe("Cairn");
   expect(app.accessibility("id:match-case")?.selected).toBe(true);
