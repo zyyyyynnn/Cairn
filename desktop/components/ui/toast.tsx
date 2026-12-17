@@ -131,7 +131,7 @@ export function Toaster(props: ToastControls & { blocked: boolean }) {
       </ToastStack>
     </Overlay>
   </If>;
-  cleanup(registerLayer("toast", draw));
+  effect(() => { cleanup(registerLayer("toast", draw)); });
   return <>{() => (hasModalRoot() ? null : draw())}</>;
 }
 

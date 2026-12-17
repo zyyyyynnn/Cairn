@@ -14,9 +14,10 @@ import { SourceScopeMenu } from "./src/source-scope-menu";
 import { categories, SearchTab, type MatchFlag, type TabSnapshot } from "./src/search-tab";
 import { ConfirmationPanel, type Confirmation } from "./components/panel";
 import { ManagementPanel } from "./src/management-dialog";
-import { ResultsTable } from "./src/results-table";
+import { createTableModes, ResultsTable } from "./src/results-table";
 import { ResultColumns } from "./src/result-columns";
 import { WindowChrome, type SettingsPanel } from "./src/window-chrome";
+import { createTabStrip } from "./src/document-tabs";
 import { AboutPanel } from "./src/about-panel";
 import { createUpdates } from "./src/updates";
 import { windowPreferences, type WindowPreferences } from "./src/preferences";
@@ -63,10 +64,15 @@ function SearchWindow(preferences: WindowPreferences, desktop: ReturnType<typeof
   const rail = sidebarMotion(sidebar);
   const inputMode = signal<"blurred" | "query" | "composing">("blurred");
   const sourceMenu = signal(false);
-  const tableInteraction = signal(false);
   const panelWidth = () => windowSize().width - rail().panelLeft - shellLayout.panelInset;
-  const panelCorner = signal(0);
+  const tabStrip = createTabStrip({ tabs: () => tabs(), active: () => active(), sidebar: () => sidebar() });
   const layouts = { index: new ResultColumns(true, preferences), bin: new ResultColumns() };
+  const tableKey = computed(() => {
+    const tab = active();
+    return tab.id + "/" + (tab.location().category === "bin" ? "bin" : "index") + "/" + locale();
+  });
+  const tableAwaiting = computed(() => active().awaitingViewport());
+  const tableModes = createTableModes(() => tableKey() + "/" + tableAwaiting());
   const panel = signal<{ content: SettingsPanel | Confirmation; origin?: ViewRef } | null>(null);
   const dialog = () => panel()?.content;
   function showDialog(content: SettingsPanel | Confirmation, origin?: ViewRef) {
@@ -163,7 +169,7 @@ function SearchWindow(preferences: WindowPreferences, desktop: ReturnType<typeof
   }
   const inBin = () => active().location().category === "bin";
   const searchBlocked = () => dialog() != null || brandMenu() || sourceMenu() || inputMode() === "composing";
-  const suspended = () => searchBlocked() || tableInteraction();
+  const suspended = () => searchBlocked() || tableModes.busy();
   const shortcuts: [string, () => void][] = [
     ["ctrl+t", () => add()], ["ctrl+w", () => close(active().id)], ["ctrl+tab", () => cycle(1)], ["ctrl+\\", toggleSidebar],
     ["ctrl+shift+t", () => {
@@ -256,9 +262,9 @@ function SearchWindow(preferences: WindowPreferences, desktop: ReturnType<typeof
   });
   const count = computed(() => active().rows()?.current().length);
   return <View testID="search-window" class="flex-1 bg-background" onTouchStart={() => active().clearSelection()}>
-    <WindowChrome tabs={tabs()} active={active()} label={label} sidebar={sidebar()} toggleSidebar={toggleSidebar}
+    <WindowChrome tabs={tabs()} active={active()} label={label} strip={tabStrip} toggleSidebar={toggleSidebar}
       menuOpen={brandMenu()} setMenuOpen={open => brandMenu.set(open)} indexSettings={indexSettings}
-      panelCorner={value => panelCorner.set(value)} preferences={preferences} manage={showDialog}
+      preferences={preferences} manage={showDialog}
       add={() => add()} close={close} activate={activate} />
     <View class="flex-1 flex-row min-h-0">
       <View testID="sidebar-seat" accessibilityElementsHidden={!sidebar()}
@@ -274,7 +280,7 @@ function SearchWindow(preferences: WindowPreferences, desktop: ReturnType<typeof
           testID="category-bin" onPress={() => active().selectCategory("bin")} />
       </View></View>
       <View class="flex-1 min-w-0 mb-1 bg-card" style={{ overflow: "hidden", borderRadius: shellLayout.panelRadius,
-        marginRight: shellLayout.panelInset, borderTopLeftRadius: panelCorner() }}>
+        marginRight: shellLayout.panelInset, borderTopLeftRadius: tabStrip.panelCorner() }}>
         <View focusable={false} class="flex-row items-center gap-1 pr-1 mx-1 mt-1 rounded border bg-card"
           style={{ height: metrics().row, borderColor: colors.input, paddingLeft: shellLayout.searchFieldPaddingLeft }}>
           <SourceScopeMenu open={sourceMenu()} onOpenChange={open => sourceMenu.set(open)} sources={sources()} selected={active().location().source} label={label} refresh={refreshSources}
@@ -322,7 +328,7 @@ function SearchWindow(preferences: WindowPreferences, desktop: ReturnType<typeof
         <Each of={tables()} key={table => table.key}>{table =>
           <ResultsTable tab={table().tab} toasts={toasts} label={label} language={table().language} layout={table().layout}
             viewportWidth={panelWidth()} confirm={showDialog} blocked={searchBlocked()}
-            onInteraction={busy => tableInteraction.set(busy)} metrics={metrics()} queryFocused={inputMode() === "query"} blurQuery={() => searchInput?.blur()} />}</Each>
+            modes={tableModes} metrics={metrics()} queryFocused={inputMode() === "query"} blurQuery={() => searchInput?.blur()} />}</Each>
       </View>
     </View>
     <View testID="status-bar" class="flex-row items-center gap-1 px-2" style={{ height: metrics().row }}>

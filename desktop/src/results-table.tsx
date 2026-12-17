@@ -1,4 +1,4 @@
-import { AnimatedValue, cleanup, computed, effect, keymap, PanResponder, pixelRatio, reduceMotion, signal, Text, untracked, View, windowSize, type ViewRef } from "nsh";
+import { AnimatedValue, cleanup, computed, effect, keymap, linkedSignal, PanResponder, pixelRatio, reduceMotion, signal, Text, untracked, View, windowSize, type ViewRef } from "nsh";
 import { ContextMenu } from "nsh/base";
 import type { MenuItem } from "nsh/desktop";
 import { Locale, Shell, type SearchRow } from "cairn-native";
@@ -61,31 +61,48 @@ function ResultsReveal(props: { tab: SearchTab; top: number }) {
     }} />;
 }
 
+export type TableEdit = { row: SearchRow; stage: "editing" | "saving" };
+export type TableMenu = {
+  items: MenuItem[]; point: { x: number; y: number }; origin: { x: number; y: number };
+  outer: { width: number; height: number } | null;
+};
+
+export function createTableModes(reset: () => unknown) {
+  const editing = linkedSignal<TableEdit | null>(() => { reset(); return null; });
+  const contextMenu = linkedSignal<TableMenu | null>(() => { reset(); return null; });
+  const busy = computed(() => editing() !== null || contextMenu() !== null);
+  return { editing, contextMenu, busy };
+}
+export type TableModes = ReturnType<typeof createTableModes>;
+
 export function ResultsTable(props: { tab: SearchTab; label: Labels; language: string; layout: ResultColumns; viewportWidth: number;
-  toasts: ToastSink; confirm: (request: Confirmation) => void; blocked: boolean; metrics?: SearchMetrics; onInteraction?: (busy: boolean) => void; queryFocused?: boolean; blurQuery?: () => void;
+  toasts: ToastSink; confirm: (request: Confirmation) => void; blocked: boolean; metrics?: SearchMetrics; modes: TableModes; queryFocused?: boolean; blurQuery?: () => void;
 }) {
   const tab = untracked(() => props.tab);
   const metrics = () => props.metrics ?? standardMetrics;
-  const { Hint, onScroll, onMouseMove } = createScrollHints();
+  const awaiting = computed(() => props.tab.awaitingViewport());
+  const { Hint, onScroll, onMouseMove } = createScrollHints(() => awaiting());
   const toasts = props.toasts;
-  const degraded = computed(() => tab.rows()?.propertyIndexDisabled === true);
-  effect(() => {
-    if (degraded()) toasts.show({ id: "property-index", kind: "warning", title: props.label("query_degraded_property_index") });
+  let degradedShown = false;
+  const syncDegraded = (rows: ReturnType<SearchTab["rows"]>) => {
+    const degraded = rows?.propertyIndexDisabled === true;
+    if (degraded === degradedShown) return;
+    degradedShown = degraded;
+    if (degraded) toasts.show({ id: "property-index", kind: "warning", title: props.label("query_degraded_property_index") });
     else toasts.dismiss("property-index");
-  });
+  };
+  cleanup(tab.onResult(result => {
+    syncDegraded(typeof result === "object" && "current" in result ? result : undefined);
+  }));
   cleanup(() => {
-    toasts.dismiss("property-index");
+    if (degradedShown) {
+      degradedShown = false;
+      toasts.dismiss("property-index");
+    }
     toasts.dismiss("rename-" + tab.id);
   });
   const range = signal({ start: tab.firstVisibleRow, end: tab.firstVisibleRow + 40 });
-  type Edit = { row: SearchRow; stage: "editing" | "saving" };
-  const editing = signal<Edit | null>(null);
-  const contextMenu = signal<{
-    items: MenuItem[]; point: { x: number; y: number }; origin: { x: number; y: number };
-    outer: { width: number; height: number } | null;
-  } | null>(null);
-  effect(() => props.onInteraction?.(!!editing() || !!contextMenu()));
-  cleanup(() => props.onInteraction?.(false));
+  const { editing, contextMenu } = props.modes;
   const menuItems = computed(() => contextMenu()?.items);
   const menuAnchor = computed(() => {
     const menu = contextMenu();
@@ -114,12 +131,6 @@ export function ResultsTable(props: { tab: SearchTab; label: Labels; language: s
     if (untracked(() => rows.current().length)) table.scrollToRow(tab.firstVisibleRow);
   });
   const closeContextMenu = () => { contextMenu.set(null); table?.clearMenuTarget(); };
-  effect(() => {
-    if (!tab.awaitingViewport()) return;
-    closeContextMenu();
-    editing.set(null);
-    onScroll();
-  });
   keymap.bind("ctrl+a", () => {
     if (props.blocked || contextMenu() || editing()) return;
     const selection = props.tab.selectAllLoaded();
@@ -218,6 +229,7 @@ export function ResultsTable(props: { tab: SearchTab; label: Labels; language: s
     }, { when: "notEditing", overFocused: true });
   }
   return <View ref={node => { surface = node; }} class="flex-1" style={{ minHeight: 0 }}
+    onLayout={() => syncDegraded(tab.rows())}
     onWheel={onScroll} onMouseMove={onMouseMove}
     onTouchStart={event => event.stopPropagation()}
     onMouseUp={event => {
@@ -362,6 +374,7 @@ export function ResultsTable(props: { tab: SearchTab; label: Labels; language: s
       popupStyle={menuPopup().popupStyle} popupStartingStyle={menuPopup().popupStartingStyle}
       backdropStyle={menuPopup().backdropStyle}
       onOpenChange={event => { if (!event.open) closeContextMenu(); }}
+      onClose={() => table?.clearMenuTarget()}
       onPosition={event => {
         const menu = contextMenu();
         if (!menu) return;

@@ -4,7 +4,7 @@ import { Locale, type SearchClient, type SearchRow } from "cairn-native";
 import { ResultColumns } from "../src/result-columns";
 import { ConfirmationPanel, type Confirmation } from "../components/panel";
 import { createToasts, Toaster } from "../components/ui/toast";
-import { ResultsTable } from "../src/results-table";
+import { createTableModes, ResultsTable } from "../src/results-table";
 import { SearchTab } from "../src/search-tab";
 
 const snippets = [
@@ -41,6 +41,7 @@ function recoveringClient(): SearchClient {
 
 mount(() => {
   const toasts = createToasts();
+  const modes = createTableModes(() => "fixture");
   const tab = new SearchTab(host.params.recovery || host.params.degraded ? recoveringClient() : undefined);
   const dialog = signal<Confirmation | null>(null);
   const applied = signal(0);
@@ -54,7 +55,7 @@ mount(() => {
   });
   if (host.params.recovery || host.params.degraded) tab.reload();
   return <Window id="main" title="Cairn">
-    <ResultsTable toasts={toasts} tab={tab} layout={new ResultColumns()} viewportWidth={content ? 1280 : 800}
+    <ResultsTable toasts={toasts} tab={tab} modes={modes} layout={new ResultColumns()} viewportWidth={content ? 1280 : 800}
       label={label} language={language}
       confirm={request => dialog.set({ ...request, apply: async () => { applied.update(count => count + 1); } })}
       blocked={dialog() != null} />

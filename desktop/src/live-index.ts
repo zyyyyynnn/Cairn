@@ -1,4 +1,4 @@
-import { cleanup, computed, effect, signal, untracked } from "nsh";
+import { cleanup, computed, effect, linkedSignal, signal } from "nsh";
 import type { IndexClient, VolumeIssue } from "cairn-native";
 import type { SearchTab } from "./search-tab";
 
@@ -7,26 +7,28 @@ type Observation = { version: string; loading: boolean };
 export function bindLiveIndex(index: IndexClient, active: () => SearchTab, visible: () => boolean,
   blocked: () => boolean, alert: (drive: string, issue: VolumeIssue) => void) {
   const indexed = computed(() => visible() && active().location().category !== "bin");
-  const stopped = signal<{ rows: ReturnType<SearchTab["rows"]> } | undefined>(undefined);
+  const failed = signal<{ rows: ReturnType<SearchTab["rows"]> } | undefined>(undefined);
   const listeningEnabled = computed(() => {
     if (!indexed()) return false;
-    const failure = stopped();
+    const failure = failed();
     if (!failure) return true;
     const rows = active().rows();
     return rows != null && rows !== failure.rows;
   });
-  const latest = signal<Observation | undefined>(undefined);
+  const latest = linkedSignal<Observation | undefined>(() => {
+    listeningEnabled();
+    return undefined;
+  });
   const applied = new WeakMap<SearchTab, Observation>();
   let lastRefresh = -Infinity;
 
   effect(() => {
     if (!listeningEnabled()) return;
-    stopped.set(undefined);
     let listening = true;
     const disconnected = (reason: string) => {
       if (!listening) return;
       console.error(reason);
-      stopped.set({ rows: untracked(() => active().rows()) });
+      failed.set({ rows: active().rows() });
     };
     const watch = index.watch((version, loading) => {
       if (listening) latest.set({ version, loading });
@@ -35,7 +37,6 @@ export function bindLiveIndex(index: IndexClient, active: () => SearchTab, visib
     }, disconnected).catch(error => disconnected(String(error)));
     cleanup(() => {
       listening = false;
-      latest.set(undefined);
       void watch.then(subscription => subscription?.dispose());
     });
   });
@@ -58,11 +59,11 @@ export function bindLiveIndex(index: IndexClient, active: () => SearchTab, visib
       const update = latest()!;
       applied.set(tab, update);
       lastRefresh = performance.now();
-      untracked(() => void tab.refreshLive(() => {
+      void tab.refreshLive(() => {
         if (available(tab)) return true;
         applied.delete(tab);
         return false;
-      }));
+      });
     }, delay);
     cleanup(() => clearTimeout(timer));
   });

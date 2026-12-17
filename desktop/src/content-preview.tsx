@@ -1,4 +1,4 @@
-import { effect, keymap, signal, Text, View } from "nsh";
+import { keymap, linkedSignal, Text, View } from "nsh";
 import type { ContentSnippet } from "cairn-native";
 import { HoverCard, HoverCardContent, HoverCardTrigger } from "../components/ui/hover-card";
 import { feedback } from "../lib/ui/theme";
@@ -15,22 +15,27 @@ interface Preview {
 }
 
 export function createPreview(tab: () => SearchTab, range: () => { start: number; end: number }, blocked: () => boolean) {
-  const active = signal<Preview | null>(null);
-  effect(() => {
-    const current = active();
-    if (!current) return;
-    if (blocked() || tab().rows() !== current.rows || current.row < range().start || current.row >= range().end ||
-      (current.mode === "pinned" && tab().selected() !== current.row)) active.set(null);
+  let requested: Preview | null = null;
+  const setActive = (next: Preview | null) => { requested = next; active.set(next); };
+  const active = linkedSignal<Preview | null>(() => {
+    const request = requested;
+    if (!request) return null;
+    if (blocked() || tab().rows() !== request.rows || request.row < range().start || request.row >= range().end ||
+      (request.mode === "pinned" && tab().selected() !== request.row)) {
+      requested = null;
+      return null;
+    }
+    return request;
   });
   const show = (row: number, mode: Preview["mode"]) => {
     const rows = tab().rows();
     if (blocked() || !rows?.preview) return;
     const snippets = rows.preview(row);
-    if (snippets.length) active.set({ rows, row, mode, snippets });
+    if (snippets.length) setActive({ rows, row, mode, snippets });
   };
   const toggle = (row: number) => {
     const current = active();
-    if (current?.row === row && current.mode === "pinned") active.set(null);
+    if (current?.row === row && current.mode === "pinned") setActive(null);
     else show(row, "pinned");
   };
   keymap.bind("alt+space", () => {
@@ -48,7 +53,7 @@ export function createPreview(tab: () => SearchTab, range: () => { start: number
       if (open) {
         if (current?.mode !== "pinned") show(row, "hover");
       } else if (current?.row === row && (current.mode !== "pinned" || (reason !== "hover" && reason !== "focus"))) {
-        active.set(null);
+        setActive(null);
       }
     },
   };
