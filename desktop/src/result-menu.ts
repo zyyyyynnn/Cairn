@@ -26,6 +26,7 @@ export type ResultActions = {
   rename: (row: SearchRow) => void;
   confirm: (request: Confirmation) => void;
   language: string;
+  blocked: () => boolean;
   revealLimit: (count: number, limit: number) => string;
 };
 
@@ -100,7 +101,10 @@ export function resultCommands(targets: ResultTargets, tab: SearchTab, label: La
   };
   function command(run?: () => unknown) {
     if (!run) return undefined;
-    return () => { void Promise.resolve().then(run).catch(error => fileActionFailed(actions.toasts, label, error)); };
+    return () => {
+      if (actions.blocked()) return;
+      void Promise.resolve().then(run).catch(error => fileActionFailed(actions.toasts, label, error));
+    };
   }
   return {
     open: command(row.payload === "" ? undefined : () => Shell.open(row.payload ?? path)),

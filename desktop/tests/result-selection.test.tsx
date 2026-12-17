@@ -147,7 +147,19 @@ test("a shift span over four million rows stays spans and the menu reads only he
   expect(tab.selectedIntervals()).toEqual([[0, 4_000_127]]);
 });
 
-const actions = { toasts: { show: (_message: ToastMessage) => {}, dismiss: () => {} }, language: "en-US", revealLimit: revealNotice, rename: () => {}, confirm: () => {} };
+const actions = { toasts: { show: (_message: ToastMessage) => {}, dismiss: () => {} }, language: "en-US", blocked: () => false, revealLimit: revealNotice, rename: () => {}, confirm: () => {} };
+
+test("result commands refuse to run while the table is blocked", async () => {
+  const tab = fictionalTab(fakeRows(1, new Set([0])));
+  const row = fictionalRow(0);
+  const confirmations: Confirmation[] = [];
+  const commands = resultCommands({ target: row, rows: [row] }, tab, key => key, {
+    ...actions, blocked: () => true, confirm: request => confirmations.push(request),
+  });
+  commands.remove!();
+  await Promise.resolve();
+  expect(confirmations).toEqual([]);
+});
 
 test("rename operates on the sole selected row even when another row has focus", async () => {
   const tab = fictionalTab(fakeRows(20, new Set(Array.from({ length: 20 }, (_, i) => i))));

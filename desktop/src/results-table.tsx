@@ -179,6 +179,7 @@ export function ResultsTable(props: { tab: SearchTab; label: Labels; language: s
   });
   const preview = createPreview(() => props.tab, range, () => props.blocked || !!contextMenu() || !!editing());
   const open = (index: number) => {
+    if (props.blocked) return;
     const row = source()?.at(index).result;
     if (!row) return;
     if (row.payload === "") return;
@@ -214,7 +215,7 @@ export function ResultsTable(props: { tab: SearchTab; label: Labels; language: s
     }
   };
   const actions: ResultActions = {
-    rename: beginName, confirm: props.confirm, language: props.language, toasts,
+    rename: beginName, confirm: props.confirm, language: props.language, toasts, blocked: () => props.blocked,
     revealLimit: (count, limit) => Locale.revealLimit(props.language, count, limit),
   };
   for (const [command, keys] of Object.entries(resultCommandKeys) as [ResultCommand, readonly string[]][]) {
@@ -260,7 +261,7 @@ export function ResultsTable(props: { tab: SearchTab; label: Labels; language: s
       props.layout.order.set(props.layout.order().map(key => hidden.includes(key) ? key : order[shown++] as Column));
     }}
     onContextMenu={async event => {
-      if (tab.awaitingViewport()) return;
+      if (props.blocked || tab.awaitingViewport()) return;
       let items: MenuItem[] | undefined;
       if (event.row != null) {
         const row = source()?.at(event.row).result;
