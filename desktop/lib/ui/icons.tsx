@@ -1,4 +1,5 @@
 // Built-in UI icon paths derived from lucide (ISC). See NOTICE.
+
 import { Canvas, Image, Path2D, Text } from "nsh";
 
 import { terminal } from "./theme";
@@ -35,7 +36,7 @@ type IconElement = IconNode[number];
 
 type IconPathOf<P> = (d: string) => P;
 
-export interface IconCanvas<P> {
+interface IconCanvas<P> {
   beginPath(): void;
   moveTo(x: number, y: number): void;
   lineTo(x: number, y: number): void;
@@ -115,7 +116,6 @@ function drawElement<P>(
       );
       break;
     case "rect":
-
       canvas.roundRect(
         attrNumber(attrs, "x"),
         attrNumber(attrs, "y"),
@@ -149,7 +149,7 @@ function svgElement(tag: string, attrs: IconNode[number][1]) {
   return `<${tag} ${written}/>`;
 }
 
-export type IconImageOptions = {
+type IconImageOptions = {
   weight?: number;
   ink?: string;
 };
@@ -250,7 +250,7 @@ export function IconLabel(props: { label: string } & Omit<IconProps, "fill">) {
   );
 }
 
-const TEMPLATE_INK = "#000";
+const TEMPLATE_INK = "#000"; // color: template ink a drawing is recoloured from, never painted
 
 export function CheckMark(props: { size?: number; tint: string; weight?: number }) {
   return (

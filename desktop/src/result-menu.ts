@@ -26,6 +26,7 @@ export type ResultActions = {
   rename: (row: SearchRow) => void;
   confirm: (request: Confirmation) => void;
   language: string;
+  blocked: () => boolean;
   revealLimit: (count: number, limit: number) => string;
 };
 
@@ -100,10 +101,13 @@ export function resultCommands(targets: ResultTargets, tab: SearchTab, label: La
   };
   function command(run?: () => unknown) {
     if (!run) return undefined;
-    return () => { void Promise.resolve().then(run).catch(error => fileActionFailed(actions.toasts, label, error)); };
+    return () => {
+      if (actions.blocked()) return;
+      void Promise.resolve().then(run).catch(error => fileActionFailed(actions.toasts, label, error));
+    };
   }
   return {
-    open: command(row.payload === "" ? undefined : () => Shell.open(row.payload ?? path)),
+    open: command(row.payload === "" ? undefined : () => openResult(row, actions.language)),
     rename: command(!bin && renameTarget ? () => actions.rename(renameTarget) : undefined),
     reveal: command(bin ? undefined : reveal),
     searchHere: command(bin ? undefined : searchHere),
@@ -117,20 +121,51 @@ export function resultCommands(targets: ResultTargets, tab: SearchTab, label: La
   };
 }
 
+export type ResultCommand = keyof ReturnType<typeof resultCommands>;
+
+export type ResultCommandBinding = {
+  readonly keys: readonly string[];
+  readonly hint?: string;
+};
+
+/** Key bindings and context-menu hints per result command; activation-only hints are not bound globally. */
+export const resultCommandBindings: Record<ResultCommand, ResultCommandBinding> = {
+  open: { keys: [], hint: "enter" },
+  rename: { keys: ["f2"] },
+  reveal: { keys: ["ctrl+enter"] },
+  searchHere: { keys: [] },
+  properties: { keys: ["alt+enter"] },
+  copyPath: { keys: ["ctrl+c", "ctrl+insert", "ctrl+shift+c"] },
+  copyName: { keys: ["ctrl+shift+n"] },
+  remove: { keys: ["delete"] },
+  restore: { keys: [] },
+  restoreAll: { keys: [] },
+  empty: { keys: [] },
+};
+
+export function openResult(row: SearchRow, language: string): Promise<void> | undefined {
+  if (row.payload === "") return undefined;
+  return Shell.open(row.payload ?? resultPath(row), language);
+}
+
 export function resultMenu(targets: ResultTargets, tab: SearchTab, label: Label, actions: ResultActions): MenuItem[] {
   const commands = resultCommands(targets, tab, label, actions);
   const bin = targets.target.binKey != null;
-  const item = (key: string, onSelect?: () => void): MenuItem => ({ label: label(key), disabled: !onSelect, onSelect });
-  const items = [item("ctx_open", commands.open)];
+  const item = (key: string, command: ResultCommand, onSelect?: () => void): MenuItem => {
+    const binding = resultCommandBindings[command];
+    const shortcut = binding.hint ?? binding.keys[0];
+    return { label: label(key), disabled: !onSelect, onSelect, ...(shortcut !== undefined ? { shortcut } : {}) };
+  };
+  const items = [item("ctx_open", "open", commands.open)];
   if (bin) {
-    items.push(item("ctx_restore", commands.restore), item("ctx_restore_all", commands.restoreAll));
+    items.push(item("ctx_restore", "restore", commands.restore), item("ctx_restore_all", "restoreAll", commands.restoreAll));
   } else {
-    items.push(item("ctx_rename", commands.rename), item("ctx_open_path", commands.reveal),
-      item("ctx_search_in_dir", commands.searchHere));
+    items.push(item("ctx_rename", "rename", commands.rename), item("ctx_open_path", "reveal", commands.reveal),
+      item("ctx_search_in_dir", "searchHere", commands.searchHere));
   }
-  items.push(item(bin ? "ctx_copy_original_location" : "ctx_copy_path", commands.copyPath),
-    item("ctx_copy_name", commands.copyName), { type: "separator" },
-    item(bin ? "ctx_delete_permanently" : "ctx_delete", commands.remove), { type: "separator" },
-    bin ? item("ctx_empty_recycle_bin", commands.empty) : item("ctx_properties", commands.properties));
+  items.push(item(bin ? "ctx_copy_original_location" : "ctx_copy_path", "copyPath", commands.copyPath),
+    item("ctx_copy_name", "copyName", commands.copyName), { type: "separator" },
+    item(bin ? "ctx_delete_permanently" : "ctx_delete", "remove", commands.remove), { type: "separator" },
+    bin ? item("ctx_empty_recycle_bin", "empty", commands.empty) : item("ctx_properties", "properties", commands.properties));
   return items;
 }

@@ -46,6 +46,7 @@ test("F2 selects the stem and a rejected name stays editable", async () => {
   await app.keyboard.press("Enter");
   await app.waitFor("Windows reserves this name. Choose a different name.");
   expect(app.shows("id:toast-rename-1")).toBe(true);
+  expect(app.accessibility("id:toast-rename-1")?.role).toBe("alert");
   expect(app.shows("id:toast-action-rename-1")).toBe(false);
   expect(app.enabled("id:rename-result")).toBe(true);
   expect(app.value("id:rename-result")).toBe("CON.txt");
@@ -62,6 +63,7 @@ test("toast limits keep one notice per operation and leave results available", a
   await app.waitFor("已达到选择上限");
   await app.keyboard.press("ctrl+a");
   expect(app.count("id:toast-selection-limit")).toBe(1);
+  expect(app.accessibility("id:toast-selection-limit")?.role).toBe("status");
   await app.keyboard.press("ctrl+enter");
   await app.waitFor("未打开文件夹");
   expect(app.shows("id:toast-selection-limit")).toBe(true);
@@ -130,6 +132,15 @@ test("whole bin commands ask about all items and allow cancellation", async () =
     await app.press("id:confirm-cancel");
     await app.waitFor("id:confirmation", { state: "gone" });
     await app.waitFor("applied=0");
+  }
+});
+
+test("row context menu shows the shortcut beside each bound command", async () => {
+  const app = await results("all");
+  await app.rightClick("id:result-row-0");
+  await app.waitFor("text:F2");
+  for (const label of ["Enter", "Del", "Ctrl+Enter", "Alt+Enter", "Ctrl+C", "Ctrl+Shift+N"]) {
+    expect(app.shows("text:" + label)).toBe(true);
   }
 });
 

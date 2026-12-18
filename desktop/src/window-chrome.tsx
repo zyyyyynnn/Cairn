@@ -1,10 +1,10 @@
-import { effect, reduceMotion, signal, View, type ViewRef, type ViewStyle } from "nsh";
+import { reduceMotion, signal, View, type ViewRef, type ViewStyle } from "nsh";
 import { Icon } from "nsh-icon";
 import { ArrowLeft, ArrowRight, ChevronDown, ChevronUp, PanelLeftClose } from "../lib/icons";
 import { IconButton } from "../components/ui/button";
 import { Menu, MenuContent, MenuCheckboxItem, MenuItem, MenuRadioItem, MenuSeparator, MenuSub, MenuSubContent, MenuSubTrigger, MenuTrigger } from "../components/ui/menu";
 import { TitleBar } from "../components/title-bar";
-import { DocumentTabs, type DocumentTab } from "./document-tabs";
+import { DocumentTabs, type DocumentTab, type TabStrip } from "./document-tabs";
 import { Brand, DesktopShell } from "cairn-native";
 import { Wordmark } from "./wordmark";
 import { IndexSettingsMenu, type IndexControls } from "./index-settings";
@@ -35,8 +35,7 @@ function BrandChevron(props: { open: boolean }) {
 }
 
 export function WindowChrome(props: {
-  tabs: DocumentTab[]; active: DocumentTab; label: Label; sidebar: boolean;
-  panelCorner: (value: number) => void; preferences: WindowPreferences;
+  tabs: DocumentTab[]; active: DocumentTab; label: Label; strip: TabStrip; preferences: WindowPreferences;
   indexSettings: IndexControls; manage: (which: SettingsPanel | Confirmation, origin?: ViewRef) => void;
   menuOpen: boolean; setMenuOpen: (open: boolean) => void;
   toggleSidebar: () => void; activate: (id: string) => void; add: () => void; close: (id: string) => void;
@@ -44,15 +43,14 @@ export function WindowChrome(props: {
   const settings = props.preferences;
   const brand = "data:image/svg+xml," + encodeURIComponent(Brand.mark());
   const autostart = signal<boolean | null>(null);
-  effect(() => {
-    if (!props.menuOpen) return;
+  function refreshAutostart() {
     try {
       autostart.set(DesktopShell.autostart());
     } catch (reason) {
       autostart.set(null);
       settings.error.set(String(reason));
     }
-  });
+  }
   function toggleAutostart() {
     const enabled = !autostart();
     try {
@@ -67,7 +65,7 @@ export function WindowChrome(props: {
   let selectedPanel: SettingsPanel | Confirmation | null = null;
   return <TitleBar contentClass="flex-row items-center" contentStyle={{ paddingHorizontal: 0, paddingLeft: 4, gap: 4 }} style={{ height: shellLayout.titleHeight, minHeight: shellLayout.titleHeight, borderBottomWidth: 0, backgroundColor: colors.background }}>
     <View class="flex-row items-center" style={{ width: shellLayout.sidebarWidth - 8 }}>
-      <Menu open={props.menuOpen} onOpenChange={props.setMenuOpen} onClose={() => {
+      <Menu open={props.menuOpen} onOpenChange={props.setMenuOpen} onOpen={refreshAutostart} onClose={() => {
         if (selectedPanel) props.manage(selectedPanel, trigger);
         selectedPanel = null;
       }}>
@@ -84,26 +82,26 @@ export function WindowChrome(props: {
         <MenuContent testID="brand-menu-content" minWidth={128} collisionPadding={8}>
           <MenuSub><MenuSubTrigger testID="brand-theme">{props.label("settings_theme_label")}</MenuSubTrigger>
             <MenuSubContent><Each of={["system", "light", "dark"] as const}>{item =>
-              <MenuRadioItem testID={"brand-theme-" + item()} checked={settings.scheme() === item()} onSelect={() => settings.setScheme(item())}>
+              <MenuRadioItem testID={"brand-theme-" + item()} value={item()} checked={settings.scheme() === item()} onSelect={() => settings.setScheme(item())}>
                 {props.label("settings_theme_" + item())}
               </MenuRadioItem>}</Each></MenuSubContent>
           </MenuSub>
           <MenuSub><MenuSubTrigger testID="brand-zoom">{props.label("settings_zoom_label")}</MenuSubTrigger>
             <MenuSubContent><Each of={zoomChoices}>{item =>
-              <MenuRadioItem testID={"brand-zoom-" + item()[0]} checked={settings.zoom() === item()[1]}
+              <MenuRadioItem testID={"brand-zoom-" + item()[0]} value={item()[0]} checked={settings.zoom() === item()[1]}
                 onSelect={() => settings.setZoom(item()[1])}>
                 {props.label("settings_zoom_" + item()[0])}
               </MenuRadioItem>}</Each></MenuSubContent>
           </MenuSub>
           <MenuSub><MenuSubTrigger testID="brand-language">{props.label("settings_language_label")}</MenuSubTrigger>
             <MenuSubContent><Each of={["system", "zh-CN", "en-US"]}>{item =>
-              <MenuRadioItem testID={"brand-language-" + item()} checked={settings.language() === item()} onSelect={() => settings.setLanguage(item())}>
+              <MenuRadioItem testID={"brand-language-" + item()} value={item()} checked={settings.language() === item()} onSelect={() => settings.setLanguage(item())}>
                 {props.label("settings_language_" + item().replace("-", "_").toLowerCase())}
               </MenuRadioItem>}</Each></MenuSubContent>
           </MenuSub>
           <MenuSub><MenuSubTrigger testID="brand-close">{props.label("settings_close_action")}</MenuSubTrigger>
             <MenuSubContent><Each of={["tray", "exit"] as const}>{item =>
-              <MenuRadioItem testID={"brand-close-" + item()} checked={settings.closeAction() === item()}
+              <MenuRadioItem testID={"brand-close-" + item()} value={item()} checked={settings.closeAction() === item()}
                 onSelect={() => settings.setCloseAction(item())}>
                 {props.label("settings_close_" + item())}
               </MenuRadioItem>}</Each></MenuSubContent>
@@ -146,7 +144,7 @@ export function WindowChrome(props: {
           tooltip={tooltipBubble(props.label("sidebar_toggle"), { shortcut: "Ctrl+\\", placement: "bottom" })} onPress={props.toggleSidebar} />
       </View>
     </View>
-    <DocumentTabs tabs={props.tabs} active={props.active} sidebar={props.sidebar} label={props.label}
-      panelCorner={props.panelCorner} activate={props.activate} close={props.close} add={props.add} />
+    <DocumentTabs tabs={props.tabs} active={props.active} strip={props.strip} label={props.label}
+      activate={props.activate} close={props.close} add={props.add} />
   </TitleBar>;
 }

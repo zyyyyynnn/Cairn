@@ -10,13 +10,11 @@ export function sidebarMotion(expanded: () => boolean) {
   const progress = signal(untracked(expanded) ? 1 : 0);
   effect(() => {
     const target = expanded() ? 1 : 0;
+    if (reduceMotion()) return;
     const from = untracked(progress);
-    if (reduceMotion() || from === target) {
-      progress.set(target);
-      return;
-    }
+    if (from === target) return;
     const start = performance.now();
-    const duration = Math.max(motion.fast.duration, motion.default.duration * Math.sqrt(Math.abs(target - from)));
+    const duration = Math.max(motion.fast.duration, motion.base.duration * Math.sqrt(Math.abs(target - from)));
     let frame = requestAnimationFrame(tick);
     function tick(now: number) {
       const remaining = Math.max(0, 1 - (now - start) / duration);
@@ -28,7 +26,7 @@ export function sidebarMotion(expanded: () => boolean) {
 
   // NSH lays out truncated text at commit time, so the input and columns share one pixel-aligned edge.
   return computed(() => {
-    const t = progress();
+    const t = reduceMotion() ? (expanded() ? 1 : 0) : progress();
     const scale = pixelRatio();
     const snap = (x: number) => Math.round(x * scale) / scale;
     const width = snap(shellLayout.sidebarWidth * t);

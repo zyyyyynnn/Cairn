@@ -147,7 +147,19 @@ test("a shift span over four million rows stays spans and the menu reads only he
   expect(tab.selectedIntervals()).toEqual([[0, 4_000_127]]);
 });
 
-const actions = { toasts: { show: (_message: ToastMessage) => {}, dismiss: () => {} }, language: "en-US", revealLimit: revealNotice, rename: () => {}, confirm: () => {} };
+const actions = { toasts: { show: (_message: ToastMessage) => {}, dismiss: () => {} }, language: "en-US", blocked: () => false, revealLimit: revealNotice, rename: () => {}, confirm: () => {} };
+
+test("result commands refuse to run while the table is blocked", async () => {
+  const tab = fictionalTab(fakeRows(1, new Set([0])));
+  const row = fictionalRow(0);
+  const confirmations: Confirmation[] = [];
+  const commands = resultCommands({ target: row, rows: [row] }, tab, key => key, {
+    ...actions, blocked: () => true, confirm: request => confirmations.push(request),
+  });
+  commands.remove!();
+  await Promise.resolve();
+  expect(confirmations).toEqual([]);
+});
 
 test("rename operates on the sole selected row even when another row has focus", async () => {
   const tab = fictionalTab(fakeRows(20, new Set(Array.from({ length: 20 }, (_, i) => i))));
@@ -167,6 +179,22 @@ test("rename operates on the sole selected row even when another row has focus",
   if (item && "onSelect" in item) item.onSelect?.();
   await Promise.resolve();
   expect(renamed).toEqual(["fictional-1.txt"]);
+});
+
+test("result menu advertises the primary shortcut of each bound command", () => {
+  const tab = fictionalTab(fakeRows(2, new Set([0, 1])));
+  const label = (key: string) => key;
+  const shortcuts = (items: ReturnType<typeof resultMenu>) => Object.fromEntries(items.flatMap(item =>
+    "label" in item && item.shortcut ? [[item.label, item.shortcut]] : []));
+  const row = fictionalRow(0);
+  expect(shortcuts(resultMenu({ target: row, rows: [row] }, tab, label, actions))).toEqual({
+    ctx_open: "enter", ctx_rename: "f2", ctx_open_path: "ctrl+enter", ctx_copy_path: "ctrl+c",
+    ctx_copy_name: "ctrl+shift+n", ctx_delete: "delete", ctx_properties: "alt+enter",
+  });
+  const trashed = fictionalRow(0, true);
+  expect(shortcuts(resultMenu({ target: trashed, rows: [trashed] }, tab, label, actions))).toEqual({
+    ctx_open: "enter", ctx_copy_original_location: "ctrl+c", ctx_copy_name: "ctrl+shift+n", ctx_delete_permanently: "delete",
+  });
 });
 
 test("reveal targets keep the first row per parent folder", () => {

@@ -99,6 +99,11 @@ export class SearchTab {
   private sortState() { return this.location().category === "bin" ? this.binSort : this.indexedSort; }
   sort() { return this.sortState()(); }
   readonly result = signal<ResultRows | ResultNotice | UnloadedViewport | undefined>();
+  private readonly resultListeners = new Set<(result: ResultRows | ResultNotice) => void>();
+  onResult(listener: (result: ResultRows | ResultNotice) => void): () => void {
+    this.resultListeners.add(listener);
+    return () => { this.resultListeners.delete(listener); };
+  }
   rows() {
     const result = this.result();
     return typeof result === "object" && "current" in result ? result : undefined;
@@ -437,6 +442,7 @@ export class SearchTab {
       if (change === "replace") this.reveal.set(this.revision);
     });
     previous?.dispose();
+    for (const listener of [...this.resultListeners]) listener(result);
   }
 
   private cancel() {

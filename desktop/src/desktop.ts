@@ -19,7 +19,6 @@ type Request = DesktopCommand | Launch;
 export function createDesktop(settings: WindowPreferences) {
   const startup = DesktopShell.launch();
   const opening = signal<Launch | null>(startup.hidden ? null : startup);
-  const updateLabel = signal("tray_check_updates");
   const pending: Request[] = [];
   let deliver: ((request: Request) => void) | undefined;
   function dispatch(request: Request) {
@@ -37,14 +36,13 @@ export function createDesktop(settings: WindowPreferences) {
     if (!plan.hidden) dispatch(plan);
   }));
   DesktopShell.registerHotkey(dispatch);
-  effect(() => {
-    if (!settings.ready()) return;
-    void DesktopShell.installTray(settings.locale(), updateLabel(), dispatch)
-      .catch(reason => { settings.error.set(String(reason)); if (!opening()) opening.set(startup); });
-  });
   function attach(actions: WindowActions) {
     const handle = bindWindow(settings, actions);
-    effect(() => updateLabel.set(actions.updateLabel()));
+    effect(() => {
+      if (!settings.ready()) return;
+      void DesktopShell.installTray(settings.locale(), actions.updateLabel(), dispatch)
+        .catch(reason => { settings.error.set(String(reason)); if (!opening()) opening.set(startup); });
+    });
     effect(() => {
       deliver = handle;
       untracked(() => pending.splice(0).forEach(handle));

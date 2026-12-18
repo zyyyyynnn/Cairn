@@ -1,4 +1,5 @@
 // Derived from NSH examples/nsh-gallery-ui (Apache-2.0, © Longbridge); modified. See NOTICE.
+
 import type { ViewStyle } from "nsh";
 import { reduceMotion } from "nsh";
 
@@ -40,6 +41,7 @@ export interface FocusRingValues {
   style: "halo" | "outline" | "double" | "underline";
   width: number;
   offset: number;
+  haloOpacity?: number;
 }
 
 export interface FocusRingOptions {
@@ -55,44 +57,29 @@ export const feedback = {
     if (fb.overlay > 0) return stateLayerStyle("hover", ink);
     return { backgroundColor: resolveColor(fb.fill) ?? "transparent" };
   },
-
   get hoverClass(): string {
     const fb = activeSpec().feedback.hover;
     const fill = fb.overlay > 0 ? stateLayerColor("hover") : resolveColor(fb.fill);
     return fill ? `hover:bg-[color:${fill.replace(/\s+/g, "_")}]` : "";
   },
-
   get pressClass(): string {
     const fill = stateLayerColor("pressed") ?? alpha(colors.foreground, activeSpec().feedback.press.tint);
     return `active:bg-[color:${fill.replace(/\s+/g, "_")}]`;
   },
-
   hoverSurface(ink: AnyColorKey = "foreground"): ViewStyle {
     const fb = activeSpec().feedback.hover;
     if (fb.overlay > 0) return stateLayerStyle("hover", ink);
     return compileSurfaceLayer(mergeSurfaceSpec(fb.surface)).style;
   },
-
   get hoverFaceOpacity(): number {
     return activeSpec().feedback.hover.faceOpacity;
   },
-
   get hoverDestructiveTint(): number {
     return activeSpec().feedback.hover.destructiveTint;
   },
-
   get hoverGrow(): number {
     return activeSpec().feedback.hover.grow;
   },
-
-  get selectedFaceOpacity(): number {
-    return activeSpec().feedback.selected.faceOpacity;
-  },
-
-  get selectedDestructiveTint(): number {
-    return activeSpec().feedback.selected.destructiveTint;
-  },
-
   press(
     intent: "surface" | "primary" | "ghost" | "outline" | "destructive" = "surface",
     o?: { compact?: boolean; also?: string; ink?: AnyColorKey; outlineBorder?: string },
@@ -107,7 +94,7 @@ export const feedback = {
       return list;
     })();
     const transitionProp = o?.also ? `${o.also}, transform` : "transform";
-    const transition = motion.transition(transitionProp, "state");
+    const transition = motion.transition(transitionProp, "press");
 
     let shade: ViewStyle = {};
     if (p.overlay > 0) {
@@ -146,7 +133,6 @@ export const feedback = {
       transition,
     };
   },
-
   pressedInk(intent: "primary" | "surface"): string {
     const p = activeSpec().feedback.press;
     if (intent === "primary") {
@@ -154,7 +140,6 @@ export const feedback = {
     }
     return compileSurfaceLayer(mergeSurfaceSpec(p.surface)).ink;
   },
-
   focusRing(o?: FocusRingOptions): ViewStyle {
     const stated = activeSpec().feedback.focus;
     const f = o?.values ?? stated;
@@ -162,12 +147,12 @@ export const feedback = {
     if (f.style === "underline") {
       return { boxShadow: "inset 0 -" + f.width + "px 0 " + ring };
     }
-
     const offset = o?.inset ? -f.width : (o?.offset ?? f.offset);
+    const haloOpacity = f.haloOpacity ?? stated.haloOpacity ?? HALO_ALPHA;
     const base: ViewStyle = {
       outlineStyle: "solid",
       outlineWidth: f.width,
-      outlineColor: f.style === "halo" ? alpha(ring, HALO_ALPHA) : ring,
+      outlineColor: f.style === "halo" ? alpha(ring, haloOpacity) : ring,
       outlineOffset: offset,
     };
     if (f.style === "halo") return { borderColor: ring, ...base };
@@ -181,7 +166,6 @@ export const feedback = {
     }
     return base;
   },
-
   get disabled() {
     const d = activeSpec().feedback.disabled;
     const resolved = compileSurfaceLayer(mergeSurfaceSpec(d.surface));
@@ -193,22 +177,36 @@ export const feedback = {
       ink: resolved.ink,
     };
   },
-
   get passive() {
     return activeSpec().feedback.passive;
   },
-
   touchSlop(side: number): number | undefined {
     const hit = hitTarget();
     if (terminal || side >= hit) return undefined;
     return (hit - side) / 2;
   },
-
   get hoverOverlay() {
     return activeSpec().feedback.hover.overlay;
   },
-
   get pressOverlay() {
     return activeSpec().feedback.press.overlay;
+  },
+};
+
+export const press = {
+  get scale() {
+    return activeSpec().feedback.press.scale;
+  },
+  get compactScale() {
+    return activeSpec().feedback.press.compactScale;
+  },
+  get translateY() {
+    return activeSpec().feedback.press.translateY;
+  },
+  get stretch() {
+    return activeSpec().feedback.press.stretch;
+  },
+  get follow() {
+    return activeSpec().feedback.press.follow;
   },
 };

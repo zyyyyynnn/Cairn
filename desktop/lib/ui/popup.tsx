@@ -1,23 +1,64 @@
 // Derived from NSH examples/nsh-gallery-ui (Apache-2.0, © Longbridge); modified. See NOTICE.
 
-import type { JSX, MotionSpec, StyleProp, ViewStyle } from "nsh";
-import { createMotion, platform, reduceMotion, View } from "nsh";
+import type { JSX, StyleProp, TextStyle, ViewStyle } from "nsh";
+import { horizontalSizeClass, platform, reduceMotion, View } from "nsh";
 
 import {
   colors,
   control,
+  font,
   metrics,
   motion,
   rounded,
+  shape,
   stroke,
-  surface,
-  surfaceBody,
   surfaceBorderWidth,
   terminal,
   TERMINAL_COLUMN,
 } from "./theme";
 import { CheckMark } from "./icons";
-import { createBlurEnter, motionClass } from "./motion";
+import { layerFrameLook, layerMaterial } from "./layer";
+import { joinClass, lookClasses } from "./look";
+import { motionClass, presetFrameStyles } from "./motion";
+import { SurfaceFrame } from "./surface";
+import { pointer } from "./utils";
+
+export type MenuPresentation = "auto" | "popover" | "sheet";
+
+export function menuIsPopup(): boolean {
+  return (
+    pointer ||
+    (platform.os === "ios" &&
+      platform.idiom === "pad" &&
+      !platform.catalyst &&
+      horizontalSizeClass() === "regular")
+  );
+}
+
+export function menuPresentsPopup(presentation?: MenuPresentation): boolean {
+  return presentation === "popover" || (presentation !== "sheet" && menuIsPopup());
+}
+
+interface DialogTextLook {
+  class: string;
+  rest: TextStyle | undefined;
+}
+
+export function dialogTitle(): DialogTextLook {
+  return lookClasses({
+    fontSize: platform.desktop ? 17 : 20,
+    fontWeight: font.weight("title"),
+    color: colors.foreground,
+  });
+}
+
+export function dialogText(): DialogTextLook {
+  return lookClasses({
+    fontSize: font.size("body"),
+    lineHeight: font.lineHeight("body"),
+    color: colors.mutedForeground,
+  });
+}
 
 export function backdrop(): ViewStyle {
   return { backgroundColor: colors.scrim };
@@ -36,30 +77,34 @@ export interface PopupPositioning {
 
 const ENTER_DISTANCE = 4;
 
-export interface PopupSurfaceOptions {
+const popInDistance = (fromY: number, distance?: number): number =>
+  distance ?? (fromY !== 0 ? Math.abs(fromY) : ENTER_DISTANCE);
+
+const DOT = 6;
+
+interface PopupSurfaceOptions {
   readonly elevation?: boolean;
 }
 
 export function popupSurface(o?: PopupSurfaceOptions): ViewStyle {
-  const overlay = o?.elevation === false ? surfaceBody("overlay") : surface("overlay");
-  return (
-    terminal
-      ? {
-          ...rounded(control("popup").corner),
-          borderWidth: stroke.hairline,
-          padding: POPUP_PAD,
-          borderColor: overlay.style.borderColor as string | undefined,
-        }
-      : {
-          ...rounded(control("popup").corner),
-          borderWidth: surfaceBorderWidth(overlay.style.borderColor as string | undefined),
-          padding: POPUP_PAD,
-          ...overlay.style,
-        }
-  );
+  const overlay = layerMaterial("popover", o).style;
+  if (terminal) {
+    return {
+      ...rounded(control("popup").corner),
+      borderWidth: stroke.hairline,
+      padding: POPUP_PAD,
+      borderColor: overlay.borderColor as string | undefined,
+    };
+  }
+  return {
+    ...rounded(control("popup").corner),
+    borderWidth: surfaceBorderWidth(overlay.borderColor as string | undefined),
+    padding: POPUP_PAD,
+    ...overlay,
+  };
 }
 
-export interface PopoverSurfaceOptions {
+interface PopoverSurfaceOptions {
   width?: number;
   compact?: boolean;
 }
@@ -100,6 +145,24 @@ export function listPadding(): ViewStyle {
   };
 }
 
+const SHEET_GRABBER_WIDTH = 36;
+const SHEET_GRABBER_HEIGHT = 5;
+
+export function sheetGrabber(): ViewStyle {
+  return {
+    width: SHEET_GRABBER_WIDTH,
+    height: SHEET_GRABBER_HEIGHT,
+    borderRadius: Math.ceil(SHEET_GRABBER_HEIGHT / 2),
+    alignSelf: "center",
+    backgroundColor: colors.border,
+  };
+}
+
+export function sheetTopBand(): { paddingTop: number; gap: number } {
+  const corner = Number(shape.modal);
+  return { paddingTop: Math.max(Number.isFinite(corner) ? corner : 0, 8), gap: 14 };
+}
+
 export function itemRadius(): number {
   const { inset } = itemSpacing;
   const corner = control("popup").corner;
@@ -113,75 +176,59 @@ const origins: Record<PopupSide, string> = {
   right: "left",
 };
 
-function popIn(side: PopupSide = "bottom", distance?: number): MotionSpec {
-  const preset = motion.preset("popoverEnter");
-  const resolved = distance ?? (preset.fromY !== 0 ? Math.abs(preset.fromY) : ENTER_DISTANCE);
-  return motion.enterSpec("popoverEnter", { side, distance: resolved });
-}
-
 export function popInStyles(
   side: PopupSide = "bottom",
   distance?: number,
-): { style: ViewStyle; starting?: ViewStyle } {
+): { style: ViewStyle; starting?: ViewStyle; ending?: ViewStyle } {
   if (terminal || reduceMotion()) return { style: {} };
   const preset = motion.preset("popoverEnter");
-  const resolved = distance ?? (preset.fromY !== 0 ? Math.abs(preset.fromY) : ENTER_DISTANCE);
-  const away = side === "top" || side === "left" ? resolved : -resolved;
-  const slide = side === "top" || side === "bottom" ? { translateY: away } : { translateX: away };
-  const blurred = preset.fromBlur > 0;
-  return {
-    style: {
-      transformOrigin: origins[side],
-      ...motion.transition(
-        blurred ? "opacity, transform, filter" : "opacity, transform",
-        preset.role,
-        preset.spring,
-      ),
-    },
-    starting: {
-      opacity: 0,
-      transform: [{ scale: preset.fromScale }, slide],
-      ...(blurred ? { filter: `blur(${preset.fromBlur}px)` } : {}),
-    },
-  };
+  const resolved = popInDistance(preset.fromY, distance);
+  const frames = presetFrameStyles("popoverEnter", {
+    side,
+    distance: resolved,
+    fromScale: preset.fromScale,
+  });
+  return { ...frames, style: { transformOrigin: origins[side], ...frames.style } };
 }
 
 export function PopIn(props: {
-  side?: PopupSide;
   class?: string;
   classList?: Record<string, boolean | null | undefined>;
   style?: StyleProp<ViewStyle>;
   testID?: string;
   children: JSX.Element;
 }) {
-  const m = createMotion({ enter: popIn(props.side) });
-  const blur = createBlurEnter("popoverEnter");
-  blur.play();
-
-  const kids = props.children;
+  const base = lookClasses(popupSurface());
   return (
-    <View
+    <SurfaceFrame
+      look={layerFrameLook("popover")}
       testID={props.testID}
-      class={props.class}
+      class={joinClass(base.class, props.class)}
       classList={props.classList}
-      style={[
-        props.style ?? null,
-        { transformOrigin: origins[props.side ?? "bottom"], ...m.style },
-        blur.style,
-      ]}
+      style={[base.rest, props.style ?? null]}
     >
-      {kids}
-    </View>
+      {props.children}
+    </SurfaceFrame>
   );
 }
 
 export const menuIndicator = "group";
 
-export function MenuMark(props: { tint: string; size: number }) {
+function menuMarkClass(): string {
+  return `scale-75 items-center justify-center opacity-0 ${motionClass(["opacity", "transform"])} group-checked:scale-100 group-checked:opacity-100`;
+}
+
+export function MenuMark(props: { kind?: "check" | "dot"; tint: string; size?: number }) {
+  const size = () => props.size ?? 16;
   return (
-    <View class={`items-center justify-center opacity-0 ${motionClass("opacity")} group-checked:opacity-100`}
-      style={{ width: props.size, height: props.size }}>
-      <CheckMark size={props.size - 2} weight={2.7} tint={props.tint} />
+    <View class={menuMarkClass()} style={{ width: size(), height: size() }}>
+      {props.kind === "dot" ? (
+        <View
+          style={{ width: DOT, height: DOT, borderRadius: DOT / 2, backgroundColor: props.tint }}
+        />
+      ) : (
+        <CheckMark size={size() - 2} weight={2.7} tint={props.tint} />
+      )}
     </View>
   );
 }

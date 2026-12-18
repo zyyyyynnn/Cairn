@@ -31,9 +31,9 @@ export function SourceScopeMenu(props: {
         onContextMenu={() => setOpen(true)} />
     </MenuTrigger>
     <MenuContent minWidth={shellLayout.scopeMenu.minWidth} popupStyle={{ maxWidth: shellLayout.scopeMenu.maxWidth }} collisionPadding={8}>
-      <MenuRadioItem checked={props.selected == null} onSelect={() => props.select(null)}>{props.label("scope_all")}</MenuRadioItem>
+      <MenuRadioItem value="all" checked={props.selected == null} onSelect={() => props.select(null)}>{props.label("scope_all")}</MenuRadioItem>
       <Each of={props.sources} key={item => item.id}>{item =>
-        <MenuRadioItem accessibilityLabel={item().root} checked={props.selected === item().id} onSelect={() => props.select(item().id)}>
+        <MenuRadioItem value={String(item().id)} accessibilityLabel={item().root} checked={props.selected === item().id} onSelect={() => props.select(item().id)}>
           <Text tooltip={tooltipBubble(item().root)} style={{ ...menuItemLabel(), minWidth: 0, flexShrink: 1, textOverflow: "ellipsis-middle" }}>{item().root}</Text>
         </MenuRadioItem>
       }</Each>

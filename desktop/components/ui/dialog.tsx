@@ -1,28 +1,41 @@
 // Derived from NSH examples/nsh-gallery-ui (Apache-2.0, © Longbridge); modified. See NOTICE.
 
-import type { JSX, StyleProp, ViewStyle } from "nsh";
+import type { JSX, ScrollingHostProps, StyleProp, ViewStyle } from "nsh";
 import {
+  cleanup,
+  computed,
   context,
-  createMotion,
   effect,
   keyboardFrame,
   platform,
   reduceMotion,
   safeArea,
   Scroll,
+  signal,
   split,
-  untracked,
   View,
   windowSize,
 } from "nsh";
 import { Dialog as BaseDialog, type DialogProps as BaseDialogProps } from "nsh/base";
 
-import { colors, motion, rounded, surface, surfaceBorderWidth, terminal, shape, stroke } from "../../lib/ui/theme";
+import {
+  colors,
+  layerSurface,
+  motion,
+  rounded,
+  surfaceBorderWidth,
+  terminal,
+  shape,
+  stroke,
+  type ResolvedSurface,
+} from "../../lib/ui/theme";
+import { isTopModalRoot, Layers, setModalRootOpen } from "../../lib/ui/layer";
 import { joinClass, lookClasses } from "../../lib/ui/look";
-import { createBlurEnter } from "../../lib/ui/motion";
+import { cssMotion, presetFrameStyles } from "../../lib/ui/motion";
 import { backdrop } from "../../lib/ui/popup";
-import { createOpenState, type OpenState, type ChangeDetails } from "../../lib/ui/state";
-import { pointer } from "../../lib/ui/utils";
+import { createOpenState, inputSource, type OpenState, type ChangeDetails } from "../../lib/ui/state";
+import { BODY_BLEED, dialogPage, SurfaceFrame, titleBarInset } from "../../lib/ui/surface";
+import { partTestID, pointer } from "../../lib/ui/utils";
 
 export type DialogOpenChangeReason =
   | Parameters<NonNullable<BaseDialogProps["onOpenChange"]>>[0]["reason"]
@@ -40,10 +53,29 @@ export type DialogProps = {
 
 export type DialogContentProps = Omit<
   BaseDialogProps,
-  "open" | "onOpenChange" | "onOpen" | "onClose" | "onCancel"
+  | "open"
+  | "onOpenChange"
+  | "onOpen"
+  | "onClose"
+  | "onCancel"
+  | "presentation"
+  | "detents"
+  | "detent"
+  | "defaultDetent"
+  | "grabber"
+  | "largestUndimmedDetent"
+  | "onDetentChange"
+  | "closeOnSwipe"
 > & {
+  systemPresentation?: "fullScreen";
+  autoFocus?: boolean;
   width?: number;
   scroll?: boolean;
+  fadingEdgeLength?: ScrollingHostProps["fadingEdgeLength"];
+  class?: string;
+  style?: StyleProp<ViewStyle>;
+  boxStyle?: StyleProp<ViewStyle>;
+  children?: JSX.Element;
 };
 
 export function Dialog(props: DialogProps) {
@@ -77,116 +109,128 @@ export function Dialog(props: DialogProps) {
 export function DialogContent(props: DialogContentProps) {
   const ctx = useDialog();
   const [, rest] = split(props, [
+    "systemPresentation",
     "width",
+    "boxStyle",
     "children",
     "style",
     "backdropStyle",
     "animation",
-    "presentation",
     "scroll",
+    "fadingEdgeLength",
     "class",
   ]);
-  const presentation = () => props.presentation;
-
-  const presented = () => presentation() !== undefined && !platform.desktop;
-
-  const entrance = createMotion();
-  const blur = createBlurEnter("dialogEnter");
-  effect(() => {
-    if (!ctx.open()) return;
-    untracked(() => {
-      if (terminal || reduceMotion()) return;
-      const preset = motion.preset("dialogEnter");
-      entrance.opacity.set(0);
-      entrance.scale.set(preset.fromScale);
-      entrance.translateY.set(preset.fromY);
-      void entrance.play(motion.enterSpec("dialogEnter"));
-      blur.play();
+  const presented = () => props.systemPresentation !== undefined && !platform.desktop;
+  const instant = () => props.animation === "none" || presented() || terminal || reduceMotion();
+  // NSH Dialog rebuilds its modal host whenever the open prop is written, even with the same value,
+  // dropping keyboard focus inside the card; keep open change-driven through a computed.
+  const opened = computed(() => ctx.open());
+  const root = {};
+  const frames = presetFrameStyles("dialogEnter");
+  const entered = signal(instant() || !ctx.open());
+  let enterFrame: number | undefined;
+  function startEnter() {
+    if (entered() || instant()) {
+      entered.set(true);
+      return;
+    }
+    cancelAnimationFrame(enterFrame);
+    enterFrame = requestAnimationFrame(() => {
+      enterFrame = requestAnimationFrame(() => { entered.set(true); });
     });
+  }
+  cleanup(() => {
+    cancelAnimationFrame(enterFrame);
+    setModalRootOpen(root, false);
   });
-
-  const body = props.children;
-  const content = (
-    <>
-      {props.scroll === false ? (
-        <View style={{ flexGrow: 1, flexShrink: 1 }}>{body}</View>
-      ) : (
-        <Scroll
-          style={{ flexGrow: 1, flexShrink: 1 }}
-          contentStyle={{ gap: 12 }}
-          keyboardDismissMode="on-drag"
-        >
-          {body}
-        </Scroll>
-      )}
-    </>
-  );
-
+  effect(() => {
+    setModalRootOpen(root, opened());
+  });
+  if (opened()) startEnter();
+  const backdropPhase = (): ViewStyle | null => {
+    if (instant()) return null;
+    return {
+      ...cssMotion(motion.fast),
+      transitionProperty: "opacity",
+      opacity: entered() ? 1 : 0,
+    };
+  };
+  const phaseStyle = (): ViewStyle | null => entered() ? null : frames.starting ?? null;
+  const readBody = () => props.children;
+  const content =
+    props.scroll === false ? (
+      <View style={CARD_BODY_FILL}>{readBody()}</View>
+    ) : (
+      <Scroll
+        scrollsToTop={false}
+        style={{ ...CARD_BODY_FILL, margin: -BODY_BLEED }}
+        contentStyle={{ gap: 12, padding: BODY_BLEED }}
+        keyboardDismissMode="on-drag"
+        fadingEdgeLength={props.fadingEdgeLength ?? 0}
+      >
+        {readBody()}
+      </Scroll>
+    );
   const card = () => lookClasses(dialogCard());
   const page = () => dialogPage();
   return (
     <BaseDialog
       {...rest}
-      presentation={presentation()}
-      open={ctx.open()}
-      animation={props.animation ?? "fade"}
-      onOpenChange={({ open, reason }) => ctx.setOpen(open, { reason })}
-      onOpen={ctx.onOpen}
+      presentation={props.systemPresentation}
+      open={opened()}
+      animation={presented() ? (props.animation ?? "fade") : "none"}
+      onOpenChange={({ open, reason }) => ctx.setOpen(open, { reason, source: inputSource() })}
+      onOpen={() => { startEnter(); ctx.onOpen?.(); }}
       onClose={ctx.onClose}
       onCancel={ctx.onCancel}
       backdropClass={joinClass(lookClasses(backdrop()).class, props.backdropClass)}
-      backdropStyle={props.backdropStyle}
-      class={presented() ? joinClass(page().class, props.class) : undefined}
+      backdropStyle={[backdropPhase(), props.backdropStyle ?? null]}
       style={
         presented()
-          ? [page().style, props.style ?? null]
-          : [dialogBox(props.width ?? cardWidth), splitStyle(props.style).box]
+          ? undefined
+          : [dialogBox(props.width ?? cardWidth), clampedBoxStyle(props.boxStyle ?? null)]
       }
     >
-      <If
-        when={presented()}
-        else={
+      <>
+        <If
+          when={presented()}
+          else={
+            <SurfaceFrame
+              look={cardSurface(layerSurface("modal"), flattened(props.style ?? null))}
+              class={joinClass(card().class, props.class)}
+              style={[card().rest, props.style ?? null, frames.style, phaseStyle()]}
+            >
+              {content}
+            </SurfaceFrame>
+          }
+        >
           <View
-            class={joinClass(card().class, props.class)}
-            style={[
-              card().rest,
-              splitStyle(props.style).card,
-              terminal ? null : entrance.style,
-              blur.style,
-            ]}
+            testID={partTestID(props.testID, "page")}
+            class={joinClass(page().class, props.class)}
+            style={[page().style, props.style ?? null, clampedBoxStyle(props.boxStyle ?? null)]}
           >
             {content}
           </View>
-        }
-      >
-        {content}
-      </If>
+        </If>
+        {() => (isTopModalRoot(root) ? <Layers /> : null)}
+      </>
     </BaseDialog>
   );
 }
 
-export function dialogPage(fill: ViewStyle["backgroundColor"] = colors.background): {
-  class: string;
-  style: ViewStyle | undefined;
-} {
-  const page = lookClasses({
-    flex: 1,
-    margin: 0,
-    width: "100%",
-    maxWidth: "100%",
-    maxHeight: "100%",
-    borderWidth: 0,
-    borderColor: "transparent",
-    borderRadius: 0,
-    padding: 0,
-    gap: 0,
-    boxShadow: "none",
-    ...(terminal ? {} : { backgroundColor: fill }),
-  });
-  return { class: page.class, style: page.rest };
-}
-
+const CARD_BODY_FILL = { flexGrow: 1, flexShrink: 1, minHeight: 0 } as const;
 const cardWidth = pointer ? 360 : 320;
+
+function dialogCap(): number {
+  return Math.max(
+    0,
+    windowSize().height -
+      safeArea().top -
+      titleBarInset("top") -
+      Math.max(safeArea().bottom, keyboardFrame().height) -
+      48,
+  );
+}
 
 function dialogBox(width: number): ViewStyle {
   return {
@@ -194,16 +238,25 @@ function dialogBox(width: number): ViewStyle {
     width,
     maxWidth: "90%",
     alignSelf: "center",
-    maxHeight:
-      windowSize().height -
-      safeArea().top -
-      Math.max(safeArea().bottom, keyboardFrame().height) -
-      48,
+    maxHeight: dialogCap(),
+  };
+}
+
+function clampedBoxStyle(style: StyleProp<ViewStyle>): ViewStyle {
+  const flat = flattened(style);
+  const cap = dialogCap();
+  const clamp = <T extends ViewStyle["height"]>(value: T): T =>
+    (typeof value === "number" ? Math.min(value, cap) : value) as T;
+  return {
+    ...flat,
+    ...(flat.maxHeight !== undefined ? { maxHeight: clamp(flat.maxHeight) } : null),
+    ...(flat.height !== undefined ? { height: clamp(flat.height) } : null),
   };
 }
 
 function dialogCard(): ViewStyle {
-  const modal = surface("modal").style;
+  const modal = terminal ? null : layerSurface("modal").materialStyle;
+  const edge = modal?.borderColor;
   return {
     flexGrow: 1,
     flexShrink: 1,
@@ -211,36 +264,29 @@ function dialogCard(): ViewStyle {
     ...rounded(shape.modal),
     borderWidth: terminal
       ? stroke.hairline
-      : surfaceBorderWidth(modal.borderColor as string | undefined),
+      : surfaceBorderWidth(typeof edge === "string" ? edge : undefined),
     padding: 20,
     gap: 12,
-    ...(terminal
-      ? { borderColor: colors.border }
-      : {
-          backgroundColor: modal.backgroundColor,
-          boxShadow: modal.boxShadow,
-          borderColor: modal.borderColor,
-        }),
+    ...(modal ?? {}),
+    ...(terminal ? { borderColor: colors.border } : null),
   };
 }
 
-const BOX_KEYS =
-  /^(margin|flex$|flexGrow|flexShrink|flexBasis|alignSelf|position|zIndex|inset)|^(min|max)?(width|height)$|^(top|bottom|left|right|start|end)$/i;
+function cardSurface(modal: ResolvedSurface, own: ViewStyle): ResolvedSurface {
+  return own.backgroundColor === undefined ? modal : { ...modal, platformProps: {} };
+}
 
-function splitStyle(style: StyleProp<ViewStyle>): { box: ViewStyle; card: ViewStyle } {
-  const box: Record<string, unknown> = {};
-  const card: Record<string, unknown> = {};
+function flattened(style: StyleProp<ViewStyle>): ViewStyle {
+  const one: Record<string, unknown> = {};
   const add = (layer: unknown) => {
     if (Array.isArray(layer)) {
       for (const inner of layer) add(inner);
     } else if (layer && typeof layer === "object") {
-      for (const [key, value] of Object.entries(layer)) {
-        (BOX_KEYS.test(key) ? box : card)[key] = value;
-      }
+      Object.assign(one, layer);
     }
   };
   add(style);
-  return { box: box as ViewStyle, card: card as ViewStyle };
+  return one as ViewStyle;
 }
 
 type DialogContextValue = OpenState<DialogOpenChangeReason> &

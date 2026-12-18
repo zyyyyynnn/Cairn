@@ -1,12 +1,12 @@
 // Derived from NSH examples/nsh-gallery-ui (Apache-2.0, © Longbridge); modified. See NOTICE.
+
 import { pixelRatio, type TextStyle, type ViewStyle } from "nsh";
 
+import { CAPSULE_RADIUS } from "../corners";
 import { SHARED_TYPE_SCALE, type SlotCorner, type TypeRole } from "../schema";
 import { controlHeights, controlSpacing } from "../terminal-metrics";
-import { readToken } from "./colors";
+import { colors, readToken } from "./colors";
 import { activeSpec, readTiered, terminal, TERMINAL_COLUMN, TERMINAL_ROW, tier } from "./state";
-
-export const CAPSULE_RADIUS = 999;
 
 export const shape = {
   get control(): number {
@@ -122,4 +122,14 @@ export const metrics = {
   },
   stroke,
   font,
+};
+
+export const header = {
+  get headerStyle() {
+    return {
+      backgroundColor: colors.background,
+      color: colors.foreground,
+      tintColor: colors.primary,
+    };
+  },
 };

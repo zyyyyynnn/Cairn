@@ -48,12 +48,12 @@ fn main() {
     let cli = Command::new("nsh")
         .arg("--version")
         .output()
-        .expect("install NSH 0.9.0 and add nsh to PATH");
+        .expect("install NSH 0.10.0 and add nsh to PATH");
     assert_eq!(
         String::from_utf8_lossy(&cli.stdout)
             .split_whitespace()
             .nth(1),
-        Some("0.9.0"),
+        Some("0.10.0"),
         "the NSH compiler and embedded QuickJS runtime must match"
     );
     let out = PathBuf::from(env::var_os("OUT_DIR").unwrap());

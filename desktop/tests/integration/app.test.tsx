@@ -19,6 +19,23 @@ test("query arrows enter the table and search shortcuts return to the input", as
   await app.waitFor("id:selected-count", { state: "gone" });
 });
 
+test("an input method composition blocks result commands until it is cancelled", async () => {
+  const app = await open("../../App.tsx", { platform: "windows", width: 1280, height: 800 });
+  await app.waitFor("id:result-row-0");
+  await app.press("id:result-row-0");
+  await app.compose("id:search-input", "husky");
+  await app.keyboard.press("Delete");
+  expect(app.layout("id:confirmation")).toBeNull();
+  await app.keyboard.press("F2");
+  expect(app.layout("id:rename-result")).toBeNull();
+  await app.compose("id:search-input", "");
+  await app.press("id:result-row-0");
+  await app.keyboard.press("Delete");
+  await app.waitFor("id:confirmation");
+  await app.press("id:confirm-cancel");
+  await app.waitFor("id:confirmation", { state: "gone" });
+});
+
 test("paging across a service boundary keeps the viewport and selection per tab", async () => {
   const app = await open("../../App.tsx", { platform: "windows", width: 1280, height: 800 });
   await app.waitFor("id:result-row-0");
@@ -111,6 +128,7 @@ test("the closed tab toast restores its search, history and place between other 
   await app.press("id:close-tab-2");
   await app.clock!.runFor(250);
   expect(app.value("id:search-input")).toBe("");
+  expect(app.accessibility("id:toast-2")?.role).toBe("status");
   await app.press("id:toast-action-2");
   expect(app.value("id:search-input")).toBe("Cairn");
   expect(app.accessibility("id:match-case")?.selected).toBe(true);

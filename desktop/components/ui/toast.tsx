@@ -1,9 +1,10 @@
 // Derived from NSH examples/nsh-gallery-ui (Apache-2.0, © Longbridge); modified. See NOTICE.
 
 import { AnimatedValue, cleanup, effect, Overlay, reduceMotion, signal, Text, View } from "nsh";
-import { Toast, ToastManager, ToastStack, type ToastEntry } from "nsh/base";
+import { Toast, ToastManager, ToastStack, type ToastEntry, type ToastProps } from "nsh/base";
 import { Icon } from "nsh-icon";
 import { X } from "../../lib/icons";
+import { hasModalRoot, registerLayer } from "../../lib/ui/layer";
 import { colors, feedback, isDark, motion } from "../../lib/ui/theme";
 import { ProgressRing } from "../progress-ring";
 import { tooltipBubble } from "./tooltip";
@@ -13,7 +14,7 @@ const lifetime = { info: 4000, action: 6000, warning: 6000, error: 8000 };
 const cardHeight = 56;
 const historyHeight = 40;
 const stackMotion = () => ({
-  duration: motion.default.duration, exitDuration: motion.fast.duration,
+  duration: motion.base.duration, exitDuration: motion.fast.duration,
   collapsedPeek: 10, collapsedScaleStep: 0.125, collapsedVisible: visibleCount, expandedGap: 4,
 });
 
@@ -29,6 +30,10 @@ export type ToastMessage = {
 export type ToastSink = { show(message: ToastMessage): void; dismiss(id: string): void };
 type NoticeEntry = Pick<ToastEntry, "id" | "status"> & { message: ToastMessage };
 type ToastRecord = { message: ToastMessage; duration: number; start?: number };
+
+function toastRole(kind: ToastMessage["kind"]): ToastProps["role"] {
+  return kind === "error" ? "alert" : "status";
+}
 
 export function createToasts() {
   const manager = new ToastManager(stackMotion());
@@ -116,7 +121,7 @@ type ToastControls = { queue: ReturnType<typeof createToasts>; dismissLabel: str
 export function Toaster(props: ToastControls & { blocked: boolean }) {
   const queue = props.queue;
   const newest = () => queue.shown().filter(item => item.status !== "ending").at(-1);
-  return <If when={queue.shown().length > 0}>
+  const draw = () => <If when={queue.shown().length > 0}>
     <Overlay style={{ pointerEvents: "box-none", right: 20, bottom: 48 }}>
       <ToastStack testID="toast-stack" placement="bottomRight" motion={stackMotion()} style={{ width: 304 }}
         closeOnEscape={!props.blocked && newest()?.message.escape !== "passThrough"}
@@ -130,6 +135,8 @@ export function Toaster(props: ToastControls & { blocked: boolean }) {
       </ToastStack>
     </Overlay>
   </If>;
+  effect(() => { cleanup(registerLayer("toast", draw)); });
+  return <>{() => (hasModalRoot() ? null : draw())}</>;
 }
 
 function Dismiss(props: { label: string; id: string; queue: ToastControls["queue"]; enabled: boolean; stacked: boolean }) {
@@ -179,12 +186,12 @@ function Notice(props: ToastControls & { entry: NoticeEntry; front: boolean; inc
     return reduceMotion() ? "opacity-0" : "opacity-0 translate-y-2";
   }
   return <Toast testID={"toast-" + id} transitionStatus={props.entry.status}
-    accessibilityLabel={accessibleName()}
+    accessibilityLabel={accessibleName()} role={toastRole(message().kind)}
     startingClass={enter()}
     endingClass="opacity-0"
     swipingClass="transition-none" onDismissRequest={() => queue.dismiss(id)}
     style={{ transitionProperty: reduceMotion() ? "opacity" : "opacity, transform",
-      transitionDuration: ending() ? motion.fast.duration : motion.default.duration, transitionTimingFunction: "ease-out" }}>
+      transitionDuration: ending() ? motion.fast.duration : motion.base.duration, transitionTimingFunction: "ease-out" }}>
     <View accessibilityElementsHidden={!interactive()} style={{ pointerEvents: interactive() ? "auto" : "none" }}
       onFocusIn={() => queue.focused.set(id)}
       onFocusOut={() => { if (queue.focused() === id) queue.focused.set(null); }}>
