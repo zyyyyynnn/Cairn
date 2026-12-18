@@ -16,7 +16,7 @@
 - **NSH 三处同步锁定**：Native Shell 版本与校验值须在根 `Cargo.toml`、`crates/cairn-host/build.rs` 与 `.github/actions/setup-windows-rust/action.yml`（含 SHA-256）三处同步更新；升级 NSH 时须复核 Windows 明暗主题下的[图标着色](https://github.com/longbridge/nsh/pull/5077)与 [Canvas 着色](https://github.com/longbridge/nsh/pull/5078)。
 - **派生 UI 组件归属**：`desktop/components/ui/` 与 `desktop/lib/ui/` 为随应用维护的派生 `shadcn-nsh` 组件源码（来源锁定于 `desktop/nsh-ui.json`，许可见 `desktop/components/NOTICE`）；`desktop/ext/nsh-icon` 为源自 `nsh-icon` 的本地 nshm，仅保留应用使用的 TSX `<Icon>` 组件（许可见 `desktop/ext/nsh-icon/LICENSE`），继承根工作区精确的 `nsh-core` 版本；Lucide 图标数据位于 `desktop/lib/icons.ts`（源自 `nsh-icon-lucide`，仅保留实际使用的图标，许可见 `desktop/lib/icons.LICENSE`）。
 - **主题合并层**：运行时主题按基础层（`desktop/lib/ui/base.ts`）+ WinUI 预设 + 产品覆盖（`desktop/theme.json`）三层合并。
-- **测试边界**：`desktop/tests/`（不含子目录）为 headless 夹具测试，`desktop/tests/windows/` 为 `--target windows` 实窗冒烟（覆盖 Win32 托盘、原生菜单、IME 组字与键盘焦点/选区边界）；`desktop/tests/integration/` 经 `CAIRN_TEST_PIPE`（仅非 `application` 构建启用）连接 `xtask` 的 `desktop-tests` 特性内置合成命名管道服务，在本地与 CI 均以 headless 运行。
+- **测试边界**：`desktop/tests/`（不含子目录）为 headless 夹具测试，`desktop/tests/windows/` 为 `--target windows` 实窗冒烟（覆盖 Win32 托盘、原生菜单、IME 组字与键盘焦点/选区边界）；`desktop/tests/integration/` 经 `CAIRN_TEST_PIPE`（仅非 `application` 构建启用）连接 `xtask` 的 `desktop-tests` 特性内置合成命名管道服务，在本地与 CI 均以 headless 运行。使用合成管道的实窗测试保留系统快捷键给交互式应用。
 
 ## 3. 窗口生命周期与状态归属
 

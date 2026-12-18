@@ -106,11 +106,15 @@ impl DesktopShell {
         }
     }
 
-    /// Registers Ctrl+Alt+Space for the lifetime of the window.
+    /// Registers Ctrl+Alt+Space for interactive sessions outside the synthetic desktop.
     pub fn register_hotkey(
         #[args(command)] listener: Callback<DesktopCommand>,
         _cx: &mut ModuleCx,
     ) {
+        #[cfg(not(feature = "application"))]
+        if crate::synthetic_pipe().is_some() {
+            return;
+        }
         let toggle = listener.clone();
         let registered = register_global_shortcut("ctrl+alt+space", move || {
             toggle.post(DesktopCommand::Toggle);

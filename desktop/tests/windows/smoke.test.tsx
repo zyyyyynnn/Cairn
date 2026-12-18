@@ -39,18 +39,43 @@ test("tray restore hides and restores the exact vertical position after paging a
   await restoreAt(app.layout(anchor)!.y);
 });
 
-test("the search field exposes its native edit menu", async () => {
-  const app = await open("../../App.tsx", windowsOptions);
-  await app.waitFor("id:search-input");
-  await app.rightClick("id:search-input");
-  expect(app.menu()?.map(item => item.label)).toContain("排除隐藏文件");
-  await app.chooseMenuItem("排除隐藏文件");
-  await app.rightClick("id:search-input");
-  expect(app.menu()?.find(item => item.label === "排除隐藏文件")).toMatchObject({ checked: true });
-  await app.closeMenu();
-  await app.rightClick("id:scope-select");
-  await app.waitFor("id:scope-manage");
+test("a result count change preserves a partially scrolled row on Windows", async () => {
+  const app = await open("../result-name-hints.tsx", { ...windowsOptions, host: { params: { many: true } } });
+  const anchor = "id:result-row-7";
+  await app.waitFor(anchor);
+  const start = app.layout(anchor)!.y;
+  await app.scroll("id:results-table", 61);
+  await app.waitUntil(() => app.layout(anchor)!.y < start);
+  const y = app.layout(anchor)!.y;
+  for (const count of [300, 330]) {
+    await app.host.send("rowCount", count);
+    await app.waitFor("label:Rows " + count);
+    expect(app.layout(anchor)!.y).toBe(y);
+  }
 });
+
+for (const [language, excludeHidden] of [
+  ["zh-CN", "排除隐藏文件"],
+  ["en-US", "Exclude hidden files"],
+] as const) {
+  test("the search field exposes its native edit menu in " + language, async () => {
+    const app = await open("../../App.tsx", {
+      ...windowsOptions, storage: { preferences: JSON.stringify({ language }) },
+    });
+    await app.waitFor("id:result-row-0");
+    expect(app.shows("id:toast-close-hotkey")).toBe(false);
+    await app.keyboard.press("x");
+    expect(app.value("id:search-input")).toBe("x");
+    await app.rightClick("id:search-input");
+    expect(app.menu()?.map(item => item.label)).toContain(excludeHidden);
+    await app.chooseMenuItem(excludeHidden);
+    await app.rightClick("id:search-input");
+    expect(app.menu()?.find(item => item.label === excludeHidden)).toMatchObject({ checked: true });
+    await app.closeMenu();
+    await app.rightClick("id:scope-select");
+    await app.waitFor("id:scope-manage");
+  });
+}
 
 test("the folder toolbar restores text selection on keyboard return", async () => {
   const app = await open("../management-dialogs.tsx", { ...windowsOptions, clock: {} });

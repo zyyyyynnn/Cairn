@@ -204,11 +204,16 @@ async fn empty_content_notice(service: &ServiceSession) -> QueryNotice {
     }
 }
 
+#[cfg(not(feature = "application"))]
+fn synthetic_pipe() -> Option<String> {
+    std::env::var("CAIRN_TEST_PIPE")
+        .ok()
+        .filter(|pipe| !pipe.is_empty())
+}
+
 pub(crate) fn default_service_session() -> ServiceSession {
     #[cfg(not(feature = "application"))]
-    if let Ok(pipe) = std::env::var("CAIRN_TEST_PIPE")
-        && !pipe.is_empty()
-    {
+    if let Some(pipe) = synthetic_pipe() {
         return ServiceSession::for_pipe(pipe);
     }
     ServiceSession::default()
