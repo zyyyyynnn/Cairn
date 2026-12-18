@@ -15,6 +15,7 @@ on:
       - .github/workflows/release.yml
       - .github/actions/setup-windows-rust/action.yml
       - .github/actions/cargo-cache/**
+      - .github/actions/r2-cache/**
       - .github/actions/build-maintenance/action.yml
       - scripts/install-forge.ps1
       - scripts/forge-validation.ps1
@@ -29,9 +30,17 @@ concurrency:
 
 jobs:
   forge:
-    name: Forge development path
+    name: Forge / ${{ matrix.stage }}
+    strategy:
+      fail-fast: false
+      matrix:
+        stage: [Wrapper, Release, Engine, Service, Desktop]
     runs-on: windows-latest
-    timeout-minutes: 45
+    timeout-minutes: 25
+    env:
+      CARGO_INCREMENTAL: "0"
+      CARGO_HTTP_MULTIPLEXING: "false"
+      STAGE: ${{ matrix.stage }}
     steps:
       - name: Checkout repository
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
@@ -40,9 +49,28 @@ jobs:
       - name: Setup Windows Rust environment
         uses: ./.github/actions/setup-windows-rust # zizmor: ignore[self-repository]
         with:
-          install-nextest: "true"
-          install-nsh: "true"
+          install-nextest: ${{ matrix.stage != 'Release' }}
+          install-nsh: ${{ matrix.stage == 'Desktop' || matrix.stage == 'Release' }}
           install-forge: "true"
-      - name: Validate Forge development workflow
-        shell: pwsh
-        run: ./scripts/forge-validation.ps1
+      - name: Restore validation artifacts
+        if: matrix.stage != 'Wrapper'
+        uses: ./.github/actions/cargo-cache # zizmor: ignore[self-repository]
+        with:
+          shared-key: windows-forge-${{ matrix.stage }}
+          enable-sccache: ${{ matrix.stage != 'Release' }}
+          r2-bucket: ${{ secrets.KACHE_R2_BUCKET }}
+          r2-endpoint: ${{ secrets.KACHE_R2_ENDPOINT }}
+          r2-access-key-id: ${{ secrets.KACHE_R2_ACCESS_KEY_ID }}
+          r2-secret-access-key: ${{ secrets.KACHE_R2_SECRET_ACCESS_KEY }}
+      - name: Validate development commands and test parity
+        if: matrix.stage == 'Wrapper'
+        run: ./scripts/forge-validation.ps1 -Stage Wrapper
+      - name: Build the optimized release graph
+        if: matrix.stage == 'Release'
+        run: ./scripts/forge-validation.ps1 -Stage Release
+      - name: Collect Cargo nextest inventory
+        if: matrix.stage != 'Wrapper' && matrix.stage != 'Release'
+        run: ./scripts/forge-validation.ps1 -Stage $env:STAGE -Inventory Cargo
+      - name: Collect Forge inventory and compare test identities
+        if: matrix.stage != 'Wrapper' && matrix.stage != 'Release'
+        run: ./scripts/forge-validation.ps1 -Stage $env:STAGE -Inventory Forge

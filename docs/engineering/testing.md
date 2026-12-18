@@ -26,7 +26,7 @@
 
 ### CI 与本机构建要点
 
-- **CI 分流**（[.github/workflows/ci.yml](../../.github/workflows/ci.yml)）：按改动路径跳过无关引擎/基准作业；Windows Rust lint/文档（clippy/rustdoc）、引擎/服务/桌面 Rust 测试、基准与发布作业通过 `setup-windows-rust` 安装 Forge，使用 `--no-llvm-fallback` 编译，Forge 共享存储放在 runner 临时目录且不进入 R2 target 归档；PR 打包预检降级优化与 MSI 压缩（`CAIRN_MSI_COMPRESSION=none`）以缩短反馈，`merge_group` 与 [release.yml](../../.github/workflows/release.yml) 保持全优化发布配置；Windows 作业接入 R2 槽位缓存，Cargo/LLVM 桌面 UI 作业保留 `sccache`（无凭据自动回退）。
+- **CI 分流**（[.github/workflows/ci.yml](../../.github/workflows/ci.yml)）：按改动路径跳过无关引擎/基准作业；Windows Rust lint/文档（clippy/rustdoc）、引擎/服务/桌面 Rust 测试、基准与发布作业通过 `setup-windows-rust` 安装 Forge，使用 `--no-llvm-fallback` 编译，Forge 共享存储放在 runner 临时目录且不进入 R2 target 归档；PR 打包预检降级优化与 MSI 压缩（`CAIRN_MSI_COMPRESSION=none`）以缩短反馈，`merge_group` 与 [release.yml](../../.github/workflows/release.yml) 保持全优化发布配置；Windows 作业接入 R2 槽位缓存，桌面绑定检查和 UI 测试各用独立的 Cargo 目标缓存及 `sccache`（无凭据自动回退）。
 - **本机构建开关**：开发调试需完整局部变量时临时设 `CARGO_PROFILE_DEV_DEBUG=true`，快速验包可用 `[profile.release-fast]`，开发期需嵌入图标资源时设非零 `CAIRN_EMBED_WINRES`。建议将仓库目录、`$env:CARGO_HOME` 与 `$env:RUSTUP_HOME` 加入 Windows Defender 排除列表。
 
 ### Forge 开发构建与测试
@@ -42,7 +42,7 @@ cargo xtask forge test -p cairn-core
 
 `cargo xtask verify` 的 worker 预构建与 workspace 测试在检测到 Forge 时默认以隔离目录（`target/forge/store` 与 `target/forge/target`）和 `--no-llvm-fallback` 构建并运行 `forge test --fast`，同时清除 `RUSTC_WRAPPER` 环境变量；`--verbose` 为 Forge 快跑器追加 `--no-capture`，传 `--cargo` 强制回退 Cargo/LLVM。`forge build` 省略 `-p` 时构建整个工作区，`forge test` 支持 `--list`，`--store <目录>` 可跨工作树复用缓存。
 
-[Forge 验证工作流](../../.github/workflows/forge.yml) 和本地共用 `./scripts/forge-validation.ps1`，覆盖 xtask 包装器、发布构建以及引擎、服务/工具、桌面/安装包三组测试的 Forge 与 `cargo-nextest` 清单比对。Linux 门禁与 NSH 桌面 UI 作业仍使用 Cargo/LLVM。
+[Forge 验证工作流](../../.github/workflows/forge.yml) 并行运行开发命令、完整发布构建、引擎、服务工具和桌面三组清单验证。每组分别用 Cargo nextest 与 Forge 构建，按二进制标识和测试名比对。两种编译器的产物分目录缓存。运行 `./scripts/forge-validation.ps1` 可在本地执行全部验证，追加 `-Stage Desktop` 可单独核对桌面组。
 
 ## 2. 测试分层与规则
 

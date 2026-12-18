@@ -32,11 +32,11 @@ cargo run -p xtask --features package -- package
 | [release.yml](../../.github/workflows/release.yml) | `v*.*.*` Tag `push`、`workflow_dispatch` | 校验 Tag 一致性、发布构建并上传 Release 产物。 |
 | [cache-gc.yml](../../.github/workflows/cache-gc.yml) | 每 4 天定时、`workflow_dispatch` | 保活 R2 槽位、LRU 回收 `sccache` 并清理已关闭 PR 缓存。 |
 | [mutants.yml](../../.github/workflows/mutants.yml) | `workflow_dispatch` | 按需变异测试。 |
-| [forge.yml](../../.github/workflows/forge.yml) | `pull_request`（触及 Cargo/工具链配置、workspace crate、xtask、相关工作流/action 或 Forge 脚本）、`workflow_dispatch` | 对比 Forge 与 `cargo-nextest` 的发布构建及分组测试清单。 |
+| [forge.yml](../../.github/workflows/forge.yml) | `pull_request`（触及 Cargo/工具链配置、workspace crate、xtask、相关工作流/action 或 Forge 脚本）、`workflow_dispatch` | 并行验证 Forge 开发命令、完整发布构建和三组测试清单。 |
 
 完整优化构建将安装器与 Guard 分为一组，卸载器独立运行。两组并行执行 ThinLTO，各自缓存链接产物。PR 预检在同一任务构建三者。两条路径共用[维护程序构建步骤](../../.github/actions/build-maintenance/action.yml)，Windows 发布构建统一通过 Forge（`--no-llvm-fallback`，共享存储位于 runner 临时目录，不进入 R2 target 归档）执行，打包前汇合所有产物。
 
-桌面测试（headless 夹具、合成集成与 Win32 冒烟）按编译配置和 NSH 模块锁隔离 R2 目标缓存，归档根 `target/`、`desktop/target/` 与 `desktop/.nsh/rust`。相同输入下重新链接 runner 与宿主可复用已有归档。非主线分支手动运行 CI 时只读访问 R2。
+桌面测试（headless 夹具、合成集成与 Win32 冒烟）按编译配置、宿主依赖和 NSH 模块锁隔离 R2 目标缓存，归档根 `target/`、`desktop/target/` 与 `desktop/.nsh/rust`。相同输入下重新链接 runner 与宿主可复用已有归档。非主线分支手动运行 CI 时只读访问 R2。
 
 ### 发布协调状态机
 
