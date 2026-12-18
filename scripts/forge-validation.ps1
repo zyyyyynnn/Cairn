@@ -28,7 +28,7 @@ function Measure-ForgeStep([string]$StepName, [scriptblock]$Action) {
     if ($env:GITHUB_STEP_SUMMARY) { Add-Content -LiteralPath $env:GITHUB_STEP_SUMMARY -Value "- $timing" }
 }
 
-function Test-Inventory([string]$Label, [string[]]$Packages, [string[]]$Features = @(), [switch]$Wrapper) {
+function Test-Inventory([string]$Label, [string[]]$Packages, [string[]]$Features = @(), [switch]$Wrapper, [string]$Xtask = '') {
     $options = @(foreach ($package in $Packages) { '-p'; $package })
     if ($Features.Count) { $options += @('--features', ($Features -join ',')) }
     $reference = Join-Path $reports "$Label.Cargo.tests"
@@ -52,7 +52,7 @@ function Test-Inventory([string]$Label, [string[]]$Packages, [string[]]$Features
     $env:CARGO_TARGET_DIR = $root
     Measure-ForgeStep "Forge inventory ($Label)" {
         if ($Wrapper) {
-            $lines = & $xtask forge test --list @options
+            $lines = & $Xtask forge test --list --include-ignored @options
         } else {
             $lines = & $forge test --fast --locked --no-llvm-fallback --include-ignored --list @options
         }
@@ -83,7 +83,7 @@ function Test-ForgeWrapper {
     Measure-ForgeStep 'Forge second build' { & $xtask forge build -p cairn-core }
     Measure-ForgeStep 'Cargo nextest' { cargo nextest run --locked -p cairn-core }
     Measure-ForgeStep 'Forge fast tests' { & $xtask forge test -p cairn-core }
-    Test-Inventory 'Wrapper' @('cairn-core') -Wrapper
+    Test-Inventory 'Wrapper' @('cairn-core') -Wrapper -Xtask $xtask
     $output = & $xtask forge build -p cairn-forge-missing-package 2>&1 | Out-String
     if (!$LASTEXITCODE -or $output -notmatch 'cairn-forge-missing-package') {
         throw "Expected a missing-package failure. $output"

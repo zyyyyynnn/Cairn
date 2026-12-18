@@ -2,6 +2,11 @@
 // Copyright (c) 2026 Cairn Contributors
 // SPDX-License-Identifier: Apache-2.0
 
+//! Runs desktop fixture, synthetic pipe integration, and Win32 smoke tests.
+//!
+//! The first headless file builds the shared NSH workspace and dev host before parallel workers
+//! start, because concurrent cold builds race on those outputs.
+
 use clap::Args;
 use std::path::{Path, PathBuf};
 

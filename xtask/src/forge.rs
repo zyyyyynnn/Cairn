@@ -36,6 +36,9 @@ enum Action {
         /// List matching tests without running them
         #[arg(long)]
         list: bool,
+        /// Include ignored tests
+        #[arg(long)]
+        include_ignored: bool,
     },
 }
 
@@ -144,8 +147,24 @@ pub(crate) fn discover_forge_home(workspace: &Path, explicit: Option<PathBuf>) -
                 && path.join("bin/forge.exe").is_file()
         })
         .collect();
-    candidates.sort();
+    candidates.sort_by_key(|path| forge_version_key(path));
     candidates.pop()
+}
+
+fn forge_version_key(path: &Path) -> (Vec<u64>, String) {
+    let name = path
+        .file_name()
+        .and_then(|name| name.to_str())
+        .unwrap_or_default();
+    let version = name
+        .strip_prefix("forge-v")
+        .or_else(|| name.strip_prefix("forge-"))
+        .unwrap_or(name);
+    let numbers = version
+        .split('.')
+        .map_while(|part| part.parse::<u64>().ok())
+        .collect();
+    (numbers, name.to_owned())
 }
 
 pub(crate) fn base_command(
@@ -216,10 +235,17 @@ impl ForgeArgs {
                 }
                 packages
             }
-            Action::Test { packages, list } => {
+            Action::Test {
+                packages,
+                list,
+                include_ignored,
+            } => {
                 command.args(["test", "--fast"]);
                 if list {
                     command.arg("--list");
+                }
+                if include_ignored {
+                    command.arg("--include-ignored");
                 }
                 packages
             }
@@ -237,6 +263,7 @@ mod tests {
     use crate::{Cli, Commands};
     use clap::Parser;
     use std::ffi::OsStr;
+    use std::fs;
     use std::path::Path;
     use std::process::Command;
 
@@ -251,6 +278,21 @@ mod tests {
             unreachable!()
         };
         forge.command(root)
+    }
+
+    #[test]
+    fn discovery_orders_numeric_forge_versions() {
+        let tmp = tempfile::tempdir().unwrap();
+        let tools = tmp.path().join("target/tools");
+        for version in ["forge-v0.2.9", "forge-v0.2.10"] {
+            let bin = tools.join(version).join("bin");
+            fs::create_dir_all(&bin).unwrap();
+            fs::write(bin.join("forge.exe"), "").unwrap();
+        }
+        assert_eq!(
+            super::discover_forge_home(tmp.path(), None),
+            Some(tools.join("forge-v0.2.10"))
+        );
     }
 
     #[test]
@@ -295,6 +337,17 @@ mod tests {
             "cairn-core",
             "-p",
             "cairn-ntfs"
+        ]));
+        let listed_ignored =
+            run(&["test", "-p", "cairn-core", "--list", "--include-ignored"]).unwrap();
+        assert!(listed_ignored.get_args().eq([
+            "test",
+            "--fast",
+            "--list",
+            "--include-ignored",
+            "--no-llvm-fallback",
+            "-p",
+            "cairn-core"
         ]));
         let missing_pkg = run(&["test"]).expect_err("test requires at least one package");
         assert!(missing_pkg.contains("--package"), "{missing_pkg}");
