@@ -11,6 +11,10 @@ import zlib from "node:zlib";
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 
+for (const key of ["GITHUB_ENV", "GITHUB_STATE", "GITHUB_STEP_SUMMARY"]) {
+  delete process.env[key];
+}
+
 import {
   ArchiveProcessError,
   SOURCE_ARCHIVE_SHARDS,
