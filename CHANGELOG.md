@@ -4,6 +4,15 @@ All notable user-facing changes to Cairn are documented in this file.
 
 ## Unreleased
 
+### Improvements
+
+- Refresh desktop controls, menus, overlays, theme tokens, and ease-out motion on the Native Shell 0.10 UI baseline.
+- Show primary keyboard shortcut hints in the result row context menu and announce toast severity with alert/status accessibility roles.
+
+### Bug fixes
+
+- Keep result activation, context menus, and file commands inert while a modal dialog is open, and reject missing or inaccessible open targets with localized toast errors instead of native Windows error dialogs.
+
 ## [0.1.4] - 2026-12-14
 
 ### Improvements
