@@ -1,12 +1,11 @@
 # 测试、门禁与验证
 
-> 本文件维护仓库门禁、测试分层、二进制夹具偏移、人工验证清单与 `#[ignore]` 台账。
-
 ## 1. 本地验证与仓库门禁
 
 | 命令 | 用途 |
 | --- | --- |
-| `cargo xtask verify` | 提交前一站式校验（`fmt`、`check`、`clippy -D warnings` 与 workspace 测试；优先用 `cargo-nextest` 配 [.config/nextest.toml](../../.config/nextest.toml)，选 `cairn-service` 自动预构建 `CairnWorker`；支持 `-p`/`--skip-tests`/`--keep-going`/`--verbose`）。 |
+| `cargo xtask verify` | 提交前一站式校验（`fmt`、`check`、`clippy -D warnings` 与 workspace 测试；选 `cairn-service` 时自动预构建 `CairnWorker`；workspace 测试与 worker 预构建在检测到 Forge 时默认走 Forge，`--cargo` 回退 Cargo/`cargo-nextest` 配 [.config/nextest.toml](../../.config/nextest.toml)；`fmt` 与 `clippy` 仍用 Cargo/LLVM；支持 `-p`/`--skip-tests`/`--keep-going`/`--verbose`）。 |
+| `cargo xtask-desktop` | 分层桌面测试：默认 headless 夹具，`--integration` 合成管道集成，`--windows-smoke` Win32 冒烟，`--all` 全跑；`--filter`/`--nsh` 透传 `nsh test`，详见 [frontend.md](frontend.md)。 |
 | `cargo xtask check` | 运行全部 8 项轻量门禁（`--fail-fast` 首错即停；`--docs-only` 仅文档相关门禁）。 |
 | `cargo doc --workspace --all-features --no-deps` | `RUSTDOCFLAGS=-D warnings` 零警告。 |
 | `cargo deny check` | 按 `x86_64-pc-windows-msvc` 校验许可证与漏洞（例外见 [deny.toml](../../deny.toml)）。 |
@@ -27,24 +26,23 @@
 
 ### CI 与本机构建要点
 
-- **CI 分流**（[.github/workflows/ci.yml](../../.github/workflows/ci.yml)）：按改动路径跳过无关引擎/基准作业，启用 `NEXTEST_PROFILE=ci`；PR 打包预检降级优化与 MSI 压缩（`CAIRN_MSI_COMPRESSION=none`）以缩短反馈，`merge_group` 与 [release.yml](../../.github/workflows/release.yml) 保持全优化发布配置；Windows 作业接入 R2 槽位缓存与 `sccache`（无凭据自动回退）。
+- **CI 分流**（[.github/workflows/ci.yml](../../.github/workflows/ci.yml)）：按改动路径跳过无关引擎/基准作业；Windows Rust lint/文档（clippy/rustdoc）、引擎/服务/桌面 Rust 测试、基准与发布作业通过 `setup-windows-rust` 安装 Forge，使用 `--no-llvm-fallback` 编译，Forge 共享存储放在 runner 临时目录且不进入 R2 target 归档；PR 打包预检降级优化与 MSI 压缩（`CAIRN_MSI_COMPRESSION=none`）以缩短反馈，`merge_group` 与 [release.yml](../../.github/workflows/release.yml) 保持全优化发布配置；Windows 作业接入 R2 槽位缓存，Cargo/LLVM 桌面 UI 作业保留 `sccache`（无凭据自动回退）。
 - **本机构建开关**：开发调试需完整局部变量时临时设 `CARGO_PROFILE_DEV_DEBUG=true`，快速验包可用 `[profile.release-fast]`，开发期需嵌入图标资源时设非零 `CAIRN_EMBED_WINRES`。建议将仓库目录、`$env:CARGO_HOME` 与 `$env:RUSTUP_HOME` 加入 Windows Defender 排除列表。
 
-### Forge 开发构建与定向测试
+### Forge 开发构建与测试
 
-Windows x64 MSVC 可选用 [Forge](https://github.com/0xtlt/forge) 实验后端。安装脚本将固定版本的官方发行包校验后解压到 `target/tools`。在仓库根目录用 PowerShell 7 运行：
+Windows x64 MSVC 本机默认自动探测 `FORGE_HOME` 或 `target/tools/forge-*` 中的 [Forge](https://github.com/0xtlt/forge) 发行包。安装脚本将固定版本校验后默认解压到 `target/tools`，CI 通过 `setup-windows-rust` 指定 runner 临时目录并导出 `FORGE_HOME`、`FORGE_STORE` 与 `PATH`：
 
 ```powershell
 $env:FORGE_HOME = ./scripts/install-forge.ps1
+cargo xtask verify
 cargo xtask forge build -p cairn-core
 cargo xtask forge test -p cairn-core
 ```
 
-`build` 省略 `-p` 时构建整个工作区。`test` 使用 Forge 快速测试运行器，要求指定包，可用 `--list` 列出测试。通过 `--store <目录>` 可在多个工作树间复用编译缓存。默认缓存与产物分别位于 `target/forge/store` 和 `target/forge/target`。
+`cargo xtask verify` 的 worker 预构建与 workspace 测试在检测到 Forge 时默认以隔离目录（`target/forge/store` 与 `target/forge/target`）和 `--no-llvm-fallback` 构建并运行 `forge test --fast`，同时清除 `RUSTC_WRAPPER` 环境变量；`--verbose` 为 Forge 快跑器追加 `--no-capture`，传 `--cargo` 强制回退 Cargo/LLVM。`forge build` 省略 `-p` 时构建整个工作区，`forge test` 支持 `--list`，`--store <目录>` 可跨工作树复用缓存。
 
-[Forge 验证工作流](../../.github/workflows/forge.yml) 和本地共用 `./scripts/forge-validation.ps1`。脚本需要 `cargo-nextest`，记录两次构建和定向测试的耗时，按目标和测试名比对清单。两次构建都沿用各自已有缓存。
-
-Forge 禁用隐式 LLVM 回退。全量验收仍运行 `cargo xtask verify`，发布和安装器打包仍使用 Cargo/LLVM 产物。
+[Forge 验证工作流](../../.github/workflows/forge.yml) 和本地共用 `./scripts/forge-validation.ps1`，覆盖 xtask 包装器、发布构建以及引擎、服务/工具、桌面/安装包三组测试的 Forge 与 `cargo-nextest` 清单比对。Linux 门禁与 NSH 桌面 UI 作业仍使用 Cargo/LLVM。
 
 ## 2. 测试分层与规则
 
@@ -53,10 +51,10 @@ Forge 禁用隐式 LLVM 回退。全量验收仍运行 `cargo xtask verify`，�
 | 纯逻辑 | 值到值计算（AST、排序、预算、过滤、错误码） | `src` 内 `#[cfg(test)]` |
 | 公开入口与协议 | crate 公开 API、内存/伪造端口协调与命名管道往返 | `src` 或 `crates/*/tests/` |
 | 属性与差分 | 解析无 panic、独立参考实现差分与 `NamePool` 不变量（默认 `PROPTEST_CASES=256`） | `crates/*/tests/` |
-| UI 与无障碍 | 受控实窗夹具（CI 逐个跑）与本机服务集成（仅本地跑） | [frontend.md](frontend.md) |
+| UI 与无障碍 | Headless 夹具、隔离合成管道集成测试与 Win32 实窗冒烟（本地与 CI 统一走 `cargo xtask-desktop`） | [frontend.md](frontend.md) |
 | 性能与真机 | `bench-query --check` 与权限/SCM/UAC/MSI/IME 实机验收 | `xtask` / `--ignored` / 手工 |
 
-- **单一层级覆盖**：一个行为在最贴近用户的层级测一次；断言外部可观察契约，禁止生产代码留测试后门（跨模块观测仅用 `#[cfg(test)]` 只读访问器）。
+- **单一层级覆盖**：一个行为在最贴近用户的层级测一次；断言外部可观察契约，禁止生产代码留测试后门（跨模块观测仅用 `#[cfg(test)]` 只读访问器，桌面测试管道覆盖仅在 `#[cfg(not(feature = "application"))]` 下启用）。
 - **回归与隔离**：修缺陷先复现红测，重复缺陷须同步溯源并固化回归；临时目录用 `tempfile`，异步测试统一设 30s 超时（虚拟时钟除外）。
 - **变异测试**（不阻塞合入，全量经 [.github/workflows/mutants.yml](../../.github/workflows/mutants.yml) 手动触发）：
 

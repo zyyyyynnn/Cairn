@@ -14,9 +14,9 @@
 具体版本号、提交哈希与校验值以各自锁文件为单一事实来源，维护时须遵守以下约束：
 
 - **NSH 三处同步锁定**：Native Shell 版本与校验值须在根 `Cargo.toml`、`crates/cairn-host/build.rs` 与 `.github/actions/setup-windows-rust/action.yml`（含 SHA-256）三处同步更新；升级 NSH 时须复核 Windows 明暗主题下的[图标着色](https://github.com/longbridge/nsh/pull/5077)与 [Canvas 着色](https://github.com/longbridge/nsh/pull/5078)。
-- **派生 UI 组件归属**：`desktop/components/ui/` 与 `desktop/lib/ui/` 为随应用维护的派生 `shadcn-nsh` 组件源码（来源锁定于 `desktop/nsh-ui.json`，许可见 `desktop/components/NOTICE`）；`desktop/ext/nsh-icon` 为源自 `nsh-icon` 0.2.5 的本地 nshm，仅保留应用使用的 TSX `<Icon>` 组件（许可见 `desktop/ext/nsh-icon/LICENSE`），继承根工作区精确的 `nsh-core` 版本；Lucide 图标数据位于 `desktop/lib/icons.ts`（来源 `nsh-icon-lucide` 0.2.5，仅保留实际使用的图标，许可见 `desktop/lib/icons.LICENSE`）。
+- **派生 UI 组件归属**：`desktop/components/ui/` 与 `desktop/lib/ui/` 为随应用维护的派生 `shadcn-nsh` 组件源码（来源锁定于 `desktop/nsh-ui.json`，许可见 `desktop/components/NOTICE`）；`desktop/ext/nsh-icon` 为源自 `nsh-icon` 的本地 nshm，仅保留应用使用的 TSX `<Icon>` 组件（许可见 `desktop/ext/nsh-icon/LICENSE`），继承根工作区精确的 `nsh-core` 版本；Lucide 图标数据位于 `desktop/lib/icons.ts`（源自 `nsh-icon-lucide`，仅保留实际使用的图标，许可见 `desktop/lib/icons.LICENSE`）。
 - **主题合并层**：运行时主题按基础层（`desktop/lib/ui/base.ts`）+ WinUI 预设 + 产品覆盖（`desktop/theme.json`）三层合并。
-- **测试边界**：`desktop/tests/` 为受控实窗夹具测试（CI 逐个运行）；`desktop/tests/integration/` 依赖本机运行中的 `CairnService`，仅本地运行。
+- **测试边界**：`desktop/tests/`（不含子目录）为 headless 夹具测试，`desktop/tests/windows/` 为 `--target windows` 实窗冒烟（覆盖 Win32 托盘、原生菜单、IME 组字与键盘焦点/选区边界）；`desktop/tests/integration/` 经 `CAIRN_TEST_PIPE`（仅非 `application` 构建启用）连接 `xtask` 的 `desktop-tests` 特性内置合成命名管道服务，在本地与 CI 均以 headless 运行。
 
 ## 3. 窗口生命周期与状态归属
 
@@ -26,14 +26,15 @@
 
 ## 4. 本地命令与验证
 
-在 `desktop/` 目录运行（需将 `nsh.exe` 加入 `PATH`）：
+在仓库根目录或 `desktop/` 运行（需将 `nsh.exe` 加入 `PATH`）：
 
 | 命令 | 用途 |
 | --- | --- |
-| `nsh check` | 校验原生扩展与 TypeScript 类型 |
-| `nsh run --target windows` | 启动开发宿主并连接本机 `CairnService` |
-| `nsh test --target windows tests/<file>.test.tsx` | 运行单个受控实窗用例 |
-| `nsh test tests/update-clicks.test.tsx` | 用可控时钟验证双击边界。Windows 实窗驱动按系统时间计算点击次数 |
-| `nsh test --target windows tests/integration` | 运行服务集成测试，需中文 Windows 与运行中服务 |
+| `nsh check`（`desktop/`） | 校验原生扩展与 TypeScript 类型 |
+| `nsh run --target windows`（`desktop/`） | 启动开发宿主并连接本机 `CairnService` |
+| `cargo xtask-desktop` | 运行 `desktop/tests/` 顶层全部 headless 夹具 |
+| `cargo xtask-desktop --integration` | 通过隔离合成管道运行 `desktop/tests/integration/` |
+| `cargo xtask-desktop --windows-smoke` | 运行 `desktop/tests/windows/` 下的 Win32 `--target windows` 实窗冒烟 |
+| `cargo xtask-desktop --all` | 依次执行 headless 夹具、合成集成与 Win32 冒烟（与 CI 一致） |
 
 IME（搜索框、文件夹路径、行内重命名）、150%/200% 多屏缩放与测试分层见 [testing.md](testing.md)。
