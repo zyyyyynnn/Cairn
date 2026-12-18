@@ -25,19 +25,21 @@ import {
 import { writeWorkspaceManifest } from "./manifest.mjs";
 import { R2Client } from "./s3.mjs";
 
-export function buildTargetExcludes(targetDir = "target") {
+export function buildTargetExcludes(targetDir = "target", extraTargetPaths = []) {
   const profile = targetCacheProfile(targetDir);
-  const base = profile.targetDir;
-  return [
-    "*.pdb",
-    `${base}/doc`,
-    `${base}/tmp`,
-    `${base}/nextest`,
-    `${base}/*/incremental`,
-    `${base}/*/*/incremental`,
-    `${base}/.rustc_info.json`,
-    ...profile.extraExcludes,
-  ];
+  const roots = [profile.targetDir, ...extraTargetPaths.map((rel) => normalizeWorkspaceRelPath(rel))];
+  const excludes = new Set(["*.pdb"]);
+  for (const root of roots) {
+    excludes.add(`${root}/doc`);
+    excludes.add(`${root}/tmp`);
+    excludes.add(`${root}/nextest`);
+    excludes.add(`${root}/forge`);
+    excludes.add(`${root}/*/incremental`);
+    excludes.add(`${root}/*/*/incremental`);
+    excludes.add(`${root}/.rustc_info.json`);
+  }
+  for (const extra of profile.extraExcludes) excludes.add(extra);
+  return [...excludes];
 }
 
 const TARGET_EXCLUDES = buildTargetExcludes("target");
@@ -276,7 +278,7 @@ export async function saveTarget(
     normalizedTargetDir,
     ...extraTargetPaths.filter((rel) => fs.existsSync(path.join(workspace, rel))),
   ];
-  const excludes = buildTargetExcludes(normalizedTargetDir);
+  const excludes = buildTargetExcludes(normalizedTargetDir, extraTargetPaths);
   const start = Date.now();
   const res = await uploadR2Archive(client, keys.targetWrite, workspace, items, excludes, {
     "config-hash": configHash,

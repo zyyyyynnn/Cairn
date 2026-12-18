@@ -617,6 +617,79 @@ test("Cargo keeps the target archive when only unrelated sources and top-level d
   assert.deepEqual(client.uploads, ["release.tar.zst"]);
 });
 
+test("target archives exclude local xtask Forge trees while keeping Cargo outputs", async () => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), "cairn-forge-exclude-"));
+  const dest = path.join(root, "restore");
+  try {
+    const files = new Map([
+      ["target/debug/deps/keep.rlib", "keep"],
+      ["target/forge/store/unit", "store"],
+      ["target/forge/target/debug/xtask.exe", "xtask"],
+    ]);
+    for (const [rel, content] of files) {
+      const full = path.join(root, rel);
+      fs.mkdirSync(path.dirname(full), { recursive: true });
+      fs.writeFileSync(full, content, "utf8");
+    }
+    assert.ok(buildTargetExcludes("target").includes("target/forge"));
+    const { stream, done } = await createTarArchive(root, ["target"], buildTargetExcludes("target"), {});
+    const compressed = await collectStream(
+      stream.pipe(zlib.createZstdCompress({ params: { [zlib.constants.ZSTD_c_compressionLevel]: 3 } })),
+    );
+    await done;
+    const tarBytes = await collectStream(zlib.createZstdDecompress().end(compressed));
+    await extractTarArchive(Readable.from([tarBytes]), dest, {});
+    assert.deepEqual(listFiles(dest).sort(), ["target/debug/deps/keep.rlib"]);
+  } finally {
+    fs.rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test("extra target paths share target archive excludes", async () => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), "cairn-extra-target-excludes-"));
+  const dest = path.join(root, "restore");
+  try {
+    const files = new Map([
+      ["desktop/target/debug/keep.dll", "dll"],
+      ["desktop/target/release/drop.exe", "release"],
+      ["desktop/target/describe/drop.exe", "describe"],
+      ["target/debug/keep.rlib", "rlib"],
+      ["target/forge/store/unit", "store"],
+      ["target/doc/index.html", "<html></html>"],
+      ["target/debug/incremental/object.o", "incremental"],
+      ["desktop/.nsh/rust/Cargo.lock", "lock"],
+    ]);
+    for (const [rel, content] of files) {
+      const full = path.join(root, rel);
+      fs.mkdirSync(path.dirname(full), { recursive: true });
+      fs.writeFileSync(full, content, "utf8");
+    }
+    const extraTargetPaths = ["target", "desktop/.nsh/rust"];
+    const excludes = buildTargetExcludes("desktop/target", extraTargetPaths);
+    assert.ok(excludes.includes("target/forge"));
+    assert.ok(excludes.includes("target/doc"));
+    const { stream, done } = await createTarArchive(
+      root,
+      ["desktop/target", ...extraTargetPaths],
+      excludes,
+      {},
+    );
+    const compressed = await collectStream(
+      stream.pipe(zlib.createZstdCompress({ params: { [zlib.constants.ZSTD_c_compressionLevel]: 3 } })),
+    );
+    await done;
+    const tarBytes = await collectStream(zlib.createZstdDecompress().end(compressed));
+    await extractTarArchive(Readable.from([tarBytes]), dest, {});
+    assert.deepEqual(listFiles(dest).sort(), [
+      "desktop/.nsh/rust/Cargo.lock",
+      "desktop/target/debug/keep.dll",
+      "target/debug/keep.rlib",
+    ]);
+  } finally {
+    fs.rmSync(root, { recursive: true, force: true });
+  }
+});
+
 test("hasTargetWritesSince detects writes in Cargo build-dir layout and ignores lock/pdb/incremental files", () => {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), "cairn-target-writes-"));
   try {

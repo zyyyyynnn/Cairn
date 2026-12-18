@@ -22,6 +22,10 @@ inputs:
     description: Pass through cache-workspace-crates to Swatinem/rust-cache fallback
     required: false
     default: "false"
+  enable-sccache:
+    description: Enable sccache when R2 credentials are present (disable for Forge jobs)
+    required: false
+    default: "true"
   save-cache:
     description: Whether to save shared archives and registry caches after the job
     required: false
@@ -54,8 +58,22 @@ inputs:
 runs:
   using: "composite"
   steps:
+    - name: Resolve build cache write mode
+      id: cache-mode
+      shell: bash
+      env:
+        SAVE_CACHE: ${{ inputs.save-cache }}
+        SAVE_COMPILER_CACHE: ${{ inputs.save-compiler-cache }}
+        EVENT_NAME: ${{ github.event_name }}
+        REF: ${{ github.ref }}
+      run: |
+        if [[ ( "$SAVE_CACHE" == "true" || "$SAVE_COMPILER_CACHE" == "true" ) && ( "$EVENT_NAME" != "workflow_dispatch" || "$REF" == "refs/heads/main" ) ]]; then
+          echo "mode=READ_WRITE" >> "$GITHUB_OUTPUT"
+        else
+          echo "mode=READ_ONLY" >> "$GITHUB_OUTPUT"
+        fi
     - name: Install sccache
-      if: inputs.r2-bucket != '' && inputs.r2-endpoint != '' && inputs.r2-access-key-id != '' && inputs.r2-secret-access-key != ''
+      if: inputs.enable-sccache == 'true' && inputs.r2-bucket != '' && inputs.r2-endpoint != '' && inputs.r2-access-key-id != '' && inputs.r2-secret-access-key != ''
       uses: taiki-e/install-action@796b71f44efba433c90f3fb578eeb2fc2e0c364c # v2
       with:
         tool: sccache
@@ -63,7 +81,7 @@ runs:
     # size knob, and unbounded prefix growth is bounded by the maintain prune budget.
     - name: Configure sccache R2 backend
       id: sccache-configure
-      if: inputs.r2-bucket != '' && inputs.r2-endpoint != '' && inputs.r2-access-key-id != '' && inputs.r2-secret-access-key != ''
+      if: inputs.enable-sccache == 'true' && inputs.r2-bucket != '' && inputs.r2-endpoint != '' && inputs.r2-access-key-id != '' && inputs.r2-secret-access-key != ''
       shell: bash
       env:
         SCCACHE_BUCKET: ${{ inputs.r2-bucket }}
@@ -71,12 +89,11 @@ runs:
         SCCACHE_REGION: auto
         SCCACHE_S3_USE_SSL: "true"
         SCCACHE_S3_KEY_PREFIX: sccache/win-x64
-        SCCACHE_S3_RW_MODE: ${{ (inputs.save-cache == 'true' || inputs.save-compiler-cache == 'true') && (github.event_name != 'workflow_dispatch' || github.ref == 'refs/heads/main') && 'READ_WRITE' || 'READ_ONLY' }}
+        SCCACHE_S3_RW_MODE: ${{ steps.cache-mode.outputs.mode }}
         SCCACHE_IDLE_TIMEOUT: "0"
         AWS_ACCESS_KEY_ID: ${{ inputs.r2-access-key-id }}
         AWS_SECRET_ACCESS_KEY: ${{ inputs.r2-secret-access-key }}
       run: |
-        echo "cache-mode=$SCCACHE_S3_RW_MODE" >> "$GITHUB_OUTPUT"
         if ! sccache --start-server; then
           echo "::warning::sccache failed to start; continuing without sccache."
           echo "probe-ok=false" >> "$GITHUB_OUTPUT"
@@ -89,7 +106,7 @@ runs:
           echo "probe-ok=true" >> "$GITHUB_OUTPUT"
         fi
     - name: Report sccache stats after job
-      if: steps.sccache-configure.outputs.probe-ok == 'true' && inputs.r2-bucket != '' && inputs.r2-endpoint != '' && inputs.r2-access-key-id != '' && inputs.r2-secret-access-key != ''
+      if: inputs.enable-sccache == 'true' && steps.sccache-configure.outputs.probe-ok == 'true' && inputs.r2-bucket != '' && inputs.r2-endpoint != '' && inputs.r2-access-key-id != '' && inputs.r2-secret-access-key != ''
       uses: ./.github/actions/sccache-stats # zizmor: ignore[self-repository]
     - name: Cloudflare R2 build cache
       if: inputs.r2-bucket != '' && inputs.r2-endpoint != '' && inputs.r2-access-key-id != '' && inputs.r2-secret-access-key != ''
@@ -99,7 +116,7 @@ runs:
         fallback-keys: ${{ inputs.fallback-keys }}
         target-dir: ${{ inputs.target-dir }}
         extra-target-paths: ${{ inputs.extra-target-paths }}
-        save-cache: ${{ inputs.save-cache == 'true' && steps.sccache-configure.outputs.cache-mode == 'READ_WRITE' }}
+        save-cache: ${{ inputs.save-cache == 'true' && steps.cache-mode.outputs.mode == 'READ_WRITE' }}
         fail-on-archive-error: ${{ inputs.fail-on-archive-error }}
         r2-bucket: ${{ inputs.r2-bucket }}
         r2-endpoint: ${{ inputs.r2-endpoint }}
