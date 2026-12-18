@@ -58,8 +58,8 @@ runs:
       shell: pwsh
       run: |
         $archive = Join-Path $env:RUNNER_TEMP 'nsh-windows-x86_64.zip'
-        Invoke-WebRequest 'https://github.com/longbridge/nsh/releases/download/v0.10.0/nsh-windows-x86_64.zip' -OutFile $archive
-        if ((Get-FileHash -LiteralPath $archive).Hash -ne '2afa06c3d2514c062a7b02d7acec1a3ff6bdd8a3187b9dc40cc804e23681c8d2') {
+        Invoke-WebRequest 'https://github.com/longbridge/nsh/releases/download/v0.10.1/nsh-windows-x86_64.zip' -OutFile $archive
+        if ((Get-FileHash -LiteralPath $archive).Hash -ne '85f8fd4be215834b92863a0fe882bab6fd4a35873017730331e6d3f253d0b896') {
           throw 'Native Shell archive checksum mismatch'
         }
         Expand-Archive -LiteralPath $archive -DestinationPath $env:RUNNER_TEMP
@@ -81,5 +81,6 @@ runs:
         New-Item -ItemType Directory -Force -Path $forgeStore | Out-Null
         "FORGE_HOME=$forgeHome" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
         "FORGE_EXPERIMENTAL_WINDOWS=1" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
+        "FORGE_NO_LLVM_FALLBACK=1" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
         "FORGE_STORE=$forgeStore" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
         Join-Path $forgeHome 'bin' | Out-File -FilePath $env:GITHUB_PATH -Encoding utf8 -Append
