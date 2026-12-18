@@ -105,9 +105,11 @@ jobs:
               crates/cairn-service/Cargo.toml|crates/cairn-service/build.rs) engine=true; bench=true; packaging=true ;;
               crates/cairn-cli/Cargo.toml|crates/cairn-cli/build.rs|crates/cairn-worker/Cargo.toml|crates/cairn-worker/build.rs) engine=true; packaging=true ;;
               crates/cairn-setup/*) packaging=true; desktop_tests=true ;;
-              xtask/src/package.rs|xtask/src/package/*|xtask/src/signing.rs|xtask/src/versioning.rs|xtask/src/lib.rs|xtask/Cargo.toml|xtask/build.rs|crates/cairn-setup-bin/*|crates/cairn-install-guard/*) packaging=true ;;
+              xtask/src/package.rs|xtask/src/package/*|xtask/src/signing.rs|xtask/src/versioning.rs|xtask/src/lib.rs|crates/cairn-setup-bin/*|crates/cairn-install-guard/*) packaging=true ;;
+              xtask/Cargo.toml|xtask/build.rs) packaging=true; desktop_tests=true ;;
               xtask/src/bench.rs) bench=true; tools=true ;;
-              xtask/src/main.rs) bench=true; packaging=true; tools=true ;;
+              xtask/src/main.rs) bench=true; packaging=true; tools=true; desktop_tests=true ;;
+              xtask/src/desktop_runner.rs|xtask/src/desktop_runner/*) tools=true; desktop_tests=true ;;
               xtask/*) tools=true ;;
               desktop/tests/*|desktop/*.test.ts) desktop_tests=true ;;
               desktop/*|crates/cairn-i18n/*|crates/cairn-app/*|crates/cairn-desktop/*|crates/cairn-host/*|assets/*) desktop=true ;;
@@ -361,7 +363,7 @@ jobs:
           $ErrorActionPreference = 'Stop'
 
           function Get-XtaskFeatureArgs {
-            $names = @()
+            $names = @('xtask/desktop-tests')
             if ($env:RUN_BENCH -eq 'true') { $names += 'xtask/bench' }
             if ($env:RUN_PACKAGE -eq 'true') { $names += 'xtask/package' }
             if ($names.Count -gt 0) {
@@ -437,16 +439,12 @@ jobs:
         working-directory: desktop
         run: nsh check
 
-  test-desktop-fixtures:
-    name: Test / Desktop Fixtures (${{ matrix.shard }}/3)
+  test-desktop-ui:
+    name: Test / Desktop UI
     needs: changes
     if: needs.changes.outputs.docs_only != 'true' && needs.changes.outputs.run_desktop_tests == 'true'
     runs-on: windows-latest
-    timeout-minutes: 30
-    strategy:
-      fail-fast: false
-      matrix:
-        shard: [1, 2, 3]
+    timeout-minutes: 20
     steps:
       - name: Checkout repository
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
@@ -459,11 +457,9 @@ jobs:
       - name: Setup Cargo cache
         uses: ./.github/actions/cargo-cache # zizmor: ignore[self-repository]
         with:
-          shared-key: windows-test-desktop-fixtures
+          shared-key: windows-test-desktop-ui
           target-dir: desktop/target
-          extra-target-paths: desktop/.nsh/rust
-          save-cache: ${{ matrix.shard == 1 }}
-          save-compiler-cache: ${{ matrix.shard == 2 }}
+          extra-target-paths: target,desktop/.nsh/rust
           r2-bucket: ${{ secrets.KACHE_R2_BUCKET }}
           r2-endpoint: ${{ secrets.KACHE_R2_ENDPOINT }}
           r2-access-key-id: ${{ secrets.KACHE_R2_ACCESS_KEY_ID }}
@@ -473,34 +469,8 @@ jobs:
         run: |
           $ErrorActionPreference = 'Stop'
           Copy-Item -LiteralPath '.github/nsh-fixture-cargo.toml' -Destination (Join-Path $env:CARGO_HOME 'config.toml')
-      - name: Run desktop fixtures on Windows
-        working-directory: desktop
-        shell: pwsh
-        env:
-          FIXTURE_SHARD: ${{ matrix.shard }}
-        run: |
-          $shard = [int]$env:FIXTURE_SHARD
-          $pinned = @{
-            'about.test.tsx'              = 2
-            'update-clicks.test.tsx'      = 2
-            'setup.test.tsx'              = 2
-            'management-dialogs.test.tsx' = 3
-            'index-settings.test.tsx'     = 3
-            'source-scope.test.tsx'       = 3
-          }
-          $all = Get-ChildItem tests -File | Where-Object { $_.Name.EndsWith('.test.ts') -or $_.Name.EndsWith('.test.tsx') } | Sort-Object Name
-          if (!$all) { throw 'No NSH fixture tests found' }
-          $files = @($all | Where-Object {
-            $assigned = if ($pinned.ContainsKey($_.Name)) { $pinned[$_.Name] } else { 1 }
-            $assigned -eq $shard
-          })
-          if (!$files) { throw "No NSH fixture tests assigned to shard $shard" }
-          Write-Host "Shard $shard running $($files.Count) file(s): $(($files | ForEach-Object Name) -join ', ')"
-          foreach ($file in $files) {
-            $runner = @(if ($file.Name -ne 'update-clicks.test.tsx') { '--target', 'windows' })
-            nsh test $file.FullName @runner
-            if ($LASTEXITCODE) { exit $LASTEXITCODE }
-          }
+      - name: Run desktop fixtures, synthetic integration, and Win32 smoke
+        run: cargo xtask-desktop --all
 
   bench_query:
     name: Benchmark / Query
@@ -540,7 +510,7 @@ jobs:
 
   test:
     name: Domain & System Test Suite
-    needs: [changes, test-engine, test-service, test-desktop, test-desktop-fixtures, bench_query]
+    needs: [changes, test-engine, test-service, test-desktop, test-desktop-ui, bench_query]
     if: always() && !cancelled()
     runs-on: ubuntu-latest
     timeout-minutes: 5
@@ -557,7 +527,7 @@ jobs:
           ENGINE_RESULT: ${{ needs.test-engine.result }}
           SERVICE_RESULT: ${{ needs.test-service.result }}
           DESKTOP_RESULT: ${{ needs.test-desktop.result }}
-          DESKTOP_FIXTURES_RESULT: ${{ needs.test-desktop-fixtures.result }}
+          DESKTOP_UI_RESULT: ${{ needs.test-desktop-ui.result }}
           BENCH_RESULT: ${{ needs.bench_query.result }}
         run: |
           set -euo pipefail
@@ -585,8 +555,8 @@ jobs:
             echo "Desktop tests did not succeed."
             exit 1
           fi
-          if [[ "$RUN_DESKTOP_TESTS" == "true" && "$DESKTOP_FIXTURES_RESULT" != "success" ]]; then
-            echo "Desktop fixture tests did not succeed."
+          if [[ "$RUN_DESKTOP_TESTS" == "true" && "$DESKTOP_UI_RESULT" != "success" ]]; then
+            echo "Desktop UI tests did not succeed."
             exit 1
           fi
           if [[ "$RUN_ENGINE" != "true" && "$RUN_DESKTOP_TESTS" != "true" && "$RUN_TOOLS" != "true" && "$RUN_BENCH" != "true" ]]; then
