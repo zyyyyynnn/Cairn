@@ -4,6 +4,7 @@
 
 use super::MultiVolumeEngine;
 use crate::config::ServiceConfig;
+use cairn_protocol::message::config_revision_conflict_message;
 use std::fmt;
 use std::sync::atomic::Ordering;
 
@@ -23,12 +24,10 @@ impl fmt::Display for ConfigApplyError {
             ConfigApplyError::RevisionConflict {
                 expected_revision,
                 current_revision,
-            } => write!(
-                f,
-                "service configuration changed since it was read (expected revision \
-                 {expected_revision}, current revision {current_revision}); re-read the \
-                 configuration and resubmit"
-            ),
+            } => f.write_str(&config_revision_conflict_message(
+                *expected_revision,
+                *current_revision,
+            )),
         }
     }
 }

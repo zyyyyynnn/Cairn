@@ -73,6 +73,19 @@ pub const ERROR_CODE_CONFIG_REVISION_CONFLICT: u32 = 412;
 pub const ERROR_CODE_TOO_MANY_WATCHERS: u32 = 429;
 pub const ERROR_CODE_INTERNAL_ERROR: u32 = 500;
 
+/// Formats the `SetConfig` revision-conflict error message returned with
+/// [`ERROR_CODE_CONFIG_REVISION_CONFLICT`].
+pub fn config_revision_conflict_message(expected_revision: u64, current_revision: u64) -> String {
+    format!(
+        "service configuration changed since it was read (expected revision {expected_revision}, current revision {current_revision}); re-read the configuration and resubmit"
+    )
+}
+
+/// Formats the error message returned when `RemoveFolderSource` names an unconfigured folder.
+pub fn folder_source_not_configured_message(path: &str) -> String {
+    format!("folder source is not configured: {path}")
+}
+
 /// Upper bound on multi-key sort clauses accepted from a client.
 pub const MAX_SORT_KEYS: usize = 8;
 
