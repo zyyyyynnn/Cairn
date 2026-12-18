@@ -48,7 +48,7 @@ function SetupTitle(props: { subtitle: string }) {
 
 function Heading(props: { text: string; log?: boolean }) {
   const runs = computed(() => props.text.match(/\p{Script=Han}+|\P{Script=Han}+/gu) ?? []);
-  return <Text testID={props.log ? "setup-log-heading" : "setup-heading"} role="header"
+  return <Text role="header"
     class="text-foreground" style={props.log ? { fontSize: 14, lineHeight: 20 } : headingLine}>
     <Each of={runs()}>{run =>
       <Text style={chinese.test(run()) ? chineseHeading : latinHeading}>{run()}</Text>
@@ -93,7 +93,7 @@ function SetupLog(props: { lines: string[]; label: Label; close: () => void }) {
   return <Panel name={title} width={488} close={props.close}>
     <View class="flex-row items-center justify-between px-3" style={{ height: 36 }}>
       <Heading text={title} log />
-      <IconButton testID="setup-log-close" icon={X} size="sm" {...shellLayout.compactIconButton}
+      <IconButton icon={X} size="sm" {...shellLayout.compactIconButton}
         accessibilityLabel={props.label("window_close")} onPress={props.close} />
     </View>
     <View selectable class="mb-3">

@@ -1,17 +1,34 @@
 import { expect, open, test } from "nsh/test";
-import { aboutWindow, offer, openInstantUpdate, transitions } from "./about-fixture";
+
+const aboutWindow = { width: 1280, height: 800, platform: "windows" } as const;
+const offer = { version: [2, 1, 0].join("."), size: "26.0 MB" };
+const transitions = [["check", "download"], ["download", "install"]] as const;
+
+async function openInstantUpdate(first: "check" | "download") {
+  const app = await open("./about.tsx", { ...aboutWindow, host: {}, clock: {} });
+  const available = { outcome: "available", ...offer };
+  await app.host.send("instant", first === "check"
+    ? { result: available }
+    : { initial: available, result: { outcome: "ready", ...offer } });
+  await app.waitFor("id:update-" + first);
+  return app;
+}
 
 const fixture = (language = "zh-CN") => open("./about.tsx", {
   ...aboutWindow, host: { params: { language } },
 });
 
 for (const [first, second] of transitions) {
-  test("distinct presses advance from " + first + " to " + second, async () => {
+  test("a double-click on " + first + " cannot trigger " + second, async () => {
     const app = await openInstantUpdate(first);
     const bounds = app.layout("id:update-" + first)!;
-    await app.press("id:update-" + first, { position: { x: 4, y: bounds.height / 2 } });
-    await app.press("id:update-" + second, { position: { x: bounds.width - 4, y: bounds.height / 2 } });
+    await app.clock!.pause();
+    await app.press("id:update-" + first);
+    await app.press("id:update-" + second);
     expect(app.layout("id:update-" + second)).toEqual(bounds);
+    expect(app.texts()).toContain(first);
+    await app.clock!.runFor(600);
+    await app.press("id:update-" + second);
     expect(app.texts()).toContain(first + " → " + second);
   });
 }

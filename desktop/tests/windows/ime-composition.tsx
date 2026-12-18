@@ -1,7 +1,7 @@
 import { cleanup, effect, keymap, mount, signal, Text } from "nsh";
 import { Window } from "nsh/desktop";
-import { ToolbarInput } from "../components/toolbar-input";
-import { createSearchInputMode } from "../src/search-input-mode";
+import { ToolbarInput } from "../../components/toolbar-input";
+import { createSearchInputMode } from "../../src/search-input-mode";
 
 mount(() => {
   const input = createSearchInputMode();

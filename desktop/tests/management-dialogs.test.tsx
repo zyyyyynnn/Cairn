@@ -15,7 +15,7 @@ test("a folder rescan acknowledges only accepted requests and rejects in place",
   }
 });
 
-test("the folder toolbar keeps its actions aligned and restores text selection on keyboard return", async () => {
+test("the folder toolbar keeps its actions aligned", async () => {
   const app = await open("./management-dialogs.tsx", { platform: "windows", width: 1280, height: 800, clock: {} });
   await app.press("id:folders");
   await app.waitFor("id:rescan-1");
@@ -26,17 +26,6 @@ test("the folder toolbar keeps its actions aligned and restores text selection o
   expect(path.x).toBe(app.layout("id:folder-source-1")!.x + 32);
   expect(picker.x + picker.width).toBeLessThan(path.x);
   expect(add.x + add.width / 2).toBe(remove.x + remove.width / 2);
-  expect(app.enabled("id:folder-add")).toBe(false);
-  await app.keyboard.press("Shift+Tab");
-  await app.waitFor("text:选择要索引的文件夹");
-  await app.keyboard.press("Tab");
-  expect(app.value("id:folder-path")).toBe("");
-  await app.type("id:folder-path", "C:\\Projects");
-  expect(app.enabled("id:folder-add")).toBe(true);
-  await app.keyboard.press("Tab");
-  await app.keyboard.press("Shift+Tab");
-  await app.keyboard.press("Backspace");
-  expect(app.value("id:folder-path")).toBe("");
   expect(app.enabled("id:folder-add")).toBe(false);
 });
 

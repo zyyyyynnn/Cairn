@@ -6,8 +6,8 @@ import { binRows, SearchRows, type ResultRows } from "./search-rows";
 export const categories = ["all", "doc", "image", "audio", "video", "zip", "exe", "folder"] as const;
 export type Category = typeof categories[number] | "bin";
 export type MatchFlag = "caseSensitive" | "wholeWords" | "matchPath" | "regex" | "pinyin";
-export const SELECT_ALL_LIMIT = 1000;
-export const defaultBinSort: SortKey[] = [{ column: "modified", descending: true }];
+const SELECT_ALL_LIMIT = 1000;
+const defaultBinSort: SortKey[] = [{ column: "modified", descending: true }];
 export interface ResultTargets { target: SearchRow; rows: SearchRow[]; renameTarget?: SearchRow }
 /** Inclusive row indices in table order. */
 export type RowInterval = readonly [number, number];
