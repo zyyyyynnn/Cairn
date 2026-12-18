@@ -44,7 +44,7 @@ fn subscribe(
     disconnected: Callback<String>,
 ) -> IndexWatch {
     let (tx, mut rx) = tokio::sync::watch::channel(None);
-    let task = background(watch_index(ServiceSession::default(), tx));
+    let task = background(watch_index(crate::default_service_session(), tx));
     spawn(async move {
         let mut last = None;
         while rx.changed().await.is_ok() {
@@ -196,11 +196,19 @@ async fn apply_settings(
 }
 
 /// Index settings, sources and the bounded index journal.
-#[derive(Default)]
 #[class]
 pub struct IndexClient {
     service: ServiceSession,
     alerts: Rc<RefCell<VolumeAlertMonitor>>,
+}
+
+impl Default for IndexClient {
+    fn default() -> Self {
+        Self {
+            service: crate::default_service_session(),
+            alerts: Rc::new(RefCell::new(VolumeAlertMonitor::default())),
+        }
+    }
 }
 
 #[class]
@@ -223,7 +231,7 @@ impl IndexClient {
 
     /// Releases the source and journal connections when their window hides.
     pub fn release(&mut self) {
-        self.service = ServiceSession::default();
+        self.service = crate::default_service_session();
     }
 
     /// Reads both switches from a single service configuration revision.

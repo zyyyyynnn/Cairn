@@ -204,11 +204,28 @@ async fn empty_content_notice(service: &ServiceSession) -> QueryNotice {
     }
 }
 
+pub(crate) fn default_service_session() -> ServiceSession {
+    #[cfg(not(feature = "application"))]
+    if let Ok(pipe) = std::env::var("CAIRN_TEST_PIPE")
+        && !pipe.is_empty()
+    {
+        return ServiceSession::for_pipe(pipe);
+    }
+    ServiceSession::default()
+}
+
 /// Owns the service connections used by a search window.
-#[derive(Default)]
 #[class]
 pub struct SearchClient {
     service: ServiceSession,
+}
+
+impl Default for SearchClient {
+    fn default() -> Self {
+        Self {
+            service: default_service_session(),
+        }
+    }
 }
 
 #[class]
@@ -275,7 +292,7 @@ impl SearchClient {
 
     /// Releases the cached pipes. Requests already sent finish on their own session.
     pub fn release(&mut self) {
-        self.service = ServiceSession::default();
+        self.service = default_service_session();
     }
 
     /// Cancels an outstanding request over its independent control connection.

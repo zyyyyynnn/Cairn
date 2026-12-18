@@ -10,6 +10,8 @@
 mod bench;
 mod changelog_check;
 mod comment_check;
+#[cfg(feature = "desktop-tests")]
+mod desktop_runner;
 mod docs_check;
 mod forge;
 mod gate_common;
@@ -133,6 +135,9 @@ enum Commands {
     },
     /// Run the isolated Forge development workflow
     Forge(forge::ForgeArgs),
+    /// Run tiered Native Shell desktop tests (headless fixtures, isolated integration, Win32 smoke)
+    #[cfg(feature = "desktop-tests")]
+    TestDesktop(desktop_runner::DesktopTestArgs),
     /// Package the NSH setup (CairnSetup.exe), WiX MSI, and SHA256 checksums
     #[cfg(feature = "package")]
     Package {
@@ -865,6 +870,13 @@ fn main() -> ExitCode {
             run_gate_command(&workspace, mode, "check-comments", &[&GATE_COMMENTS])
         }
         Commands::Forge(args) => finish_standalone(mode, "forge", None, args.run()),
+        #[cfg(feature = "desktop-tests")]
+        Commands::TestDesktop(args) => {
+            let workspace = Path::new(env!("CARGO_MANIFEST_DIR"))
+                .parent()
+                .expect("xtask workspace");
+            finish_standalone(mode, "test-desktop", Some(workspace), args.run(workspace))
+        }
         #[cfg(feature = "package")]
         Commands::Package { out_dir } => finish_standalone(
             mode,
