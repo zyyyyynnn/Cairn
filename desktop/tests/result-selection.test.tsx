@@ -486,6 +486,16 @@ test("re-selecting the current category refreshes with a reveal and keeps histor
   tab.close();
 });
 
+test("sorting clears the selection before replacement rows arrive", () => {
+  const tab = new SearchTab();
+  tab.result.set(fakeRows(3, new Set([0, 1, 2])));
+  tab.plainSelect(1);
+  tab.order("size");
+  expect(tab.selectedCount()).toBe(0);
+  expect(tab.selected()).toBe(-1);
+  tab.close();
+});
+
 test("recycle bin defaults to deleted date descending independently of indexed sort", () => {
   const tab = new SearchTab({
     query: async () => pagedSnapshot([]),

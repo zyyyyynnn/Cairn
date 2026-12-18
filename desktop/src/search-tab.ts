@@ -307,13 +307,19 @@ export class SearchTab {
   order(column: SortKey["column"], extend = false) {
     const current = this.sort();
     const existing = current.find(key => key.column === column);
-    if (extend) {
-      if (!existing && current.length === 8) return;
-      this.sortState().set(existing ? current.map(key => key === existing ? { column, descending: !key.descending } : key)
-        : [...current, { column, descending: false }]);
+    if (extend && !existing && current.length === 8) return;
+    let next: SortKey[];
+    if (!extend) {
+      next = [{ column, descending: current.length === 1 && !!existing && !existing.descending }];
+    } else if (existing) {
+      next = current.map(key => key === existing ? { column, descending: !key.descending } : key);
     } else {
-      this.sortState().set([{ column, descending: current.length === 1 && !!existing && !existing.descending }]);
+      next = [...current, { column, descending: false }];
     }
+    batch(() => {
+      this.clearSelection();
+      this.sortState().set(next);
+    });
     if (this.location().category !== "bin") this.preferences?.updateTable({ sort: this.indexedSort() });
     this.schedule("inPlace");
   }
