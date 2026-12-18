@@ -287,6 +287,9 @@ pub struct IndexJournalEntry {
     pub old_path: Option<String>,
 }
 
+pub const INDEX_JOURNAL_MAX_ENTRIES: usize = 200_000;
+pub const INDEX_JOURNAL_MAX_BYTES: usize = 32 * 1024 * 1024;
+
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct IndexJournalStatus {
     pub enabled: bool,
