@@ -483,7 +483,8 @@ jobs:
           shared-key: windows-test-desktop-ui
           target-dir: desktop/target
           extra-target-paths: desktop/.nsh/rust,target/debug
-          enable-sccache: "false"
+          # NSH validates .built host records against the compiler environment; toggling RUSTC_WRAPPER invalidates them.
+          enable-sccache: "true"
           r2-bucket: ${{ secrets.KACHE_R2_BUCKET }}
           r2-endpoint: ${{ secrets.KACHE_R2_ENDPOINT }}
           r2-access-key-id: ${{ secrets.KACHE_R2_ACCESS_KEY_ID }}
