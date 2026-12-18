@@ -32,11 +32,11 @@ cargo run -p xtask --features package -- package
 | [release.yml](../../.github/workflows/release.yml) | `v*.*.*` Tag `push`、`workflow_dispatch` | 校验 Tag 一致性、发布构建并上传 Release 产物。 |
 | [cache-gc.yml](../../.github/workflows/cache-gc.yml) | 每 4 天定时、`workflow_dispatch` | 保活 R2 槽位、LRU 回收 `sccache` 并清理已关闭 PR 缓存。 |
 | [mutants.yml](../../.github/workflows/mutants.yml) | `workflow_dispatch` | 按需变异测试。 |
-| [forge.yml](../../.github/workflows/forge.yml) | `pull_request`（触及 Cargo/工具链配置、workspace crate、xtask、相关工作流/action 或 Forge 脚本）、`workflow_dispatch` | 并行验证 Forge 开发命令、完整发布构建和三组测试清单。 |
+| [forge.yml](../../.github/workflows/forge.yml) | 构建或测试相关的 `pull_request`、`workflow_dispatch` | 验证开发命令、完整发布构建及[测试清单一致性](testing.md)。 |
 
-完整优化构建将安装器与 Guard 分为一组，卸载器独立运行。两组并行执行 ThinLTO，各自缓存链接产物。PR 预检在同一任务构建三者。两条路径共用[维护程序构建步骤](../../.github/actions/build-maintenance/action.yml)，Windows 发布构建统一通过 Forge（`--no-llvm-fallback`，共享存储位于 runner 临时目录，不进入 R2 target 归档）执行，打包前汇合所有产物。
+PR 预检在同一作业中[构建维护程序](../../.github/actions/build-maintenance/action.yml)。完整优化时，安装器和 Guard 在同一作业中构建，卸载器独立并行构建，打包前汇合产物。Forge 共享存储仅在作业内复用。
 
-桌面 UI 测试与绑定检查分别缓存 NSH 生成的工作区、构建记录及其宿主可执行文件。NSH 根据原生依赖、生成代码和编译环境决定是否重建宿主。绑定检查额外保留 Cargo 类型检查产物。两者按原生输入与解析后的依赖锁判断是否回写，界面源码修改仍执行检查和测试。非主线分支手动运行 CI 时只读访问 R2。
+桌面 UI 测试与绑定检查分别缓存 NSH 宿主和构建记录，UI 测试另存运行器的 Cargo 构建产物，绑定检查保留 Cargo 类型检查产物。仅改界面源码时仍运行测试和检查，原生输入与解析后的依赖锁均未变化时复用现有归档。非主线分支手动运行 CI 时对 R2 只有读权限。
 
 ### 发布协调状态机
 
