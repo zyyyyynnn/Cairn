@@ -950,6 +950,10 @@ test("target archives exclude local xtask Forge trees while keeping Cargo output
       fs.writeFileSync(full, content, "utf8");
     }
     assert.ok(buildTargetExcludes("target").includes("target/forge"));
+    assert.equal(
+      buildTargetExcludes("target", [], { includeForgeTree: true }).includes("target/forge"),
+      false,
+    );
     const { stream, done } = await createTarArchive(root, ["target"], buildTargetExcludes("target"), {});
     const compressed = await collectStream(
       stream.pipe(zlib.createZstdCompress({ params: { [zlib.constants.ZSTD_c_compressionLevel]: 3 } })),

@@ -28,7 +28,11 @@ import {
 import { writeWorkspaceManifest } from "./manifest.mjs";
 import { R2Client } from "./s3.mjs";
 
-export function buildTargetExcludes(targetDir = "target", extraTargetPaths = []) {
+export function buildTargetExcludes(
+  targetDir = "target",
+  extraTargetPaths = [],
+  { includeForgeTree = false } = {},
+) {
   const profile = targetCacheProfile(targetDir);
   const roots = [profile.targetDir, ...extraTargetPaths.map((rel) => normalizeWorkspaceRelPath(rel))];
   const excludes = new Set(["*.pdb"]);
@@ -36,7 +40,7 @@ export function buildTargetExcludes(targetDir = "target", extraTargetPaths = [])
     excludes.add(`${root}/doc`);
     excludes.add(`${root}/tmp`);
     excludes.add(`${root}/nextest`);
-    excludes.add(`${root}/forge`);
+    if (!includeForgeTree) excludes.add(`${root}/forge`);
     excludes.add(`${root}/incremental`);
     excludes.add(`${root}/*/incremental`);
     excludes.add(`${root}/*/*/incremental`);
@@ -345,6 +349,7 @@ export async function saveTarget(
   client,
   {
     keys,
+    slot = keys.slot || "",
     isPr,
     workspace,
     targetDir,
@@ -387,7 +392,9 @@ export async function saveTarget(
     normalizedTargetDir,
     ...extraTargetPaths.filter((rel) => fs.existsSync(path.join(workspace, rel))),
   ];
-  const excludes = buildTargetExcludes(normalizedTargetDir, extraTargetPaths);
+  const excludes = buildTargetExcludes(normalizedTargetDir, extraTargetPaths, {
+    includeForgeTree: slot === "windows-forge-wrapper",
+  });
   const start = Date.now();
   const res = await uploadR2Archive(client, keys.targetWrite, workspace, items, excludes, {
     "config-hash": configHash,

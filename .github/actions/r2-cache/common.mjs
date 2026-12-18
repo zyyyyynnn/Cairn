@@ -502,6 +502,7 @@ export async function uploadR2Archive(client, key, cwd, items, excludes, meta) {
 export function buildKeys({ slot, isPr }) {
   const writeTier = isPr ? "pr" : "main";
   return {
+    slot,
     writeTier,
     toolchainMain: `${R2_PREFIX}/toolchain/main/windows-x64.tar.zst`,
     toolchainPr: `${R2_PREFIX}/toolchain/pr/windows-x64.tar.zst`,
