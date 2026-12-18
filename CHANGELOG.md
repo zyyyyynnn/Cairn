@@ -12,6 +12,7 @@ All notable user-facing changes to Cairn are documented in this file.
 ### Bug fixes
 
 - Clear the previous row selection as soon as the sort order changes, even while new results are loading.
+- Handle Escape once when closing the folder or journal dialog from its input field.
 - Keep result activation, context menus, and file commands inert while a modal dialog is open, and reject missing or inaccessible open targets with localized toast errors instead of native Windows error dialogs.
 
 ## [0.1.4] - 2026-12-14

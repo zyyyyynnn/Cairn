@@ -93,6 +93,9 @@ test("the folder toolbar restores text selection on keyboard return", async () =
   await app.keyboard.press("Backspace");
   expect(app.value("id:folder-path")).toBe("");
   expect(app.enabled("id:folder-add")).toBe(false);
+  await app.keyboard.press("Escape");
+  await app.waitFor("id:folder-path", { state: "gone" });
+  expect(app.shows("id:folders")).toBe(true);
 });
 
 for (const category of ["all", "bin"] as const) test("Delete confirms the selection and Escape cancels in " + category, async () => {

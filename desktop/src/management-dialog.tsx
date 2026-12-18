@@ -42,15 +42,14 @@ const pathText = { fontSize: shellLayout.labelSize, lineHeight: 18, numberOfLine
 const pathInk = () => alpha(colors.foreground, 0.88);
 
 function ManagementToolbar(props: Omit<InputProps, "children"> & {
-  leading: JSX.Element; close: () => void; children?: JSX.Element;
+  leading: JSX.Element; children?: JSX.Element;
 }) {
-  const [own, input] = split(props, ["leading", "close", "children"]);
+  const [own, input] = split(props, ["leading", "children"]);
   return <View class="flex-row items-center border-b"
     style={{ height: dialogLayout.toolbarHeight, paddingRight: contentInsets.paddingRight, borderBottomColor: divider() }}>
     <View class="shrink-0 items-center justify-center"
       style={{ width: contentInsets.paddingLeft, paddingLeft: shellLayout.contentInset - toolbarGap }}>{own.leading}</View>
-    <ToolbarInput {...input} autoFocus
-      onKeyPress={({ key }) => { if (key === "Escape") own.close(); }} />
+    <ToolbarInput {...input} autoFocus />
     <View class="shrink-0 flex-row items-center" style={{ marginLeft: toolbarGap, gap: toolbarGap }}>{own.children}</View>
   </View>;
 }
@@ -150,7 +149,7 @@ function FolderSources(props: DialogProps) {
   };
   void refresh();
   return <Panel name={props.label("settings_source_kind_folder")} width={dialogLayout.folderWidth} close={props.close} style={dialogLayout.surface}>
-    <ManagementToolbar close={props.close} testID="folder-path"
+    <ManagementToolbar testID="folder-path"
         leading={<IconButton {...shellLayout.queryIconButton} testID="folder-picker" size="sm" icon={FolderOpen} accessibilityLabel={props.label("settings_folder_picker_title")}
           tooltip={tooltipBubble(props.label("settings_folder_picker_title"))} disabled={task.busy()}
           onPress={() => void task.run(() => Shell.pickFolder(props.label("settings_folder_picker_title")), path => { if (path) draft.set(path); })} />}
@@ -337,7 +336,7 @@ function IndexJournal(props: DialogProps) {
   return <Panel name={props.label("journal_dialog_title")} width={journalLayout.width} close={props.close}
     style={dialogLayout.surface}
     boxStyle={{ marginTop: journalTop(page()?.entries.length ?? dialogLayout.visibleRows) }}>
-    <ManagementToolbar close={props.close} testID="journal-filter" value={keyword()}
+    <ManagementToolbar testID="journal-filter" value={keyword()}
         leading={<Icon testID="journal-filter-icon" icon={Search} size={journalLayout.searchSize} strokeWidth={1.7} class="shrink-0 text-muted-foreground" />}
         accessibilityLabel={props.label("settings_journal_keyword_label")} placeholder={props.label("settings_journal_keyword_label")}
         onChange={event => keyword.set(event.value)}>
