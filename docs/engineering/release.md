@@ -32,7 +32,7 @@ cargo run -p xtask --features package -- package
 | [release.yml](../../.github/workflows/release.yml) | `v*.*.*` Tag `push`、`workflow_dispatch` | 校验 Tag 一致性、发布构建并上传 Release 产物。 |
 | [cache-gc.yml](../../.github/workflows/cache-gc.yml) | 每 4 天定时、`workflow_dispatch` | 保活 R2 槽位、LRU 回收 `sccache` 并清理已关闭 PR 缓存。 |
 | [mutants.yml](../../.github/workflows/mutants.yml) | `workflow_dispatch` | 按需变异测试。 |
-| [forge.yml](../../.github/workflows/forge.yml) | 构建或测试相关的 `pull_request`、`workflow_dispatch` | 验证开发命令、完整发布构建及[测试清单一致性](testing.md)。 |
+| [forge.yml](../../.github/workflows/forge.yml) | 影响 Rust/Forge 构建或测试清单的 `pull_request`、`workflow_dispatch` | 验证开发命令、完整发布构建及[测试清单一致性](testing.md)。 |
 
 PR 预检在同一作业中[构建维护程序](../../.github/actions/build-maintenance/action.yml)。完整优化时，安装器和 Guard 在同一作业中构建，卸载器独立并行构建，打包前汇合产物。Forge 共享存储仅在作业内复用。PR 预检的发布构建关闭 LTO 并降低优化等级，手动运行保持完整发布优化。
 

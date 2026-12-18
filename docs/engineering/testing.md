@@ -26,7 +26,7 @@
 
 ### CI 与本机构建要点
 
-- [CI](../../.github/workflows/ci.yml) 按改动路径选择引擎测试和查询基准。PR 打包预检降低编译优化等级并关闭 MSI 压缩，合并队列和正式发布使用完整优化。
+- [CI](../../.github/workflows/ci.yml) 按改动路径选择引擎测试和查询基准。PR 预检降低发布构建优化等级并关闭 MSI 压缩，合并队列与正式发布使用完整优化；安装器测试二进制固定使用 `release-fast`。
 - **本机构建开关**：开发调试需完整局部变量时临时设 `CARGO_PROFILE_DEV_DEBUG=true`，快速验包可用 `[profile.release-fast]`，开发期需嵌入图标资源时设非零 `CAIRN_EMBED_WINRES`。建议将仓库目录、`$env:CARGO_HOME` 与 `$env:RUSTUP_HOME` 加入 Windows Defender 排除列表。
 
 ### Forge 开发构建与测试
@@ -42,7 +42,7 @@ cargo xtask forge test -p cairn-core
 
 检测到 Forge 时，`verify` 用它预构建 Worker 并执行 `forge test --fast`。编译失败时直接报错。需要用 Cargo 复核时运行 `cargo xtask verify --cargo`，已安装 nextest 时使用[仓库配置](../../.config/nextest.toml)。
 
-[Forge 验证工作流](../../.github/workflows/forge.yml) 按测试二进制标识和用例名比对 Forge 与 nextest 的测试清单。Forge 只读复用对应测试作业的缓存，Cargo 独立缓存。运行 `./scripts/forge-validation.ps1` 验证全部分组，追加 `-Stage Desktop` 仅验证桌面组。
+[Forge 验证工作流](../../.github/workflows/forge.yml) 按测试二进制标识和用例名比对 Forge 与 nextest 的测试清单。Forge 只读复用对应测试作业的缓存，Cargo 独立缓存。需安装 `cargo-nextest` 与 Forge；运行 `./scripts/forge-validation.ps1` 验证全部分组，使用 `-Stage Desktop` 仅验证桌面组。
 
 ## 2. 测试分层与规则
 
