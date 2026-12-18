@@ -3,12 +3,18 @@ import cp from "node:child_process";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
+import { Readable } from "node:stream";
 import { pipeline } from "node:stream/promises";
 import zlib from "node:zlib";
 
 export const R2_PREFIX = "ci-cache";
 export const TARGET_PLATFORM = "x86_64-pc-windows-msvc";
 export const ARCHIVE_FORMAT = "tar-zstd-verified";
+export const SOURCE_ARCHIVE_SHARDS = ["meta", "src-a", "src-b"];
+
+export function sourceArchiveKeys(tier) {
+  return SOURCE_ARCHIVE_SHARDS.map((shard) => `${R2_PREFIX}/sources/${tier}/windows-x64-${shard}.tar.zst`);
+}
 const TARGET_LAYOUT = "runner-temp-cargo";
 const NSH_TARGETS = new Map([
   ["desktop/target", {
@@ -356,20 +362,43 @@ function waitForProcess(child, label, stderrChunks) {
 }
 
 export async function createTarArchive(cwd, items, excludes, { tarExe = null, label = "tar archive" } = {}) {
+  if (items.length === 0) {
+    return {
+      stream: Readable.from([Buffer.alloc(10240)]),
+      done: Promise.resolve(),
+      kill: () => {},
+    };
+  }
   const exe = tarExe || (await resolveTarExecutable("archive"));
   const args = [];
   for (const pattern of excludes) {
     args.push(`--exclude=${pattern}`);
   }
-  args.push("-cf", "-", ...items);
-  const tar = cp.spawn(exe, args, {
-    cwd,
-    stdio: ["ignore", "pipe", "pipe"],
-    env: tarEnv(),
-  });
+  for (const item of items) {
+    if (/[\r\n]/.test(item)) {
+      throw new Error(`${label}: archive item contains a newline: ${JSON.stringify(item)}`);
+    }
+  }
+  const listDir = fs.mkdtempSync(path.join(os.tmpdir(), "cairn-tar-list-"));
+  const listFile = path.join(listDir, "items.txt");
+  fs.writeFileSync(listFile, `${items.join("\n")}\n`, "utf8");
+  args.push("-cf", "-", "-T", listFile);
+  let tar;
+  try {
+    tar = cp.spawn(exe, args, {
+      cwd,
+      stdio: ["ignore", "pipe", "pipe"],
+      env: tarEnv(),
+    });
+  } catch (err) {
+    fs.rmSync(listDir, { recursive: true, force: true });
+    throw err;
+  }
   const stderrChunks = [];
   tar.stderr.on("data", (chunk) => stderrChunks.push(chunk));
-  const done = waitForProcess(tar, label, stderrChunks);
+  const done = waitForProcess(tar, label, stderrChunks).finally(() => {
+    fs.rmSync(listDir, { recursive: true, force: true });
+  });
   done.catch(() => {});
   return { stream: tar.stdout, done, kill: () => tar.kill() };
 }
@@ -451,9 +480,9 @@ export function buildKeys({ slot, isPr }) {
     toolchainMain: `${R2_PREFIX}/toolchain/main/windows-x64.tar.zst`,
     toolchainPr: `${R2_PREFIX}/toolchain/pr/windows-x64.tar.zst`,
     toolchainWrite: `${R2_PREFIX}/toolchain/${writeTier}/windows-x64.tar.zst`,
-    sourcesMain: `${R2_PREFIX}/sources/main/windows-x64.tar.zst`,
-    sourcesPr: `${R2_PREFIX}/sources/pr/windows-x64.tar.zst`,
-    sourcesWrite: `${R2_PREFIX}/sources/${writeTier}/windows-x64.tar.zst`,
+    sourcesMain: sourceArchiveKeys("main"),
+    sourcesPr: sourceArchiveKeys("pr"),
+    sourcesWrite: sourceArchiveKeys(writeTier),
     targetMain: `${R2_PREFIX}/target/main/${slot}.tar.zst`,
     targetPr: `${R2_PREFIX}/target/pr/${slot}.tar.zst`,
     targetWrite: `${R2_PREFIX}/target/${writeTier}/${slot}.tar.zst`,

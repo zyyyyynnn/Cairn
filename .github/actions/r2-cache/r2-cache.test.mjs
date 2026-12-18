@@ -13,6 +13,7 @@ const __dirname = path.dirname(fileURLToPath(import.meta.url));
 
 import {
   ArchiveProcessError,
+  SOURCE_ARCHIVE_SHARDS,
   computeWorkspaceHashes,
   createTarArchive,
   extractR2Archive,
@@ -34,6 +35,7 @@ const {
   classifySaveFailure,
   hasTargetWritesSince,
   saveTarget,
+  sourceArchiveShards,
 } = await import("./save.mjs");
 
 const EMOJI_RS = "测试-é-🚀.rs";
@@ -311,6 +313,94 @@ test("extractR2Archive restores a zstd tar stream through a fake client", async 
         "utf8",
       ),
       "pub fn emoji() {}\n",
+    );
+  } finally {
+    fs.rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test("source shards archive metadata and crate trees into concurrent streams", async () => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), "cairn-r2-source-shards-"));
+  const dest = path.join(root, "restore");
+  try {
+    const cargoHome = path.join(root, "cargo-home");
+    const files = [
+      "registry/index/index.txt",
+      "registry/cache/index.crates.io-test/sample.crate",
+      "registry/src/index.crates.io-test/sample-crate/src/lib.rs",
+      "registry/src/index.crates.io-test/sample-crate/.github/issue.md",
+      "git/db/sample/HEAD",
+      "git/checkouts/sample/rev1/src/lib.rs",
+    ];
+    for (const rel of files) {
+      const full = path.join(cargoHome, rel);
+      fs.mkdirSync(path.dirname(full), { recursive: true });
+      fs.writeFileSync(full, `${rel}\n`, "utf8");
+    }
+
+    const shards = sourceArchiveShards(cargoHome);
+    assert.deepEqual(
+      shards.map((shard) => shard.name),
+      SOURCE_ARCHIVE_SHARDS,
+    );
+    const metaItems = shards[0].items;
+    assert.equal(metaItems.includes("registry/index"), true);
+    assert.equal(metaItems.includes("git/db"), true);
+    assert.equal(metaItems.includes("git/checkouts"), true);
+    const dataItems = shards.slice(1).flatMap((shard) => shard.items);
+    assert.deepEqual(dataItems.sort(), [
+      "registry/cache/index.crates.io-test/sample.crate",
+      "registry/src/index.crates.io-test/sample-crate",
+    ]);
+    assert.equal(dataItems.length, 2);
+
+    const emptyArchive = await createTarArchive(cargoHome, [], SOURCES_EXCLUDES, {});
+    const emptyTarBytes = await collectStream(emptyArchive.stream);
+    await emptyArchive.done;
+    assert.notEqual(emptyTarBytes.length, 0);
+
+    const archives = await Promise.all(
+      shards.map(async ({ items }) => {
+        const { stream, done } = await createTarArchive(cargoHome, items, SOURCES_EXCLUDES, {});
+        const compressed = await collectStream(
+          stream.pipe(zlib.createZstdCompress({ params: { [zlib.constants.ZSTD_c_compressionLevel]: 3 } })),
+        );
+        await done;
+        return compressed;
+      }),
+    );
+    const client = {
+      async downloadToStream(key, _size, writable) {
+        const index = Number(key.slice(-1));
+        await pipeline(Readable.from([archives[index]]), writable);
+      },
+    };
+    await Promise.all(
+      shards.map((_shard, index) =>
+        extractR2Archive(client, `shard-${index}`, archives[index].length, dest),
+      ),
+    );
+
+    assert.equal(
+      fs.readFileSync(path.join(dest, "registry/index/index.txt"), "utf8"),
+      "registry/index/index.txt\n",
+    );
+    assert.equal(
+      fs.readFileSync(path.join(dest, "registry/cache/index.crates.io-test/sample.crate"), "utf8"),
+      "registry/cache/index.crates.io-test/sample.crate\n",
+    );
+    assert.equal(
+      fs.readFileSync(
+        path.join(dest, "registry/src/index.crates.io-test/sample-crate/src/lib.rs"),
+        "utf8",
+      ),
+      "registry/src/index.crates.io-test/sample-crate/src/lib.rs\n",
+    );
+    assert.equal(
+      fs.existsSync(
+        path.join(dest, "registry/src/index.crates.io-test/sample-crate/.github/issue.md"),
+      ),
+      false,
     );
   } finally {
     fs.rmSync(root, { recursive: true, force: true });

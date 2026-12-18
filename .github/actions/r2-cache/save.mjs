@@ -1,9 +1,11 @@
+import crypto from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 
 import {
   ARCHIVE_FORMAT,
+  SOURCE_ARCHIVE_SHARDS,
   appendSummary,
   buildKeys,
   formatMiB,
@@ -110,6 +112,69 @@ async function saveToolchain(client, { keys, isPr, toolchainHash, toolchainHit, 
   return `uploaded ${formatMiB(res.bytes)} (${res.parts}p, ${formatSec(Date.now() - start)})`;
 }
 
+export function sourceArchiveShards(cargoHome) {
+  const meta = [];
+  for (const rel of ["registry/index", "git/db", "git/checkouts"]) {
+    if (fs.existsSync(path.join(cargoHome, rel))) meta.push(rel);
+  }
+  const buckets = [[], []];
+  const bucketFor = (rel) => crypto.createHash("sha1").update(rel).digest()[0] % buckets.length;
+  const distributeChildren = (rootRel) => {
+    const rootAbs = path.join(cargoHome, rootRel);
+    if (!fs.existsSync(rootAbs)) return false;
+    let distributed = false;
+    for (const registry of fs.readdirSync(rootAbs, { withFileTypes: true }).sort((a, b) => a.name.localeCompare(b.name))) {
+      const registryRel = `${rootRel}/${registry.name}`;
+      if (!registry.isDirectory()) {
+        meta.push(registryRel);
+        continue;
+      }
+      let children;
+      try {
+        children = fs.readdirSync(path.join(rootAbs, registry.name), { withFileTypes: true });
+      } catch {
+        meta.push(registryRel);
+        continue;
+      }
+      children.sort((a, b) => a.name.localeCompare(b.name));
+      let count = 0;
+      for (const child of children) {
+        const childRel = `${registryRel}/${child.name}`;
+        buckets[bucketFor(childRel)].push(childRel);
+        count++;
+      }
+      if (count === 0) meta.push(registryRel);
+      distributed = distributed || count > 0;
+    }
+    return distributed;
+  };
+
+  const sawCache = distributeChildren("registry/cache");
+  const sawSrc = distributeChildren("registry/src");
+  if (!sawCache && fs.existsSync(path.join(cargoHome, "registry/cache"))) meta.push("registry/cache");
+  if (!sawSrc && fs.existsSync(path.join(cargoHome, "registry/src"))) meta.push("registry/src");
+  const shardItems = [meta, buckets[0], buckets[1]];
+  return SOURCE_ARCHIVE_SHARDS.map((name, index) => ({ name, items: shardItems[index] }));
+}
+
+async function sourcesPresentForLock(client, keySets, lockHash) {
+  for (const keys of keySets) {
+    const heads = await Promise.all(keys.map((key) => client.headObject(key)));
+    if (
+      heads.every(
+        (head) =>
+          head.exists &&
+          head.size > 0 &&
+          head.meta["archive-format"] === ARCHIVE_FORMAT &&
+          head.meta["lock-hash"] === lockHash,
+      )
+    ) {
+      return true;
+    }
+  }
+  return false;
+}
+
 async function saveSources(client, { keys, isPr, lockHash, sourcesHit, cargoHome }) {
   if (sourcesHit) return "skip (hit)";
 
@@ -120,24 +185,39 @@ async function saveSources(client, { keys, isPr, lockHash, sourcesHit, cargoHome
     }
   }
 
-  const probeKeys = isPr ? [keys.sourcesMain, keys.sourcesPr] : [keys.sourcesMain];
-  if (await hasMatchingRemote(client, probeKeys, "lock-hash", lockHash)) {
+  const probeKeySets = isPr ? [keys.sourcesMain, keys.sourcesPr] : [keys.sourcesMain];
+  if (await sourcesPresentForLock(client, probeKeySets, lockHash)) {
     return "skip (present)";
   }
 
-  const items = [...required];
-  for (const optional of ["git/db", "git/checkouts"]) {
-    if (fs.existsSync(path.join(cargoHome, optional))) {
-      items.push(optional);
-    }
-  }
-
+  const shards = sourceArchiveShards(cargoHome);
+  const savedAt = String(Date.now());
   const start = Date.now();
-  const res = await uploadR2Archive(client, keys.sourcesWrite, cargoHome, items, SOURCES_EXCLUDES, {
-    "lock-hash": lockHash,
-    "saved-at": String(Date.now()),
-  });
-  return `uploaded ${formatMiB(res.bytes)} (${res.parts}p, ${formatSec(Date.now() - start)})`;
+  let uploadedBytes = 0;
+  let uploadedParts = 0;
+  let uploadedShards = 0;
+  for (let index = 0; index < shards.length; index++) {
+    const key = keys.sourcesWrite[index];
+    const head = await client.headObject(key);
+    if (
+      head.exists &&
+      head.size > 0 &&
+      head.meta["archive-format"] === ARCHIVE_FORMAT &&
+      head.meta["lock-hash"] === lockHash
+    ) {
+      continue;
+    }
+    const res = await uploadR2Archive(client, key, cargoHome, shards[index].items, SOURCES_EXCLUDES, {
+      "lock-hash": lockHash,
+      "saved-at": savedAt,
+      "source-shard": shards[index].name,
+    });
+    uploadedBytes += res.bytes;
+    uploadedParts += res.parts;
+    uploadedShards++;
+  }
+  if (uploadedShards === 0) return "skip (present)";
+  return `uploaded ${formatMiB(uploadedBytes)} (${uploadedParts}p, ${formatSec(Date.now() - start)})`;
 }
 
 function isDocOnlyFingerprintDirectory(dir, entries) {

@@ -1,6 +1,7 @@
 import {
   ARCHIVE_FORMAT,
   R2_PREFIX,
+  SOURCE_ARCHIVE_SHARDS,
   appendSummary,
   computeWorkspaceHashes,
   formatMiB,
@@ -8,6 +9,7 @@ import {
   getOutputMode,
   paint,
   renderTable,
+  sourceArchiveKeys,
 } from "./common.mjs";
 import { R2Client } from "./s3.mjs";
 
@@ -19,6 +21,7 @@ const FREE_TIER_WARNING_RATIO = 0.85;
 const SCCACHE_BUDGET_BYTES = 8_000_000_000;
 const LEGACY_PREFIXES = ["cairn/", "cairn-pr/"];
 const MUTANTS_SLOT = "windows-mutants";
+const RETIRED_TARGET_SLOTS = new Set(["windows-forge-release"]);
 const SCCACHE_MAX_AGE_MS = 14 * 24 * 60 * 60 * 1000;
 const MUTANTS_RETENTION_MS = 14 * 24 * 60 * 60 * 1000;
 
@@ -54,6 +57,11 @@ function classifyObject(key, head, { toolchainHash, lockHash, configHash, mainHa
   }
 
   if (key.startsWith(`${R2_PREFIX}/sources/`)) {
+    const fileName = key.slice(key.lastIndexOf("/") + 1);
+    const shard = fileName.replace(/^windows-x64-/, "").replace(/\.tar\.zst$/, "");
+    if (!SOURCE_ARCHIVE_SHARDS.includes(shard)) {
+      return { action: "delete", reason: "retired sources archive" };
+    }
     if (head.meta["lock-hash"] !== lockHash) {
       return { action: "delete", reason: "stale lockfile sources" };
     }
@@ -70,6 +78,9 @@ function classifyObject(key, head, { toolchainHash, lockHash, configHash, mainHa
       return { action: "delete", reason: "stale main config" };
     }
     const slot = key.slice(`${R2_PREFIX}/target/main/`.length).replace(/\.tar\.zst$/, "");
+    if (RETIRED_TARGET_SLOTS.has(slot)) {
+      return { action: "delete", reason: "retired target slot" };
+    }
     if (slot === MUTANTS_SLOT) {
       const savedAtMs = Number(head.meta?.["saved-at"] || 0);
       const modifiedMs =
@@ -94,6 +105,9 @@ function classifyObject(key, head, { toolchainHash, lockHash, configHash, mainHa
       return { action: "delete", reason: "stale pr config" };
     }
     const slot = key.slice(`${R2_PREFIX}/target/pr/`.length).replace(/\.tar\.zst$/, "");
+    if (RETIRED_TARGET_SLOTS.has(slot)) {
+      return { action: "delete", reason: "retired target slot" };
+    }
     if (KEEP_ALIVE_PR_SLOTS.has(slot)) {
       return { action: "refresh", reason: "active pr-only target" };
     }
@@ -225,10 +239,13 @@ async function main() {
     }
 
     const mainToolchainHead = await client.headObject(`${R2_PREFIX}/toolchain/main/windows-x64.tar.zst`);
-    const mainSourcesHead = await client.headObject(`${R2_PREFIX}/sources/main/windows-x64.tar.zst`);
+    const mainSourceHeads = await Promise.all(sourceArchiveKeys("main").map((key) => client.headObject(key)));
+    const mainSourceLocks = mainSourceHeads.map((head) => (head.exists ? head.meta["lock-hash"] || null : null));
+    const mainSourcesHash =
+      mainSourceLocks.every((lock) => lock && lock === mainSourceLocks[0]) ? mainSourceLocks[0] : null;
     const mainHashes = {
       toolchain: mainToolchainHead.exists ? mainToolchainHead.meta["toolchain-hash"] || null : null,
-      sources: mainSourcesHead.exists ? mainSourcesHead.meta["lock-hash"] || null : null,
+      sources: mainSourcesHash,
     };
 
     await runPool(ciCacheObjects, 8, async (obj) => {
