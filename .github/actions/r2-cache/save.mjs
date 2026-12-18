@@ -1,11 +1,11 @@
 import crypto from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
-import { fileURLToPath } from "node:url";
 
 import {
   ARCHIVE_FORMAT,
   SOURCE_ARCHIVE_SHARDS,
+  SOURCES_CORRUPT_STATE,
   appendSummary,
   buildKeys,
   formatMiB,
@@ -15,6 +15,7 @@ import {
   getOutputMode,
   getState,
   isArchiveProcessError,
+  isMainModule,
   logArchiveFailure,
   normalizeWorkspaceRelPath,
   parseWorkspaceRelPaths,
@@ -36,6 +37,7 @@ export function buildTargetExcludes(targetDir = "target", extraTargetPaths = [])
     excludes.add(`${root}/tmp`);
     excludes.add(`${root}/nextest`);
     excludes.add(`${root}/forge`);
+    excludes.add(`${root}/incremental`);
     excludes.add(`${root}/*/incremental`);
     excludes.add(`${root}/*/*/incremental`);
     excludes.add(`${root}/.rustc_info.json`);
@@ -175,8 +177,11 @@ async function sourcesPresentForLock(client, keySets, lockHash) {
   return false;
 }
 
-async function saveSources(client, { keys, isPr, lockHash, sourcesHit, cargoHome }) {
-  if (sourcesHit) return "skip (hit)";
+export async function saveSources(
+  client,
+  { keys, isPr, lockHash, sourcesHit, cargoHome, forceUpload = false },
+) {
+  if (sourcesHit && !forceUpload) return "skip (hit)";
 
   const required = ["registry/index", "registry/cache", "registry/src"];
   for (const rel of required) {
@@ -186,7 +191,7 @@ async function saveSources(client, { keys, isPr, lockHash, sourcesHit, cargoHome
   }
 
   const probeKeySets = isPr ? [keys.sourcesMain, keys.sourcesPr] : [keys.sourcesMain];
-  if (await sourcesPresentForLock(client, probeKeySets, lockHash)) {
+  if (!forceUpload && (await sourcesPresentForLock(client, probeKeySets, lockHash))) {
     return "skip (present)";
   }
 
@@ -198,14 +203,16 @@ async function saveSources(client, { keys, isPr, lockHash, sourcesHit, cargoHome
   let uploadedShards = 0;
   for (let index = 0; index < shards.length; index++) {
     const key = keys.sourcesWrite[index];
-    const head = await client.headObject(key);
-    if (
-      head.exists &&
-      head.size > 0 &&
-      head.meta["archive-format"] === ARCHIVE_FORMAT &&
-      head.meta["lock-hash"] === lockHash
-    ) {
-      continue;
+    if (!forceUpload) {
+      const head = await client.headObject(key);
+      if (
+        head.exists &&
+        head.size > 0 &&
+        head.meta["archive-format"] === ARCHIVE_FORMAT &&
+        head.meta["lock-hash"] === lockHash
+      ) {
+        continue;
+      }
     }
     const res = await uploadR2Archive(client, key, cargoHome, shards[index].items, SOURCES_EXCLUDES, {
       "lock-hash": lockHash,
@@ -462,6 +469,7 @@ async function main() {
   const buildStartMs = Number(getState("build_start_ms", String(Date.now())));
   const toolchainHit = getState("toolchain_hit") === "true";
   const sourcesHit = getState("sources_exact") === "true";
+  const sourcesCorrupt = getState(SOURCES_CORRUPT_STATE) === "true";
   const fromFallback = getState("target_from_fallback") === "true";
   const restoredTier = getState("target_restored_tier");
   const restoredLockHash = getState("target_restored_lock_hash");
@@ -507,6 +515,7 @@ async function main() {
         lockHash,
         sourcesHit,
         cargoHome,
+        forceUpload: sourcesCorrupt,
       });
     } catch (err) {
       srcSave = reportLayerFailure("R2 cargo sources", err);
@@ -584,23 +593,7 @@ async function main() {
   writeSummary({ slot, writeTier: keys.writeTier, tcSave, srcSave, tgtSave, saveMs });
 }
 
-function entryRealPath(filePath) {
-  try {
-    return fs.realpathSync(filePath);
-  } catch {
-    return filePath;
-  }
-}
-
-const entryCandidate = process.argv[1] ? entryRealPath(path.resolve(process.argv[1])) : "";
-const entrySelf = entryRealPath(fileURLToPath(import.meta.url));
-const isEntryPoint =
-  Boolean(entryCandidate) &&
-  (process.platform === "win32"
-    ? entryCandidate.toLowerCase() === entrySelf.toLowerCase()
-    : entryCandidate === entrySelf);
-
-if (isEntryPoint) {
+if (isMainModule(import.meta.url)) {
   main().catch((err) => {
     if (isArchiveProcessError(err) && archiveErrorInputEnabled()) {
       logArchiveFailure(`R2 cache save aborted: ${err.message}`);

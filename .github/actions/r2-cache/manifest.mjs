@@ -53,6 +53,28 @@ function walkFiles(workspace, relDir, out, desktopDirs) {
   }
 }
 
+function canonicalJson(value) {
+  if (Array.isArray(value)) return `[${value.map(canonicalJson).join(",")}]`;
+  if (value && typeof value === "object") {
+    const entries = Object.keys(value)
+      .sort()
+      .map((key) => `${JSON.stringify(key)}:${canonicalJson(value[key])}`);
+    return `{${entries.join(",")}}`;
+  }
+  return JSON.stringify(value);
+}
+
+function builtRecordIdentity(file) {
+  try {
+    const record = JSON.parse(fs.readFileSync(file, "utf8"));
+    if (!record || typeof record !== "object" || Array.isArray(record)) return null;
+    const { stamp: _stamp, ...identity } = record;
+    return Object.keys(identity).length > 0 ? canonicalJson(identity) : null;
+  } catch {
+    return null;
+  }
+}
+
 function scanWorkspaceSources(workspace, profile) {
   const roots = [...ROOT_FILES, ...profile.scanRoots];
   const relFiles = roots.filter((rel) => fs.existsSync(path.join(workspace, rel)));
@@ -73,14 +95,18 @@ function scanWorkspaceSources(workspace, profile) {
     if (fs.existsSync(records)) {
       for (const name of fs.readdirSync(records).sort()) {
         const file = path.join(records, name);
-        let identity = "unreadable";
-        try {
-          const record = JSON.parse(fs.readFileSync(file, "utf8"));
-          identity = `${record.fingerprint ?? ""}\0${record.hash ?? ""}`;
-        } catch {
-          identity = sha256File(file);
+        const identity = builtRecordIdentity(file);
+        if (identity !== null) {
+          wsHasher.update(`.built/${name}\0${identity}\n`);
+          continue;
         }
-        wsHasher.update(`.built/${name}\0${identity}\n`);
+        let fallback = "unreadable";
+        try {
+          fallback = sha256File(file);
+        } catch {
+          fallback = "unreadable";
+        }
+        wsHasher.update(`.built/${name}\0${fallback}\n`);
       }
     }
   }

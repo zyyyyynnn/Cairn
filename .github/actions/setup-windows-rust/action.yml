@@ -71,9 +71,15 @@ runs:
     - name: Install Forge
       if: inputs.install-forge == 'true'
       shell: pwsh
+      # Writes only runner-owned paths and constants (never untrusted event input).
       run: | # zizmor: ignore[github-env]
         $ErrorActionPreference = 'Stop'
-        $forgeHome = & "$env:GITHUB_WORKSPACE/scripts/install-forge.ps1" -ToolsDir (Join-Path $env:RUNNER_TEMP 'forge-tools')
+        $toolsDir = Join-Path $env:RUNNER_TEMP 'forge-tools'
+        $forgeHome = [string](& "$env:GITHUB_WORKSPACE/scripts/install-forge.ps1" -ToolsDir $toolsDir | Select-Object -Last 1)
+        $forgeHome = $forgeHome.Trim()
+        if ([string]::IsNullOrWhiteSpace($forgeHome) -or $forgeHome -match "[\r\n]") {
+          throw 'Forge installer returned an invalid path'
+        }
         if (-not (Test-Path -LiteralPath (Join-Path $forgeHome 'bin/forge.exe'))) {
           throw "Forge executable was not installed at $forgeHome"
         }

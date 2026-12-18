@@ -5,15 +5,34 @@ import os from "node:os";
 import path from "node:path";
 import { Readable } from "node:stream";
 import { pipeline } from "node:stream/promises";
+import { fileURLToPath } from "node:url";
 import zlib from "node:zlib";
 
 export const R2_PREFIX = "ci-cache";
 export const TARGET_PLATFORM = "x86_64-pc-windows-msvc";
 export const ARCHIVE_FORMAT = "tar-zstd-verified";
 export const SOURCE_ARCHIVE_SHARDS = ["meta", "src-a", "src-b"];
+export const SOURCES_CORRUPT_STATE = "sources_corrupt";
 
 export function sourceArchiveKeys(tier) {
   return SOURCE_ARCHIVE_SHARDS.map((shard) => `${R2_PREFIX}/sources/${tier}/windows-x64-${shard}.tar.zst`);
+}
+
+function realPathOrSelf(filePath) {
+  try {
+    return fs.realpathSync(filePath);
+  } catch {
+    return filePath;
+  }
+}
+
+export function isMainModule(metaUrl) {
+  if (!process.argv[1]) return false;
+  const candidate = realPathOrSelf(path.resolve(process.argv[1]));
+  const self = realPathOrSelf(fileURLToPath(metaUrl));
+  return process.platform === "win32"
+    ? candidate.toLowerCase() === self.toLowerCase()
+    : candidate === self;
 }
 const TARGET_LAYOUT = "runner-temp-cargo";
 const NSH_TARGETS = new Map([

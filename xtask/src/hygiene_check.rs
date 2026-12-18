@@ -14,7 +14,8 @@ mod ci_scan;
 mod ignored_registry;
 #[cfg(test)]
 use ci_scan::{
-    CI_WORKFLOW_DOC, MAINTAIN_SCRIPT_DOC, ci_substring_filters, keep_alive_slot_violations,
+    CI_WORKFLOW_DOC, FORGE_WORKFLOW_DOC, MAINTAIN_SCRIPT_DOC, ci_substring_filters,
+    keep_alive_slot_violations,
 };
 #[cfg(test)]
 use ignored_registry::TESTING_DOC;
@@ -647,6 +648,11 @@ mod tests {
         fs::create_dir_all(root.join(".github/actions/r2-cache")).expect("maintain dir");
         fs::write(root.join(".github/workflows/ci.yml"), "name: CI\n").expect("ci");
         fs::write(
+            root.join(".github/workflows/forge.yml"),
+            "name: Forge Validation\n",
+        )
+        .expect("forge");
+        fs::write(
             root.join(".github/actions/r2-cache/maintain.mjs"),
             "const KEEP_ALIVE_PR_SLOTS = new Set([]);\n",
         )
@@ -1143,28 +1149,88 @@ if ($tests -match 'hardware_round_trip') { Write-Host $tests }
             "  \"windows-release-setup-pr\",\n",
             "]);\n",
         );
-        let violations = keep_alive_slot_violations(ci, maintain);
+        let violations = keep_alive_slot_violations(&[(CI_WORKFLOW_DOC, ci)], maintain);
         assert_eq!(violations.len(), 1, "{violations:?}");
         let full = maintain.replace("]);", "  \"windows-bench-query-pr\",\n]);");
-        assert!(keep_alive_slot_violations(ci, &full).is_empty());
+        assert!(keep_alive_slot_violations(&[(CI_WORKFLOW_DOC, ci)], &full).is_empty());
+        let forge = concat!(
+            "jobs:\n",
+            "  inventory:\n",
+            "    strategy:\n",
+            "      matrix:\n",
+            "        include:\n",
+            "          - slot: windows-nextest-engine\n",
+            "          - slot: windows-forge-wrapper\n",
+            "    steps:\n",
+            "      - with:\n",
+            "          shared-key: ${{ matrix.slot }}\n",
+        );
+        let forge_expected = full.replace(
+            "]);",
+            "  \"windows-nextest-engine\",\n  \"windows-forge-wrapper\",\n]);",
+        );
+        assert!(
+            keep_alive_slot_violations(
+                &[(CI_WORKFLOW_DOC, ci), (FORGE_WORKFLOW_DOC, forge)],
+                &forge_expected,
+            )
+            .is_empty()
+        );
+        let split_jobs = concat!(
+            "jobs:\n",
+            "  inventory:\n",
+            "    strategy:\n",
+            "      matrix:\n",
+            "        include:\n",
+            "          - slot: windows-nextest-engine\n",
+            "  support:\n",
+            "    steps:\n",
+            "      - with:\n",
+            "          shared-key: ${{ matrix.slot }}\n",
+        );
+        let split_violations = keep_alive_slot_violations(
+            &[(CI_WORKFLOW_DOC, ci), (FORGE_WORKFLOW_DOC, split_jobs)],
+            &forge_expected,
+        );
+        assert!(
+            split_violations
+                .iter()
+                .any(|violation| violation.contains("has no slot values")),
+            "{split_violations:?}"
+        );
+        let forge_missing = keep_alive_slot_violations(
+            &[(CI_WORKFLOW_DOC, ci), (FORGE_WORKFLOW_DOC, forge)],
+            &full,
+        );
+        assert_eq!(forge_missing.len(), 2, "{forge_missing:?}");
+        assert!(
+            forge_missing
+                .iter()
+                .any(|v| v.contains("windows-nextest-engine"))
+        );
         let ci_commented = concat!(
             "shared-key: windows-lint # primary slot\n",
             "shared-key: windows-odd-${{ matrix.slot }}\n",
         );
         let maintain_lint = "const KEEP_ALIVE_PR_SLOTS = new Set([\"windows-lint\"]);\n";
-        let commented_violations = keep_alive_slot_violations(ci_commented, maintain_lint);
+        let commented_violations =
+            keep_alive_slot_violations(&[(CI_WORKFLOW_DOC, ci_commented)], maintain_lint);
         assert_eq!(commented_violations.len(), 1, "{commented_violations:?}");
         assert!(
             commented_violations[0].contains("unrecognized shared-key expression"),
             "{commented_violations:?}"
         );
         let ci_format = "shared-key: windows-odd-${{ format('pr-{0}', matrix.slot) }}\n";
-        let format_violations = keep_alive_slot_violations(ci_format, maintain_lint);
+        let format_violations =
+            keep_alive_slot_violations(&[(CI_WORKFLOW_DOC, ci_format)], maintain_lint);
         assert_eq!(format_violations.len(), 2, "{format_violations:?}");
         let maintain_single_quoted = "const KEEP_ALIVE_PR_SLOTS = new Set(['windows-lint']);\n";
         assert!(
-            keep_alive_slot_violations("shared-key: 'windows-lint'\n", maintain_single_quoted)
-                .is_empty()
+            keep_alive_slot_violations(
+                &[(CI_WORKFLOW_DOC, "shared-key: 'windows-lint'\n")],
+                maintain_single_quoted,
+            )
+            .is_empty()
         );
         let maintain_commented = concat!(
             "// KEEP_ALIVE_PR_SLOTS mentioned in a comment first\n",
@@ -1172,11 +1238,16 @@ if ($tests -match 'hardware_round_trip') { Write-Host $tests }
             "const KEEP_ALIVE_PR_SLOTS = new Set([\"windows-lint\"]); // ])\n",
         );
         assert!(
-            keep_alive_slot_violations("shared-key: windows-lint\n", maintain_commented).is_empty()
+            keep_alive_slot_violations(
+                &[(CI_WORKFLOW_DOC, "shared-key: windows-lint\n")],
+                maintain_commented,
+            )
+            .is_empty()
         );
         for indicator in [">", "|", ">-", "|+", "|-", ">+"] {
             let block_ci = format!("shared-key: {indicator}\n");
-            let block_violations = keep_alive_slot_violations(&block_ci, maintain_lint);
+            let block_violations =
+                keep_alive_slot_violations(&[(CI_WORKFLOW_DOC, &block_ci)], maintain_lint);
             assert_eq!(
                 block_violations.len(),
                 2,
@@ -1192,10 +1263,16 @@ if ($tests -match 'hardware_round_trip') { Write-Host $tests }
             "const KEEP_ALIVE_PR_SLOTS = new Set([\"windows-lint\"]);\n",
         );
         assert!(
-            keep_alive_slot_violations("shared-key: windows-lint\n", non_ascii_maintain).is_empty()
+            keep_alive_slot_violations(
+                &[(CI_WORKFLOW_DOC, "shared-key: windows-lint\n")],
+                non_ascii_maintain,
+            )
+            .is_empty()
         );
-        let unparseable_violations =
-            keep_alive_slot_violations("shared-key: windows-lint\n", "const OTHER = 1;\n");
+        let unparseable_violations = keep_alive_slot_violations(
+            &[(CI_WORKFLOW_DOC, "shared-key: windows-lint\n")],
+            "const OTHER = 1;\n",
+        );
         assert_eq!(
             unparseable_violations.len(),
             1,

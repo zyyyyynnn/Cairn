@@ -23,10 +23,12 @@ import {
   parseWorkspaceRelPaths,
   probeTarExecutable,
   resolveTarExecutable,
+  sourceArchiveKeys,
   tarCandidates,
   uploadR2Archive,
 } from "./common.mjs";
 import { restoreWorkspaceMtimes, writeWorkspaceManifest } from "./manifest.mjs";
+import { restoreSources } from "./restore.mjs";
 
 const {
   SOURCES_EXCLUDES,
@@ -34,6 +36,7 @@ const {
   buildTargetExcludes,
   classifySaveFailure,
   hasTargetWritesSince,
+  saveSources,
   saveTarget,
   sourceArchiveShards,
 } = await import("./save.mjs");
@@ -407,6 +410,136 @@ test("source shards archive metadata and crate trees into concurrent streams", a
   }
 });
 
+test("source shard restore clears partial state and save replaces corrupt shards", async (t) => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), "cairn-r2-source-heal-"));
+  t.after(() => fs.rmSync(root, { recursive: true, force: true }));
+  const cargoHome = path.join(root, "cargo");
+  const files = [
+    "registry/index/index.txt",
+    "registry/cache/index.crates.io-test/sample.crate",
+    "registry/src/index.crates.io-test/sample-crate/src/lib.rs",
+  ];
+  for (const rel of files) {
+    const full = path.join(cargoHome, rel);
+    fs.mkdirSync(path.dirname(full), { recursive: true });
+    fs.writeFileSync(full, `${rel}\n`, "utf8");
+  }
+  const objects = new Map();
+  const client = {
+    async headObject(key) {
+      const object = objects.get(key);
+      if (!object) return { exists: false, size: 0, meta: {} };
+      return { exists: true, size: object.bytes.length, meta: { ...object.meta } };
+    },
+    async uploadFromStream(key, stream, { meta = {}, beforeCommit }) {
+      const bytes = await collectStream(stream);
+      await beforeCommit?.();
+      objects.set(key, { bytes, meta: { ...meta } });
+      return { bytes: bytes.length, parts: 1 };
+    },
+    async downloadToStream(key, _size, writable) {
+      const object = objects.get(key);
+      if (!object) throw new Error(`missing object ${key}`);
+      await pipeline(Readable.from([object.bytes]), writable);
+    },
+  };
+  const keys = {
+    sourcesMain: sourceArchiveKeys("main"),
+    sourcesPr: sourceArchiveKeys("pr"),
+    sourcesWrite: sourceArchiveKeys("pr"),
+  };
+
+  assert.match(
+    await saveSources(client, { keys, isPr: true, lockHash: "lock", sourcesHit: false, cargoHome }),
+    /^uploaded /,
+  );
+  assert.equal(objects.size, 3);
+  const restoredHome = path.join(root, "restored");
+  const restored = await restoreSources(client, { keys, isPr: true, lockHash: "lock", cargoHome: restoredHome });
+  assert.equal(restored.hit, true);
+  assert.equal(restored.exact, true);
+  assert.equal(
+    fs.readFileSync(path.join(restoredHome, files[2]), "utf8"),
+    `${files[2]}\n`,
+  );
+
+  objects.get(keys.sourcesWrite[1]).bytes = Buffer.from("corrupt zstd shard");
+  const corruptHome = path.join(root, "corrupt-restore");
+  const corrupt = await restoreSources(client, { keys, isPr: true, lockHash: "lock", cargoHome: corruptHome });
+  assert.equal(corrupt.hit, false);
+  assert.equal(corrupt.corrupt, true);
+  assert.equal(fs.existsSync(path.join(corruptHome, "registry")), false);
+
+  fs.rmSync(corruptHome, { recursive: true, force: true });
+  fs.cpSync(cargoHome, corruptHome, { recursive: true });
+  assert.match(
+    await saveSources(client, {
+      keys,
+      isPr: true,
+      lockHash: "lock",
+      sourcesHit: false,
+      cargoHome: corruptHome,
+      forceUpload: true,
+    }),
+    /^uploaded /,
+  );
+  const healedHome = path.join(root, "healed-restore");
+  const healed = await restoreSources(client, { keys, isPr: true, lockHash: "lock", cargoHome: healedHome });
+  assert.equal(healed.hit, true);
+  assert.equal(healed.exact, true);
+  assert.equal(fs.readFileSync(path.join(healedHome, files[2]), "utf8"), `${files[2]}\n`);
+
+  const mainKeys = { ...keys, sourcesWrite: sourceArchiveKeys("main") };
+  assert.match(
+    await saveSources(client, {
+      keys: mainKeys,
+      isPr: false,
+      lockHash: "lock",
+      sourcesHit: false,
+      cargoHome,
+    }),
+    /^uploaded /,
+  );
+  objects.get(keys.sourcesWrite[0]).bytes = Buffer.from("corrupt pr meta shard");
+  const fallbackHome = path.join(root, "fallback-restore");
+  const fallback = await restoreSources(client, { keys, isPr: true, lockHash: "lock", cargoHome: fallbackHome });
+  assert.equal(fallback.hit, true);
+  assert.equal(fallback.exact, true);
+  assert.equal(fallback.corrupt, true);
+  assert.equal(fallback.tier, "main");
+  assert.equal(
+    fs.readFileSync(path.join(fallbackHome, files[2]), "utf8"),
+    `${files[2]}\n`,
+  );
+  assert.match(
+    await saveSources(client, {
+      keys,
+      isPr: true,
+      lockHash: "lock",
+      sourcesHit: true,
+      cargoHome: fallbackHome,
+      forceUpload: fallback.corrupt,
+    }),
+    /^uploaded /,
+  );
+  const repairedHome = path.join(root, "repaired-restore");
+  const repaired = await restoreSources(client, { keys, isPr: true, lockHash: "lock", cargoHome: repairedHome });
+  assert.equal(repaired.hit, true);
+  assert.equal(repaired.tier, "pr");
+  assert.equal(repaired.corrupt, false);
+});
+
+test("importing restore.mjs does not run main", () => {
+  const restoreUrl = pathToFileURL(path.join(__dirname, "restore.mjs")).href;
+  const result = cp.spawnSync(
+    process.execPath,
+    ["--input-type=module", "-e", `await import(${JSON.stringify(restoreUrl)});`],
+    { env: process.env, encoding: "utf8", timeout: 15000 },
+  );
+  assert.equal(result.status, 0, result.stderr);
+  assert.equal(result.stdout.includes("R2"), false, `unexpected restore output: ${result.stdout}`);
+});
+
 test("importing save.mjs does not run main", () => {
   const saveUrl = pathToFileURL(path.join(__dirname, "save.mjs")).href;
   const env = {
@@ -629,8 +762,15 @@ for (const [targetDir, generated, hostProfile] of [
     assert.notEqual(unresolved, resolved);
     fs.writeFileSync(record, JSON.stringify({ fingerprint: "cold", hash: "h1", stamp: "restored" }));
     assert.equal(snapshot(), resolved);
-    fs.writeFileSync(record, JSON.stringify({ fingerprint: "rebuilt", hash: "h1", stamp: "restored" }));
-    assert.notEqual(snapshot(), resolved);
+    fs.writeFileSync(record, JSON.stringify({ fingerprint: "rebuild", hash: "h1", stamp: "restored" }));
+    const rebuilt = snapshot();
+    assert.notEqual(rebuilt, resolved);
+    fs.writeFileSync(record, JSON.stringify({ digest: "h2", stamp: "restored" }));
+    assert.notEqual(snapshot(), rebuilt);
+    fs.writeFileSync(record, "{broken manifest");
+    const unreadable = snapshot();
+    fs.writeFileSync(record, "{different broken manifest");
+    assert.notEqual(snapshot(), unreadable);
   });
 
   test(`${targetDir} ships NSH hosts without their intermediate build trees`, async (t) => {
@@ -828,9 +968,10 @@ test("extra target paths share target archive excludes", async () => {
       ["desktop/target/release/drop.exe", "release"],
       ["desktop/target/describe/drop.exe", "describe"],
       ["target/debug/keep.rlib", "rlib"],
-      ["target/forge/store/unit", "store"],
-      ["target/doc/index.html", "<html></html>"],
       ["target/debug/incremental/object.o", "incremental"],
+      ["target/debug/forge/store/unit", "store"],
+      ["target/debug/doc/index.html", "<html></html>"],
+      ["target/debug/.rustc_info.json", "{}"],
       ["desktop/.nsh/rust/Cargo.lock", "lock"],
     ]);
     for (const [rel, content] of files) {
@@ -838,10 +979,12 @@ test("extra target paths share target archive excludes", async () => {
       fs.mkdirSync(path.dirname(full), { recursive: true });
       fs.writeFileSync(full, content, "utf8");
     }
-    const extraTargetPaths = ["target", "desktop/.nsh/rust"];
+    const extraTargetPaths = ["target/debug", "desktop/.nsh/rust"];
     const excludes = buildTargetExcludes("desktop/target", extraTargetPaths);
-    assert.ok(excludes.includes("target/forge"));
-    assert.ok(excludes.includes("target/doc"));
+    assert.ok(excludes.includes("target/debug/incremental"));
+    assert.ok(excludes.includes("target/debug/forge"));
+    assert.ok(excludes.includes("target/debug/doc"));
+    assert.ok(excludes.includes("target/debug/.rustc_info.json"));
     const { stream, done } = await createTarArchive(
       root,
       ["desktop/target", ...extraTargetPaths],

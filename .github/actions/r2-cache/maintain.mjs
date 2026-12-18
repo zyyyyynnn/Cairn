@@ -21,7 +21,7 @@ const FREE_TIER_WARNING_RATIO = 0.85;
 const SCCACHE_BUDGET_BYTES = 8_000_000_000;
 const LEGACY_PREFIXES = ["cairn/", "cairn-pr/"];
 const MUTANTS_SLOT = "windows-mutants";
-const RETIRED_TARGET_SLOTS = new Set(["windows-forge-release"]);
+const RETIRED_TARGET_SLOTS = new Set(["windows-forge-release", "windows-test-desktop-fixtures"]);
 const SCCACHE_MAX_AGE_MS = 14 * 24 * 60 * 60 * 1000;
 const MUTANTS_RETENTION_MS = 14 * 24 * 60 * 60 * 1000;
 
@@ -30,8 +30,13 @@ const KEEP_ALIVE_PR_SLOTS = new Set([
   "windows-test-engine",
   "windows-test-service-worker",
   "windows-test-desktop",
+  "windows-nextest-engine",
+  "windows-nextest-service",
+  "windows-nextest-desktop",
   "windows-check-desktop",
   "windows-test-desktop-ui",
+  "windows-forge-wrapper",
+  "windows-forge-release-preflight",
   "windows-release-engine-pr",
   "windows-release-app-pr",
   "windows-release-setup-pr",

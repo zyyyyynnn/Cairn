@@ -7,8 +7,9 @@
 use super::MUTANTS_SLOT;
 
 pub(super) const CI_WORKFLOW_DOC: &str = ".github/workflows/ci.yml";
+pub(super) const FORGE_WORKFLOW_DOC: &str = ".github/workflows/forge.yml";
 pub(super) const MAINTAIN_SCRIPT_DOC: &str = ".github/actions/r2-cache/maintain.mjs";
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 
 pub(super) fn strip_ci_comment(line: &str) -> &str {
     let bytes = line.as_bytes();
@@ -250,53 +251,144 @@ fn parse_keep_alive_slots(maintain_mjs: &str) -> Option<BTreeSet<String>> {
     None
 }
 
-pub(super) fn keep_alive_slot_violations(ci_yml: &str, maintain_mjs: &str) -> Vec<String> {
-    let mut violations = Vec::new();
-    let mut pr_slots: BTreeSet<String> = BTreeSet::new();
-    for (idx, raw_line) in ci_yml.lines().enumerate() {
+fn workflow_job_header(line: &str) -> Option<String> {
+    let rest = line.strip_prefix("  ")?;
+    if rest.starts_with(' ') {
+        return None;
+    }
+    let name = rest.trim_end().strip_suffix(':')?;
+    (!name.is_empty() && !name.contains(char::is_whitespace)).then(|| name.to_string())
+}
+
+fn workflow_job_slots(workflow: &str) -> BTreeMap<String, BTreeSet<String>> {
+    let mut slots: BTreeMap<String, BTreeSet<String>> = BTreeMap::new();
+    let mut current_job: Option<String> = None;
+    let mut in_jobs = false;
+    for raw_line in workflow.lines() {
         let line = strip_ci_comment(raw_line);
-        let Some(value) = shared_key_value(line) else {
+        if line.trim() == "jobs:" {
+            in_jobs = true;
+            continue;
+        }
+        if !in_jobs {
+            continue;
+        }
+        if let Some(job) = workflow_job_header(line) {
+            slots.entry(job.clone()).or_default();
+            current_job = Some(job);
+            continue;
+        }
+        let Some(job) = current_job.as_ref() else {
             continue;
         };
-        let value = value.trim().trim_matches(['\'', '"']);
-        if value.is_empty() || matches!(value, ">" | "|" | ">-" | ">+" | "|-" | "|+") {
-            violations.push(format!(
-                "{CI_WORKFLOW_DOC}:{}: unrecognized shared-key form",
-                idx + 1
-            ));
+        let trimmed = line.trim();
+        let trimmed = trimmed.strip_prefix('-').map_or(trimmed, str::trim_start);
+        let Some(value) = trimmed.strip_prefix("slot:") else {
             continue;
+        };
+        let slot = value.trim().trim_matches(['\'', '"']);
+        if slot.starts_with("windows-") && slot != MUTANTS_SLOT && !slot.ends_with("-main") {
+            slots
+                .entry(job.clone())
+                .or_default()
+                .insert(slot.to_string());
         }
-        if let Some((pre, expr)) = value.split_once("${{") {
-            match branch_literals(expr) {
-                Some(literals) => {
-                    for literal in literals {
-                        let slot = format!("{pre}{literal}");
-                        if slot.starts_with("windows-")
-                            && slot != MUTANTS_SLOT
-                            && !slot.ends_with("-main")
-                        {
-                            pr_slots.insert(slot);
+    }
+    slots
+}
+
+pub(super) fn keep_alive_slot_violations(
+    workflows: &[(&str, &str)],
+    maintain_mjs: &str,
+) -> Vec<String> {
+    let mut violations = Vec::new();
+    let mut pr_slots: BTreeSet<String> = BTreeSet::new();
+    for (workflow_doc, workflow) in workflows {
+        let job_slots = workflow_job_slots(workflow);
+        let mut current_job: Option<String> = None;
+        let mut in_jobs = false;
+        for (idx, raw_line) in workflow.lines().enumerate() {
+            let line = strip_ci_comment(raw_line);
+            if line.trim() == "jobs:" {
+                in_jobs = true;
+                continue;
+            }
+            if in_jobs && let Some(job) = workflow_job_header(line) {
+                current_job = Some(job);
+                continue;
+            }
+            let Some(value) = shared_key_value(line) else {
+                continue;
+            };
+            let value = value.trim().trim_matches(['\'', '"']);
+            if value.is_empty() || matches!(value, ">" | "|" | ">-" | ">+" | "|-" | "|+") {
+                violations.push(format!(
+                    "{workflow_doc}:{}: unrecognized shared-key form",
+                    idx + 1
+                ));
+                continue;
+            }
+            if value.starts_with("windows-") && value.ends_with("-main") {
+                continue;
+            }
+            if let Some((pre, expr)) = value.split_once("${{") {
+                let expr_trimmed = expr.trim().trim_end_matches("}}").trim();
+                if pre.is_empty() && expr_trimmed == "matrix.slot" {
+                    let slots = current_job
+                        .as_ref()
+                        .and_then(|job| job_slots.get(job))
+                        .cloned()
+                        .unwrap_or_default();
+                    if slots.is_empty() {
+                        violations.push(format!(
+                            "{workflow_doc}:{}: shared-key matrix.slot has no slot values",
+                            idx + 1
+                        ));
+                    } else {
+                        pr_slots.extend(slots);
+                    }
+                    continue;
+                }
+                match branch_literals(expr) {
+                    Some(literals) => {
+                        for literal in literals {
+                            let slot = format!("{pre}{literal}");
+                            if slot.starts_with("windows-")
+                                && slot != MUTANTS_SLOT
+                                && !slot.ends_with("-main")
+                            {
+                                pr_slots.insert(slot);
+                            }
                         }
                     }
+                    None => violations.push(format!(
+                        "{workflow_doc}:{}: unrecognized shared-key expression `{value}`",
+                        idx + 1
+                    )),
                 }
-                None => violations.push(format!(
-                    "{CI_WORKFLOW_DOC}:{}: unrecognized shared-key expression `{value}`",
-                    idx + 1
-                )),
+                continue;
             }
-            continue;
-        }
-        if value.starts_with("windows-") && value != MUTANTS_SLOT {
-            pr_slots.insert(value.to_string());
+            if value.starts_with("windows-") && value != MUTANTS_SLOT {
+                pr_slots.insert(value.to_string());
+            }
         }
     }
     match parse_keep_alive_slots(maintain_mjs) {
         Some(keep) => {
+            let workflow_docs = workflows
+                .iter()
+                .map(|(doc, _)| *doc)
+                .collect::<Vec<_>>()
+                .join(", ");
             violations.extend(pr_slots.difference(&keep).map(|s| {
-                format!("{CI_WORKFLOW_DOC}: PR slot `{s}` missing from {MAINTAIN_SCRIPT_DOC} KEEP_ALIVE_PR_SLOTS")
+                format!(
+                    "{workflow_docs}: PR slot `{s}` missing from {MAINTAIN_SCRIPT_DOC} KEEP_ALIVE_PR_SLOTS"
+                )
             }));
             violations.extend(keep.difference(&pr_slots).map(|s| {
-                format!("{MAINTAIN_SCRIPT_DOC}: stale KEEP_ALIVE_PR_SLOTS entry `{s}` (no matching PR slot in {CI_WORKFLOW_DOC})")
+                format!(
+                    "{MAINTAIN_SCRIPT_DOC}: stale KEEP_ALIVE_PR_SLOTS entry `{s}` (no matching PR slot in {workflow_docs})"
+                )
             }));
         }
         None => violations.push(format!(
