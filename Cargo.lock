@@ -497,6 +497,7 @@ version = "0.1.4"
 dependencies = [
  "nsh-base",
  "nsh-core",
+ "nsh-dev",
  "nsh-engine",
  "nsh-icon",
  "nsh-platform-windows",
@@ -1081,6 +1082,12 @@ name = "downcast-rs"
 version = "2.0.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "117240f60069e65410b3ae1bb213295bd828f707b5bec6596a1afc8793ce0cbc"
+
+[[package]]
+name = "dunce"
+version = "1.0.5"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "92773504d58c093f6de2459af4af33faa518c13451eb8f2b5698ed3d36e7c813"
 
 [[package]]
 name = "ecb"
@@ -2287,6 +2294,19 @@ dependencies = [
  "url",
  "windows-sys 0.61.2",
  "wuff",
+]
+
+[[package]]
+name = "nsh-dev"
+version = "0.10.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "3928d00248499170333a52ca42b0376e0405dd6b9a3f8fd581dbf730803f058a"
+dependencies = [
+ "base64 0.22.1",
+ "dunce",
+ "log",
+ "serde",
+ "serde_json",
 ]
 
 [[package]]
