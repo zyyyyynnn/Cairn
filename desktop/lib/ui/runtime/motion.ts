@@ -25,7 +25,7 @@ export type CssTimingFunction =
 export interface Timing {
   readonly duration: number;
   readonly timingFunction: EasingCurve;
-  readonly cssTimingFunction?: CssTimingFunction;
+  readonly cssTimingFunction: CssTimingFunction;
 }
 
 const EASINGS: Record<keyof typeof EASING_BEZIERS, EasingCurve> = {
@@ -79,22 +79,6 @@ const EXIT_ROLE: Record<MotionTimingRole, MotionTimingRole> = {
   slower: "slow",
 };
 
-type EasingName = keyof typeof EASING_BEZIERS;
-
-const EXIT_EASING: Record<EasingName, EasingName> = {
-  linear: "linear",
-  "out-cubic": "in-cubic",
-  "in-cubic": "in-cubic",
-  "in-out-cubic": "in-cubic",
-  "soft-settle": "in-cubic",
-  standard: "emphasized-accelerate",
-  "emphasized-decelerate": "emphasized-accelerate",
-  "emphasized-accelerate": "emphasized-accelerate",
-  decelerate: "accelerate",
-  accelerate: "accelerate",
-  "point-to-point": "accelerate",
-};
-
 export function exitRole(role: MotionTimingRole): MotionTimingRole {
   return EXIT_ROLE[role];
 }
@@ -138,9 +122,7 @@ function presetSpec(
   const timing = exit ? motion[p.exitRole] : p.timing;
   return {
     duration: timing.duration,
-    easing: exit
-      ? EASINGS[EXIT_EASING[activeSpec().motion[p.exitRole].easing]]
-      : timing.timingFunction,
+    easing: timing.timingFunction,
     ...(!exit && p.spring ? { spring: p.spring } : {}),
     keyframes: {
       opacity: frames(0, 1),
@@ -238,12 +220,11 @@ export const motion = {
     if (reduceMotion()) return { transitionProperty: "none" };
     const preset = motion.preset(name);
     if (exit) {
-      const timing = activeSpec().motion[preset.exitRole];
-      const [x1, y1, x2, y2] = EASING_BEZIERS[EXIT_EASING[timing.easing]];
+      const timing = motion[preset.exitRole];
       return {
         transitionProperty: properties,
         transitionDuration: timing.duration,
-        transitionTimingFunction: `cubic-bezier(${x1}, ${y1}, ${x2}, ${y2})`,
+        transitionTimingFunction: timing.cssTimingFunction,
       };
     }
     return motion.transition(properties, preset.role, preset.spring);

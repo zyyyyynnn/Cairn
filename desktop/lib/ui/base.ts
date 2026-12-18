@@ -1,7 +1,7 @@
 // Derived from NSH examples/nsh-gallery-ui (Apache-2.0, © Longbridge); modified. See NOTICE.
 
 import { GLASS_EDGE } from "./materials";
-import { defineTheme, type ThemeSpec } from "./schema";
+import type { ThemeSpec } from "./schema";
 
 export const baseSpec: ThemeSpec = {
   id: "nsh-gallery",
@@ -509,22 +509,4 @@ export const baseSpec: ThemeSpec = {
     ],
   },
 };
-
-const gallerySpec: ThemeSpec = {
-  ...baseSpec,
-  feedback: {
-    ...baseSpec.feedback,
-    press: { ...baseSpec.feedback.press, compactScale: 0.95 },
-  },
-  motion: {
-    ...baseSpec.motion,
-    presets: {
-      ...baseSpec.motion.presets,
-      press: { timing: { duration: 180, easing: "soft-settle" } },
-    },
-  },
-};
-
-export const nshGallery = defineTheme(gallerySpec);
 export const base = baseSpec;
-export default nshGallery;

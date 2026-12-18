@@ -199,6 +199,7 @@ export function createRejectShake(tick: () => number | undefined): {
       const result = await animateValue(offset, targets[i], {
         duration: timing.duration * weights[i],
         timingFunction: timing.timingFunction,
+        cssTimingFunction: timing.cssTimingFunction,
       });
       if (!result.finished || gen !== generation) return;
     }

@@ -3,7 +3,7 @@
 import type { Tokens } from "nsh";
 import { token } from "nsh";
 
-import { replaceRelativeColors } from "../relative-color";
+import { oklchToHex6, replaceRelativeColors } from "../relative-color";
 import type { ColorExpr, Mode, ModeOrFlat, ToneColorKey } from "../schema";
 import { activeSpec, cache, isDark, readMode } from "./state";
 
@@ -90,6 +90,13 @@ const INK_FALLBACKS: Partial<Record<ColorRole, ColorRole>> = {
   secondaryForeground: "foreground",
   accentForeground: "foreground",
 };
+
+const TOKEN_FALLBACKS = new Map<string, keyof Tokens>(
+  Object.entries(INK_FALLBACKS).map(([role, fallback]) => [
+    COLOR_TOKENS[role as ColorRole],
+    COLOR_TOKENS[fallback as ColorRole],
+  ]),
+);
 
 export const colors: Palette = tokenGetters(COLOR_TOKENS, INK_FALLBACKS);
 
@@ -240,14 +247,20 @@ function colorKey(expr: ModeOrFlat<ColorExpr | "none" | null>): string {
   return `c:${expr.color}:${expr.alpha ?? ""}`;
 }
 
+function readColorToken(name: string): string | null {
+  const fallback = TOKEN_FALLBACKS.get(name);
+  const value = readToken(name) ?? (fallback === undefined ? undefined : readToken(fallback));
+  return typeof value === "string" ? value : null;
+}
+
 function resolveColor0(expr: ModeOrFlat<ColorExpr | "none" | null> | undefined): string | null {
   if (expr === undefined || expr === null) return null;
   const unwrapped = readMode(expr);
   if (unwrapped === null || unwrapped === "none") return null;
   if (typeof unwrapped === "string") {
-    if (unwrapped === "primary-ink")
-      return (readToken(unwrapped) ?? readToken("primary")) as string;
-    if (THEME_COLOR_TOKENS.has(unwrapped)) return readToken(unwrapped) as string;
+    if (unwrapped === "primary-ink" || THEME_COLOR_TOKENS.has(unwrapped)) {
+      return readColorToken(unwrapped);
+    }
     return resolveTokenAliases(unwrapped);
   }
   if ("tint" in unwrapped) {
@@ -255,11 +268,10 @@ function resolveColor0(expr: ModeOrFlat<ColorExpr | "none" | null> | undefined):
   }
   if ("color" in unwrapped) {
     const base =
-      unwrapped.color === "primary-ink"
-        ? ((readToken("primary-ink") ?? readToken("primary")) as string)
-        : THEME_COLOR_TOKENS.has(unwrapped.color)
-          ? (readToken(unwrapped.color) as string)
-          : resolveTokenAliases(unwrapped.color);
+      unwrapped.color === "primary-ink" || THEME_COLOR_TOKENS.has(unwrapped.color)
+        ? readColorToken(unwrapped.color)
+        : resolveTokenAliases(unwrapped.color);
+    if (base === null) return null;
     return unwrapped.alpha === undefined ? base : alpha(base, unwrapped.alpha);
   }
   return null;
@@ -304,14 +316,14 @@ export function identityColor(key: string): {
   const h = identityHue(key);
   return isDark()
     ? {
-        background: oklchHex(0.3, 0.05, h),
-        foreground: oklchHex(0.82, 0.11, h),
-        border: oklchHex(0.36, 0.06, h),
+        background: oklchToHex6(0.3, 0.05, h),
+        foreground: oklchToHex6(0.82, 0.11, h),
+        border: oklchToHex6(0.36, 0.06, h),
       }
     : {
-        background: oklchHex(0.97, 0.032, h),
-        foreground: oklchHex(0.5, 0.145, h),
-        border: oklchHex(0.89, 0.05, h),
+        background: oklchToHex6(0.97, 0.032, h),
+        foreground: oklchToHex6(0.5, 0.145, h),
+        border: oklchToHex6(0.89, 0.05, h),
       };
 }
 
@@ -328,26 +340,4 @@ function fnv1a(text: string): number {
 
 function identityHue(key: string): number {
   return (fnv1a(key) % IDENTITY_HUES) * (360 / IDENTITY_HUES);
-}
-
-function oklchHex(l: number, c: number, h: number): string {
-  const r = (h * Math.PI) / 180;
-  const a = c * Math.cos(r);
-  const b = c * Math.sin(r);
-  const l3 = (l + 0.3963377774 * a + 0.2158037573 * b) ** 3;
-  const m3 = (l - 0.1055613458 * a - 0.0638541728 * b) ** 3;
-  const s3 = (l - 0.0894841775 * a - 1.291485548 * b) ** 3;
-  const channel = (x: number) => {
-    const v = Math.min(1, Math.max(0, x));
-    const encoded = v <= 0.0031308 ? 12.92 * v : 1.055 * v ** (1 / 2.4) - 0.055;
-    return Math.round(encoded * 255)
-      .toString(16)
-      .padStart(2, "0");
-  };
-  return (
-    "#" +
-    channel(4.0767416621 * l3 - 3.3077115913 * m3 + 0.2309699292 * s3) +
-    channel(-1.2684380046 * l3 + 2.6097574011 * m3 - 0.3413193965 * s3) +
-    channel(-0.0041960863 * l3 - 0.7034186147 * m3 + 1.707614701 * s3)
-  );
 }
