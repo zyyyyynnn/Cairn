@@ -440,6 +440,22 @@ test("desktop fixture archives contain the dev host and its generated workspace,
   }
 });
 
+test("backend upgrades retire only incompatible target archives", (t) => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), "cairn-backends-"));
+  t.after(() => fs.rmSync(root, { recursive: true, force: true }));
+  const forge = path.join(root, "scripts/install-forge.ps1");
+  const host = path.join(root, "crates/cairn-host/Cargo.toml");
+  for (const file of [forge, host]) fs.mkdirSync(path.dirname(file), { recursive: true });
+  const before = computeWorkspaceHashes(root);
+  fs.writeFileSync(forge, "new backend");
+  const compiler = computeWorkspaceHashes(root);
+  assert.notEqual(before.configHashFor("target"), compiler.configHashFor("target"));
+  assert.equal(before.configHashFor("desktop/target"), compiler.configHashFor("desktop/target"));
+  fs.writeFileSync(host, "new NSH release");
+  const runtime = computeWorkspaceHashes(root);
+  assert.notEqual(compiler.configHashFor("desktop/target"), runtime.configHashFor("desktop/target"));
+});
+
 test("fixture profile and module changes invalidate only the desktop fixture archive", (t) => {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), "cairn-profile-"));
   t.after(() => fs.rmSync(root, { recursive: true, force: true }));

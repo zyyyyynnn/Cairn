@@ -46,13 +46,16 @@ export function computeWorkspaceHashes(workspace) {
   const configHash = sha256Short(`${toolchainHash}:${cargoConfigHash}:${TARGET_LAYOUT}`);
   const fixtureProfile = hashFileShort(path.join(workspace, ".github", "nsh-fixture-cargo.toml"));
   const modules = hashFileShort(path.join(workspace, "desktop", "nsh.lock"));
-  const fixtureHash = sha256Short(`${configHash}:${fixtureProfile}:${modules}`);
+  const host = hashFileShort(path.join(workspace, "crates", "cairn-host", "Cargo.toml"));
+  const compiler = hashFileShort(path.join(workspace, "scripts", "install-forge.ps1"));
+  const fixtureHash = sha256Short(`${configHash}:${fixtureProfile}:${modules}:${host}`);
+  const buildHash = sha256Short(`${configHash}:${compiler}`);
   return {
     toolchainHash,
     lockHash,
     configHashFor: (targetDir) => {
       try {
-        return targetCacheProfile(targetDir).useFixtureConfig ? fixtureHash : configHash;
+        return targetCacheProfile(targetDir).useFixtureConfig ? fixtureHash : buildHash;
       } catch {
         return null;
       }
