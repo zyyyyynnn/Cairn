@@ -84,7 +84,7 @@ enum Commands {
         /// Skip test execution.
         #[arg(long, default_value_t = false)]
         skip_tests: bool,
-        /// Force Cargo/nextest instead of the default Forge fast backend.
+        /// Use Cargo for the worker build and tests, with nextest when available.
         #[arg(long, default_value_t = false)]
         cargo: bool,
         /// Show individual passing tests instead of concise summary output.
@@ -135,7 +135,7 @@ enum Commands {
     },
     /// Run the isolated Forge development workflow
     Forge(forge::ForgeArgs),
-    /// Run tiered Native Shell desktop tests (headless fixtures, isolated integration, Win32 smoke)
+    /// Run desktop tests (defaults to headless fixtures)
     #[cfg(feature = "desktop-tests")]
     TestDesktop(desktop_runner::DesktopTestArgs),
     /// Package the NSH setup (CairnSetup.exe), WiX MSI, and SHA256 checksums

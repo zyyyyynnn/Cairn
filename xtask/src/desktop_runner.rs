@@ -2,8 +2,6 @@
 // Copyright (c) 2026 Cairn Contributors
 // SPDX-License-Identifier: Apache-2.0
 
-//! Fast tiered Native Shell desktop test runner with an isolated synthetic IPC service.
-
 use clap::Args;
 use std::path::{Path, PathBuf};
 
@@ -12,7 +10,7 @@ pub(crate) struct DesktopTestArgs {
     /// Run integration tests against an isolated synthetic Cairn IPC pipe
     #[arg(long, default_value_t = false)]
     integration: bool,
-    /// Run the minimal Win32 real-window smoke test suite (--target windows)
+    /// Run Win32 smoke tests in real windows
     #[arg(long, default_value_t = false)]
     windows_smoke: bool,
     /// Run headless fixtures, headless integration tests, and Win32 smoke tests
@@ -46,6 +44,8 @@ mod windows_runner {
     use super::synthetic_pipe::SyntheticPipe;
     use std::path::{Path, PathBuf};
     use std::process::{Command, Stdio};
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    use std::thread;
 
     const FIXTURE_CARGO_ENVS: &[(&str, &str)] = &[
         ("CARGO_PROFILE_DEV_PACKAGE_QUICKJS_JIT_SYS_OPT_LEVEL", "0"),
@@ -54,56 +54,46 @@ mod windows_runner {
         ("CARGO_PROFILE_DEV_PACKAGE_TAFFY_DEBUG", "0"),
     ];
 
+    #[derive(Clone, Copy)]
+    enum Suite {
+        Fixture,
+        Integration,
+        Windows,
+    }
+
+    struct TestFile {
+        path: PathBuf,
+        suite: Suite,
+    }
+
     pub(super) fn run(args: DesktopTestArgs, workspace: &Path) -> Result<(), String> {
         let desktop = workspace.join("desktop");
-        let nsh = args.nsh.unwrap_or_else(|| PathBuf::from("nsh"));
-        let run_fixtures = args.all || (!args.integration && !args.windows_smoke);
-        let run_integration = args.all || args.integration;
-        let run_smoke = args.all || args.windows_smoke;
-        let filter = args.filter.as_deref();
-
-        if run_fixtures {
-            let fixtures = collect_test_files(&desktop.join("tests"))?;
-            NshRunner {
-                nsh: &nsh,
-                desktop: &desktop,
-                target: None,
-                pipe_name: None,
-                filter,
-            }
-            .run(&fixtures)?;
+        let tests = desktop.join("tests");
+        let runner = NshRunner {
+            nsh: args.nsh.as_deref().unwrap_or(Path::new("nsh")),
+            desktop: &desktop,
+            filter: args.filter.as_deref(),
+        };
+        let mut headless = Vec::new();
+        if args.all || (!args.integration && !args.windows_smoke) {
+            headless.extend(collect_test_files(&tests, Suite::Fixture)?);
         }
-
-        if run_integration || run_smoke {
-            let pipe = SyntheticPipe::start()?;
-            if run_integration {
-                let integration = collect_test_files(&desktop.join("tests/integration"))?;
-                NshRunner {
-                    nsh: &nsh,
-                    desktop: &desktop,
-                    target: None,
-                    pipe_name: Some(pipe.name()),
-                    filter,
-                }
-                .run(&integration)?;
-            }
-            if run_smoke {
-                let smoke = collect_test_files(&desktop.join("tests/windows"))?;
-                NshRunner {
-                    nsh: &nsh,
-                    desktop: &desktop,
-                    target: Some("windows"),
-                    pipe_name: Some(pipe.name()),
-                    filter,
-                }
-                .run(&smoke)?;
+        if args.all || args.integration {
+            headless.extend(collect_test_files(
+                &tests.join("integration"),
+                Suite::Integration,
+            )?);
+        }
+        runner.run_headless(&headless)?;
+        if args.all || args.windows_smoke {
+            for file in collect_test_files(&tests.join("windows"), Suite::Windows)? {
+                runner.run_file(&file)?;
             }
         }
-
         Ok(())
     }
 
-    fn collect_test_files(dir: &Path) -> Result<Vec<PathBuf>, String> {
+    fn collect_test_files(dir: &Path, suite: Suite) -> Result<Vec<TestFile>, String> {
         let mut files = Vec::new();
         for entry in std::fs::read_dir(dir).map_err(|err| format!("{}: {err}", dir.display()))? {
             let entry = entry.map_err(|err| format!("{}: {err}", dir.display()))?;
@@ -120,26 +110,57 @@ mod windows_runner {
         if files.is_empty() {
             return Err(format!("no test files found under {}", dir.display()));
         }
-        Ok(files)
+        Ok(files
+            .into_iter()
+            .map(|path| TestFile { path, suite })
+            .collect())
     }
 
     struct NshRunner<'a> {
         nsh: &'a Path,
         desktop: &'a Path,
-        target: Option<&'a str>,
-        pipe_name: Option<&'a str>,
         filter: Option<&'a str>,
     }
 
     impl NshRunner<'_> {
-        fn run(&self, files: &[PathBuf]) -> Result<(), String> {
-            for file in files {
-                self.run_file(file)?;
-            }
-            Ok(())
+        fn run_headless(&self, files: &[TestFile]) -> Result<(), String> {
+            let Some((bootstrap, pending)) = files.split_first() else {
+                return Ok(());
+            };
+            self.run_file(bootstrap)?;
+            let workers = thread::available_parallelism()
+                .map_err(|err| format!("determine desktop test parallelism: {err}"))?
+                .get()
+                .min(4)
+                .min(pending.len());
+            let next = AtomicUsize::new(0);
+            thread::scope(|scope| {
+                let handles: Vec<_> = (0..workers)
+                    .map(|_| {
+                        scope.spawn(|| -> Result<(), String> {
+                            while let Some(file) = pending.get(next.fetch_add(1, Ordering::Relaxed))
+                            {
+                                self.run_file(file)?;
+                            }
+                            Ok(())
+                        })
+                    })
+                    .collect();
+                for handle in handles {
+                    handle
+                        .join()
+                        .map_err(|_| "desktop test worker panicked")??;
+                }
+                Ok(())
+            })
         }
 
-        fn run_file(&self, path: &Path) -> Result<(), String> {
+        fn run_file(&self, file: &TestFile) -> Result<(), String> {
+            let path = &file.path;
+            let pipe = match file.suite {
+                Suite::Fixture => None,
+                Suite::Integration | Suite::Windows => Some(SyntheticPipe::start()?),
+            };
             let mut command = Command::new(self.nsh);
             command
                 .current_dir(self.desktop)
@@ -151,14 +172,16 @@ mod windows_runner {
             for (key, value) in FIXTURE_CARGO_ENVS {
                 command.env(key, value);
             }
-            if let Some(target) = self.target {
-                command.args(["--target", target]);
+            if matches!(file.suite, Suite::Windows) {
+                command.args(["--target", "windows"]);
             }
             if let Some(filter) = self.filter {
                 command.args(["--filter", filter]);
             }
-            if let Some(pipe_name) = self.pipe_name {
-                command.env("CAIRN_TEST_PIPE", pipe_name);
+            if let Some(service) = &pipe {
+                command.env("CAIRN_TEST_PIPE", service.name());
+            } else {
+                command.env_remove("CAIRN_TEST_PIPE");
             }
             let status = command.status().map_err(|err| {
                 format!("run {} test {}: {err}", self.nsh.display(), path.display())

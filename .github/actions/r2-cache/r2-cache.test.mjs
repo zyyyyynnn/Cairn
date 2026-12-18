@@ -613,6 +613,28 @@ test("editing only desktop/App.tsx preserves cairn-host/build.rs and Setup.tsx m
   }
 });
 
+test("only the desktop UI cache restores xtask inputs, including its build script icon", (t) => {
+  const workspace = fs.mkdtempSync(path.join(os.tmpdir(), "cairn-xtask-inputs-"));
+  t.after(() => fs.rmSync(workspace, { recursive: true, force: true }));
+  const ui = "desktop/target";
+  const bindings = "target/bindings";
+  const buildStartMs = Date.now() - 60_000;
+  const inputs = ["xtask/src/desktop_runner.rs", "xtask/build.rs", "assets/icons/cairn.ico"];
+  const snapshot = (targetDir) => writeWorkspaceManifest(workspace, { targetDir, buildStartMs }).workspaceSrcHash;
+  const before = snapshot(bindings);
+  for (const file of inputs) {
+    const full = path.join(workspace, file);
+    fs.mkdirSync(path.dirname(full), { recursive: true });
+    fs.writeFileSync(full, "original");
+  }
+  assert.equal(snapshot(bindings), before);
+  const initial = snapshot(ui);
+  assert.equal(restoreWorkspaceMtimes(workspace, { targetDir: ui }).restored, inputs.length);
+  for (const file of inputs) assert.ok(fs.statSync(path.join(workspace, file)).mtimeMs < buildStartMs);
+  fs.writeFileSync(path.join(workspace, inputs[0]), "changed runner");
+  assert.notEqual(snapshot(ui), initial);
+});
+
 test("workspace manifest in desktop/target tracks and restores desktop/ext and NSH lock mtimes", () => {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), "cairn-desktop-manifest-"));
   try {

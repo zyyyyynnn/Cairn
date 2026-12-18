@@ -482,7 +482,7 @@ jobs:
         with:
           shared-key: windows-test-desktop-ui
           target-dir: desktop/target
-          extra-target-paths: desktop/.nsh/rust
+          extra-target-paths: desktop/.nsh/rust,target/debug
           r2-bucket: ${{ secrets.KACHE_R2_BUCKET }}
           r2-endpoint: ${{ secrets.KACHE_R2_ENDPOINT }}
           r2-access-key-id: ${{ secrets.KACHE_R2_ACCESS_KEY_ID }}

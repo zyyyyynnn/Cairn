@@ -11,8 +11,19 @@ export const TARGET_PLATFORM = "x86_64-pc-windows-msvc";
 export const ARCHIVE_FORMAT = "tar-zstd-verified";
 const TARGET_LAYOUT = "runner-temp-cargo";
 const NSH_TARGETS = new Map([
-  ["desktop/target", { generated: "desktop/.nsh/rust", hostProfile: "debug", cargoProfile: ".github/nsh-fixture-cargo.toml" }],
-  ["target/bindings", { generated: "desktop/.nsh/rust-describe", hostProfile: "describe" }],
+  ["desktop/target", {
+    generated: "desktop/.nsh/rust",
+    hostProfile: "debug",
+    cargoProfile: ".github/nsh-fixture-cargo.toml",
+    scanDirs: ["crates", "desktop/ext", "xtask"],
+    scanRoots: ["assets/icons/cairn.ico"],
+  }],
+  ["target/bindings", {
+    generated: "desktop/.nsh/rust-describe",
+    hostProfile: "describe",
+    scanDirs: ["crates", "desktop/ext"],
+    scanRoots: [],
+  }],
 ]);
 
 export function targetCacheProfile(targetDir = "target") {
@@ -31,8 +42,8 @@ export function targetCacheProfile(targetDir = "target") {
     targetDir: normalized,
     nsh,
     extraExcludes,
-    scanRoots: nsh ? ["desktop/nsh.json", "desktop/nsh.lock", `${nsh.generated}/Cargo.lock`] : [],
-    scanDirs: nsh ? ["crates", "desktop/ext"] : ["crates", "xtask", "assets", "desktop"],
+    scanRoots: nsh ? ["desktop/nsh.json", "desktop/nsh.lock", `${nsh.generated}/Cargo.lock`, ...nsh.scanRoots] : [],
+    scanDirs: nsh?.scanDirs ?? ["crates", "xtask", "assets", "desktop"],
   };
 }
 
