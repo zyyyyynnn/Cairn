@@ -140,6 +140,19 @@ async function saveSources(client, { keys, isPr, lockHash, sourcesHit, cargoHome
   return `uploaded ${formatMiB(res.bytes)} (${res.parts}p, ${formatSec(Date.now() - start)})`;
 }
 
+function isDocOnlyFingerprintDirectory(dir, entries) {
+  if (path.basename(dir) !== "fingerprint") return false;
+  let hasDoc = false;
+  for (const entry of entries) {
+    if (entry.name.startsWith("doc-")) {
+      hasDoc = true;
+    } else if (entry.name !== "invoked.timestamp" || !entry.isFile()) {
+      return false;
+    }
+  }
+  return hasDoc;
+}
+
 function hasArtifactWritesSince(dir, thresholdMs, depth = 0, seen = new Set()) {
   let key;
   try {
@@ -155,6 +168,7 @@ function hasArtifactWritesSince(dir, thresholdMs, depth = 0, seen = new Set()) {
   } catch {
     return true;
   }
+  if (isDocOnlyFingerprintDirectory(dir, entries)) return false;
   for (const entry of entries) {
     if (
       depth === 0 &&
@@ -164,6 +178,7 @@ function hasArtifactWritesSince(dir, thresholdMs, depth = 0, seen = new Set()) {
         entry.name.startsWith("doc-") ||
         entry.name === ".cairn-src-manifest.json" ||
         entry.name === ".rustc_info.json" ||
+        entry.name === ".rustdoc_fingerprint.json" ||
         entry.name === "CACHEDIR.TAG" ||
         entry.name === "doc" ||
         entry.name === "tmp" ||
@@ -180,7 +195,14 @@ function hasArtifactWritesSince(dir, thresholdMs, depth = 0, seen = new Set()) {
       return true;
     }
     if (stat.isFile()) {
-      if (!entry.name.endsWith(".pdb") && stat.mtimeMs >= thresholdMs) return true;
+      if (
+        !entry.name.endsWith(".pdb") &&
+        !(path.basename(dir) === "fingerprint" && entry.name.startsWith("doc-")) &&
+        entry.name !== ".rustdoc_fingerprint.json" &&
+        stat.mtimeMs >= thresholdMs
+      ) {
+        return true;
+      }
     } else if (stat.isDirectory()) {
       if (hasArtifactWritesSince(full, thresholdMs, depth + 1, seen)) return true;
     }

@@ -780,19 +780,26 @@ test("hasTargetWritesSince detects writes in Cargo build-dir layout and ignores 
     const lockFile = path.join(targetDir, "debug", ".cargo-build-lock");
     const pdbFile = path.join(targetDir, "debug", "demo.pdb");
     const incFile = path.join(targetDir, "debug", "incremental", "dep.o");
-    for (const file of [artifact, lockFile, pdbFile, incFile]) {
+    const docFingerprint = path.join(targetDir, "debug", "build", "demo", "doc123", "fingerprint");
+    const docFiles = [
+      path.join(docFingerprint, "doc-lib-demo"),
+      path.join(docFingerprint, "doc-lib-demo.json"),
+      path.join(docFingerprint, "invoked.timestamp"),
+      path.join(targetDir, ".rustdoc_fingerprint.json"),
+    ];
+    for (const file of [artifact, lockFile, pdbFile, incFile, ...docFiles]) {
       fs.mkdirSync(path.dirname(file), { recursive: true });
       fs.writeFileSync(file, "bytes", "utf8");
     }
     const buildStartMs = Date.now() - 10_000;
     const oldTime = new Date(buildStartMs - 5_000);
-    for (const file of [artifact, lockFile, pdbFile, incFile]) {
+    for (const file of [artifact, lockFile, pdbFile, incFile, ...docFiles]) {
       fs.utimesSync(file, oldTime, oldTime);
     }
     assert.equal(hasTargetWritesSince(targetDir, buildStartMs), false);
 
     const freshNow = new Date();
-    for (const file of [lockFile, pdbFile, incFile]) {
+    for (const file of [lockFile, pdbFile, incFile, ...docFiles]) {
       fs.utimesSync(file, freshNow, freshNow);
     }
     assert.equal(hasTargetWritesSince(targetDir, buildStartMs), false);
