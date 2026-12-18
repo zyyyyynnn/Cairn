@@ -527,18 +527,20 @@ for (const [targetDir, generated, hostProfile] of [
     assert.equal(client.uploads.length, 2);
   });
 
-  test(`${targetDir} publishes newly resolved NSH hosts once and ignores refreshed binary stamps`, (t) => {
+  test(`${targetDir} tracks NSH host fingerprints without treating stamp refreshes as changes`, (t) => {
     const root = fs.mkdtempSync(path.join(os.tmpdir(), "cairn-nsh-record-"));
     t.after(() => fs.rmSync(root, { recursive: true, force: true }));
     const record = path.join(root, generated, ".built", "describe.json");
     const snapshot = () => writeWorkspaceManifest(root, { targetDir }).workspaceSrcHash;
     const unresolved = snapshot();
     fs.mkdirSync(path.dirname(record), { recursive: true });
-    fs.writeFileSync(record, JSON.stringify({ stamp: "cold" }));
+    fs.writeFileSync(record, JSON.stringify({ fingerprint: "cold", hash: "h1", stamp: "cold" }));
     const resolved = snapshot();
     assert.notEqual(unresolved, resolved);
-    fs.writeFileSync(record, JSON.stringify({ stamp: "restored" }));
+    fs.writeFileSync(record, JSON.stringify({ fingerprint: "cold", hash: "h1", stamp: "restored" }));
     assert.equal(snapshot(), resolved);
+    fs.writeFileSync(record, JSON.stringify({ fingerprint: "rebuilt", hash: "h1", stamp: "restored" }));
+    assert.notEqual(snapshot(), resolved);
   });
 
   test(`${targetDir} ships NSH hosts without their intermediate build trees`, async (t) => {

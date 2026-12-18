@@ -69,10 +69,19 @@ function scanWorkspaceSources(workspace, profile) {
     wsHasher.update(`${rel}\0${sha256}\n`);
   }
   if (profile.nsh) {
-    // A cold NSH build resolves Cargo.lock before it can record the host. Restores only refresh binary stamps.
     const records = path.join(workspace, profile.nsh.generated, ".built");
     if (fs.existsSync(records)) {
-      for (const name of fs.readdirSync(records).sort()) wsHasher.update(`.built/${name}\n`);
+      for (const name of fs.readdirSync(records).sort()) {
+        const file = path.join(records, name);
+        let identity = "unreadable";
+        try {
+          const record = JSON.parse(fs.readFileSync(file, "utf8"));
+          identity = `${record.fingerprint ?? ""}\0${record.hash ?? ""}`;
+        } catch {
+          identity = sha256File(file);
+        }
+        wsHasher.update(`.built/${name}\0${identity}\n`);
+      }
     }
   }
   const clippyHash = files["clippy.toml"] ? files["clippy.toml"].sha256.slice(0, 16) : "none";
