@@ -2,7 +2,10 @@
 // Copyright (c) 2026 Cairn Contributors
 // SPDX-License-Identifier: Apache-2.0
 
-use cairn_desktop::{os::BinErrorKind, rename::RenameError};
+use cairn_desktop::{
+    os::{BinErrorKind, OpenFileError},
+    rename::RenameError,
+};
 use cairn_i18n::i18n::Messages;
 use cairn_i18n::locale::system_language;
 use fluent_bundle::FluentArgs;
@@ -39,6 +42,21 @@ pub(super) fn rename_message(language: &str, error: &RenameError) -> String {
     MESSAGES
         .with(|messages| messages.format(language, key, Some(&args)))
         .expect("rename message")
+}
+
+pub(super) fn open_message(language: &str, error: &OpenFileError) -> String {
+    let key = match error {
+        OpenFileError::InvalidPath => "file_open_invalid",
+        OpenFileError::NotFound => "file_open_missing",
+        OpenFileError::AccessDenied => "file_open_access_denied",
+        OpenFileError::Failed(_) => "file_open_failed",
+    };
+    MESSAGES.with(|messages| {
+        messages
+            .value(language, key)
+            .or_else(|| messages.value("en-US", key))
+            .unwrap_or_default()
+    })
 }
 
 pub(super) fn file_error(language: &str, kind: BinErrorKind, names: &[String]) -> String {
@@ -271,6 +289,31 @@ mod tests {
             );
             assert!(message.contains(names), "{message}");
         }
+    }
+
+    #[test]
+    fn open_failures_use_localized_messages_without_raw_details() {
+        use cairn_desktop::os::OpenFileError;
+        for language in ["zh-CN", "en-US"] {
+            for (error, key) in [
+                (OpenFileError::InvalidPath, "file_open_invalid"),
+                (OpenFileError::NotFound, "file_open_missing"),
+                (OpenFileError::AccessDenied, "file_open_access_denied"),
+                (
+                    OpenFileError::Failed("detail-secret-9f3a".into()),
+                    "file_open_failed",
+                ),
+            ] {
+                let expected = Locale::text(language.into(), key.into()).unwrap();
+                let message = super::open_message(language, &error);
+                assert_eq!(message, expected);
+                assert!(!message.contains("detail-secret-9f3a"), "{message}");
+            }
+        }
+        assert_ne!(
+            super::open_message("zh-CN", &OpenFileError::NotFound),
+            super::open_message("en-US", &OpenFileError::NotFound)
+        );
     }
 
     #[test]

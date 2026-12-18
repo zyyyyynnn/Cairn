@@ -6,7 +6,9 @@
 
 mod clipboard;
 mod explorer;
-pub use explorer::{open_file, open_folder_and_select, open_url, show_properties_dialog};
+pub use explorer::{
+    OpenFileError, open_file, open_folder_and_select, open_url, show_properties_dialog,
+};
 #[cfg(windows)]
 mod folder_picker;
 #[cfg(windows)]

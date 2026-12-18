@@ -107,7 +107,7 @@ export function resultCommands(targets: ResultTargets, tab: SearchTab, label: La
     };
   }
   return {
-    open: command(row.payload === "" ? undefined : () => Shell.open(row.payload ?? path)),
+    open: command(row.payload === "" ? undefined : () => Shell.open(row.payload ?? path, actions.language)),
     rename: command(!bin && renameTarget ? () => actions.rename(renameTarget) : undefined),
     reveal: command(bin ? undefined : reveal),
     searchHere: command(bin ? undefined : searchHere),

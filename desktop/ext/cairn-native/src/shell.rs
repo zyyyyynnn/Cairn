@@ -61,10 +61,12 @@ impl Shell {
     }
 
     /// Opens the selected file or folder using its registered handler.
-    pub async fn open(path: String) -> Result<(), String> {
-        tokio::task::spawn_blocking(move || os::open_file(&path).map_err(|e| e.to_string()))
-            .await
-            .map_err(|e| e.to_string())?
+    pub async fn open(path: String, language: String) -> Result<(), String> {
+        tokio::task::spawn_blocking(move || {
+            os::open_file(&path).map_err(|error| super::locale::open_message(&language, &error))
+        })
+        .await
+        .map_err(|error| error.to_string())?
     }
 
     /// Opens the parent directory and selects the item.

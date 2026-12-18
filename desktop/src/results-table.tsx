@@ -183,7 +183,7 @@ export function ResultsTable(props: { tab: SearchTab; label: Labels; language: s
     const row = source()?.at(index).result;
     if (!row) return;
     if (row.payload === "") return;
-    void Shell.open(row.payload ?? resultPath(row)).catch(error => fileActionFailed(toasts, props.label, error));
+    void Shell.open(row.payload ?? resultPath(row), props.language).catch(error => fileActionFailed(toasts, props.label, error));
   };
   const clearRenameError = () => toasts.dismiss("rename-" + tab.id);
   const beginName = (row: SearchRow) => {
