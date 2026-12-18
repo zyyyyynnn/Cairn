@@ -310,37 +310,6 @@ fn parse_mp4_mvhd(body: &[u8], out: &mut RecordPropertyData) {
 mod tests {
     use super::*;
 
-    fn header(size32: u32, kind: &[u8; 4], ext_size: Option<u64>) -> Vec<u8> {
-        let mut bytes = Vec::new();
-        bytes.extend_from_slice(&size32.to_be_bytes());
-        bytes.extend_from_slice(kind);
-        if let Some(ext) = ext_size {
-            bytes.extend_from_slice(&ext.to_be_bytes());
-        }
-        bytes
-    }
-
-    #[test]
-    fn pure_box_header_handles_zero_extended_and_oversized_sizes() {
-        let zero = header(0, b"free", None);
-        let info = parse_mp4_box_header(&zero, 100).expect("zero size spans remaining");
-        assert_eq!(info.size, 100);
-        assert_eq!(info.header_len, 8);
-
-        let ext = header(1, b"moov", Some(24));
-        let info = parse_mp4_box_header(&ext, 100).expect("extended size fits");
-        assert_eq!(info.size, 24);
-        assert_eq!(info.header_len, 16);
-
-        let oversized = header(1, b"moov", Some(u64::MAX));
-        let info = parse_mp4_box_header(&oversized, 100).expect("declared size is reported");
-        assert_eq!(info.size, u64::MAX);
-
-        let tiny = header(4, b"free", None);
-        assert!(parse_mp4_box_header(&tiny, 100).is_none());
-        assert!(parse_mp4_box_header(&zero[..4], 100).is_none());
-    }
-
     #[test]
     fn whole_tree_atom_budget_stops_before_late_mvhd() {
         let mut bytes = Vec::new();

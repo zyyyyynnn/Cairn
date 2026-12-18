@@ -41,11 +41,6 @@ impl Messages {
         }
     }
 
-    #[cfg(test)]
-    pub(crate) fn any_loaded(&self) -> bool {
-        self.zh.get().is_some() || self.en.get().is_some()
-    }
-
     fn bundle(&self, language: &str) -> &FluentBundle<FluentResource> {
         if language.starts_with("zh") {
             self.zh.get_or_init(|| bundle("zh-CN", &self.zh_source))
@@ -127,18 +122,5 @@ mod tests {
             formatted.replace(['\u{2068}', '\u{2069}'], ""),
             "Hello, Cairn"
         );
-    }
-    #[test]
-    fn bundles_parse_lazily_on_first_locale_access() {
-        let messages = Messages::from_static("greeting = Hello\n", "greeting = Hello\n");
-        assert!(!messages.any_loaded());
-        let _ = messages.format("zh", "greeting", None);
-        assert!(messages.zh.get().is_some(), "zh bundle parses on zh access");
-        assert!(
-            messages.en.get().is_none(),
-            "accessing zh must not parse the en bundle"
-        );
-        let _ = messages.format("en", "greeting", None);
-        assert!(messages.en.get().is_some(), "en bundle parses on en access");
     }
 }

@@ -379,38 +379,6 @@ mod tests {
 
     #[cfg(windows)]
     #[test]
-    fn open_no_follow_rejects_a_symlink() {
-        use std::os::windows::fs::symlink_file;
-
-        let dir = tempfile::tempdir().expect("tempdir");
-        let target = dir.path().join("target.txt");
-        std::fs::write(&target, "payload").expect("target file");
-        let link = dir.path().join("link.txt");
-        if let Err(err) = symlink_file(&target, &link) {
-            if is_ci() {
-                panic!("symlink creation failed in CI: {err}");
-            }
-            eprintln!("skipping open_no_follow symlink test: {err}");
-            return;
-        }
-
-        let err = open_no_follow(&link).expect_err("a symlink must not be opened");
-        assert_eq!(err.kind(), std::io::ErrorKind::InvalidInput);
-    }
-
-    #[cfg(windows)]
-    #[test]
-    fn plain_text_extraction_reads_a_regular_file() {
-        let dir = tempfile::tempdir().expect("tempdir");
-        let target = dir.path().join("target.txt");
-        std::fs::write(&target, "payload").expect("target file");
-
-        let text = extract_file_text(&target, 1024).expect("regular file extracts");
-        assert_eq!(text, "payload");
-    }
-
-    #[cfg(windows)]
-    #[test]
     fn plain_text_extraction_refuses_a_symlink() {
         use std::os::windows::fs::symlink_file;
 

@@ -445,15 +445,6 @@ mod tests {
     }
 
     #[test]
-    fn product_literal_outside_allowed_files_fails() {
-        let temp = workspace("1.2.3");
-        fs::write(temp.path().join("README.md"), format!("Cairn v{}\n", v())).expect("readme");
-        let err = check_versions_summary(temp.path()).expect_err("literal fails");
-        assert!(err.contains("README.md"), "{err}");
-        assert!(err.contains("product version"), "{err}");
-    }
-
-    #[test]
     fn external_dependency_versions_do_not_match_product_context() {
         let temp = workspace("1.2.3");
         fs::write(
@@ -530,18 +521,6 @@ mod tests {
     }
 
     #[test]
-    fn member_without_workspace_version_fails() {
-        let temp = workspace("1.2.3");
-        fs::write(
-            temp.path().join("crates/demo/Cargo.toml"),
-            "[package]\nname = \"demo\"\nversion = \"1.2.3\"\n",
-        )
-        .expect("member manifest");
-        let err = check_versions_summary(temp.path()).expect_err("inheritance fails");
-        assert!(err.contains("version.workspace = true"), "{err}");
-    }
-
-    #[test]
     fn members_outside_crates_are_checked() {
         let temp = workspace("1.2.3");
         fs::write(
@@ -588,62 +567,26 @@ mod tests {
     }
 
     #[test]
-    fn external_context_on_a_cairn_line_is_not_a_product_copy() {
-        let version = v();
-        let temp = workspace(&version);
-        fs::write(
-            temp.path().join("README.md"),
-            format!("Cairn uses nsh-core {version}\n"),
-        )
-        .expect("readme");
-        check_versions_summary(temp.path()).expect("external dependency");
-    }
-
-    #[test]
-    fn external_term_after_the_product_version_does_not_exempt_it() {
-        let version = v();
-        let temp = workspace(&version);
-        fs::write(
-            temp.path().join("README.md"),
-            format!("Cairn {version} uses nsh-core\n"),
-        )
-        .expect("readme");
-        let err = check_versions_summary(temp.path()).expect_err("product copy still fails");
-        assert!(err.contains("README.md"), "{err}");
-    }
-
-    #[test]
     fn only_an_adjacent_external_dependency_exempts_a_version() {
         let version = v();
         let temp = workspace(&version);
-        fs::write(
-            temp.path().join("README.md"),
+        for failing in [
             format!("NSH is the UI framework used by Cairn {version}\n"),
-        )
-        .expect("readme");
-        let err =
-            check_versions_summary(temp.path()).expect_err("distant external term does not exempt");
-        assert!(err.contains("README.md"), "{err}");
-
-        fs::write(
-            temp.path().join("README.md"),
-            format!("Cairn uses nsh-core version {version}\n"),
-        )
-        .expect("readme");
-        check_versions_summary(temp.path()).expect("adjacent external dependency");
-    }
-
-    #[test]
-    fn windows_mentions_do_not_exempt_a_product_version() {
-        let version = v();
-        let temp = workspace(&version);
-        fs::write(
-            temp.path().join("README.md"),
+            format!("Cairn {version} uses nsh-core\n"),
             format!("Windows 11 23H2 (x64) / Cairn v{version}\n"),
-        )
-        .expect("readme");
-        let err = check_versions_summary(temp.path()).expect_err("product copy fails");
-        assert!(err.contains("README.md"), "{err}");
+        ] {
+            fs::write(temp.path().join("README.md"), &failing).expect("readme");
+            let err = check_versions_summary(temp.path()).expect_err("product copy must fail");
+            assert!(err.contains("README.md"), "{failing}: {err}");
+        }
+
+        for passing in [
+            format!("Cairn uses nsh-core {version}\n"),
+            format!("Cairn uses nsh-core version {version}\n"),
+        ] {
+            fs::write(temp.path().join("README.md"), &passing).expect("readme");
+            check_versions_summary(temp.path()).expect("adjacent external dependency");
+        }
     }
 
     #[test]

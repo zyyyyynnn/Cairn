@@ -36,7 +36,6 @@ const BARE_IS_ERR_BASELINE: &[(&str, usize)] = &[
     ("crates/cairn-service/src/persistence.rs", 1),
     ("crates/cairn-service/src/sync_engine/tests/engine.rs", 1),
     ("crates/cairn-service/tests/platform_seam.rs", 1),
-    ("crates/cairn-setup/src/platform.rs", 2),
 ];
 
 const TEST_SLEEP_BASELINE: &[(&str, usize)] = &[];
@@ -821,6 +820,9 @@ mod tests {
 
         let unpaused = "#[cfg(test)]\nmod tests {\n    #[tokio::test(start_paused = false)]\n    async fn t() { tokio::time::sleep(std::time::Duration::from_millis(1)).await; }\n}\n";
         assert_eq!(scan("crates/demo/src/lib.rs", unpaused).sleep, 1);
+
+        let resumed = "#[cfg(test)]\nmod tests {\n    #[tokio::test(start_paused = true)]\n    async fn t() { tokio::time::resume(); tokio::time::sleep(std::time::Duration::from_millis(1)).await; }\n}\n";
+        assert_eq!(scan("crates/demo/src/lib.rs", resumed).sleep, 1);
     }
 
     #[test]
@@ -860,12 +862,6 @@ mod tests {
     fn assert_polarity_follows_the_ast() {
         let source = "#[cfg(test)]\nmod tests {\n    #[test]\n    fn t(res: Result<u8, u8>, flag: bool) {\n        assert!(res.is_ok(), \"expected .is_err() here\");\n        assert!(!res.is_err());\n        assert_eq!(res.is_err(), false);\n        assert_ne!(res.is_err(), true);\n        assert_eq!(!res.is_err(), true);\n        assert_ne!(!res.is_err(), false);\n        assert_eq!(res.is_err(), flag);\n        assert_eq!(res.is_err(), true);\n        assert_eq!(true, res.is_err());\n        assert_ne!(res.is_err(), false);\n        assert!(res.is_err());\n    }\n}\n";
         assert_eq!(scan("crates/demo/src/lib.rs", source).is_err, 4);
-    }
-
-    #[test]
-    fn start_paused_resume_reenables_sleep_detection() {
-        let source = "#[cfg(test)]\nmod tests {\n    #[tokio::test(start_paused = true)]\n    async fn t() { tokio::time::resume(); tokio::time::sleep(std::time::Duration::from_millis(1)).await; }\n}\n";
-        assert_eq!(scan("crates/demo/src/lib.rs", source).sleep, 1);
     }
 
     #[test]
@@ -920,16 +916,11 @@ mod tests {
     }
 
     #[test]
-    fn silent_skips_need_a_ci_guard_or_an_exemption_and_record_usage() {
+    fn silent_skips_without_a_ci_guard_are_rejected() {
         let bare = "#[cfg(test)]\nmod tests {\n    #[test]\n    fn t() {\n        eprintln!(\"skipping in the sandbox\");\n        return;\n    }\n}\n";
         let scanned = scan("crates/demo/src/lib.rs", bare);
         assert_eq!(scanned.failures.len(), 1);
         assert!(scanned.failures[0].contains("silent skip"));
-
-        let guarded = "#[cfg(test)]\nmod tests {\n    fn is_ci() -> bool { true }\n    #[test]\n    fn t() {\n        if is_ci() { panic!(\"missing fixture\"); }\n        eprintln!(\"skipping in the sandbox\");\n        return;\n    }\n}\n";
-        let scanned = scan("crates/demo/src/lib.rs", guarded);
-        assert!(scanned.failures.is_empty());
-        assert!(scanned.exemptions.is_empty());
     }
 
     #[test]

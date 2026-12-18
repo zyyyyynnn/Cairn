@@ -3,7 +3,6 @@
 // SPDX-License-Identifier: Apache-2.0
 
 use super::backfill::ContentRules;
-use super::worker_process::worker_exit_is_transient;
 use super::*;
 use crate::config::ServiceConfig;
 use crate::sync_engine::search::MatchSet;

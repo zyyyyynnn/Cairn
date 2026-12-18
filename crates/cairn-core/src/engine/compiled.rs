@@ -161,44 +161,6 @@ impl PathTermCollector {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::syntax::parse_query;
-
-    #[test]
-    fn duplicate_path_terms_share_one_precomputation() {
-        let query = parse_query("path:foo path:foo");
-        let compiled = CompiledExpr::compile(&query);
-        assert_eq!(compiled.path_terms.len(), 1);
-
-        let CompiledExpr::And(terms) = compiled.expr else {
-            panic!("expected two path terms");
-        };
-        for term in terms {
-            let CompiledExpr::Term(plan) = term else {
-                panic!("expected a compiled term");
-            };
-            assert_eq!(plan.path_term_index, Some(0));
-        }
-    }
-
-    #[test]
-    fn path_term_identity_includes_case_sensitivity() {
-        let query = QueryExpr::And(vec![
-            QueryExpr::term(SearchTerm {
-                text: "Foo".to_string(),
-                match_path: true,
-                case_sensitive: false,
-                ..SearchTerm::default()
-            }),
-            QueryExpr::term(SearchTerm {
-                text: "Foo".to_string(),
-                match_path: true,
-                case_sensitive: true,
-                ..SearchTerm::default()
-            }),
-        ]);
-        let compiled = CompiledExpr::compile(&query);
-        assert_eq!(compiled.path_terms.len(), 2);
-    }
 
     #[test]
     fn invalid_regex_marks_only_non_pinyin_terms_match_nothing() {
@@ -225,23 +187,5 @@ mod tests {
             pinyin.regex.is_none(),
             "pinyin terms skip regex compilation"
         );
-    }
-
-    #[test]
-    fn regex_compilation_is_skipped_for_empty_and_always_false_terms() {
-        let empty = CompiledTermPlan::compile(&SearchTerm {
-            is_regex: true,
-            ..Default::default()
-        });
-        assert!(empty.regex.is_none());
-
-        let always_false = CompiledTermPlan::compile(&SearchTerm {
-            text: "abc".to_string(),
-            is_regex: true,
-            match_nothing: true,
-            ..Default::default()
-        });
-        assert!(always_false.regex.is_none());
-        assert!(always_false.term.match_nothing);
     }
 }

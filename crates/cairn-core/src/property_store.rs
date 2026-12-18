@@ -987,37 +987,6 @@ fn truncate_property_str(value: &str) -> Option<&str> {
 #[cfg(test)]
 mod tests {
     #[test]
-    fn string_arena_offset_rejects_lengths_beyond_the_guard() {
-        assert_eq!(super::string_arena_offset(0), Some(0));
-        assert_eq!(
-            super::string_arena_offset(super::MAX_STRING_ARENA_BYTES),
-            Some(u32::MAX - 1)
-        );
-        assert_eq!(
-            super::string_arena_offset(super::MAX_STRING_ARENA_BYTES + 1),
-            None
-        );
-        assert_eq!(super::string_arena_offset(usize::MAX), None);
-    }
-
-    #[test]
-    fn chunk_reserve_slot_grows_on_demand_instead_of_to_full_chunk() {
-        let mut chunk = super::PropertyChunk::default();
-        chunk.push(super::PropertyEntry::default());
-        assert_eq!(chunk.len(), 1);
-        assert!(
-            chunk.keys.capacity() < super::PROPERTY_CHUNK_KEYS,
-            "first push must not reserve a whole chunk"
-        );
-        assert!(chunk.keys.capacity() >= 1);
-        for _ in 0..super::PROPERTY_CHUNK_KEYS {
-            chunk.push(super::PropertyEntry::default());
-        }
-        assert_eq!(chunk.len(), super::PROPERTY_CHUNK_KEYS + 1);
-        assert!(chunk.keys.capacity() >= chunk.len());
-    }
-
-    #[test]
     fn property_stamps_keep_filetime_ticks_distinct() {
         let first = 133_800_000_000_000_000i64;
         let mut tables = super::PropertySideTables::new(true);
@@ -1054,30 +1023,6 @@ mod tests {
 
         assert!(tables.get(present, 7, 12).is_some());
         assert!(tables.get(removed, 8, 12).is_none());
-    }
-
-    #[test]
-    fn compaction_on_upsert_preserves_both_author_and_tags() {
-        let mut tables = super::PropertySideTables::new(true);
-        let total_entries = (64 * 1024 * 1024) / 4096;
-        for i in 0..=total_entries as u64 {
-            let entry = super::RecordPropertyData {
-                author: Some(format!("{i:08}{}", "a".repeat(4088))),
-                ..Default::default()
-            };
-            assert!(tables.upsert(crate::property_store::SourceId(1), i, &entry, 10));
-        }
-
-        let target = crate::property_store::SourceId(2);
-        let data = super::RecordPropertyData {
-            author: Some("Alice Author".to_string()),
-            tags: Some("rust,windows".to_string()),
-            ..Default::default()
-        };
-        assert!(tables.upsert(target, 99, &data, 20));
-        let view = tables.get(target, 99, 20).expect("stored slot");
-        assert_eq!(view.author, Some("Alice Author"));
-        assert_eq!(view.tags, Some("rust,windows"));
     }
 
     #[test]

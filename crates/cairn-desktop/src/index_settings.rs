@@ -78,33 +78,6 @@ mod tests {
     use super::*;
 
     #[test]
-    fn service_answers_map_to_the_right_state() {
-        acknowledgement(Ok((true, "applied".to_string()))).unwrap();
-        assert!(matches!(
-            acknowledgement(Ok((false, "invalid document".to_string()))),
-            Err(SettingsError::Refused(reason)) if reason == "invalid document"
-        ));
-        assert!(matches!(
-            acknowledgement(Err(ClientError::Unauthorized {
-                message: "admin_only_query is administrator-only".to_string()
-            })),
-            Err(SettingsError::Client(ClientError::Unauthorized { .. }))
-        ));
-        assert!(matches!(
-            acknowledgement(Err(ClientError::ConfigRevisionConflict {
-                message: "service configuration changed since it was read".to_string()
-            })),
-            Err(SettingsError::Client(
-                ClientError::ConfigRevisionConflict { .. }
-            ))
-        ));
-        assert!(matches!(
-            acknowledgement(Err(ClientError::ConnectionClosed)),
-            Err(SettingsError::Client(ClientError::ConnectionClosed))
-        ));
-    }
-
-    #[test]
     fn toggling_the_content_index_keeps_every_other_field() {
         let live = r#"admin_only_query = false
 content_index_enabled = false

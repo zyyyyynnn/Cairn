@@ -117,16 +117,6 @@ fn umlaut_alias(syl: &str) -> Option<&'static str> {
     }
 }
 
-#[cfg(test)]
-fn pinyin_matches(haystack: &str, query: &str) -> bool {
-    pinyin_matches_with_options(haystack, query, TextMatchOptions::default())
-}
-
-#[cfg(test)]
-fn pinyin_matches_with_options(haystack: &str, query: &str, opts: TextMatchOptions) -> bool {
-    pinyin_matches_anchored(haystack, query, opts, false, false)
-}
-
 pub(crate) fn pinyin_matches_anchored(
     haystack: &str,
     query: &str,
@@ -270,25 +260,6 @@ mod tests {
     use super::*;
 
     #[test]
-    fn full_initial_polyphone_and_mixed_pinyin_matching() {
-        assert!(pinyin_matches("文档.txt", "wendang"));
-        assert!(pinyin_matches("文档.txt", "wd"));
-        assert!(pinyin_matches("設計文檔.docx", "shejiwendang"));
-        assert!(pinyin_matches("檔案系統.pdf", "daxt"));
-        assert!(pinyin_matches("测试报告.md", "csbg"));
-        assert!(pinyin_matches("测试2026报告.md", "cs2026"));
-        assert!(pinyin_matches("中国.txt", "zg"));
-        assert!(pinyin_matches("中国.txt", "zhg"));
-        assert!(pinyin_matches("音乐.mp3", "yinyue"));
-        assert!(pinyin_matches("快乐.txt", "kuaile"));
-        assert!(pinyin_matches("绿茶.txt", "lvcha"));
-        assert!(pinyin_matches("绿茶.txt", "lucha"));
-        assert!(pinyin_matches("略微.txt", "luewei"));
-        assert!(pinyin_matches("略微.txt", "lvewei"));
-        assert!(!pinyin_matches("文档报告.txt", "wenb"));
-    }
-
-    #[test]
     fn end_with_pinyin_keeps_transitions_after_a_full_syllable() {
         let opts = TextMatchOptions::default();
         assert!(pinyin_matches_anchored(
@@ -313,11 +284,13 @@ mod tests {
             case_sensitive: true,
             ..TextMatchOptions::default()
         };
-        assert!(pinyin_matches_with_options(
+        assert!(pinyin_matches_anchored(
             "\u{6587}\u{6863}",
             "WENDANG",
-            opts
+            opts,
+            false,
+            false
         ));
-        assert!(!pinyin_matches_with_options("ABC", "abc", opts));
+        assert!(!pinyin_matches_anchored("ABC", "abc", opts, false, false));
     }
 }

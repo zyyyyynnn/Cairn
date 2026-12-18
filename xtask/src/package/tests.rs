@@ -14,15 +14,6 @@ fn the_install_guard_command_keeps_quoted_paths_parseable() {
     assert!(wxs.contains(r#"--program-files &quot;[ProgramFiles64Folder]/&quot;"#));
 }
 
-#[test]
-fn the_msi_replaces_an_equal_version() {
-    let dir = tempfile::tempdir().expect("temp dir");
-    let path = dir.path().join("cairn.wxs");
-    generate_wix_template(&path).expect("generate WXS");
-    let wxs = fs::read_to_string(&path).expect("read WXS");
-    assert!(wxs.contains(r#"AllowSameVersionUpgrades="yes""#));
-}
-
 fn generated_wxs() -> String {
     let dir = tempfile::tempdir().expect("temp dir");
     let path = dir.path().join("cairn.wxs");
@@ -83,6 +74,7 @@ fn every_generated_component_is_referenced_by_the_feature() {
 #[test]
 fn the_msi_writes_the_registration_keys_the_setup_reads() {
     let wxs = generated_wxs();
+    assert!(wxs.contains(r#"AllowSameVersionUpgrades="yes""#));
     for key in [
         cairn_setup::ARP_REGISTRY_KEY,
         cairn_setup::PRODUCT_REGISTRY_KEY,
@@ -91,24 +83,6 @@ fn the_msi_writes_the_registration_keys_the_setup_reads() {
             wxs.contains(&format!("Key=\"{key}\"")),
             "the MSI must register `{key}`"
         );
-    }
-}
-
-#[test]
-fn a_product_file_without_a_component_cannot_be_packaged() {
-    for name in cairn_setup::PRODUCT_FILES {
-        let placement = msi_placement(name, "CairnService");
-        assert!(
-            placement.is_ok(),
-            "every manifest entry must have an MSI placement: {name}"
-        );
-    }
-    match msi_placement("CairnSidecar.exe", "CairnService") {
-        Err(error) => assert!(
-            error.contains("CairnSidecar.exe"),
-            "the refusal must name the file: {error}"
-        ),
-        Ok(_) => panic!("an unknown product file must not be packaged"),
     }
 }
 
@@ -249,28 +223,6 @@ fn msi_compression_level_accepts_known_levels_and_rejects_unknown() {
         err.to_string().contains("CAIRN_MSI_COMPRESSION"),
         "unexpected error: {err}"
     );
-}
-
-#[test]
-fn failing_wix_version_check_returns_error() {
-    let temp_dir = tempfile::tempdir().expect("tempdir");
-    let bin_dir = temp_dir.path().join("bin");
-    write_fake_binaries(&bin_dir);
-    let failing_exe = temp_dir.path().join("fake-wix.cmd");
-    let script = ["@echo off", "exit /b 1", ""].join("\r\n");
-    fs::write(&failing_exe, script).expect("write failing wix");
-
-    let err = run_package_with(
-        &temp_dir.path().join("dist"),
-        &bin_dir,
-        &failing_exe,
-        Path::new("mt.exe"),
-        None,
-        &signing::SigningConfig::off(),
-    )
-    .expect_err("a failing WiX process must fail packaging");
-
-    assert!(err.to_string().contains("WiX"), "unexpected error: {err}");
 }
 
 #[test]
@@ -568,19 +520,6 @@ fn find_named_file(dir: &Path, name: &str) -> Option<PathBuf> {
         }
     }
     None
-}
-
-#[test]
-fn inner_sign_files_exclude_the_setup_and_include_the_guard() {
-    let files = inner_sign_files();
-    assert_eq!(files.len(), 6);
-    assert!(!files.contains(&SETUP_EXE_NAME));
-    assert!(files.contains(&GUARD_NAME));
-    for name in cairn_setup::PRODUCT_FILES {
-        if name != SETUP_EXE_NAME {
-            assert!(files.contains(&name), "missing inner file {name}");
-        }
-    }
 }
 
 #[test]

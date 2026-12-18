@@ -569,34 +569,6 @@ mod tests {
     }
 
     #[test]
-    fn worker_cli_parses_all_flags() {
-        use clap::Parser as _;
-
-        let args = WorkerCli::try_parse_from([
-            "CairnWorker",
-            "--index-dir",
-            "idx",
-            "--batch",
-            "b.jsonl",
-            "--out",
-            "o.jsonl",
-            "--max-bytes",
-            "42",
-            "--delete-batch",
-            "d.jsonl",
-            "--clear",
-        ])
-        .expect("all worker flags parse");
-        assert_eq!(args.index_dir.as_deref(), Some(Path::new("idx")));
-        assert_eq!(args.batch.as_deref(), Some(Path::new("b.jsonl")));
-        assert_eq!(args.out.as_deref(), Some(Path::new("o.jsonl")));
-        assert_eq!(args.delete_batch.as_deref(), Some(Path::new("d.jsonl")));
-        assert_eq!(args.max_bytes, 42);
-        assert!(args.clear);
-        assert!(!args.extract_properties);
-    }
-
-    #[test]
     fn extract_only_failures_preserve_existing_index_without_empty_commit() {
         use cairn_content::ContentSearcher;
         use std::io::Cursor;

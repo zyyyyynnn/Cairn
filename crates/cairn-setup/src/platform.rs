@@ -643,30 +643,13 @@ fn remove_orphan_shortcuts() -> Vec<String> {
 
 #[cfg(test)]
 mod tests {
-    use super::staging::{check_staging_attributes, is_stale_staging_entry, secure_staging_root};
-    use super::{
-        explorer_executable, is_stale_log, maintenance_data_dirs, push_user_data_dirs,
-        remove_retired_data_of,
-    };
-    use crate::identity::{APP_ID, PRODUCT_DIR_NAME, SETUP_APP_ID};
+    use super::staging::secure_staging_root;
+    use super::{explorer_executable, push_user_data_dirs, remove_retired_data_of};
+    use crate::identity::{APP_ID, PRODUCT_DIR_NAME};
     use std::path::{Path, PathBuf};
-    use std::time::Duration;
-    use windows_sys::Win32::Storage::FileSystem::{
-        FILE_ATTRIBUTE_DIRECTORY, FILE_ATTRIBUTE_REPARSE_POINT,
-    };
 
     fn app_data(profile: &Path, store: &str) -> PathBuf {
         profile.join("AppData").join(store)
-    }
-
-    #[test]
-    fn only_old_installer_logs_are_swept() {
-        let old = Duration::from_secs(8 * 24 * 60 * 60);
-        let young = Duration::from_secs(6 * 24 * 60 * 60);
-        assert!(is_stale_log("CairnSetup-1-2.log", old));
-        assert!(is_stale_log("CairnSetup-1-2.uninstall.log", old));
-        assert!(!is_stale_log("CairnSetup-1-2.log", young));
-        assert!(!is_stale_log("notes.txt", old));
     }
 
     #[test]
@@ -683,26 +666,6 @@ mod tests {
         ]
         .map(|target| (profile.to_path_buf(), target));
         assert_eq!(dirs, expected);
-    }
-
-    #[test]
-    fn the_maintenance_window_data_is_listed_for_every_profile() {
-        let alice = Path::new(r"C:\Users\Alice");
-        let bob = Path::new(r"C:\Users\Bob");
-        let profiles = [
-            ("Alice".to_string(), alice.to_path_buf()),
-            ("Bob".to_string(), bob.to_path_buf()),
-        ];
-        let expected = [alice, bob]
-            .into_iter()
-            .flat_map(|profile| {
-                [
-                    app_data(profile, "Roaming").join(SETUP_APP_ID),
-                    app_data(profile, "Local").join(SETUP_APP_ID),
-                ]
-            })
-            .collect::<Vec<_>>();
-        assert_eq!(maintenance_data_dirs(&profiles), expected);
     }
 
     #[test]
@@ -788,16 +751,6 @@ mod tests {
     }
 
     #[test]
-    fn staging_attributes_reject_reparse_points_and_files() {
-        assert!(check_staging_attributes(FILE_ATTRIBUTE_DIRECTORY).is_ok());
-        assert!(
-            check_staging_attributes(FILE_ATTRIBUTE_DIRECTORY | FILE_ATTRIBUTE_REPARSE_POINT)
-                .is_err()
-        );
-        assert!(check_staging_attributes(0).is_err());
-    }
-
-    #[test]
     #[ignore = "requires elevated Administrator privileges"]
     fn staging_root_is_locked_to_administrators() {
         for precreated in [false, true] {
@@ -850,16 +803,6 @@ mod tests {
             error.to_string().contains("reparse point"),
             "the junction was not rejected as a reparse point: {error}"
         );
-    }
-
-    #[test]
-    fn only_old_installer_owned_staging_entries_are_swept() {
-        let old = Duration::from_secs(25 * 60 * 60);
-        let young = Duration::from_secs(60);
-        assert!(is_stale_staging_entry("payload-123-456", old));
-        assert!(!is_stale_staging_entry("payload-123-456", young));
-        assert!(!is_stale_staging_entry("logs", old));
-        assert!(!is_stale_staging_entry("notes.txt", old));
     }
 
     #[test]

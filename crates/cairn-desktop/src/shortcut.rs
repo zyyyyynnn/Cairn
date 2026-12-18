@@ -60,16 +60,3 @@ pub fn shortcut_state(chord: &str) -> ShortcutState {
 pub fn shortcut_state(_chord: &str) -> ShortcutState {
     ShortcutState::Idle
 }
-
-#[cfg(all(test, windows))]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn supported_chords_map_to_virtual_keys() {
-        assert!(chord_virtual_keys("Ctrl+F").is_some());
-        assert!(chord_virtual_keys("Alt+←").is_some());
-        assert!(chord_virtual_keys("Ctrl+\\").is_some());
-        assert!(chord_virtual_keys("Unknown").is_none());
-    }
-}

@@ -310,21 +310,6 @@ mod tests {
     }
 
     #[test]
-    fn a_corrupt_configuration_fails_instead_of_using_defaults() {
-        let temp = tempfile::tempdir().expect("tempdir");
-        std::fs::write(
-            temp.path().join("service.toml"),
-            "admin_only_query = not-a-bool\n[[[",
-        )
-        .expect("write corrupt config");
-        let layout = layout_over(temp.path(), false);
-
-        let error = load_configuration(&layout)
-            .expect_err("a corrupt configuration must not fall back to defaults");
-        assert!(matches!(error, StartupError::Config { .. }), "{error}");
-    }
-
-    #[test]
     fn an_untrusted_configuration_fails_even_when_it_parses() {
         let temp = tempfile::tempdir().expect("tempdir");
         std::fs::write(

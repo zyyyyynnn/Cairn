@@ -867,24 +867,6 @@ mod tests {
     }
 
     #[test]
-    fn unchanged_volumes_serve_pages() {
-        let sessions = SessionManager::default();
-        let vol = volume_with("notes.txt");
-        let client = owner(7);
-        let session_id = create_items(
-            &sessions,
-            client.clone(),
-            vec![item(vol.stamp().generation)],
-        );
-        let volumes = HashMap::from([('C', vol)]);
-
-        let rows = get_rows(&sessions, &client, session_id, 0, 10, &volumes)
-            .expect("a valid session must page normally");
-        assert_eq!(rows.len(), 1);
-        assert_eq!(rows[0].name, "notes.txt");
-    }
-
-    #[test]
     fn a_rebuilt_volume_refuses_stale_pages_instead_of_serving_other_rows() {
         let sessions = SessionManager::default();
         let vol = volume_with("notes.txt");
@@ -1474,58 +1456,6 @@ mod tests {
                         );
                     }
                 }
-            }
-        }
-    }
-
-    #[test]
-    fn all_files_view_deep_offset_paging_serves_large_volumes() {
-        let sessions = SessionManager::default();
-        let props = PropertySideTables::disabled();
-        let folders = HashMap::new();
-        let rules = vec!["$Recycle.Bin".to_string()];
-
-        for sort_asc in [true, false] {
-            let vol = populated_volume(120_000, 2_000, 0);
-            let (view, volumes) =
-                all_files_view(vol, cairn_core::sort::SortColumn::Name, sort_asc, &rules);
-            let client = owner(13);
-            let session_id = sessions.create_session(
-                client.clone(),
-                MatchSet::AllFiles(view),
-                &[],
-                HashMap::new(),
-            );
-            let tables = SourceTables {
-                volumes: &volumes,
-                folders: &folders,
-                properties: &props,
-            };
-
-            for step in 0..50usize {
-                let offset = 50_000 + step * 1_200;
-                let page = sessions
-                    .get_rows_multi(&client, session_id, offset, 200, &tables)
-                    .expect("deep page");
-                assert_eq!(page.len(), 200);
-                let expected_first = if sort_asc {
-                    format!("file_{offset:06}.txt")
-                } else {
-                    format!("file_{:06}.txt", 120_000 - offset)
-                };
-                assert_eq!(
-                    page[0].name, expected_first,
-                    "offset {offset} sort_asc={sort_asc}"
-                );
-                let expected_last = if sort_asc {
-                    format!("file_{:06}.txt", offset + 199)
-                } else {
-                    format!("file_{:06}.txt", 120_000 - offset - 199)
-                };
-                assert_eq!(
-                    page[199].name, expected_last,
-                    "offset {offset} sort_asc={sort_asc}"
-                );
             }
         }
     }

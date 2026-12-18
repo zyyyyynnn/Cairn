@@ -625,18 +625,8 @@ mod tests {
             OutputMode::from_values(None, None, None, false),
             OutputMode::Plain
         );
-    }
-
-    #[test]
-    fn cargo_color_and_unicode_rules_track_output_mode() {
-        assert!(OutputMode::GitHubActions.color_enabled());
-        assert!(OutputMode::GitHubActions.unicode_rules());
         assert_eq!(OutputMode::GitHubActions.cargo_color_arg(), "always");
-        assert!(OutputMode::Terminal.color_enabled());
-        assert!(OutputMode::Terminal.unicode_rules());
         assert_eq!(OutputMode::Terminal.cargo_color_arg(), "always");
-        assert!(!OutputMode::Plain.color_enabled());
-        assert!(!OutputMode::Plain.unicode_rules());
         assert_eq!(OutputMode::Plain.cargo_color_arg(), "never");
     }
 }

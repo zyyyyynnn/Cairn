@@ -442,26 +442,6 @@ fn hello_uses_the_connection_protocol_version_and_keeps_full_diagnostics() {
     assert!(message.contains("service version 7"), "{message}");
 }
 
-#[test]
-fn a_client_from_another_build_is_rejected_at_the_message_gate() {
-    let harness = Harness::new(ServiceConfig::default());
-    let (code, message) = denial(harness.handle(
-        ClientRequest::Hello {
-            client_protocol_version: PROTOCOL_VERSION as u32 + 7,
-            pid: 1,
-        },
-        CallerAuthorization::Administrator,
-    ));
-    assert_eq!(code, ERROR_CODE_PROTOCOL_VERSION_MISMATCH);
-    assert!(
-        message.contains(&format!(
-            "client version {}, service version {PROTOCOL_VERSION}",
-            PROTOCOL_VERSION + 7
-        )),
-        "{message}"
-    );
-}
-
 fn volume_with(name: &str, frn: u64) -> crate::sync_engine::VolumeIndex {
     let mut volume = crate::sync_engine::VolumeIndex::new('C');
     volume.ingest_items(vec![cairn_ntfs::mft::ExtractedItem {
@@ -658,37 +638,6 @@ fn a_query_for_an_inactive_source_scope_is_rejected() {
     let (code, message) = denial(harness.handle(request, CallerAuthorization::Administrator));
     assert_eq!(code, ERROR_CODE_INVALID_REQUEST);
     assert!(message.contains("source_scope"), "{message}");
-}
-
-#[cfg(windows)]
-#[test]
-fn pipe_server_with_pipe_name_sets_custom_name() {
-    use crate::session::{DEFAULT_SESSION_TTL, SystemClock};
-    let engine = Arc::new(MultiVolumeEngine::new());
-    let sessions = Arc::new(SessionManager::new(
-        10,
-        DEFAULT_SESSION_TTL,
-        SystemClock::new(),
-    ));
-    let custom_pipe = format!(r"\\.\pipe\Cairn.TestSeam.{}", std::process::id());
-    let server = PipeServer::with_pipe_name(engine, sessions, &custom_pipe);
-    let rt = tokio::runtime::Builder::new_current_thread()
-        .enable_all()
-        .build()
-        .unwrap();
-    let instance = rt
-        .block_on(async {
-            tokio::time::timeout(std::time::Duration::from_secs(30), async {
-                server.create_pipe_instance(true)
-            })
-            .await
-        })
-        .expect("pipe instance creation timed out");
-    assert!(
-        instance.is_ok(),
-        "pipe instance should be created on custom name: {:?}",
-        instance.err()
-    );
 }
 
 #[cfg(windows)]

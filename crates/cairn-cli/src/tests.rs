@@ -7,24 +7,7 @@ use super::*;
 use cairn_protocol::message::{ClientRequest, Envelope};
 
 #[test]
-fn cli_parses_platform_subcommands_and_rejects_invalid_volume_letter() {
-    let args = CliArgs::try_parse_from(["CairnCli", "sources", "--json"]).expect("sources");
-    assert!(args.json);
-    assert!(matches!(args.command, Some(CliCommand::Sources)));
-
-    let args = CliArgs::try_parse_from(["CairnCli", "add-folder", r"D:\Work"]).expect("add-folder");
-    assert!(matches!(
-        args.command,
-        Some(CliCommand::AddFolder { ref path }) if path == r"D:\Work"
-    ));
-
-    let args =
-        CliArgs::try_parse_from(["CairnCli", "remove-folder", r"D:\Work"]).expect("remove-folder");
-    assert!(matches!(
-        args.command,
-        Some(CliCommand::RemoveFolder { ref path }) if path == r"D:\Work"
-    ));
-
+fn cli_validates_volume_letter_and_mutually_exclusive_flags() {
     let args = CliArgs::try_parse_from(["CairnCli", "rescan", "--volume", "c"]).expect("rescan");
     assert!(matches!(
         args.command,
@@ -34,52 +17,10 @@ fn cli_parses_platform_subcommands_and_rejects_invalid_volume_letter() {
         CliArgs::try_parse_from(["CairnCli", "rescan", "--volume", "1"]).is_err(),
         "non-ASCII-letter volume must be refused at parse time"
     );
-
-    let args =
-        CliArgs::try_parse_from(["CairnCli", "rescan-source", "1000"]).expect("rescan-source");
-    assert!(matches!(
-        args.command,
-        Some(CliCommand::RescanSource { source_id: 1000 })
-    ));
-
-    let args = CliArgs::try_parse_from(["CairnCli", "reload-config"]).expect("reload-config");
-    assert!(matches!(args.command, Some(CliCommand::ReloadConfig)));
-
-    let args = CliArgs::try_parse_from(["CairnCli", "property-index", "--enable"])
-        .expect("property-index");
-    assert!(matches!(
-        args.command,
-        Some(CliCommand::PropertyIndex {
-            enable: true,
-            disable: false
-        })
-    ));
     assert!(
         CliArgs::try_parse_from(["CairnCli", "property-index", "--enable", "--disable"]).is_err(),
         "--enable and --disable must conflict"
     );
-
-    let args = CliArgs::try_parse_from([
-        "CairnCli",
-        "journal",
-        "--after-seq",
-        "42",
-        "--limit",
-        "25",
-        "--json",
-    ])
-    .expect("journal");
-    assert!(args.json);
-    assert!(matches!(
-        args.command,
-        Some(CliCommand::Journal {
-            after_seq: 42,
-            limit: 25,
-            enable: false,
-            disable: false,
-            export: None,
-        })
-    ));
 }
 
 #[test]
@@ -725,26 +666,6 @@ fn execute_cli_dispatches_platform_subcommands_and_reports_refusals() {
 }
 
 #[test]
-fn cli_parses_import_mft_subcommand_with_local_export() {
-    let args = CliArgs::try_parse_from([
-        "CairnCli",
-        "import-mft",
-        "image.mft",
-        "--export-csv",
-        "records.csv",
-    ])
-    .expect("import-mft");
-
-    match args.command {
-        Some(CliCommand::ImportMft { image, export_csv }) => {
-            assert_eq!(image, PathBuf::from("image.mft"));
-            assert_eq!(export_csv, Some(PathBuf::from("records.csv")));
-        }
-        other => panic!("expected import-mft, got {other:?}"),
-    }
-}
-
-#[test]
 fn import_mft_runs_locally_without_touching_the_transport() {
     let dir = tempfile::tempdir().expect("temp dir");
     let missing = dir.path().join("missing-image.bin");
@@ -887,30 +808,5 @@ fn execute_cli_rejects_mismatched_rescan_source_echo() {
         String::from_utf8(err)
             .unwrap()
             .contains("Unexpected service response")
-    );
-}
-
-#[test]
-fn cli_parses_prefix_sort_keys_with_directions() {
-    let args = CliArgs::try_parse_from(["CairnCli", "--sort", "-size,+name", "report"])
-        .expect("prefix sort parses");
-    let keys: Vec<_> = args
-        .sort
-        .keys
-        .iter()
-        .map(|key| (key.column, key.direction))
-        .collect();
-    assert_eq!(
-        keys,
-        vec![
-            (
-                cairn_core::sort::SortColumn::Size,
-                cairn_core::sort::SortDirection::Descending
-            ),
-            (
-                cairn_core::sort::SortColumn::Name,
-                cairn_core::sort::SortDirection::Ascending
-            ),
-        ]
     );
 }

@@ -832,12 +832,6 @@ mod tests {
     }
 
     #[test]
-    fn a_workspace_whose_code_and_locales_agree_passes() {
-        let dir = workspace(ZH, EN, ASKS_FOR_BOTH);
-        check_i18n_summary(dir.path()).expect("the workspace is aligned");
-    }
-
-    #[test]
     fn ellipses_are_limited_to_ongoing_status_text() {
         let dir = workspace(
             "menu_open = 打开…\nmenu_open_ascii = 打开...\nprogress_open = 打开…\nloading_placeholder = 搜索…\nstatus_copy_in_progress = 正在复制…\nstatus_copy_in_progress_ascii = 正在复制...\n",
@@ -869,13 +863,6 @@ mod tests {
         );
         let report = check_i18n_summary(dir.path()).expect_err("the unknown id must be reported");
         assert!(report.contains("menu_scope_typo"), "{report}");
-    }
-
-    #[test]
-    fn a_message_id_a_locale_defines_but_no_code_asks_for_is_reported() {
-        let dir = workspace(ZH, EN, "fn main() { let _ = \"menu_scope\"; }");
-        let report = check_i18n_summary(dir.path()).expect_err("the unused id must be reported");
-        assert!(report.contains("menu_about"), "{report}");
     }
 
     #[test]

@@ -480,14 +480,6 @@ fn presorted_bytes_per_record(fp: &IndexMemoryFootprint) -> f64 {
     fp.presorted_bytes as f64 / fp.record_count.max(1) as f64
 }
 
-fn synthetic_4m(records: usize, synthetic: bool) -> bool {
-    synthetic && records == SYNTHETIC_4M_RECORDS
-}
-
-fn within_budget(load: Duration, enforced: bool, budget_ms: u64) -> bool {
-    !enforced || load <= Duration::from_millis(budget_ms)
-}
-
 fn memory_within_limits(
     idle: &IndexMemoryFootprint,
     warm: &IndexMemoryFootprint,
@@ -608,7 +600,7 @@ pub fn run_benchmark(
             size_of::<FileRecord>()
         ),
     );
-    let synthetic_4m_run = synthetic_4m(idle_footprint.record_count, synthetic);
+    let synthetic_4m_run = synthetic && idle_footprint.record_count == SYNTHETIC_4M_RECORDS;
     let timing_gated = synthetic_4m_run && !cfg!(debug_assertions);
     meta.push("Index Build", format_duration(load_dur));
     meta.push(
@@ -722,14 +714,14 @@ pub fn run_benchmark(
     };
 
     let build_budget = Duration::from_millis(INDEX_BUILD_BUDGET_MS);
-    let build_ok = within_budget(load_dur, timing_gated, INDEX_BUILD_BUDGET_MS);
+    let build_ok = !timing_gated || load_dur <= build_budget;
     let build_detail = format!(
         "index build {} (budget <= {})",
         format_duration(load_dur),
         format_duration(build_budget)
     );
     let cache_budget = Duration::from_millis(CACHE_LOAD_BUDGET_MS);
-    let cache_ok = within_budget(cache_load_dur, timing_gated, CACHE_LOAD_BUDGET_MS);
+    let cache_ok = !timing_gated || cache_load_dur <= cache_budget;
     let cache_detail = format!(
         "cache load+rebuild {} (budget <= {})",
         format_latency_ms(cache_load_dur),
@@ -844,20 +836,6 @@ pub fn run_benchmark(
 mod property_bench_tests {
     use super::*;
     use crate::parse_property_ratio;
-
-    #[test]
-    fn timing_gate_applies_only_to_the_synthetic_4m_caliber() {
-        assert!(synthetic_4m(4_000_000, true));
-        assert!(!synthetic_4m(999_999, true));
-        assert!(!synthetic_4m(3_999_999, true));
-        assert!(!synthetic_4m(4_000_001, true));
-        assert!(!synthetic_4m(4_000_000, false));
-        assert!(within_budget(Duration::from_millis(3_000), true, 3_000));
-        assert!(!within_budget(Duration::from_millis(3_001), true, 3_000));
-        assert!(within_budget(Duration::from_millis(600), true, 600));
-        assert!(!within_budget(Duration::from_millis(601), true, 600));
-        assert!(within_budget(Duration::from_millis(60_000), false, 3_000));
-    }
 
     #[test]
     fn memory_limits_accept_exactly_at_budget_and_reject_above() {

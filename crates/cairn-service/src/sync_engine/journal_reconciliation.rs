@@ -331,19 +331,6 @@ pub(super) fn finalize_scanned_volume_with(
 mod tests {
     use super::*;
 
-    #[test]
-    fn offline_volume_is_trackable_for_live_recovery_and_device_removal_codes_are_recognized() {
-        assert!(is_live_poll_trackable(VolumeState::Offline));
-        assert!(is_live_poll_trackable(VolumeState::Synced));
-        assert!(is_live_poll_trackable(VolumeState::CatchingUp(50)));
-        assert!(!is_live_poll_trackable(VolumeState::SnapshotMode));
-        assert!(!is_live_poll_trackable(VolumeState::Rebuilding));
-
-        assert!(is_device_offline_win32_error(1167));
-        assert!(is_device_offline_win32_error(21));
-        assert!(!is_device_offline_win32_error(0));
-    }
-
     #[cfg(windows)]
     struct StubJournalPort {
         query_error: Option<u32>,

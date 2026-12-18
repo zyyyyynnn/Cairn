@@ -433,6 +433,10 @@ mod tests {
                 after_seq: 0,
                 limit: 100,
             },
+            ClientRequest::WaitForIndexChange {
+                since: cairn_protocol::message::IndexCursor::ZERO,
+                timeout_ms: 100,
+            },
         ] {
             assert_eq!(access_class(&req), AccessClass::Read, "{req:?}");
         }
@@ -463,10 +467,11 @@ mod tests {
     }
 
     #[test]
-    fn a_standard_user_may_change_index_configuration_when_admin_mode_is_off() {
+    fn index_mutation_authorization_follows_caller_role_and_admin_mode() {
         for req in [
             ClientRequest::ReloadConfig,
             ClientRequest::ClearContentIndex,
+            ClientRequest::Rescan { volume_id: None },
             ClientRequest::Rescan { volume_id: Some(2) },
             ClientRequest::AddFolderSource {
                 path: "D:\\Projects".to_string(),
@@ -491,41 +496,22 @@ mod tests {
             let denied = authorize(&req, CallerAuthorization::StandardUser, true)
                 .expect_err("admin_only_query = true must deny standard users");
             assert_eq!(denied.0, ERROR_CODE_ADMIN_ONLY_QUERY, "{req:?}");
+            for caller in [
+                CallerAuthorization::Administrator,
+                CallerAuthorization::LocalSystem,
+            ] {
+                assert!(
+                    authorize(&req, caller, false).is_ok(),
+                    "{caller:?} may change configuration when admin_only_query is off"
+                );
+                assert!(
+                    authorize(&req, caller, true).is_ok(),
+                    "{caller:?} may change configuration when admin_only_query is on"
+                );
+            }
             let unauth = authorize(&req, CallerAuthorization::Unauthenticated, false)
                 .expect_err("unauthenticated callers must always be rejected");
             assert_eq!(unauth.0, ERROR_CODE_UNAUTHORIZED, "{req:?}");
-        }
-    }
-
-    #[test]
-    fn an_unauthenticated_caller_cannot_change_configuration() {
-        let req = ClientRequest::SetConfig {
-            config_toml: "content_index_enabled = true".to_string(),
-            expected_revision: 0,
-        };
-        let denied = authorize(&req, CallerAuthorization::Unauthenticated, false)
-            .expect_err("an unattributed pipe client must not change configuration");
-        assert_eq!(denied.0, ERROR_CODE_UNAUTHORIZED);
-
-        assert!(authorize(&req, CallerAuthorization::Administrator, false).is_ok());
-        assert!(authorize(&req, CallerAuthorization::LocalSystem, false).is_ok());
-    }
-
-    #[test]
-    fn admin_only_query_mode_denies_configuration_changes_to_standard_users() {
-        for req in [
-            ClientRequest::ReloadConfig,
-            ClientRequest::ClearContentIndex,
-            ClientRequest::Rescan { volume_id: None },
-            ClientRequest::SetConfig {
-                config_toml: "content_index_enabled = true".to_string(),
-                expected_revision: 0,
-            },
-        ] {
-            let denied = authorize(&req, CallerAuthorization::StandardUser, true)
-                .expect_err("admin-only query mode keeps configuration administrative");
-            assert_eq!(denied.0, ERROR_CODE_ADMIN_ONLY_QUERY, "{req:?}");
-            assert!(authorize(&req, CallerAuthorization::Administrator, true).is_ok());
         }
     }
 
@@ -578,47 +564,25 @@ mod tests {
 
     #[cfg(windows)]
     #[test]
-    fn token_buffer_rejects_short_and_oversized_buffers() {
+    fn token_buffers_reject_short_or_oversized_headers_and_stay_aligned() {
         use windows_sys::Win32::Security::{TOKEN_GROUPS, TOKEN_USER};
 
-        let aligned =
-            platform::AlignedTokenBuffer::from_words(vec![0u64; 8], size_of::<TOKEN_USER>());
-        assert!(aligned.read_header::<TOKEN_USER>().is_some());
-        let user_header = aligned
-            .read_header::<TOKEN_USER>()
-            .expect("valid user header");
-        assert_eq!(
-            user_header as *const TOKEN_USER as usize % std::mem::align_of::<TOKEN_USER>(),
-            0,
-            "the token buffer must stay aligned for header reads"
-        );
+        fn check_header<T>(size: usize, align: usize) {
+            let aligned = platform::AlignedTokenBuffer::from_words(vec![0u64; 8], size);
+            let header = aligned.read_header::<T>().expect("valid header");
+            assert_eq!(
+                header as *const T as usize % align,
+                0,
+                "the token buffer must keep header alignment"
+            );
+            let short = platform::AlignedTokenBuffer::from_words(vec![0u64; 4], size - 1);
+            assert!(short.read_header::<T>().is_none());
+            let oversized = platform::AlignedTokenBuffer::from_words(vec![0u64; 1], size + 16);
+            assert!(oversized.read_header::<T>().is_none());
+        }
 
-        let short_user = platform::AlignedTokenBuffer::from_words(
-            vec![0u64; 4],
-            size_of::<TOKEN_USER>().saturating_sub(1),
-        );
-        assert!(short_user.read_header::<TOKEN_USER>().is_none());
-
-        let over_capacity =
-            platform::AlignedTokenBuffer::from_words(vec![0u64; 1], size_of::<TOKEN_USER>() + 16);
-        assert!(over_capacity.read_header::<TOKEN_USER>().is_none());
-
-        let valid_groups =
-            platform::AlignedTokenBuffer::from_words(vec![0u64; 8], size_of::<TOKEN_GROUPS>());
-        let groups_header = valid_groups
-            .read_header::<TOKEN_GROUPS>()
-            .expect("valid groups header");
-        assert_eq!(
-            groups_header as *const TOKEN_GROUPS as usize % std::mem::align_of::<TOKEN_GROUPS>(),
-            0,
-            "the token buffer must stay aligned for header reads"
-        );
-
-        let short_groups = platform::AlignedTokenBuffer::from_words(
-            vec![0u64; 4],
-            size_of::<TOKEN_GROUPS>().saturating_sub(1),
-        );
-        assert!(short_groups.read_header::<TOKEN_GROUPS>().is_none());
+        check_header::<TOKEN_USER>(size_of::<TOKEN_USER>(), align_of::<TOKEN_USER>());
+        check_header::<TOKEN_GROUPS>(size_of::<TOKEN_GROUPS>(), align_of::<TOKEN_GROUPS>());
     }
 
     #[cfg(windows)]

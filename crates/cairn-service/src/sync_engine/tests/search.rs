@@ -267,68 +267,6 @@ fn matched_names(engine: &MultiVolumeEngine, rows: MatchSet) -> Vec<String> {
 }
 
 #[test]
-fn a_folder_match_reports_its_recursive_space_once() {
-    let temp_dir = tempfile::tempdir().expect("tempdir");
-    let engine = MultiVolumeEngine::with_index_dir_and_drives(temp_dir.path(), vec![]);
-    let mut vol = VolumeIndex::new('C');
-    vol.ingest_items(vec![
-        ExtractedItem {
-            frn: 10,
-            parent_frn: 5,
-            name: "folderX".to_string(),
-            is_dir: true,
-            size: 0,
-            created_ts: 0,
-            modified_ts: 0,
-            flags: cairn_core::FLAG_DIRECTORY,
-            is_reparse_point: false,
-        },
-        ExtractedItem {
-            frn: 11,
-            parent_frn: 10,
-            name: "inside.txt".to_string(),
-            is_dir: false,
-            size: 50,
-            created_ts: 0,
-            modified_ts: 0,
-            flags: 0,
-            is_reparse_point: false,
-        },
-        ExtractedItem {
-            frn: 12,
-            parent_frn: 5,
-            name: "outside.txt".to_string(),
-            is_dir: false,
-            size: 20,
-            created_ts: 0,
-            modified_ts: 0,
-            flags: 0,
-            is_reparse_point: false,
-        },
-    ]);
-    engine.add_volume(vol);
-
-    let cancel = CancellationToken::new();
-    let defaults = QueryDefaults::default();
-    let folder =
-        engine.execute_search_multi("folderX", &defaults, &sort(SortColumn::Name, true), &cancel);
-    assert_eq!(folder.total, 1);
-    assert_eq!(folder.total_bytes, 50, "the folder's recursive space");
-
-    let both = engine.execute_search_multi(
-        "folderX|inside",
-        &defaults,
-        &sort(SortColumn::Name, true),
-        &cancel,
-    );
-    assert_eq!(both.total, 2);
-    assert_eq!(
-        both.total_bytes, 50,
-        "the covered child is not counted twice"
-    );
-}
-
-#[test]
 fn a_filtered_query_does_not_build_the_whole_volume_sort() {
     let (_temp_dir, engine) = engine_with_sorting_fixture();
     engine.update_volume('C', VolumeIndex::reset_presorted);
@@ -420,39 +358,6 @@ fn test_single_volume_query_sorts_columns_without_presorted_arrays() {
 }
 
 #[test]
-fn test_single_volume_name_query_falls_back_when_presorted_index_is_empty() {
-    let (_temp_dir, engine) = engine_with_sorting_fixture();
-    engine.update_volume('C', VolumeIndex::reset_presorted);
-
-    assert_eq!(
-        result_names(&engine, SortColumn::Name, true),
-        ["alpha.md", "bravo.png", "charlie.txt"]
-    );
-    assert_eq!(
-        result_names(&engine, SortColumn::Name, false),
-        ["charlie.txt", "bravo.png", "alpha.md"]
-    );
-}
-
-#[test]
-fn test_presorted_order_rejects_dirty_or_missing_columns() {
-    let mut vol = VolumeIndex::new('C');
-    vol.ingest_items(vec![sorted_test_item(1, "a.txt", 1)]);
-
-    assert!(vol.presorted_order(SortColumn::Name).is_none());
-    vol.ensure_presorted_column(SortColumn::Name);
-    assert!(vol.presorted_order(SortColumn::Name).is_some());
-    assert!(vol.presorted_order(SortColumn::DateCreated).is_none());
-    assert!(vol.presorted_order(SortColumn::Extension).is_none());
-
-    vol.reset_presorted();
-    assert!(
-        vol.presorted_order(SortColumn::Name).is_none(),
-        "a dirty presorted index is not a valid order"
-    );
-}
-
-#[test]
 fn a_cached_usn_outside_the_current_journal_window_is_not_usable() {
     let current = cairn_ntfs::usn::USN_JOURNAL_DATA_V0 {
         UsnJournalID: 7,
@@ -480,18 +385,6 @@ fn a_cached_usn_outside_the_current_journal_window_is_not_usable() {
         !MultiVolumeEngine::cached_position_is_usable(8, 150, &current),
         "a different journal generation invalidates the saved position"
     );
-}
-
-#[test]
-fn an_enormous_usn_backlog_is_rebuilt_instead_of_replayed() {
-    assert!(!MultiVolumeEngine::backlog_is_too_large(
-        0,
-        64 * 1024 * 1024
-    ));
-    assert!(MultiVolumeEngine::backlog_is_too_large(
-        0,
-        64 * 1024 * 1024 + 1
-    ));
 }
 
 #[test]

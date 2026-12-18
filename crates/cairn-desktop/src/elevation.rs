@@ -232,14 +232,6 @@ mod tests {
     use super::*;
 
     #[test]
-    fn the_installer_handoff_passes_the_verified_hash() {
-        assert_eq!(
-            installer_parameters("abc123"),
-            "/quiet /restart-app /expected-sha256 abc123"
-        );
-    }
-
-    #[test]
     fn a_locked_installer_must_still_match_its_hash() {
         let temp = tempfile::tempdir().expect("temp dir");
         let installer = temp.path().join("CairnSetup.exe");

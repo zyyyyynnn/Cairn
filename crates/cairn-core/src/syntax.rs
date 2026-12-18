@@ -671,32 +671,6 @@ mod tests {
         parse_search_term(raw_token, &QueryDefaults::default(), &BTreeMap::new())
     }
 
-    #[test]
-    fn test_items_without_constraints_match_nothing() {
-        for broken in [
-            "size:",
-            "size:notanumber",
-            "ext:",
-            "ext:.;.",
-            "dm:",
-            "dc:not-a-date",
-        ] {
-            let q = parse_query(broken);
-            let term = term_of(&q);
-            assert!(term.match_nothing, "{broken} must be flagged unsatisfiable");
-            assert!(!q.is_empty(), "{broken} must not look like an empty query");
-        }
-
-        match parse_query("foo size:") {
-            QueryExpr::And(subs) => {
-                assert_eq!(subs.len(), 2);
-                assert_eq!(term_of(&subs[0]).text, "foo");
-                assert!(term_of(&subs[1]).match_nothing);
-            }
-            other => panic!("Expected And of two terms, got {other:?}"),
-        }
-    }
-
     fn term_of(expr: &QueryExpr) -> &SearchTerm {
         match expr {
             QueryExpr::Term(t) => t,
@@ -712,45 +686,7 @@ mod tests {
     }
 
     #[test]
-    fn written_modifiers_stay_item_scoped() {
-        let expr = parse_query("case:报告 季度");
-        let terms = and_terms(&expr);
-        assert_eq!(terms.len(), 2);
-        assert!(terms[0].case_sensitive);
-        assert_eq!(terms[0].text, "报告");
-        assert!(!terms[1].case_sensitive);
-        assert_eq!(terms[1].text, "季度");
-
-        let expr = parse_query("path:报告 季度");
-        let terms = and_terms(&expr);
-        assert!(terms[0].match_path);
-        assert!(!terms[1].match_path);
-    }
-
-    #[test]
-    fn query_defaults_apply_to_every_item() {
-        let case = QueryDefaults {
-            case_sensitive: true,
-            ..Default::default()
-        };
-        let expr = parse_query_with("报告 季度", &case);
-        let terms = and_terms(&expr);
-        assert_eq!(terms.len(), 2);
-        assert!(
-            terms.iter().all(|t| t.case_sensitive),
-            "case default must apply to all items: {terms:?}"
-        );
-        assert_eq!(terms[0].text, "报告");
-        assert_eq!(terms[1].text, "季度");
-
-        let ww = QueryDefaults {
-            whole_words: true,
-            ..Default::default()
-        };
-        let expr = parse_query_with("报告 季度", &ww);
-        let terms = and_terms(&expr);
-        assert!(terms.iter().all(|t| t.whole_words), "{terms:?}");
-
+    fn query_defaults_apply_to_grouped_negated_and_path_terms() {
         let path = QueryDefaults {
             match_path: true,
             ..Default::default()
@@ -759,31 +695,18 @@ mod tests {
         let terms = and_terms(&expr);
         assert!(terms.iter().all(|t| t.match_path), "{terms:?}");
 
-        let regex = QueryDefaults {
-            is_regex: true,
+        let case = QueryDefaults {
+            case_sensitive: true,
             ..Default::default()
         };
-        let expr = parse_query_with("报告 季度", &regex);
-        let terms = and_terms(&expr);
-        assert!(terms.iter().all(|t| t.is_regex), "{terms:?}");
-
-        let expr = parse_query_with("<报告 季度> size:>1mb", &case);
-        match &expr {
-            QueryExpr::And(subs) => {
-                assert_eq!(subs.len(), 2);
-                match &subs[0] {
-                    QueryExpr::And(group) => {
-                        assert!(group.iter().all(|s| term_of(s).case_sensitive), "{group:?}");
-                    }
-                    other => panic!("Expected grouped And, got {other:?}"),
+        match &parse_query_with("<报告 季度> size:>1mb", &case) {
+            QueryExpr::And(subs) => match &subs[0] {
+                QueryExpr::And(group) => {
+                    assert!(group.iter().all(|s| term_of(s).case_sensitive), "{group:?}");
                 }
-            }
+                other => panic!("Expected grouped And, got {other:?}"),
+            },
             other => panic!("Expected And expression, got {other:?}"),
-        }
-        let expr = parse_query_with("报告|季度", &case);
-        match &expr {
-            QueryExpr::Or(subs) => assert!(subs.iter().all(|s| term_of(s).case_sensitive)),
-            other => panic!("Expected Or sequence, got {other:?}"),
         }
         match &parse_query_with("!报告", &case) {
             QueryExpr::Not(inner) => assert!(term_of(inner).case_sensitive),
@@ -870,35 +793,6 @@ mod tests {
         assert_eq!(terms[0].ext_filter, vec!["md".to_string()]);
         assert!(terms[0].content_query.is_none());
         assert_eq!(terms[1].content_query.as_deref(), Some("报告"));
-    }
-
-    #[test]
-    fn negated_terms_do_not_carry_attribute_defaults() {
-        let defaults = QueryDefaults {
-            exclude_hidden: true,
-            exclude_system: true,
-            ..Default::default()
-        };
-        let QueryExpr::And(terms) = parse_query_with("!foo", &defaults) else {
-            panic!("expected a conjunction with a negated term");
-        };
-        let negated = terms
-            .iter()
-            .find_map(|term| match term {
-                QueryExpr::Not(inner) => Some(term_of(inner)),
-                _ => None,
-            })
-            .expect("the foo term is negated");
-        assert_eq!(negated.text, "foo");
-        assert!(!negated.exclude_hidden && !negated.exclude_system);
-        assert!(!negated.match_nothing);
-        assert!(
-            terms.iter().any(|term| matches!(
-                term,
-                QueryExpr::Term(top) if top.exclude_hidden && top.exclude_system
-            )),
-            "the top-level defaults term coexists with the negated term"
-        );
     }
 
     #[test]

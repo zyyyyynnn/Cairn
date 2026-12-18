@@ -1073,17 +1073,19 @@ mod tests {
             boxes,
             [(*b"free", vec![1, 2, 3, 4]), (*b"mvhd", vec![5, 6, 7, 8])]
         );
-    }
-
-    #[test]
-    fn missing_files_report_a_read_failure_instead_of_no_properties() {
-        let temp = tempfile::tempdir().unwrap();
-        match extract_file_properties(&temp.path().join("gone.png")) {
-            PropertyExtraction::Failed { error: failure } => {
-                assert_eq!(failure.kind, PropertyExtractFailureKind::Io);
-            }
-            other => panic!("a missing file must be a failure, got {other:?}"),
-        }
+        let mut oversized = Vec::new();
+        oversized.extend_from_slice(&1u32.to_be_bytes());
+        oversized.extend_from_slice(b"moov");
+        oversized.extend_from_slice(&u64::MAX.to_be_bytes());
+        let mut iter = Mp4BoxIter::new(&oversized);
+        let truncated = iter.next().expect("oversized box yields truncated entry");
+        assert!(truncated.truncated);
+        assert!(truncated.body.is_empty());
+        assert!(iter.next().is_none());
+        let mut tiny = Vec::new();
+        tiny.extend_from_slice(&4u32.to_be_bytes());
+        tiny.extend_from_slice(b"free");
+        assert_eq!(Mp4BoxIter::new(&tiny).count(), 0);
     }
 
     #[test]

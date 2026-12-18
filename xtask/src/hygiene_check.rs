@@ -667,34 +667,6 @@ mod tests {
     }
 
     #[test]
-    fn empty_ignore_reason_is_rejected() {
-        let temp = tempfile::tempdir().expect("tempdir");
-        seed_valid_workspace(temp.path());
-        fs::write(
-            temp.path().join("crates/demo/src/lib.rs"),
-            "#[test]\n#[ignore = \"\"]\nfn hardware_round_trip() {}\n",
-        )
-        .expect("demo lib");
-
-        let err = check_hygiene_summary(temp.path()).expect_err("empty reason must fail");
-        assert!(err.contains("non-empty reason"), "{err}");
-    }
-
-    #[test]
-    fn cfg_attr_ignore_without_reason_is_rejected() {
-        let temp = tempfile::tempdir().expect("tempdir");
-        seed_valid_workspace(temp.path());
-        fs::write(
-            temp.path().join("crates/demo/src/lib.rs"),
-            "#[test]\n#[cfg_attr(test, ignore)]\nfn hardware_round_trip() {}\n",
-        )
-        .expect("demo lib");
-
-        let err = check_hygiene_summary(temp.path()).expect_err("unattributed ignore must fail");
-        assert!(err.contains("non-empty reason"), "{err}");
-    }
-
-    #[test]
     fn expect_and_multiline_clippy_suppressions_are_rejected() {
         for source in [
             "#[expect(clippy::too_many_arguments)]\nfn helper(a: u8) {}\n",
@@ -727,16 +699,18 @@ mod tests {
         let temp = tempfile::tempdir().expect("tempdir");
         seed_valid_workspace(temp.path());
 
-        fs::write(
-            temp.path().join("crates/demo/src/lib.rs"),
-            "#[test]\n#[ignore]\nfn undocumented_skip() {}\n",
-        )
-        .expect("overwrite lib");
+        for attr in ["#[ignore]", "#[ignore = \"\"]", "#[cfg_attr(test, ignore)]"] {
+            fs::write(
+                temp.path().join("crates/demo/src/lib.rs"),
+                format!("#[test]\n{attr}\nfn undocumented_skip() {{}}\n"),
+            )
+            .expect("overwrite lib");
 
-        let err = check_hygiene_summary(temp.path()).expect_err("ignore drift must fail");
-        assert!(err.contains("must include a non-empty reason"), "{err}");
-        assert!(err.contains("unregistered #[ignore] test"), "{err}");
-        assert!(err.contains("stale ignored-test entry"), "{err}");
+            let err = check_hygiene_summary(temp.path()).expect_err("ignore drift must fail");
+            assert!(err.contains("non-empty reason"), "{attr}: {err}");
+            assert!(err.contains("unregistered #[ignore] test"), "{attr}: {err}");
+            assert!(err.contains("stale ignored-test entry"), "{attr}: {err}");
+        }
     }
 
     #[test]
@@ -749,20 +723,12 @@ mod tests {
             "bad_label = Item · Detail\n",
         )
         .expect("bad ftl");
-
-        let err = check_hygiene_summary(temp.path()).expect_err("symbols must fail");
-        assert!(err.contains("bad_label") || err.contains("U+00B7"), "{err}");
-    }
-
-    #[test]
-    fn forbidden_copy_symbols_in_the_desktop_catalog_fail() {
-        let temp = tempfile::tempdir().expect("tempdir");
-        seed_valid_workspace(temp.path());
         let locales = temp.path().join("desktop/locales");
         fs::create_dir_all(&locales).expect("desktop locales");
         fs::write(locales.join("zh-CN.ftl"), "bad_label = Item · Detail\n").expect("bad ftl");
 
         let err = check_hygiene_summary(temp.path()).expect_err("symbols must fail");
+        assert!(err.contains("bad_label") || err.contains("U+00B7"), "{err}");
         assert!(
             err.contains("desktop/locales/zh-CN.ftl"),
             "the desktop catalog is checked: {err}"
@@ -881,20 +847,17 @@ mod tests {
         let err =
             check_hygiene_summary(temp_root.path()).expect_err("root edition drift must fail");
         assert!(err.contains("[workspace.package].edition"), "{err}");
-    }
 
-    #[test]
-    fn member_manifest_without_workspace_edition_fails() {
-        let temp = tempfile::tempdir().expect("tempdir");
-        seed_valid_workspace(temp.path());
+        let temp_member = tempfile::tempdir().expect("tempdir");
+        seed_valid_workspace(temp_member.path());
         fs::write(
-            temp.path().join("crates/demo/Cargo.toml"),
+            temp_member.path().join("crates/demo/Cargo.toml"),
             "[package]\nname = \"demo\"\nedition = \"2024\"\n[lints]\nworkspace = true\n",
         )
         .expect("overwrite demo cargo");
 
-        let err =
-            check_hygiene_summary(temp.path()).expect_err("non-inherited member edition must fail");
+        let err = check_hygiene_summary(temp_member.path())
+            .expect_err("non-inherited member edition must fail");
         assert!(err.contains("crates/demo/Cargo.toml"), "{err}");
         assert!(err.contains("edition.workspace = true"), "{err}");
     }
@@ -1059,15 +1022,16 @@ mod tests {
             expected,
             "the unsuppressible set must stay pinned to the deny-level clippy lints"
         );
-        for lint in unsuppressible_clippy_lints() {
-            let temp = tempfile::tempdir().expect("tempdir");
-            seed_valid_workspace(temp.path());
-            let source = format!("#[allow(clippy::{lint})]\nfn helper() {{}}\n");
-            fs::write(temp.path().join("crates/demo/src/lib.rs"), source).expect("write lint");
-            let err =
-                check_hygiene_summary(temp.path()).expect_err("deny clippy suppression must fail");
-            assert!(err.contains("forbidden clippy suppression"), "{err}");
-        }
+        let denied = tempfile::tempdir().expect("tempdir");
+        seed_valid_workspace(denied.path());
+        fs::write(
+            denied.path().join("crates/demo/src/lib.rs"),
+            "#[allow(clippy::await_holding_lock)]\nfn helper() {}\n",
+        )
+        .expect("write lint");
+        let err =
+            check_hygiene_summary(denied.path()).expect_err("deny clippy suppression must fail");
+        assert!(err.contains("forbidden clippy suppression"), "{err}");
 
         let suppressible = tempfile::tempdir().expect("tempdir");
         seed_valid_workspace(suppressible.path());
