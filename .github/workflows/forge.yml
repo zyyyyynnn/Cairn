@@ -3,14 +3,19 @@ name: Forge Validation
 on:
   pull_request:
     paths:
+      - Cargo.toml
       - Cargo.lock
-      - crates/cairn-core/**
-      - xtask/src/forge.rs
-      - xtask/src/main.rs
-      - xtask/src/lib.rs
-      - .github/workflows/forge.yml
-      - .github/actions/setup-windows-rust/action.yml
+      - .cargo/config.toml
       - rust-toolchain.toml
+      - crates/**
+      - desktop/ext/**
+      - xtask/**
+      - .github/workflows/forge.yml
+      - .github/workflows/ci.yml
+      - .github/workflows/release.yml
+      - .github/actions/setup-windows-rust/action.yml
+      - .github/actions/cargo-cache/**
+      - .github/actions/build-maintenance/action.yml
       - scripts/install-forge.ps1
       - scripts/forge-validation.ps1
   workflow_dispatch:
@@ -26,7 +31,7 @@ jobs:
   forge:
     name: Forge development path
     runs-on: windows-latest
-    timeout-minutes: 20
+    timeout-minutes: 45
     steps:
       - name: Checkout repository
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
@@ -36,8 +41,8 @@ jobs:
         uses: ./.github/actions/setup-windows-rust # zizmor: ignore[self-repository]
         with:
           install-nextest: "true"
+          install-nsh: "true"
+          install-forge: "true"
       - name: Validate Forge development workflow
         shell: pwsh
-        run: |
-          $env:FORGE_HOME = ./scripts/install-forge.ps1
-          ./scripts/forge-validation.ps1
+        run: ./scripts/forge-validation.ps1

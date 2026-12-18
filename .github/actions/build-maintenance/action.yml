@@ -20,7 +20,7 @@ runs:
         }
         $pkgArgs = foreach ($pkg in $packages) { '-p'; $pkg }
         $binArgs = foreach ($target in $targets) { '--bin'; $target }
-        cargo build --locked --release @pkgArgs @binArgs
+        forge build --no-llvm-fallback --locked --release @pkgArgs @binArgs
         if ($LASTEXITCODE) { exit $LASTEXITCODE }
     - name: Upload setup and guard
       if: inputs.group != 'uninstall'

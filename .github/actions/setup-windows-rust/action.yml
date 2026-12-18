@@ -1,6 +1,6 @@
 name: Setup Windows Rust Environment
 
-description: Configure Windows Rust paths, build exclusions and optional nextest and Native Shell tools.
+description: Configure Windows Rust paths, build exclusions and optional nextest, Native Shell, and Forge tools.
 
 inputs:
   install-nextest:
@@ -9,6 +9,10 @@ inputs:
     default: "false"
   install-nsh:
     description: Install the Windows x64 Native Shell CLI on PATH
+    required: false
+    default: "false"
+  install-forge:
+    description: Install Forge and configure the isolated Windows build environment
     required: false
     default: "false"
 
@@ -64,3 +68,18 @@ runs:
       uses: taiki-e/install-action@796b71f44efba433c90f3fb578eeb2fc2e0c364c
       with:
         tool: cargo-nextest
+    - name: Install Forge
+      if: inputs.install-forge == 'true'
+      shell: pwsh
+      run: | # zizmor: ignore[github-env]
+        $ErrorActionPreference = 'Stop'
+        $forgeHome = & "$env:GITHUB_WORKSPACE/scripts/install-forge.ps1" -ToolsDir (Join-Path $env:RUNNER_TEMP 'forge-tools')
+        if (-not (Test-Path -LiteralPath (Join-Path $forgeHome 'bin/forge.exe'))) {
+          throw "Forge executable was not installed at $forgeHome"
+        }
+        $forgeStore = Join-Path $env:RUNNER_TEMP 'forge-store'
+        New-Item -ItemType Directory -Force -Path $forgeStore | Out-Null
+        "FORGE_HOME=$forgeHome" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
+        "FORGE_EXPERIMENTAL_WINDOWS=1" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
+        "FORGE_STORE=$forgeStore" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
+        Join-Path $forgeHome 'bin' | Out-File -FilePath $env:GITHUB_PATH -Encoding utf8 -Append
