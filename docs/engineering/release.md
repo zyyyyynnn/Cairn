@@ -36,7 +36,7 @@ cargo run -p xtask --features package -- package
 
 完整优化构建将安装器与 Guard 分为一组，卸载器独立运行。两组并行执行 ThinLTO，各自缓存链接产物。PR 预检在同一任务构建三者。两条路径共用[维护程序构建步骤](../../.github/actions/build-maintenance/action.yml)，Windows 发布构建统一通过 Forge（`--no-llvm-fallback`，共享存储位于 runner 临时目录，不进入 R2 target 归档）执行，打包前汇合所有产物。
 
-桌面测试（headless 夹具、合成集成与 Win32 冒烟）按编译配置、宿主依赖和 NSH 模块锁隔离 R2 目标缓存，归档根 `target/`、`desktop/target/` 与 `desktop/.nsh/rust`。相同输入下重新链接 runner 与宿主可复用已有归档。非主线分支手动运行 CI 时只读访问 R2。
+桌面 UI 测试与绑定检查分别缓存 NSH 生成的工作区、构建记录及其宿主可执行文件。NSH 根据原生依赖、生成代码和编译环境决定是否重建宿主。绑定检查额外保留 Cargo 类型检查产物。两者按原生输入与解析后的依赖锁判断是否回写，界面源码修改仍执行检查和测试。非主线分支手动运行 CI 时只读访问 R2。
 
 ### 发布协调状态机
 

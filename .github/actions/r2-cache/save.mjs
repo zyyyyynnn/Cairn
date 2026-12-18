@@ -260,7 +260,7 @@ export async function saveTarget(
     restoredConfigHash === configHash &&
     restoredLockHash === lockHash &&
     (restoredTier === keys.writeTier || (isPr && restoredTier === "main"));
-  if (reusable && !profile.skipByWsHash && !hasTargetWritesSince(targetDirAbs, buildStartMs)) {
+  if (reusable && !profile.nsh && !hasTargetWritesSince(targetDirAbs, buildStartMs)) {
     return "skip (unchanged)";
   }
   const savedAtMs = Date.now();
@@ -270,8 +270,7 @@ export async function saveTarget(
     lockHash,
     targetDir: normalizedTargetDir,
   });
-  // NSH relinks the generated dev host on a fresh runner even when its sources and lock are identical.
-  if (reusable && profile.skipByWsHash && restoredWsHash === scanned.workspaceSrcHash) {
+  if (reusable && profile.nsh && restoredWsHash === scanned.workspaceSrcHash) {
     return "skip (unchanged)";
   }
 

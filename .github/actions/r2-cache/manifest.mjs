@@ -200,7 +200,7 @@ export function restoreWorkspaceMtimes(workspace, { targetDir = "target" } = {})
   }
 
   // Cargo's rerun-if-changed watches directory mtimes as well as the files beneath them.
-  if (profile.syncHostDesktopMtimes) {
+  if (!profile.nsh) {
     if (sharedDesktopChanged) {
       const hostBuild = path.join(workspace, "crates/cairn-host/build.rs");
       if (fs.existsSync(hostBuild)) fs.utimesSync(hostBuild, dirtyDate, dirtyDate);

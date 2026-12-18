@@ -455,6 +455,8 @@ jobs:
         uses: ./.github/actions/cargo-cache # zizmor: ignore[self-repository]
         with:
           shared-key: windows-check-desktop
+          target-dir: target/bindings
+          extra-target-paths: desktop/.nsh/rust-describe
           r2-bucket: ${{ secrets.KACHE_R2_BUCKET }}
           r2-endpoint: ${{ secrets.KACHE_R2_ENDPOINT }}
           r2-access-key-id: ${{ secrets.KACHE_R2_ACCESS_KEY_ID }}
@@ -462,7 +464,7 @@ jobs:
       - name: Check desktop types and native bindings
         working-directory: desktop
         env:
-          CARGO_TARGET_DIR: ${{ github.workspace }}/target
+          CARGO_TARGET_DIR: ${{ github.workspace }}/target/bindings
         run: nsh check
 
   test-desktop-ui:
@@ -485,7 +487,7 @@ jobs:
         with:
           shared-key: windows-test-desktop-ui
           target-dir: desktop/target
-          extra-target-paths: target,desktop/.nsh/rust
+          extra-target-paths: desktop/.nsh/rust
           r2-bucket: ${{ secrets.KACHE_R2_BUCKET }}
           r2-endpoint: ${{ secrets.KACHE_R2_ENDPOINT }}
           r2-access-key-id: ${{ secrets.KACHE_R2_ACCESS_KEY_ID }}

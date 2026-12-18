@@ -456,7 +456,7 @@ test("backend upgrades retire only incompatible target archives", (t) => {
   assert.notEqual(compiler.configHashFor("desktop/target"), runtime.configHashFor("desktop/target"));
 });
 
-test("fixture profile and module changes invalidate only the desktop fixture archive", (t) => {
+test("NSH module changes affect both desktop caches while fixture tuning affects only UI", (t) => {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), "cairn-profile-"));
   t.after(() => fs.rmSync(root, { recursive: true, force: true }));
   const profile = path.join(root, ".github", "nsh-fixture-cargo.toml");
@@ -471,6 +471,8 @@ test("fixture profile and module changes invalidate only the desktop fixture arc
   const updated = computeWorkspaceHashes(root);
   assert.notEqual(before.configHashFor("desktop/target"), tuned.configHashFor("desktop/target"));
   assert.notEqual(tuned.configHashFor("desktop/target"), updated.configHashFor("desktop/target"));
+  assert.equal(before.configHashFor("target/bindings"), tuned.configHashFor("target/bindings"));
+  assert.notEqual(tuned.configHashFor("target/bindings"), updated.configHashFor("target/bindings"));
   assert.equal(before.configHashFor("target"), updated.configHashFor("target"));
   assert.equal(before.configHashFor(undefined), before.configHashFor("target"));
   assert.equal(before.configHashFor("../outside"), null);
@@ -490,32 +492,59 @@ function recordingClient() {
   };
 }
 
-test("the fixture archive follows resolved dependencies, not host relinks or TSX edits", async (t) => {
-  const workspace = fs.mkdtempSync(path.join(os.tmpdir(), "cairn-fixture-relink-"));
-  t.after(() => fs.rmSync(workspace, { recursive: true, force: true }));
-  const targetDir = "desktop/target";
-  const buildStartMs = Date.now() - 60_000;
-  const lock = path.join(workspace, "desktop/.nsh/rust/Cargo.lock");
-  fs.mkdirSync(path.dirname(lock), { recursive: true });
-  fs.writeFileSync(lock, "original");
-  const { workspaceSrcHash } = writeWorkspaceManifest(workspace, { targetDir, buildStartMs });
-  const out = path.join(workspace, targetDir, "debug", "build", "host", "out");
-  fs.mkdirSync(out, { recursive: true });
-  fs.writeFileSync(path.join(out, "host.exe"), "relinked");
-  fs.writeFileSync(path.join(workspace, "desktop/App.tsx"), "new view");
-  const options = {
-    keys: { writeTier: "pr", targetWrite: "fixture.tar.zst" }, workspace, targetDir, buildStartMs, restoredTier: "pr",
-    extraTargetPaths: ["desktop/.nsh/rust"],
-    lockHash: "lock", restoredLockHash: "lock", configHash: "profile", restoredConfigHash: "profile",
-    restoredWsHash: workspaceSrcHash,
-  };
-  const client = recordingClient();
-  assert.equal(await saveTarget(client, options), "skip (unchanged)");
-  assert.deepEqual(client.uploads, []);
-  fs.writeFileSync(lock, "updated");
-  await saveTarget(client, options);
-  assert.deepEqual(client.uploads, ["fixture.tar.zst"]);
-});
+for (const [targetDir, generated, hostProfile] of [
+  ["desktop/target", "desktop/.nsh/rust", "debug"],
+  ["target/bindings", "desktop/.nsh/rust-describe", "describe"],
+]) {
+  test(`${targetDir} reuses NSH hosts across relinks and TSX edits but refreshes native inputs`, async (t) => {
+    const workspace = fs.mkdtempSync(path.join(os.tmpdir(), "cairn-fixture-relink-"));
+    t.after(() => fs.rmSync(workspace, { recursive: true, force: true }));
+    const buildStartMs = Date.now() - 60_000;
+    const lock = path.join(workspace, generated, "Cargo.lock");
+    fs.mkdirSync(path.dirname(lock), { recursive: true });
+    fs.writeFileSync(lock, "original");
+    const { workspaceSrcHash } = writeWorkspaceManifest(workspace, { targetDir, buildStartMs });
+    const out = path.join(workspace, targetDir, hostProfile, "build", "host", "out");
+    fs.mkdirSync(out, { recursive: true });
+    fs.writeFileSync(path.join(out, "host.exe"), "relinked");
+    fs.writeFileSync(path.join(workspace, "desktop/App.tsx"), "new view");
+    const options = {
+      keys: { writeTier: "pr", targetWrite: "fixture.tar.zst" }, workspace, targetDir, buildStartMs, restoredTier: "pr",
+      extraTargetPaths: [generated],
+      lockHash: "lock", restoredLockHash: "lock", configHash: "profile", restoredConfigHash: "profile",
+      restoredWsHash: workspaceSrcHash,
+    };
+    const client = recordingClient();
+    assert.equal(await saveTarget(client, options), "skip (unchanged)");
+    assert.deepEqual(client.uploads, []);
+    fs.writeFileSync(lock, "updated");
+    await saveTarget(client, options);
+    assert.deepEqual(client.uploads, ["fixture.tar.zst"]);
+    fs.writeFileSync(lock, "original");
+    fs.mkdirSync(path.join(workspace, "desktop/ext"), { recursive: true });
+    fs.writeFileSync(path.join(workspace, "desktop/ext/lib.rs"), "fn changed() {}");
+    await saveTarget(client, options);
+    assert.equal(client.uploads.length, 2);
+  });
+
+  test(`${targetDir} ships NSH hosts without their intermediate build trees`, async (t) => {
+    const workspace = fs.mkdtempSync(path.join(os.tmpdir(), "cairn-nsh-hosts-"));
+    t.after(() => fs.rmSync(workspace, { recursive: true, force: true }));
+    const host = `${targetDir}/${hostProfile}`;
+    const keep = [`${host}/nsh-app-describe.exe`, `${generated}/.built/describe.json`];
+    if (hostProfile === "describe") keep.push(`${targetDir}/debug/build/native/hash/out/check.rmeta`);
+    else keep.push(`${host}/nsh-app-test.exe`, `${host}/nsh-app-windows-host.exe`);
+    for (const file of [...keep, `${host}/build/nsh/hash/out/large.rlib`, `${host}/deps/large.rmeta`]) {
+      const full = path.join(workspace, file);
+      fs.mkdirSync(path.dirname(full), { recursive: true });
+      fs.writeFileSync(full, file);
+    }
+    const { stream, done } = await createTarArchive(workspace, [targetDir, generated], buildTargetExcludes(targetDir));
+    const dest = path.join(workspace, "restored");
+    await Promise.all([done, extractTarArchive(stream, dest)]);
+    assert.deepEqual(listFiles(dest).sort(), keep.sort());
+  });
+}
 
 test("a clean checkout reuses embedded UI bundles but an edit, addition or deletion invalidates them", (t) => {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), "cairn-embedded-"));

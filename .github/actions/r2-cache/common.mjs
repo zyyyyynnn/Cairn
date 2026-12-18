@@ -10,32 +10,29 @@ export const R2_PREFIX = "ci-cache";
 export const TARGET_PLATFORM = "x86_64-pc-windows-msvc";
 export const ARCHIVE_FORMAT = "tar-zstd-verified";
 const TARGET_LAYOUT = "runner-temp-cargo";
-export const FIXTURE_TARGET = "desktop/target";
+const NSH_TARGETS = new Map([
+  ["desktop/target", { generated: "desktop/.nsh/rust", hostProfile: "debug", cargoProfile: ".github/nsh-fixture-cargo.toml" }],
+  ["target/bindings", { generated: "desktop/.nsh/rust-describe", hostProfile: "describe" }],
+]);
 
 export function targetCacheProfile(targetDir = "target") {
   const normalized = normalizeWorkspaceRelPath(targetDir, "target");
-  const isFixture = normalized === FIXTURE_TARGET;
-  const isDefault = normalized === "target";
+  const nsh = NSH_TARGETS.get(normalized);
   const extraExcludes = [];
-  if (!isDefault) {
-    extraExcludes.push(
-      `${normalized}/release`,
-      `${normalized}/runner`,
-      `${normalized}/web`,
-      `${normalized}/web-dev`,
-    );
+  if (nsh) {
+    // NSH validates the linked hosts against .built. Bindings still need Cargo's debug check graph.
+    const host = `${normalized}/${nsh.hostProfile}`;
+    extraExcludes.push(`${host}/build`, `${host}/deps`, `${host}/.fingerprint`, `${host}/examples`);
+    for (const other of ["release", "runner", "web", "web-dev", "describe"]) {
+      if (other !== nsh.hostProfile) extraExcludes.push(`${normalized}/${other}`);
+    }
   }
-  if (isFixture) extraExcludes.push(`${normalized}/describe`);
   return {
     targetDir: normalized,
-    useFixtureConfig: isFixture,
-    skipByWsHash: isFixture,
-    syncHostDesktopMtimes: !isFixture,
+    nsh,
     extraExcludes,
-    scanRoots: isFixture
-      ? ["desktop/nsh.json", "desktop/nsh.lock", "desktop/.nsh/rust/Cargo.lock"]
-      : [],
-    scanDirs: isFixture ? ["crates", "desktop/ext"] : ["crates", "xtask", "assets", "desktop"],
+    scanRoots: nsh ? ["desktop/nsh.json", "desktop/nsh.lock", `${nsh.generated}/Cargo.lock`] : [],
+    scanDirs: nsh ? ["crates", "desktop/ext"] : ["crates", "xtask", "assets", "desktop"],
   };
 }
 
@@ -44,18 +41,21 @@ export function computeWorkspaceHashes(workspace) {
   const lockHash = hashFileShort(path.join(workspace, "Cargo.lock"));
   const cargoConfigHash = hashFileShort(path.join(workspace, ".cargo", "config.toml"));
   const configHash = sha256Short(`${toolchainHash}:${cargoConfigHash}:${TARGET_LAYOUT}`);
-  const fixtureProfile = hashFileShort(path.join(workspace, ".github", "nsh-fixture-cargo.toml"));
   const modules = hashFileShort(path.join(workspace, "desktop", "nsh.lock"));
   const host = hashFileShort(path.join(workspace, "crates", "cairn-host", "Cargo.toml"));
   const compiler = hashFileShort(path.join(workspace, "scripts", "install-forge.ps1"));
-  const fixtureHash = sha256Short(`${configHash}:${fixtureProfile}:${modules}:${host}`);
+  const nshHashes = new Map();
+  for (const [dir, { generated, hostProfile, cargoProfile }] of NSH_TARGETS) {
+    const tuning = cargoProfile ? hashFileShort(path.join(workspace, cargoProfile)) : "";
+    nshHashes.set(dir, sha256Short(`${configHash}:${modules}:${host}:${generated}:${hostProfile}:${tuning}`));
+  }
   const buildHash = sha256Short(`${configHash}:${compiler}`);
   return {
     toolchainHash,
     lockHash,
     configHashFor: (targetDir) => {
       try {
-        return targetCacheProfile(targetDir).useFixtureConfig ? fixtureHash : buildHash;
+        return nshHashes.get(normalizeWorkspaceRelPath(targetDir, "target")) ?? buildHash;
       } catch {
         return null;
       }
