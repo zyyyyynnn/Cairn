@@ -433,30 +433,37 @@ export async function extractTarArchive(readable, destDir, { tarExe = null, labe
   const stderrChunks = [];
   tar.stderr.on("data", (chunk) => stderrChunks.push(chunk));
   const done = waitForProcess(tar, label, stderrChunks);
-  const pipeDone = pipeline(readable, tar.stdin).catch((err) => {
+  const [pipeResult, tarResult] = await Promise.allSettled([
+    pipeline(readable, tar.stdin),
+    done,
+  ]);
+  if (tarResult.status === "rejected") {
     tar.kill();
-    throw err;
-  });
-  const settled = await Promise.allSettled([pipeDone, done]);
-  const failure =
-    settled.find((r) => r.status === "rejected" && isArchiveProcessError(r.reason)) ||
-    settled.find((r) => r.status === "rejected");
-  if (failure) {
-    tar.kill();
-    throw failure.reason;
+    throw tarResult.reason;
+  }
+  if (pipeResult.status === "rejected") {
+    const code = pipeResult.reason?.code;
+    if (code !== "ERR_STREAM_PREMATURE_CLOSE" && code !== "EPIPE") {
+      throw pipeResult.reason;
+    }
   }
 }
 
 export async function extractR2Archive(client, key, totalSize, destDir) {
   const decomp = zlib.createZstdDecompress();
+  const download = client.downloadToStream(key, totalSize, decomp);
   const extracted = extractTarArchive(decomp, destDir, { label: `tar extract (${key})` });
-  extracted.catch(() => {});
-  try {
-    await Promise.all([client.downloadToStream(key, totalSize, decomp), extracted]);
-  } catch (err) {
-    decomp.destroy(err);
-    await Promise.allSettled([extracted]);
-    throw err;
+  const [downloadResult, extractResult] = await Promise.allSettled([download, extracted]);
+  if (extractResult.status === "rejected") {
+    decomp.destroy();
+    throw extractResult.reason;
+  }
+  if (downloadResult.status === "rejected") {
+    const code = downloadResult.reason?.code;
+    if (code !== "ERR_STREAM_PREMATURE_CLOSE" && code !== "EPIPE") {
+      decomp.destroy();
+      throw downloadResult.reason;
+    }
   }
 }
 

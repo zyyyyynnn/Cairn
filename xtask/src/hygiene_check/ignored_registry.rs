@@ -188,7 +188,7 @@ pub(crate) fn check_ci_ignored_test_filters(
                 .map_err(|err| format!("{}: {err}", workflows_dir.display()))?
                 .collect::<Result<Vec<_>, _>>()
                 .map_err(|err| format!("{}: {err}", workflows_dir.display()))?;
-            entries.sort_by_key(|entry| entry.file_name());
+            entries.sort_by_key(fs::DirEntry::file_name);
             for entry in entries {
                 let path = entry.path();
                 let Some(ext) = path.extension().and_then(|ext| ext.to_str()) else {

@@ -135,6 +135,10 @@ pub(crate) fn discover_forge_home(workspace: &Path, explicit: Option<PathBuf>) -
     {
         return Some(workspace.join(home));
     }
+    discover_forge_in_tools(&workspace)
+}
+
+fn discover_forge_in_tools(workspace: &Path) -> Option<PathBuf> {
     let tools_dir = workspace.join("target").join("tools");
     let mut candidates: Vec<PathBuf> = fs::read_dir(tools_dir)
         .ok()?
@@ -290,7 +294,7 @@ mod tests {
             fs::write(bin.join("forge.exe"), "").unwrap();
         }
         assert_eq!(
-            super::discover_forge_home(tmp.path(), None),
+            super::discover_forge_in_tools(tmp.path()),
             Some(tools.join("forge-v0.2.10"))
         );
     }
