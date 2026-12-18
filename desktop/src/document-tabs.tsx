@@ -231,6 +231,6 @@ export function DocumentTabs(props: {
       <IconButton icon={ChevronRight} size="sm" {...shellLayout.compactIconButton} accessibilityLabel={props.label("tab_scroll_right")} testID="tab-scroll-right"
         tooltip={tooltipBubble(props.label("tab_scroll_right"), { placement: "bottom" })}
         disabled={strip.offset() >= strip.maxOffset() - 0.5} onPress={() => scroll(strip.offset() + strip.viewport() * 0.8)} /></View></If>
-    <View testID="title-drag-space" desktop={{ windowDrag: true }} class="flex-1" />
+    <View desktop={{ windowDrag: true }} class="flex-1" />
   </View>;
 }

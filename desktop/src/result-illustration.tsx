@@ -78,7 +78,7 @@ function CatalogDrawer(props: { layers: Drawer; introduce: boolean }) {
       <Icon icon={props.layers.fascia} class="absolute inset-0" style={size} />
     </View>
     <Icon icon={props.layers.housing} class="absolute inset-0" style={size} />
-    <View testID="catalog-drawer" class="absolute" focusable={false} style={drawerHit}
+    <View class="absolute" focusable={false} style={drawerHit}
       onMouseEnter={track} onMouseMove={track} onMouseLeave={() => state.set("open")} />
   </>;
 }

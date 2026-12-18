@@ -477,7 +477,7 @@ fn the_debounce_refresh_marks_reparse_and_syncs_win32_attributes() {
 }
 
 #[test]
-fn test_pending_data_changes_tracking_and_drain() {
+fn pending_data_changes_are_drained_once() {
     let mut vol = VolumeIndex::new('C');
     vol.ingest_items(vec![ExtractedItem {
         frn: 42,
@@ -498,7 +498,11 @@ fn test_pending_data_changes_tracking_and_drain() {
     engine.add_volume(vol);
 
     let drained = engine.drain_pending_data_changes();
-    assert_eq!(drained.get(&'C').map(|s| s.contains(&42)), Some(true));
+    assert!(
+        drained
+            .get(&'C')
+            .is_some_and(|pending| pending.contains(&42))
+    );
 
     let drained_again = engine.drain_pending_data_changes();
     assert!(drained_again.is_empty());

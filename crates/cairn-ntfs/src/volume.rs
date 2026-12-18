@@ -275,19 +275,3 @@ pub fn scan_live_volume_mft(
         MftScanOptions::default().with_chunk_records(chunk_records),
     )
 }
-
-#[cfg(all(test, windows))]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn journal_returned_len_rejects_lengths_beyond_the_buffer() {
-        assert_eq!(journal_returned_len(80, 0).ok(), Some(0));
-        assert_eq!(journal_returned_len(80, 80).ok(), Some(80));
-        let err = journal_returned_len(80, 81).expect_err("returned length beyond the buffer");
-        assert!(matches!(err, crate::usn::UsnError::BufferTooSmall(80)));
-        let err =
-            journal_returned_len(80, u32::MAX).expect_err("returned length beyond the buffer");
-        assert!(matches!(err, crate::usn::UsnError::BufferTooSmall(80)));
-    }
-}

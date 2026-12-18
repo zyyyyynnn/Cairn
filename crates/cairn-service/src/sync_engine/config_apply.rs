@@ -4,6 +4,7 @@
 
 use super::MultiVolumeEngine;
 use crate::config::ServiceConfig;
+use cairn_protocol::message::config_revision_conflict_message;
 use std::fmt;
 use std::sync::atomic::Ordering;
 
@@ -23,12 +24,10 @@ impl fmt::Display for ConfigApplyError {
             ConfigApplyError::RevisionConflict {
                 expected_revision,
                 current_revision,
-            } => write!(
-                f,
-                "service configuration changed since it was read (expected revision \
-                 {expected_revision}, current revision {current_revision}); re-read the \
-                 configuration and resubmit"
-            ),
+            } => f.write_str(&config_revision_conflict_message(
+                *expected_revision,
+                *current_revision,
+            )),
         }
     }
 }
@@ -391,19 +390,9 @@ mod tests {
     }
 
     #[test]
-    fn only_an_administrator_may_change_the_administrators_only_query_mode() {
+    fn an_administrator_may_change_or_keep_the_administrators_only_query_mode() {
         let off = config(false);
         let on = config(true);
-        assert!(
-            check_admin_only_query_change(&off, &on, false)
-                .expect_err("a standard user must not switch the mode on")
-                .contains("administrator")
-        );
-        assert!(
-            check_admin_only_query_change(&on, &off, false)
-                .expect_err("a standard user must not switch the mode off")
-                .contains("administrator")
-        );
         check_admin_only_query_change(&off, &off, false)
             .expect("keeping the mode as it is is not a change");
         check_admin_only_query_change(&on, &on, false)

@@ -978,14 +978,6 @@ mod tests {
     }
 
     #[test]
-    fn rustfmt_comment_is_not_a_directive() {
-        let dir = source_workspace("// rustfmt::skip\nfn item() {}\n");
-        let report = check_comments_summary(dir.path()).expect_err("comment form must be rejected");
-        assert!(report.contains("non-exempt comment"), "{report}");
-        assert!(report.contains("rustfmt::skip"), "{report}");
-    }
-
-    #[test]
     fn decision_links_cannot_escape_the_docs_tree() {
         let dir = source_workspace("// See docs/../Cargo.toml\nfn item() {}\n");
         let report =

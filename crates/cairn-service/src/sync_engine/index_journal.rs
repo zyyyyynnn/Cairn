@@ -9,11 +9,12 @@
 //! read-only queries and an enable/disable toggle without destructive clear or edit operations.
 
 use cairn_core::property_store::SourceId;
-use cairn_protocol::status::{IndexJournalEntry, IndexJournalStatus, JournalChangeKind};
+use cairn_protocol::status::{
+    INDEX_JOURNAL_MAX_BYTES, INDEX_JOURNAL_MAX_ENTRIES, IndexJournalEntry, IndexJournalStatus,
+    JournalChangeKind,
+};
 use std::collections::VecDeque;
 
-pub const INDEX_JOURNAL_MAX_ENTRIES: usize = 200_000;
-pub const INDEX_JOURNAL_MAX_BYTES: usize = 32 * 1024 * 1024;
 const MAX_JOURNAL_QUERY_LIMIT: usize = 10_000;
 const ENTRY_GROWTH: usize = 4_096;
 const STRING_GROWTH: usize = 256 * 1024;

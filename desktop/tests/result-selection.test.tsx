@@ -2,8 +2,8 @@ import { expect, test } from "nsh/test";
 import type { SearchClient, SearchRow, SearchSnapshot } from "cairn-native";
 import type { ToastMessage } from "../components/ui/toast";
 import { SearchRows, type ResultRows } from "../src/search-rows";
-import { SearchTab, SELECT_ALL_LIMIT } from "../src/search-tab";
-import { MAX_REVEAL_TARGETS, resultCommands, resultMenu, revealTargets } from "../src/result-menu";
+import { SearchTab } from "../src/search-tab";
+import { resultCommands, resultMenu, revealTargets } from "../src/result-menu";
 import type { Confirmation } from "../components/panel";
 import { highlightSegments } from "../src/highlights";
 
@@ -66,9 +66,9 @@ test("ctrl+a selects only held rows, capped, without reading unheld rows", () =>
   const all = fakeRows(2500, new Set(Array.from({ length: 2500 }, (_, i) => i)));
   const tab = fictionalTab(all);
   const capped = tab.selectAllLoaded();
-  expect(capped).toEqual({ count: SELECT_ALL_LIMIT, truncated: true });
-  expect(tab.selectedIntervals()).toEqual([[0, SELECT_ALL_LIMIT - 1]]);
-  expect(tab.selectedCount()).toBe(SELECT_ALL_LIMIT);
+  expect(capped).toEqual({ count: 1000, truncated: true });
+  expect(tab.selectedIntervals()).toEqual([[0, 999]]);
+  expect(tab.selectedCount()).toBe(1000);
   expect(tab.selected()).toBe(0);
   expect(all.peekCalls).toEqual([]);
 
@@ -202,7 +202,6 @@ test("reveal targets keep the first row per parent folder", () => {
   const rows = [at("C:\\fictional\\a", "one.txt"), at("C:\\fictional\\a", "two.txt"),
     at("C:\\FICTIONAL\\A", "three.txt"), at("C:\\fictional\\b", "four.txt")];
   expect(revealTargets(rows).map(row => row.name)).toEqual(["one.txt", "four.txt"]);
-  expect(MAX_REVEAL_TARGETS).toBe(8);
 });
 
 test("reveal over the folder cap opens nothing and reports the limit", async () => {
@@ -484,6 +483,16 @@ test("re-selecting the current category refreshes with a reveal and keeps histor
   expect(tab.canBack()).toBe(false);
   expect(tab.reveal()).not.toBe(firstReveal);
   expect(tab.reveal()).not.toBeNull();
+  tab.close();
+});
+
+test("sorting clears the selection before replacement rows arrive", () => {
+  const tab = new SearchTab();
+  tab.result.set(fakeRows(3, new Set([0, 1, 2])));
+  tab.plainSelect(1);
+  tab.order("size");
+  expect(tab.selectedCount()).toBe(0);
+  expect(tab.selected()).toBe(-1);
   tab.close();
 });
 

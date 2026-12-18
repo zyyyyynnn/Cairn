@@ -6,8 +6,8 @@ import { binRows, SearchRows, type ResultRows } from "./search-rows";
 export const categories = ["all", "doc", "image", "audio", "video", "zip", "exe", "folder"] as const;
 export type Category = typeof categories[number] | "bin";
 export type MatchFlag = "caseSensitive" | "wholeWords" | "matchPath" | "regex" | "pinyin";
-export const SELECT_ALL_LIMIT = 1000;
-export const defaultBinSort: SortKey[] = [{ column: "modified", descending: true }];
+const SELECT_ALL_LIMIT = 1000;
+const defaultBinSort: SortKey[] = [{ column: "modified", descending: true }];
 export interface ResultTargets { target: SearchRow; rows: SearchRow[]; renameTarget?: SearchRow }
 /** Inclusive row indices in table order. */
 export type RowInterval = readonly [number, number];
@@ -307,13 +307,19 @@ export class SearchTab {
   order(column: SortKey["column"], extend = false) {
     const current = this.sort();
     const existing = current.find(key => key.column === column);
-    if (extend) {
-      if (!existing && current.length === 8) return;
-      this.sortState().set(existing ? current.map(key => key === existing ? { column, descending: !key.descending } : key)
-        : [...current, { column, descending: false }]);
+    if (extend && !existing && current.length === 8) return;
+    let next: SortKey[];
+    if (!extend) {
+      next = [{ column, descending: current.length === 1 && !!existing && !existing.descending }];
+    } else if (existing) {
+      next = current.map(key => key === existing ? { column, descending: !key.descending } : key);
     } else {
-      this.sortState().set([{ column, descending: current.length === 1 && !!existing && !existing.descending }]);
+      next = [...current, { column, descending: false }];
     }
+    batch(() => {
+      this.clearSelection();
+      this.sortState().set(next);
+    });
     if (this.location().category !== "bin") this.preferences?.updateTable({ sort: this.indexedSort() });
     this.schedule("inPlace");
   }

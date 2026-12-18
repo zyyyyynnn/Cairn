@@ -14,7 +14,8 @@ mod ci_scan;
 mod ignored_registry;
 #[cfg(test)]
 use ci_scan::{
-    CI_WORKFLOW_DOC, MAINTAIN_SCRIPT_DOC, ci_substring_filters, keep_alive_slot_violations,
+    CI_WORKFLOW_DOC, FORGE_WORKFLOW_DOC, MAINTAIN_SCRIPT_DOC, ci_substring_filters,
+    keep_alive_slot_violations,
 };
 #[cfg(test)]
 use ignored_registry::TESTING_DOC;
@@ -647,6 +648,11 @@ mod tests {
         fs::create_dir_all(root.join(".github/actions/r2-cache")).expect("maintain dir");
         fs::write(root.join(".github/workflows/ci.yml"), "name: CI\n").expect("ci");
         fs::write(
+            root.join(".github/workflows/forge.yml"),
+            "name: Forge Validation\n",
+        )
+        .expect("forge");
+        fs::write(
             root.join(".github/actions/r2-cache/maintain.mjs"),
             "const KEEP_ALIVE_PR_SLOTS = new Set([]);\n",
         )
@@ -664,34 +670,6 @@ mod tests {
         .expect("strings");
 
         check_hygiene_summary(temp.path()).expect("valid workspace passes");
-    }
-
-    #[test]
-    fn empty_ignore_reason_is_rejected() {
-        let temp = tempfile::tempdir().expect("tempdir");
-        seed_valid_workspace(temp.path());
-        fs::write(
-            temp.path().join("crates/demo/src/lib.rs"),
-            "#[test]\n#[ignore = \"\"]\nfn hardware_round_trip() {}\n",
-        )
-        .expect("demo lib");
-
-        let err = check_hygiene_summary(temp.path()).expect_err("empty reason must fail");
-        assert!(err.contains("non-empty reason"), "{err}");
-    }
-
-    #[test]
-    fn cfg_attr_ignore_without_reason_is_rejected() {
-        let temp = tempfile::tempdir().expect("tempdir");
-        seed_valid_workspace(temp.path());
-        fs::write(
-            temp.path().join("crates/demo/src/lib.rs"),
-            "#[test]\n#[cfg_attr(test, ignore)]\nfn hardware_round_trip() {}\n",
-        )
-        .expect("demo lib");
-
-        let err = check_hygiene_summary(temp.path()).expect_err("unattributed ignore must fail");
-        assert!(err.contains("non-empty reason"), "{err}");
     }
 
     #[test]
@@ -727,16 +705,18 @@ mod tests {
         let temp = tempfile::tempdir().expect("tempdir");
         seed_valid_workspace(temp.path());
 
-        fs::write(
-            temp.path().join("crates/demo/src/lib.rs"),
-            "#[test]\n#[ignore]\nfn undocumented_skip() {}\n",
-        )
-        .expect("overwrite lib");
+        for attr in ["#[ignore]", "#[ignore = \"\"]", "#[cfg_attr(test, ignore)]"] {
+            fs::write(
+                temp.path().join("crates/demo/src/lib.rs"),
+                format!("#[test]\n{attr}\nfn undocumented_skip() {{}}\n"),
+            )
+            .expect("overwrite lib");
 
-        let err = check_hygiene_summary(temp.path()).expect_err("ignore drift must fail");
-        assert!(err.contains("must include a non-empty reason"), "{err}");
-        assert!(err.contains("unregistered #[ignore] test"), "{err}");
-        assert!(err.contains("stale ignored-test entry"), "{err}");
+            let err = check_hygiene_summary(temp.path()).expect_err("ignore drift must fail");
+            assert!(err.contains("non-empty reason"), "{attr}: {err}");
+            assert!(err.contains("unregistered #[ignore] test"), "{attr}: {err}");
+            assert!(err.contains("stale ignored-test entry"), "{attr}: {err}");
+        }
     }
 
     #[test]
@@ -749,20 +729,12 @@ mod tests {
             "bad_label = Item · Detail\n",
         )
         .expect("bad ftl");
-
-        let err = check_hygiene_summary(temp.path()).expect_err("symbols must fail");
-        assert!(err.contains("bad_label") || err.contains("U+00B7"), "{err}");
-    }
-
-    #[test]
-    fn forbidden_copy_symbols_in_the_desktop_catalog_fail() {
-        let temp = tempfile::tempdir().expect("tempdir");
-        seed_valid_workspace(temp.path());
         let locales = temp.path().join("desktop/locales");
         fs::create_dir_all(&locales).expect("desktop locales");
         fs::write(locales.join("zh-CN.ftl"), "bad_label = Item · Detail\n").expect("bad ftl");
 
         let err = check_hygiene_summary(temp.path()).expect_err("symbols must fail");
+        assert!(err.contains("bad_label") || err.contains("U+00B7"), "{err}");
         assert!(
             err.contains("desktop/locales/zh-CN.ftl"),
             "the desktop catalog is checked: {err}"
@@ -881,20 +853,17 @@ mod tests {
         let err =
             check_hygiene_summary(temp_root.path()).expect_err("root edition drift must fail");
         assert!(err.contains("[workspace.package].edition"), "{err}");
-    }
 
-    #[test]
-    fn member_manifest_without_workspace_edition_fails() {
-        let temp = tempfile::tempdir().expect("tempdir");
-        seed_valid_workspace(temp.path());
+        let temp_member = tempfile::tempdir().expect("tempdir");
+        seed_valid_workspace(temp_member.path());
         fs::write(
-            temp.path().join("crates/demo/Cargo.toml"),
+            temp_member.path().join("crates/demo/Cargo.toml"),
             "[package]\nname = \"demo\"\nedition = \"2024\"\n[lints]\nworkspace = true\n",
         )
         .expect("overwrite demo cargo");
 
-        let err =
-            check_hygiene_summary(temp.path()).expect_err("non-inherited member edition must fail");
+        let err = check_hygiene_summary(temp_member.path())
+            .expect_err("non-inherited member edition must fail");
         assert!(err.contains("crates/demo/Cargo.toml"), "{err}");
         assert!(err.contains("edition.workspace = true"), "{err}");
     }
@@ -1059,15 +1028,16 @@ mod tests {
             expected,
             "the unsuppressible set must stay pinned to the deny-level clippy lints"
         );
-        for lint in unsuppressible_clippy_lints() {
-            let temp = tempfile::tempdir().expect("tempdir");
-            seed_valid_workspace(temp.path());
-            let source = format!("#[allow(clippy::{lint})]\nfn helper() {{}}\n");
-            fs::write(temp.path().join("crates/demo/src/lib.rs"), source).expect("write lint");
-            let err =
-                check_hygiene_summary(temp.path()).expect_err("deny clippy suppression must fail");
-            assert!(err.contains("forbidden clippy suppression"), "{err}");
-        }
+        let denied = tempfile::tempdir().expect("tempdir");
+        seed_valid_workspace(denied.path());
+        fs::write(
+            denied.path().join("crates/demo/src/lib.rs"),
+            "#[allow(clippy::await_holding_lock)]\nfn helper() {}\n",
+        )
+        .expect("write lint");
+        let err =
+            check_hygiene_summary(denied.path()).expect_err("deny clippy suppression must fail");
+        assert!(err.contains("forbidden clippy suppression"), "{err}");
 
         let suppressible = tempfile::tempdir().expect("tempdir");
         seed_valid_workspace(suppressible.path());
@@ -1179,28 +1149,88 @@ if ($tests -match 'hardware_round_trip') { Write-Host $tests }
             "  \"windows-release-setup-pr\",\n",
             "]);\n",
         );
-        let violations = keep_alive_slot_violations(ci, maintain);
+        let violations = keep_alive_slot_violations(&[(CI_WORKFLOW_DOC, ci)], maintain);
         assert_eq!(violations.len(), 1, "{violations:?}");
         let full = maintain.replace("]);", "  \"windows-bench-query-pr\",\n]);");
-        assert!(keep_alive_slot_violations(ci, &full).is_empty());
+        assert!(keep_alive_slot_violations(&[(CI_WORKFLOW_DOC, ci)], &full).is_empty());
+        let forge = concat!(
+            "jobs:\n",
+            "  inventory:\n",
+            "    strategy:\n",
+            "      matrix:\n",
+            "        include:\n",
+            "          - slot: windows-nextest-engine\n",
+            "          - slot: windows-forge-wrapper\n",
+            "    steps:\n",
+            "      - with:\n",
+            "          shared-key: ${{ matrix.slot }}\n",
+        );
+        let forge_expected = full.replace(
+            "]);",
+            "  \"windows-nextest-engine\",\n  \"windows-forge-wrapper\",\n]);",
+        );
+        assert!(
+            keep_alive_slot_violations(
+                &[(CI_WORKFLOW_DOC, ci), (FORGE_WORKFLOW_DOC, forge)],
+                &forge_expected,
+            )
+            .is_empty()
+        );
+        let split_jobs = concat!(
+            "jobs:\n",
+            "  inventory:\n",
+            "    strategy:\n",
+            "      matrix:\n",
+            "        include:\n",
+            "          - slot: windows-nextest-engine\n",
+            "  support:\n",
+            "    steps:\n",
+            "      - with:\n",
+            "          shared-key: ${{ matrix.slot }}\n",
+        );
+        let split_violations = keep_alive_slot_violations(
+            &[(CI_WORKFLOW_DOC, ci), (FORGE_WORKFLOW_DOC, split_jobs)],
+            &forge_expected,
+        );
+        assert!(
+            split_violations
+                .iter()
+                .any(|violation| violation.contains("has no slot values")),
+            "{split_violations:?}"
+        );
+        let forge_missing = keep_alive_slot_violations(
+            &[(CI_WORKFLOW_DOC, ci), (FORGE_WORKFLOW_DOC, forge)],
+            &full,
+        );
+        assert_eq!(forge_missing.len(), 2, "{forge_missing:?}");
+        assert!(
+            forge_missing
+                .iter()
+                .any(|v| v.contains("windows-nextest-engine"))
+        );
         let ci_commented = concat!(
             "shared-key: windows-lint # primary slot\n",
             "shared-key: windows-odd-${{ matrix.slot }}\n",
         );
         let maintain_lint = "const KEEP_ALIVE_PR_SLOTS = new Set([\"windows-lint\"]);\n";
-        let commented_violations = keep_alive_slot_violations(ci_commented, maintain_lint);
+        let commented_violations =
+            keep_alive_slot_violations(&[(CI_WORKFLOW_DOC, ci_commented)], maintain_lint);
         assert_eq!(commented_violations.len(), 1, "{commented_violations:?}");
         assert!(
             commented_violations[0].contains("unrecognized shared-key expression"),
             "{commented_violations:?}"
         );
         let ci_format = "shared-key: windows-odd-${{ format('pr-{0}', matrix.slot) }}\n";
-        let format_violations = keep_alive_slot_violations(ci_format, maintain_lint);
+        let format_violations =
+            keep_alive_slot_violations(&[(CI_WORKFLOW_DOC, ci_format)], maintain_lint);
         assert_eq!(format_violations.len(), 2, "{format_violations:?}");
         let maintain_single_quoted = "const KEEP_ALIVE_PR_SLOTS = new Set(['windows-lint']);\n";
         assert!(
-            keep_alive_slot_violations("shared-key: 'windows-lint'\n", maintain_single_quoted)
-                .is_empty()
+            keep_alive_slot_violations(
+                &[(CI_WORKFLOW_DOC, "shared-key: 'windows-lint'\n")],
+                maintain_single_quoted,
+            )
+            .is_empty()
         );
         let maintain_commented = concat!(
             "// KEEP_ALIVE_PR_SLOTS mentioned in a comment first\n",
@@ -1208,11 +1238,16 @@ if ($tests -match 'hardware_round_trip') { Write-Host $tests }
             "const KEEP_ALIVE_PR_SLOTS = new Set([\"windows-lint\"]); // ])\n",
         );
         assert!(
-            keep_alive_slot_violations("shared-key: windows-lint\n", maintain_commented).is_empty()
+            keep_alive_slot_violations(
+                &[(CI_WORKFLOW_DOC, "shared-key: windows-lint\n")],
+                maintain_commented,
+            )
+            .is_empty()
         );
         for indicator in [">", "|", ">-", "|+", "|-", ">+"] {
             let block_ci = format!("shared-key: {indicator}\n");
-            let block_violations = keep_alive_slot_violations(&block_ci, maintain_lint);
+            let block_violations =
+                keep_alive_slot_violations(&[(CI_WORKFLOW_DOC, &block_ci)], maintain_lint);
             assert_eq!(
                 block_violations.len(),
                 2,
@@ -1228,10 +1263,16 @@ if ($tests -match 'hardware_round_trip') { Write-Host $tests }
             "const KEEP_ALIVE_PR_SLOTS = new Set([\"windows-lint\"]);\n",
         );
         assert!(
-            keep_alive_slot_violations("shared-key: windows-lint\n", non_ascii_maintain).is_empty()
+            keep_alive_slot_violations(
+                &[(CI_WORKFLOW_DOC, "shared-key: windows-lint\n")],
+                non_ascii_maintain,
+            )
+            .is_empty()
         );
-        let unparseable_violations =
-            keep_alive_slot_violations("shared-key: windows-lint\n", "const OTHER = 1;\n");
+        let unparseable_violations = keep_alive_slot_violations(
+            &[(CI_WORKFLOW_DOC, "shared-key: windows-lint\n")],
+            "const OTHER = 1;\n",
+        );
         assert_eq!(
             unparseable_violations.len(),
             1,

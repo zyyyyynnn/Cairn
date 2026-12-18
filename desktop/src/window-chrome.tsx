@@ -79,10 +79,10 @@ export function WindowChrome(props: {
             <BrandChevron open={props.menuOpen} />
           </View>
         </MenuTrigger>
-        <MenuContent testID="brand-menu-content" minWidth={128} collisionPadding={8}>
-          <MenuSub><MenuSubTrigger testID="brand-theme">{props.label("settings_theme_label")}</MenuSubTrigger>
+        <MenuContent minWidth={128} collisionPadding={8}>
+          <MenuSub><MenuSubTrigger>{props.label("settings_theme_label")}</MenuSubTrigger>
             <MenuSubContent><Each of={["system", "light", "dark"] as const}>{item =>
-              <MenuRadioItem testID={"brand-theme-" + item()} value={item()} checked={settings.scheme() === item()} onSelect={() => settings.setScheme(item())}>
+              <MenuRadioItem value={item()} checked={settings.scheme() === item()} onSelect={() => settings.setScheme(item())}>
                 {props.label("settings_theme_" + item())}
               </MenuRadioItem>}</Each></MenuSubContent>
           </MenuSub>

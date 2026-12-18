@@ -24,17 +24,6 @@ env:
   CARGO_TERM_COLOR: always
   CARGO_INCREMENTAL: "0"
   CARGO_HTTP_MULTIPLEXING: "false"
-  NEXTEST_PROFILE: ci
-
-# Rust caches exclude root Cargo.toml from shared-key so version bumps keep external dependency caches hot.
-# Windows jobs use streaming Cloudflare R2 fixed-slot caches via cargo-cache (isolated main/pr tiers
-# covering toolchain, pre-unpacked Cargo sources, and target/ with SHA-256 workspace mtime restoration,
-# restored in parallel; the sources archive falls back to the newest verified snapshot when the lockfile
-# moved), and sccache over R2 shares crate-level compilation results across jobs and lockfiles. Without
-# R2 secrets the jobs fall back to Swatinem/rust-cache and build without sccache. setup-windows-rust
-# provides Defender exclusions and nextest.
-# PR release_* jobs use lto=off and opt-level=1; Benchmark / Query keeps opt-level=3 with lto=off on PRs;
-# merge_group and workflow_dispatch keep ThinLTO and opt-level=3.
 
 jobs:
   changes:
@@ -105,9 +94,11 @@ jobs:
               crates/cairn-service/Cargo.toml|crates/cairn-service/build.rs) engine=true; bench=true; packaging=true ;;
               crates/cairn-cli/Cargo.toml|crates/cairn-cli/build.rs|crates/cairn-worker/Cargo.toml|crates/cairn-worker/build.rs) engine=true; packaging=true ;;
               crates/cairn-setup/*) packaging=true; desktop_tests=true ;;
-              xtask/src/package.rs|xtask/src/package/*|xtask/src/signing.rs|xtask/src/versioning.rs|xtask/src/lib.rs|xtask/Cargo.toml|xtask/build.rs|crates/cairn-setup-bin/*|crates/cairn-install-guard/*) packaging=true ;;
+              xtask/src/package.rs|xtask/src/package/*|xtask/src/signing.rs|xtask/src/versioning.rs|xtask/src/lib.rs|crates/cairn-setup-bin/*|crates/cairn-install-guard/*) packaging=true ;;
+              xtask/Cargo.toml|xtask/build.rs) bench=true; packaging=true; desktop_tests=true ;;
               xtask/src/bench.rs) bench=true; tools=true ;;
-              xtask/src/main.rs) bench=true; packaging=true; tools=true ;;
+              xtask/src/main.rs) bench=true; packaging=true; tools=true; desktop_tests=true ;;
+              xtask/src/desktop_runner.rs|xtask/src/desktop_runner/*) tools=true; desktop_tests=true ;;
               xtask/*) tools=true ;;
               desktop/tests/*|desktop/*.test.ts) desktop_tests=true ;;
               desktop/*|crates/cairn-i18n/*|crates/cairn-app/*|crates/cairn-desktop/*|crates/cairn-host/*|assets/*) desktop=true ;;
@@ -208,11 +199,13 @@ jobs:
         uses: ./.github/actions/setup-windows-rust # zizmor: ignore[self-repository]
         with:
           install-nsh: "true"
+          install-forge: "true"
       - name: Setup Cargo cache
         uses: ./.github/actions/cargo-cache # zizmor: ignore[self-repository]
         with:
           shared-key: windows-lint
           fallback-keys: windows-test-desktop
+          enable-sccache: "false"
           r2-bucket: ${{ secrets.KACHE_R2_BUCKET }}
           r2-endpoint: ${{ secrets.KACHE_R2_ENDPOINT }}
           r2-access-key-id: ${{ secrets.KACHE_R2_ACCESS_KEY_ID }}
@@ -220,9 +213,9 @@ jobs:
       - name: Run R2 cache archive tests
         run: node --test .github/actions/r2-cache/r2-cache.test.mjs
       - name: Clippy lint
-        run: cargo clippy --workspace --all-targets --all-features -- -D warnings
+        run: forge clippy --no-llvm-fallback --workspace --all-targets --all-features -- -D warnings
       - name: Rust documentation
-        run: cargo doc --workspace --all-features --no-deps
+        run: forge doc --no-llvm-fallback --workspace --all-features --no-deps
         env:
           RUSTDOCFLAGS: "-D warnings"
 
@@ -310,18 +303,19 @@ jobs:
       - name: Setup Windows Rust environment
         uses: ./.github/actions/setup-windows-rust # zizmor: ignore[self-repository]
         with:
-          install-nextest: "true"
+          install-forge: "true"
       - name: Setup Cargo cache
         uses: ./.github/actions/cargo-cache # zizmor: ignore[self-repository]
         with:
           shared-key: windows-test-engine
           fallback-keys: windows-test-service-worker,windows-lint
+          enable-sccache: "false"
           r2-bucket: ${{ secrets.KACHE_R2_BUCKET }}
           r2-endpoint: ${{ secrets.KACHE_R2_ENDPOINT }}
           r2-access-key-id: ${{ secrets.KACHE_R2_ACCESS_KEY_ID }}
           r2-secret-access-key: ${{ secrets.KACHE_R2_SECRET_ACCESS_KEY }}
       - name: Run engine tests
-        run: cargo nextest run -p cairn-protocol -p cairn-core -p cairn-ntfs -p cairn-content -p cairn-client -p cairn-worker
+        run: forge test --fast --no-llvm-fallback --no-fail-fast -p cairn-protocol -p cairn-core -p cairn-ntfs -p cairn-content -p cairn-client -p cairn-worker
 
   test-service:
     name: Test / Service & Tooling
@@ -337,12 +331,13 @@ jobs:
       - name: Setup Windows Rust environment
         uses: ./.github/actions/setup-windows-rust # zizmor: ignore[self-repository]
         with:
-          install-nextest: "true"
+          install-forge: "true"
       - name: Setup Cargo cache
         uses: ./.github/actions/cargo-cache # zizmor: ignore[self-repository]
         with:
           shared-key: windows-test-service-worker
           fallback-keys: windows-test-engine
+          enable-sccache: "false"
           r2-bucket: ${{ secrets.KACHE_R2_BUCKET }}
           r2-endpoint: ${{ secrets.KACHE_R2_ENDPOINT }}
           r2-access-key-id: ${{ secrets.KACHE_R2_ACCESS_KEY_ID }}
@@ -357,18 +352,15 @@ jobs:
           $ErrorActionPreference = 'Stop'
 
           function Get-XtaskFeatureArgs {
-            $names = @()
+            $names = @('xtask/desktop-tests')
             if ($env:RUN_BENCH -eq 'true') { $names += 'xtask/bench' }
             if ($env:RUN_PACKAGE -eq 'true') { $names += 'xtask/package' }
-            if ($names.Count -gt 0) {
-              return @('--features', ($names -join ','))
-            }
-            return @()
+            return @('--features', ($names -join ','))
           }
 
           if ($env:RUN_ENGINE -ne 'true') {
-            $xtaskArgs = @('nextest', 'run', '-p', 'xtask') + @(Get-XtaskFeatureArgs)
-            & cargo @xtaskArgs
+            $forgeArgs = @('test', '--fast', '--no-llvm-fallback', '--no-fail-fast', '-p', 'xtask') + @(Get-XtaskFeatureArgs)
+            & forge @forgeArgs
             if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
             exit 0
           }
@@ -378,7 +370,7 @@ jobs:
 
           Write-Host "::group::Build worker binary"
           try {
-            cargo build -p cairn-worker --bin CairnWorker
+            forge build --no-llvm-fallback -p cairn-worker --bin CairnWorker
             if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
             if (-not (Test-Path -LiteralPath 'target\debug\CairnWorker.exe')) {
               throw "CairnWorker.exe was not produced at target\debug\CairnWorker.exe."
@@ -388,18 +380,10 @@ jobs:
             Write-Host "::endgroup::"
           }
 
-          Write-Host "::group::Build service and tooling test binaries"
-          try {
-            cargo nextest run @servicePackages @xtaskFeatureArgs --no-run
-            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          }
-          finally {
-            Write-Host "::endgroup::"
-          }
-
           Write-Host "::group::Run service and tooling tests"
           try {
-            cargo nextest run @servicePackages @xtaskFeatureArgs
+            $forgeArgs = @('test', '--fast', '--no-llvm-fallback', '--no-fail-fast') + $servicePackages + $xtaskFeatureArgs
+            & forge @forgeArgs
             if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           }
           finally {
@@ -421,34 +405,29 @@ jobs:
         uses: ./.github/actions/setup-windows-rust # zizmor: ignore[self-repository]
         with:
           install-nsh: "true"
-          install-nextest: "true"
+          install-forge: "true"
       - name: Setup Cargo cache
         uses: ./.github/actions/cargo-cache # zizmor: ignore[self-repository]
         with:
           shared-key: windows-test-desktop
           fallback-keys: windows-lint
+          enable-sccache: "false"
           r2-bucket: ${{ secrets.KACHE_R2_BUCKET }}
           r2-endpoint: ${{ secrets.KACHE_R2_ENDPOINT }}
           r2-access-key-id: ${{ secrets.KACHE_R2_ACCESS_KEY_ID }}
           r2-secret-access-key: ${{ secrets.KACHE_R2_SECRET_ACCESS_KEY }}
       - name: Run desktop and setup tests
         run: >-
-          cargo nextest run -p cairn-i18n -p cairn-desktop -p cairn-native -p cairn-maintenance
+          forge test --fast --no-llvm-fallback --no-fail-fast
+          -p cairn-i18n -p cairn-desktop -p cairn-native -p cairn-maintenance
           -p cairn-host -p cairn-setup -p cairn-app -p nsh-icon --features cairn-setup/gui
-      - name: Check desktop types and native bindings
-        working-directory: desktop
-        run: nsh check
 
-  test-desktop-fixtures:
-    name: Test / Desktop Fixtures (${{ matrix.shard }}/3)
+  check-desktop:
+    name: Check / Desktop Bindings
     needs: changes
     if: needs.changes.outputs.docs_only != 'true' && needs.changes.outputs.run_desktop_tests == 'true'
     runs-on: windows-latest
     timeout-minutes: 30
-    strategy:
-      fail-fast: false
-      matrix:
-        shard: [1, 2, 3]
     steps:
       - name: Checkout repository
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
@@ -461,11 +440,48 @@ jobs:
       - name: Setup Cargo cache
         uses: ./.github/actions/cargo-cache # zizmor: ignore[self-repository]
         with:
-          shared-key: windows-test-desktop-fixtures
+          shared-key: windows-check-desktop
+          target-dir: target/bindings
+          extra-target-paths: desktop/.nsh/rust-describe
+          r2-bucket: ${{ secrets.KACHE_R2_BUCKET }}
+          r2-endpoint: ${{ secrets.KACHE_R2_ENDPOINT }}
+          r2-access-key-id: ${{ secrets.KACHE_R2_ACCESS_KEY_ID }}
+          r2-secret-access-key: ${{ secrets.KACHE_R2_SECRET_ACCESS_KEY }}
+      - name: Check desktop types and native bindings
+        working-directory: desktop
+        env:
+          CARGO_TARGET_DIR: ${{ github.workspace }}/target/bindings
+        shell: pwsh
+        run: |
+          if (-not (Test-Path -LiteralPath '.nsh/rust-describe/Cargo.lock')) {
+            nsh build
+            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          }
+          nsh check
+
+  test-desktop-ui:
+    name: Test / Desktop UI
+    needs: changes
+    if: needs.changes.outputs.docs_only != 'true' && needs.changes.outputs.run_desktop_tests == 'true'
+    runs-on: windows-latest
+    timeout-minutes: 20
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+      - name: Setup Windows Rust environment
+        uses: ./.github/actions/setup-windows-rust # zizmor: ignore[self-repository]
+        with:
+          install-nsh: "true"
+      - name: Setup Cargo cache
+        uses: ./.github/actions/cargo-cache # zizmor: ignore[self-repository]
+        with:
+          shared-key: windows-test-desktop-ui
           target-dir: desktop/target
-          extra-target-paths: desktop/.nsh/rust
-          save-cache: ${{ matrix.shard == 1 }}
-          save-compiler-cache: ${{ matrix.shard == 2 }}
+          extra-target-paths: desktop/.nsh/rust,target/debug
+          # NSH validates .built host records against the compiler environment; toggling RUSTC_WRAPPER invalidates them.
+          enable-sccache: "true"
           r2-bucket: ${{ secrets.KACHE_R2_BUCKET }}
           r2-endpoint: ${{ secrets.KACHE_R2_ENDPOINT }}
           r2-access-key-id: ${{ secrets.KACHE_R2_ACCESS_KEY_ID }}
@@ -475,34 +491,8 @@ jobs:
         run: |
           $ErrorActionPreference = 'Stop'
           Copy-Item -LiteralPath '.github/nsh-fixture-cargo.toml' -Destination (Join-Path $env:CARGO_HOME 'config.toml')
-      - name: Run desktop fixtures on Windows
-        working-directory: desktop
-        shell: pwsh
-        env:
-          FIXTURE_SHARD: ${{ matrix.shard }}
-        run: |
-          $shard = [int]$env:FIXTURE_SHARD
-          $pinned = @{
-            'about.test.tsx'              = 2
-            'update-clicks.test.tsx'      = 2
-            'setup.test.tsx'              = 2
-            'management-dialogs.test.tsx' = 3
-            'index-settings.test.tsx'     = 3
-            'source-scope.test.tsx'       = 3
-          }
-          $all = Get-ChildItem tests -File | Where-Object { $_.Name.EndsWith('.test.ts') -or $_.Name.EndsWith('.test.tsx') } | Sort-Object Name
-          if (!$all) { throw 'No NSH fixture tests found' }
-          $files = @($all | Where-Object {
-            $assigned = if ($pinned.ContainsKey($_.Name)) { $pinned[$_.Name] } else { 1 }
-            $assigned -eq $shard
-          })
-          if (!$files) { throw "No NSH fixture tests assigned to shard $shard" }
-          Write-Host "Shard $shard running $($files.Count) file(s): $(($files | ForEach-Object Name) -join ', ')"
-          foreach ($file in $files) {
-            $runner = @(if ($file.Name -ne 'update-clicks.test.tsx') { '--target', 'windows' })
-            nsh test $file.FullName @runner
-            if ($LASTEXITCODE) { exit $LASTEXITCODE }
-          }
+      - name: Run desktop fixtures, synthetic integration, and Win32 smoke
+        run: cargo xtask-desktop --all
 
   bench_query:
     name: Benchmark / Query
@@ -512,6 +502,7 @@ jobs:
     timeout-minutes: 20
     env:
       CARGO_PROFILE_RELEASE_LTO: ${{ github.event_name == 'pull_request' && 'off' || 'thin' }}
+      FORGE_LTO: ${{ github.event_name == 'pull_request' && '0' || '1' }}
     steps:
       - name: Checkout repository
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
@@ -519,11 +510,14 @@ jobs:
           persist-credentials: false
       - name: Setup Windows Rust environment
         uses: ./.github/actions/setup-windows-rust # zizmor: ignore[self-repository]
+        with:
+          install-forge: "true"
       - name: Setup Cargo cache
         uses: ./.github/actions/cargo-cache # zizmor: ignore[self-repository]
         with:
           shared-key: windows-bench-query-${{ github.event_name == 'pull_request' && 'pr' || 'main' }}
           fallback-keys: ${{ github.event_name == 'pull_request' && 'windows-release-engine-pr,windows-release-engine-main' || 'windows-release-engine-main' }}
+          enable-sccache: "false"
           r2-bucket: ${{ secrets.KACHE_R2_BUCKET }}
           r2-endpoint: ${{ secrets.KACHE_R2_ENDPOINT }}
           r2-access-key-id: ${{ secrets.KACHE_R2_ACCESS_KEY_ID }}
@@ -532,14 +526,14 @@ jobs:
         shell: pwsh
         run: |
           $ErrorActionPreference = 'Stop'
-          cargo build --release -p xtask --features bench
+          forge build --no-llvm-fallback --locked --release -p xtask --features bench
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           & ".\target\release\CairnXtask.exe" bench-query --check
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
   test:
     name: Domain & System Test Suite
-    needs: [changes, test-engine, test-service, test-desktop, test-desktop-fixtures, bench_query]
+    needs: [changes, test-engine, test-service, test-desktop, check-desktop, test-desktop-ui, bench_query]
     if: always() && !cancelled()
     runs-on: ubuntu-latest
     timeout-minutes: 5
@@ -556,7 +550,8 @@ jobs:
           ENGINE_RESULT: ${{ needs.test-engine.result }}
           SERVICE_RESULT: ${{ needs.test-service.result }}
           DESKTOP_RESULT: ${{ needs.test-desktop.result }}
-          DESKTOP_FIXTURES_RESULT: ${{ needs.test-desktop-fixtures.result }}
+          BINDINGS_RESULT: ${{ needs.check-desktop.result }}
+          DESKTOP_UI_RESULT: ${{ needs.test-desktop-ui.result }}
           BENCH_RESULT: ${{ needs.bench_query.result }}
         run: |
           set -euo pipefail
@@ -584,8 +579,12 @@ jobs:
             echo "Desktop tests did not succeed."
             exit 1
           fi
-          if [[ "$RUN_DESKTOP_TESTS" == "true" && "$DESKTOP_FIXTURES_RESULT" != "success" ]]; then
-            echo "Desktop fixture tests did not succeed."
+          if [[ "$RUN_DESKTOP_TESTS" == "true" && "$BINDINGS_RESULT" != "success" ]]; then
+            echo "Desktop binding checks did not succeed."
+            exit 1
+          fi
+          if [[ "$RUN_DESKTOP_TESTS" == "true" && "$DESKTOP_UI_RESULT" != "success" ]]; then
+            echo "Desktop UI tests did not succeed."
             exit 1
           fi
           if [[ "$RUN_ENGINE" != "true" && "$RUN_DESKTOP_TESTS" != "true" && "$RUN_TOOLS" != "true" && "$RUN_BENCH" != "true" ]]; then
@@ -602,6 +601,7 @@ jobs:
     env:
       CARGO_PROFILE_RELEASE_LTO: ${{ github.event_name == 'pull_request' && 'off' || 'thin' }}
       CARGO_PROFILE_RELEASE_OPT_LEVEL: ${{ github.event_name == 'pull_request' && '1' || '3' }}
+      FORGE_LTO: ${{ github.event_name == 'pull_request' && '0' || '1' }}
     steps:
       - name: Checkout repository
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
@@ -609,17 +609,20 @@ jobs:
           persist-credentials: false
       - name: Setup Windows Rust environment
         uses: ./.github/actions/setup-windows-rust # zizmor: ignore[self-repository]
+        with:
+          install-forge: "true"
       - name: Setup Cargo cache
         uses: ./.github/actions/cargo-cache # zizmor: ignore[self-repository]
         with:
           shared-key: windows-release-engine-${{ github.event_name == 'pull_request' && 'pr' || 'main' }}
           fallback-keys: windows-release-app-${{ github.event_name == 'pull_request' && 'pr' || 'main' }}
+          enable-sccache: "false"
           r2-bucket: ${{ secrets.KACHE_R2_BUCKET }}
           r2-endpoint: ${{ secrets.KACHE_R2_ENDPOINT }}
           r2-access-key-id: ${{ secrets.KACHE_R2_ACCESS_KEY_ID }}
           r2-secret-access-key: ${{ secrets.KACHE_R2_SECRET_ACCESS_KEY }}
       - name: Build engine release binaries
-        run: cargo build --release -p cairn-service -p cairn-cli -p cairn-worker
+        run: forge build --no-llvm-fallback --locked --release -p cairn-service -p cairn-cli -p cairn-worker
       - name: Upload engine binaries
         if: needs.changes.outputs.run_package == 'true'
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
@@ -641,6 +644,7 @@ jobs:
     env:
       CARGO_PROFILE_RELEASE_LTO: ${{ github.event_name == 'pull_request' && 'off' || 'thin' }}
       CARGO_PROFILE_RELEASE_OPT_LEVEL: ${{ github.event_name == 'pull_request' && '1' || '3' }}
+      FORGE_LTO: ${{ github.event_name == 'pull_request' && '0' || '1' }}
     steps:
       - name: Checkout repository
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
@@ -650,17 +654,19 @@ jobs:
         uses: ./.github/actions/setup-windows-rust # zizmor: ignore[self-repository]
         with:
           install-nsh: "true"
+          install-forge: "true"
       - name: Setup Cargo cache
         uses: ./.github/actions/cargo-cache # zizmor: ignore[self-repository]
         with:
           shared-key: windows-release-app-${{ github.event_name == 'pull_request' && 'pr' || 'main' }}
           fallback-keys: windows-release-setup-${{ github.event_name == 'pull_request' && 'pr' || 'main' }}
+          enable-sccache: "false"
           r2-bucket: ${{ secrets.KACHE_R2_BUCKET }}
           r2-endpoint: ${{ secrets.KACHE_R2_ENDPOINT }}
           r2-access-key-id: ${{ secrets.KACHE_R2_ACCESS_KEY_ID }}
           r2-secret-access-key: ${{ secrets.KACHE_R2_SECRET_ACCESS_KEY }}
       - name: Build desktop application binary
-        run: cargo build --release -p cairn-app
+        run: forge build --no-llvm-fallback --locked --release -p cairn-app
       - name: Upload desktop application binary
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         with:
@@ -681,6 +687,7 @@ jobs:
     env:
       CARGO_PROFILE_RELEASE_LTO: ${{ github.event_name == 'pull_request' && 'off' || 'thin' }}
       CARGO_PROFILE_RELEASE_OPT_LEVEL: ${{ github.event_name == 'pull_request' && '1' || '3' }}
+      FORGE_LTO: ${{ github.event_name == 'pull_request' && '0' || '1' }}
     steps:
       - name: Checkout repository
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
@@ -690,11 +697,13 @@ jobs:
         uses: ./.github/actions/setup-windows-rust # zizmor: ignore[self-repository]
         with:
           install-nsh: "true"
+          install-forge: "true"
       - name: Setup Cargo cache
         uses: ./.github/actions/cargo-cache # zizmor: ignore[self-repository]
         with:
           shared-key: windows-release-${{ matrix.group == 'both' && 'setup-pr' || matrix.group == 'setup' && 'setup-main' || 'uninstall-main' }}
           fallback-keys: windows-release-${{ matrix.group == 'both' && 'app-pr' || matrix.group == 'setup' && 'app-main' || 'setup-main' }}
+          enable-sccache: "false"
           r2-bucket: ${{ secrets.KACHE_R2_BUCKET }}
           r2-endpoint: ${{ secrets.KACHE_R2_ENDPOINT }}
           r2-access-key-id: ${{ secrets.KACHE_R2_ACCESS_KEY_ID }}
@@ -710,6 +719,8 @@ jobs:
     if: needs.changes.outputs.docs_only != 'true' && needs.changes.outputs.run_package == 'true'
     runs-on: windows-latest
     timeout-minutes: 20
+    env:
+      FORGE_LTO: "0"
     steps:
       - name: Checkout repository
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
@@ -717,11 +728,14 @@ jobs:
           persist-credentials: false
       - name: Setup Windows Rust environment
         uses: ./.github/actions/setup-windows-rust # zizmor: ignore[self-repository]
+        with:
+          install-forge: "true"
       - name: Setup Cargo cache
         uses: ./.github/actions/cargo-cache # zizmor: ignore[self-repository]
         with:
           shared-key: windows-release-package-test-${{ github.event_name == 'pull_request' && 'pr' || 'main' }}
           fallback-keys: ${{ github.event_name == 'pull_request' && 'windows-release-package-test-main,windows-test-service-worker' || 'windows-test-service-worker' }}
+          enable-sccache: "false"
           r2-bucket: ${{ secrets.KACHE_R2_BUCKET }}
           r2-endpoint: ${{ secrets.KACHE_R2_ENDPOINT }}
           r2-access-key-id: ${{ secrets.KACHE_R2_ACCESS_KEY_ID }}
@@ -730,9 +744,9 @@ jobs:
         shell: pwsh
         run: |
           $ErrorActionPreference = 'Stop'
-          $json = cargo test --profile release-fast -p xtask --features package --lib --no-run --message-format=json
+          $json = forge test --no-llvm-fallback --profile release-fast -p xtask --features package --lib --no-run --message-format=json
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          $packageTest = $json | ForEach-Object { $_ | ConvertFrom-Json } | Where-Object {
+          $packageTest = $json | Where-Object { $_.TrimStart().StartsWith('{') } | ForEach-Object { $_ | ConvertFrom-Json } | Where-Object {
             $_.reason -eq 'compiler-artifact' -and $_.executable -and $_.profile.test -eq $true -and $_.target.name -eq 'xtask'
           } | Select-Object -Last 1
           if (-not $packageTest) { throw "The installer test binary was not produced." }

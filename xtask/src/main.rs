@@ -10,6 +10,8 @@
 mod bench;
 mod changelog_check;
 mod comment_check;
+#[cfg(feature = "desktop-tests")]
+mod desktop_runner;
 mod docs_check;
 mod forge;
 mod gate_common;
@@ -79,9 +81,12 @@ enum Commands {
         /// Continue after a failed top-level command.
         #[arg(long, default_value_t = false)]
         keep_going: bool,
-        /// Skip cargo test.
+        /// Skip test execution.
         #[arg(long, default_value_t = false)]
         skip_tests: bool,
+        /// Use Cargo for the worker build and tests, with nextest when available.
+        #[arg(long, default_value_t = false)]
+        cargo: bool,
         /// Show individual passing tests instead of concise summary output.
         #[arg(short = 'v', long, default_value_t = false)]
         verbose: bool,
@@ -130,6 +135,9 @@ enum Commands {
     },
     /// Run the isolated Forge development workflow
     Forge(forge::ForgeArgs),
+    /// Run desktop tests (defaults to headless fixtures)
+    #[cfg(feature = "desktop-tests")]
+    TestDesktop(desktop_runner::DesktopTestArgs),
     /// Package the NSH setup (CairnSetup.exe), WiX MSI, and SHA256 checksums
     #[cfg(feature = "package")]
     Package {
@@ -501,25 +509,59 @@ fn package_target_args(packages: &[String]) -> Vec<String> {
     args
 }
 
-fn run_cargo(workspace: &Path, mode: OutputMode, args: &[String]) -> Result<(), String> {
+fn run_tool(
+    mut command: Command,
+    mode: OutputMode,
+    name: &str,
+    args: &[String],
+) -> Result<(), String> {
     io::stdout()
         .flush()
-        .map_err(|error| format!("could not flush stdout before cargo: {error}"))?;
-    let cargo = env::var_os("CARGO").unwrap_or_else(|| OsString::from("cargo"));
-    let status = Command::new(cargo)
+        .map_err(|error| format!("could not flush stdout before {name}: {error}"))?;
+    let status = command
         .args(args)
-        .current_dir(workspace)
         .env("CARGO_TERM_COLOR", mode.cargo_color_arg())
         .stdin(Stdio::inherit())
         .stdout(Stdio::inherit())
         .stderr(Stdio::inherit())
         .status()
-        .map_err(|error| format!("could not run cargo {}: {error}", args.join(" ")))?;
+        .map_err(|error| format!("could not run {name} {}: {error}", args.join(" ")))?;
     if status.success() {
         Ok(())
     } else {
-        Err(format!("cargo {} exited with {status}", args.join(" ")))
+        Err(format!("{name} {} exited with {status}", args.join(" ")))
     }
+}
+
+fn run_cargo(workspace: &Path, mode: OutputMode, args: &[String]) -> Result<(), String> {
+    let cargo = env::var_os("CARGO").unwrap_or_else(|| OsString::from("cargo"));
+    let mut command = Command::new(cargo);
+    command.current_dir(workspace);
+    run_tool(command, mode, "cargo", args)
+}
+
+fn run_forge(
+    workspace: &Path,
+    home: &Path,
+    mode: OutputMode,
+    args: &[String],
+) -> Result<(), String> {
+    let command = forge::base_command(workspace, home, None)?;
+    run_tool(command, mode, "forge", args)
+}
+
+fn verify_forge_test_args(packages: &[String], verbose: bool) -> Vec<String> {
+    let mut args = vec![
+        "test".to_string(),
+        "--fast".to_string(),
+        "--no-llvm-fallback".to_string(),
+    ];
+    if verbose {
+        args.push("--no-capture".to_string());
+    }
+    args.extend(package_target_args(packages));
+    args.push("--all-features".to_string());
+    args
 }
 
 fn verify_test_args(packages: &[String], use_nextest: bool, verbose: bool) -> Vec<String> {
@@ -544,16 +586,6 @@ fn service_tests_selected(packages: &[String]) -> bool {
     packages.is_empty() || packages.iter().any(|package| package == "cairn-service")
 }
 
-fn worker_prebuild_args() -> Vec<String> {
-    vec![
-        "build".to_string(),
-        "-p".to_string(),
-        "cairn-worker".to_string(),
-        "--bin".to_string(),
-        "CairnWorker".to_string(),
-    ]
-}
-
 fn has_cargo_nextest(workspace: &Path) -> bool {
     let cargo = env::var_os("CARGO").unwrap_or_else(|| OsString::from("cargo"));
     Command::new(cargo)
@@ -571,6 +603,7 @@ fn run_verify(
     packages: Vec<String>,
     keep_going: bool,
     skip_tests: bool,
+    force_cargo: bool,
     verbose: bool,
 ) -> bool {
     let mode = OutputMode::from_env();
@@ -583,6 +616,12 @@ fn run_verify(
     let prebuild_worker = !skip_tests && service_tests_selected(&packages);
     let total = 3 + usize::from(!skip_tests) + usize::from(prebuild_worker);
     let mut runner = StepRunner::new(mode, total);
+
+    let forge_home = if !skip_tests && !force_cargo {
+        forge::discover_forge_home(&workspace, None)
+    } else {
+        None
+    };
 
     let fmt_args = vec![
         "fmt".to_string(),
@@ -601,7 +640,8 @@ fn run_verify(
                 let res = gates_table(&workspace, mode);
                 (started.elapsed(), res)
             });
-            let nextest_handle = scope.spawn(|| !skip_tests && has_cargo_nextest(&workspace));
+            let nextest_handle = scope
+                .spawn(|| !skip_tests && forge_home.is_none() && has_cargo_nextest(&workspace));
             let fmt_out = fmt_handle.join().unwrap_or_else(|_| {
                 (
                     std::time::Duration::ZERO,
@@ -662,30 +702,59 @@ fn run_verify(
     }
 
     if prebuild_worker {
-        let prebuild_args = worker_prebuild_args();
-        let prebuild_repro = format!("cargo {}", prebuild_args.join(" "));
-        let prebuild = runner.run_step(
-            "worker-prebuild",
-            "CairnWorker built",
-            Some(prebuild_repro),
-            || run_cargo(&workspace, mode, &prebuild_args),
-        );
+        let prebuild = if let Some(home) = &forge_home {
+            let args = vec![
+                "build".to_string(),
+                "--no-llvm-fallback".to_string(),
+                "-p".to_string(),
+                "cairn-worker".to_string(),
+                "--bin".to_string(),
+                "CairnWorker".to_string(),
+            ];
+            let repro = format!("forge {}", args.join(" "));
+            runner.run_step(
+                "worker-prebuild",
+                "CairnWorker built (forge)",
+                Some(repro),
+                || run_forge(&workspace, home, mode, &args),
+            )
+        } else {
+            let args = vec![
+                "build".to_string(),
+                "-p".to_string(),
+                "cairn-worker".to_string(),
+                "--bin".to_string(),
+                "CairnWorker".to_string(),
+            ];
+            let repro = format!("cargo {}", args.join(" "));
+            runner.run_step("worker-prebuild", "CairnWorker built", Some(repro), || {
+                run_cargo(&workspace, mode, &args)
+            })
+        };
         if prebuild.is_err() && !keep_going {
             return runner.finish();
         }
     }
 
     if !skip_tests {
-        let test_args = verify_test_args(&packages, use_nextest, verbose);
-        let test_repro = format!("cargo {}", test_args.join(" "));
-        let runner_label = if use_nextest {
-            "nextest passed"
+        let tests = if let Some(home) = &forge_home {
+            let args = verify_forge_test_args(&packages, verbose);
+            let repro = format!("forge {}", args.join(" "));
+            runner.run_step("test", "forge fast tests passed", Some(repro), || {
+                run_forge(&workspace, home, mode, &args)
+            })
         } else {
-            "cargo test passed"
+            let test_args = verify_test_args(&packages, use_nextest, verbose);
+            let test_repro = format!("cargo {}", test_args.join(" "));
+            let runner_label = if use_nextest {
+                "nextest passed"
+            } else {
+                "cargo test passed"
+            };
+            runner.run_step("test", runner_label, Some(test_repro), || {
+                run_cargo(&workspace, mode, &test_args)
+            })
         };
-        let tests = runner.run_step("test", runner_label, Some(test_repro), || {
-            run_cargo(&workspace, mode, &test_args)
-        });
         if tests.is_err() && !keep_going {
             return runner.finish();
         }
@@ -767,9 +836,10 @@ fn main() -> ExitCode {
             packages,
             keep_going,
             skip_tests,
+            cargo,
             verbose,
         } => {
-            if run_verify(workspace, packages, keep_going, skip_tests, verbose) {
+            if run_verify(workspace, packages, keep_going, skip_tests, cargo, verbose) {
                 ExitCode::SUCCESS
             } else {
                 ExitCode::FAILURE
@@ -800,6 +870,13 @@ fn main() -> ExitCode {
             run_gate_command(&workspace, mode, "check-comments", &[&GATE_COMMENTS])
         }
         Commands::Forge(args) => finish_standalone(mode, "forge", None, args.run()),
+        #[cfg(feature = "desktop-tests")]
+        Commands::TestDesktop(args) => {
+            let workspace = Path::new(env!("CARGO_MANIFEST_DIR"))
+                .parent()
+                .expect("xtask workspace");
+            finish_standalone(mode, "test-desktop", Some(workspace), args.run(workspace))
+        }
         #[cfg(feature = "package")]
         Commands::Package { out_dir } => finish_standalone(
             mode,
@@ -836,7 +913,7 @@ fn main() -> ExitCode {
 
 #[cfg(test)]
 mod tests {
-    use super::{service_tests_selected, verify_test_args, worker_prebuild_args};
+    use super::{service_tests_selected, verify_forge_test_args, verify_test_args};
 
     #[test]
     fn worker_prebuild_scopes_to_service_test_selection() {
@@ -847,10 +924,43 @@ mod tests {
             "cairn-core".to_string(),
             "cairn-ntfs".to_string()
         ]));
-        let args = worker_prebuild_args();
-        assert_eq!(args.first().map(String::as_str), Some("build"));
-        assert!(args.iter().any(|arg| arg == "cairn-worker"), "{args:?}");
-        assert!(args.iter().any(|arg| arg == "CairnWorker"), "{args:?}");
+    }
+
+    #[test]
+    fn verify_forge_test_args_uses_fast_runner_without_llvm_fallback() {
+        assert_eq!(
+            verify_forge_test_args(&[], false),
+            vec![
+                "test",
+                "--fast",
+                "--no-llvm-fallback",
+                "--workspace",
+                "--all-features"
+            ]
+        );
+        assert_eq!(
+            verify_forge_test_args(&["cairn-core".to_string()], false),
+            vec![
+                "test",
+                "--fast",
+                "--no-llvm-fallback",
+                "-p",
+                "cairn-core",
+                "--all-features"
+            ]
+        );
+        assert_eq!(
+            verify_forge_test_args(&["cairn-core".to_string()], true),
+            vec![
+                "test",
+                "--fast",
+                "--no-llvm-fallback",
+                "--no-capture",
+                "-p",
+                "cairn-core",
+                "--all-features"
+            ]
+        );
     }
 
     #[test]

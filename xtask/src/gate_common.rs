@@ -276,15 +276,6 @@ mod tests {
     }
 
     #[test]
-    fn zero_counts_in_actual_are_ignored() {
-        let baseline: &[(&str, usize)] = &[("a.rs", 2)];
-        let actual = BTreeMap::from([("a.rs".to_string(), 0), ("b.rs".to_string(), 0)]);
-        let errors = zero_baseline_ratchet("thing", "fix it", &actual, baseline);
-        assert_eq!(errors.len(), 1);
-        assert!(errors[0].contains("stale ratchet entry"));
-    }
-
-    #[test]
     fn zero_baseline_ratchet_rejects_malformed_baselines() {
         let actual = BTreeMap::from([("a.rs".to_string(), 1)]);
         let duplicate: &[(&str, usize)] = &[("a.rs", 1), ("a.rs", 1)];
@@ -320,12 +311,13 @@ mod tests {
                 .any(|error| error.contains("dropped from baseline"))
         );
 
-        let errors = zero_baseline_ratchet("thing", "fix it", &BTreeMap::new(), baseline);
-        assert!(
-            errors
-                .iter()
-                .any(|error| error.contains("stale ratchet entry"))
-        );
+        let zero_actual = BTreeMap::from([
+            ("crates/a/src/lib.rs".to_string(), 0),
+            ("crates/b/src/lib.rs".to_string(), 0),
+        ]);
+        let errors = zero_baseline_ratchet("thing", "fix it", &zero_actual, baseline);
+        assert_eq!(errors.len(), 1);
+        assert!(errors[0].contains("stale ratchet entry"));
     }
 
     #[cfg(windows)]

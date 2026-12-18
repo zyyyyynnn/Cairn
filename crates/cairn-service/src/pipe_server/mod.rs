@@ -23,7 +23,7 @@ use cairn_protocol::message::{
     ERROR_CODE_INTERNAL_ERROR, ERROR_CODE_INVALID_REQUEST, ERROR_CODE_PROTOCOL_VERSION_MISMATCH,
     ERROR_CODE_QUERY_TOO_COMPLEX, ERROR_CODE_SESSION_EXPIRED, ERROR_CODE_TOO_MANY_WATCHERS,
     Envelope, IndexCursor, MAX_SORT_KEYS, MAX_WAIT_FOR_INDEX_CHANGE_MS, PIPE_NAME,
-    PROTOCOL_VERSION, ResponsePayload,
+    PROTOCOL_VERSION, ResponsePayload, folder_source_not_configured_message,
 };
 use serde::Serialize;
 use std::sync::Arc;
@@ -805,7 +805,7 @@ fn process_request(
                 },
                 Ok(false) => ResponsePayload::Error {
                     code: ERROR_CODE_INVALID_REQUEST,
-                    message: format!("folder source is not configured: {path}"),
+                    message: folder_source_not_configured_message(&path),
                 },
                 Err(message) => ResponsePayload::Error {
                     code: ERROR_CODE_INVALID_REQUEST,

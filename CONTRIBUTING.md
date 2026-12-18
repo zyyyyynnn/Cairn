@@ -11,7 +11,7 @@ Cairn is a local file search and indexing workbench for Windows built with Rust 
 
 ## Local Checks
 
-Run `cargo xtask verify` before submitting changes (`fmt`, repository gates, `clippy`, and workspace tests). Optional local caching works by setting `RUSTC_WRAPPER=sccache`. See [testing.md](docs/engineering/testing.md) for gate details, dev profiles, and elevated manual tests.
+Before submitting, run `cargo xtask verify` and `cargo xtask-desktop --all`. See the [testing guide](docs/engineering/testing.md) for Forge setup and tests that require elevation.
 
 ## Engineering Standards
 

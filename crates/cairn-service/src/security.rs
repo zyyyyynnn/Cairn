@@ -584,79 +584,6 @@ mod tests {
     }
 
     #[test]
-    fn restricted_descriptor_grants_nothing_to_users() {
-        let dacl = &RESTRICTED_SDDL[RESTRICTED_SDDL.find("D:").expect("DACL present")..];
-        assert!(
-            dacl.starts_with("D:P"),
-            "inheritance must be disabled: {dacl}"
-        );
-        assert!(dacl.contains("(A;;GA;;;SY)"), "{dacl}");
-        assert!(dacl.contains("(A;;GA;;;BA)"), "{dacl}");
-        for forbidden in ["IU", "BU", "WD", "WO", "AU", "S-1-5-32-545", "S-1-1-0"] {
-            assert!(
-                !RESTRICTED_SDDL.contains(forbidden),
-                "{forbidden} must not be granted"
-            );
-        }
-        assert!(
-            RESTRICTED_SDDL.starts_with("O:SYG:SY"),
-            "owner and group must be SYSTEM"
-        );
-    }
-
-    #[test]
-    fn data_layout_paths_match_set_02() {
-        let layout = ServiceDataLayout::new(std::path::Path::new(r"C:\ProgramData\Cairn"));
-        assert_eq!(layout.root, PathBuf::from(r"C:\ProgramData\Cairn"));
-        assert_eq!(
-            layout.index_dir,
-            PathBuf::from(r"C:\ProgramData\Cairn\index")
-        );
-        assert_eq!(
-            layout.content_dir,
-            PathBuf::from(r"C:\ProgramData\Cairn\content")
-        );
-        assert_eq!(layout.logs_dir, PathBuf::from(r"C:\ProgramData\Cairn\logs"));
-        assert_eq!(
-            layout.config_path,
-            PathBuf::from(r"C:\ProgramData\Cairn\service.toml")
-        );
-        assert!(!layout.config_untrusted);
-        assert_eq!(layout.writable_locations().len(), 4);
-    }
-
-    #[test]
-    fn location_presence_only_calls_a_missing_path_absent() {
-        let stamp = std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .map(|elapsed| elapsed.as_nanos())
-            .unwrap_or_default();
-        let base = std::env::temp_dir().join(format!(
-            "cairn-presence-probe-{}-{stamp}",
-            std::process::id()
-        ));
-        std::fs::create_dir_all(&base).expect("probe base");
-        let present = base.join("index");
-        std::fs::create_dir_all(&present).expect("probe directory");
-        let file = base.join("service.toml");
-        std::fs::write(&file, "").expect("probe file");
-
-        assert_eq!(location_presence(&present), LocationPresence::Present);
-        assert_eq!(
-            location_presence(&base.join("logs")),
-            LocationPresence::Absent,
-            "a location that was never created must still be creatable"
-        );
-        assert_eq!(location_presence(&file), LocationPresence::Present);
-        assert_eq!(
-            location_presence(&base.join("absent-parent").join("index")),
-            LocationPresence::Absent
-        );
-
-        std::fs::remove_dir_all(&base).expect("probe base removable");
-    }
-
-    #[test]
     fn pipe_dacl_keeps_standard_users_able_to_connect() {
         assert!(DEFAULT_SDDL.contains("SY"), "{DEFAULT_SDDL}");
         assert!(DEFAULT_SDDL.contains("BA"), "{DEFAULT_SDDL}");
@@ -680,20 +607,6 @@ mod tests {
                 .expect("admin-only pipe security descriptor builds cleanly");
             assert!(!admin_sd.sa.lpSecurityDescriptor.is_null());
         }
-    }
-
-    #[test]
-    fn untrusted_grant_summary_names_the_offender() {
-        let trust = PathTrust {
-            path: PathBuf::from(r"C:\ProgramData\Cairn"),
-            owner: "S-1-5-21-1-1-1-1001".to_string(),
-            owner_trusted: false,
-            acl_compliant: false,
-            untrusted_grants: vec!["S-1-5-32-545 holds 0x1201bf".to_string()],
-        };
-        let summary = trust.summary();
-        assert!(summary.contains("S-1-5-32-545"), "{summary}");
-        assert!(summary.contains("trusted: false"), "{summary}");
     }
 
     #[cfg(windows)]

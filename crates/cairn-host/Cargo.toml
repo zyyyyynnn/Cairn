@@ -14,9 +14,9 @@ setup = []
 nsh-core.workspace = true
 
 [target.'cfg(windows)'.dependencies]
-nsh-base = { version = "=0.10.0", default-features = false }
-nsh-engine = { version = "=0.10.0", default-features = false }
-nsh-platform-windows = { version = "=0.10.0", default-features = false, features = ["js", "svg"] }
+nsh-base = { version = "=0.10.1", default-features = false }
+nsh-engine = { version = "=0.10.1", default-features = false }
+nsh-platform-windows = { version = "=0.10.1", default-features = false, features = ["js", "svg"] }
 nsh-icon.workspace = true
 
 [build-dependencies]

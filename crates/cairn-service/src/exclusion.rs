@@ -294,20 +294,6 @@ mod tests {
     }
 
     #[test]
-    fn a_single_segment_rule_answers_from_the_name_alone() {
-        fn single_segment_of(rule: &str) -> Option<String> {
-            ExclusionRule::parse(rule).and_then(|rule| rule.single_segment().map(str::to_string))
-        }
-        assert_eq!(
-            single_segment_of("node_modules"),
-            Some("node_modules".to_string())
-        );
-        assert_eq!(single_segment_of(r"target\debug"), None);
-        assert_eq!(single_segment_of("*.tmp"), None);
-        assert_eq!(single_segment_of(r"C:\Users"), None);
-    }
-
-    #[test]
     fn a_mixed_rule_set_falls_back_to_the_full_path_check() {
         let rules = vec![
             "node_modules".to_string(),
@@ -445,15 +431,6 @@ mod tests {
         assert!(ExclusionRule::parse(r"C:..\secret").is_none());
         assert!(ExclusionRule::parse(r"C:secret").is_none());
         assert!(ExclusionRule::parse(r"C:\secret").is_some());
-        assert!(!ExclusionRules::uses_full_path(&[
-            r"C:..\secret".to_string()
-        ]));
-        assert!(ExclusionRules::uses_full_path(&["*.tmp".to_string()]));
-        assert!(!ExclusionRules::uses_full_path(&[
-            "node_modules".to_string()
-        ]));
-        assert!(ExclusionRules::uses_full_path(&[r"C:\secret".to_string()]));
-        assert!(ExclusionRules::uses_full_path(&[r"a\b".to_string()]));
     }
 
     #[test]

@@ -14,14 +14,13 @@ use cairn_core::{
 use cairn_ntfs::mft::ExtractedItem;
 use cairn_ntfs::volume_identity::VolumeIdentity;
 use cairn_protocol::status::{ContentIndexState, JournalChangeKind, SourceKind, VolumeState};
+use cairn_protocol::status::{INDEX_JOURNAL_MAX_BYTES, INDEX_JOURNAL_MAX_ENTRIES};
 use cairn_service::config::ServiceConfig;
 use cairn_service::sync_engine::MultiVolumeEngine;
 use cairn_service::sync_engine::folder_source::{
     FOLDER_CHANGE_BUFFER_CAP, FolderSource, FolderWatchEvent,
 };
-use cairn_service::sync_engine::index_journal::{
-    INDEX_JOURNAL_MAX_BYTES, INDEX_JOURNAL_MAX_ENTRIES, IndexJournal, IndexJournalChange,
-};
+use cairn_service::sync_engine::index_journal::{IndexJournal, IndexJournalChange};
 use cairn_service::sync_engine::{FolderSourceSnapshot, RefreshedRecordMetadata, VolumeIndex};
 use std::fs;
 use std::path::PathBuf;

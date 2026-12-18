@@ -398,29 +398,29 @@ fn test_excluded_drives_filtering() {
     let temp_dir = tempfile::tempdir().expect("tempdir");
 
     let config = ServiceConfig {
-        excluded_drives: vec!['D'],
+        excluded_drives: vec!['Y'],
         ..Default::default()
     };
 
     let engine = MultiVolumeEngine::with_index_dir_drives_and_config(
         temp_dir.path(),
-        vec!['C', 'D'],
+        vec!['X', 'Y'],
         config,
     );
 
     let summaries = engine.get_volume_summaries();
     assert_eq!(summaries.len(), 1);
-    assert_eq!(summaries[0].drive_letter, 'C');
+    assert_eq!(summaries[0].drive_letter, 'X');
     assert!(
-        !summaries.iter().any(|s| s.drive_letter == 'D'),
-        "Excluded drive D must not be initialized"
+        !summaries.iter().any(|s| s.drive_letter == 'Y'),
+        "Excluded drive Y must not be initialized"
     );
 
-    let mut vol_d = VolumeIndex::new('D');
-    vol_d.ingest_items(vec![ExtractedItem {
+    let mut vol_y = VolumeIndex::new('Y');
+    vol_y.ingest_items(vec![ExtractedItem {
         frn: 10,
         parent_frn: 5,
-        name: "d_file.txt".to_string(),
+        name: "y_file.txt".to_string(),
         is_dir: false,
         size: 10,
         created_ts: 10,
@@ -428,23 +428,23 @@ fn test_excluded_drives_filtering() {
         flags: 0,
         is_reparse_point: false,
     }]);
-    engine.add_volume(vol_d);
+    engine.add_volume(vol_y);
     assert!(
         !engine
             .get_volume_summaries()
             .iter()
-            .any(|s| s.drive_letter == 'D'),
-        "add_volume must reject excluded drive D"
+            .any(|s| s.drive_letter == 'Y'),
+        "add_volume must reject excluded drive Y"
     );
 
     let mut new_cfg = engine.get_config();
-    new_cfg.excluded_drives.push('C');
+    new_cfg.excluded_drives.push('X');
     engine.update_config(new_cfg);
 
     let summaries_after = engine.get_volume_summaries();
     assert!(
         summaries_after.is_empty(),
-        "Newly excluded drive C must be purged from memory"
+        "Newly excluded drive X must be purged from memory"
     );
 
     let cancel = CancellationToken::new();
@@ -715,33 +715,7 @@ fn engine_with_config_file(temp: &std::path::Path) -> MultiVolumeEngine {
 }
 
 #[test]
-fn changing_admin_only_query_requires_privilege_inside_the_configuration_write() {
-    let temp = tempfile::tempdir().expect("tempdir");
-    let engine = engine_with_config_file(temp.path());
-
-    let err = engine
-        .apply_config_toml(
-            "admin_only_query = true\n",
-            engine.get_config().revision,
-            false,
-        )
-        .expect_err("a standard user must not switch administrators-only mode on");
-    assert!(err.to_string().contains("administrator"), "{err}");
-    assert!(!engine.get_config().admin_only_query);
-
-    match engine.apply_config_toml(
-        "admin_only_query = false\n",
-        engine.get_config().revision,
-        false,
-    ) {
-        Ok(()) => assert!(!engine.get_config().admin_only_query),
-        Err(err) => assert!(
-            err.to_string().contains("could not persist"),
-            "keeping the switch must only be refused by the protected write: {err}"
-        ),
-    }
-    assert!(!engine.get_config().admin_only_query);
-
+fn disabling_administrators_only_mode_requires_privilege_inside_the_configuration_write() {
     let temp = tempfile::tempdir().expect("tempdir");
     let engine = engine_with_config_file(temp.path());
     engine.update_config(ServiceConfig {

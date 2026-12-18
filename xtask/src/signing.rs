@@ -445,8 +445,8 @@ mod tests {
     }
 
     #[test]
-    fn required_mode_without_credentials_fails_validation() {
-        let config = test_config(SigningMode::Required);
+    fn required_mode_validation_requires_thumbprint() {
+        let mut config = test_config(SigningMode::Required);
         let error = config
             .validate()
             .expect_err("missing credentials must fail");
@@ -454,11 +454,6 @@ mod tests {
             error.to_string().contains("CAIRN_SIGN_THUMBPRINT"),
             "unexpected error: {error}"
         );
-    }
-
-    #[test]
-    fn a_complete_thumbprint_configuration_validates() {
-        let mut config = test_config(SigningMode::Required);
         config.thumbprint = Some("0123456789ABCDEF0123456789ABCDEF01234567".to_string());
         config.validate().expect("complete configuration");
     }

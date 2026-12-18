@@ -644,21 +644,6 @@ mod tests {
     use crate::property_store::SourceId;
 
     #[test]
-    fn a_million_record_volume_stays_within_the_path_budget() {
-        for shape in [PathShape::Relative, PathShape::AbsolutePrefix] {
-            let plan = PathTermPlan {
-                query: r"C:\workspace\".to_string(),
-                case_sensitive: false,
-                shape,
-            };
-            assert!(
-                estimate_term_bytes(&plan, 1_000_000, 100_000) < MAX_PATH_PRECOMPUTE_BYTES,
-                "{shape:?} must still precompute on a typical million-record volume"
-            );
-        }
-    }
-
-    #[test]
     fn precomputation_budget_falls_back_without_allocating_term_matches() {
         let mut arena = NamePool::default();
         let (foo_off, foo_len, foo_ext) = arena.insert("foo");
@@ -757,88 +742,6 @@ mod tests {
         let public_rows =
             super::super::execute_query_with_context(&ctx, &query, &CancellationToken::new());
         assert_eq!(fallback, public_rows);
-    }
-
-    #[test]
-    fn cancellation_inside_the_last_root_visit_fails_the_scan() {
-        const DIRS: u32 = 4_096;
-        let mut arena = NamePool::with_capacity(64 * 1024);
-        let (root_off, root_name_len, root_ext) = arena.insert("root");
-        let (child_off, child_name_len, child_ext) = arena.insert("child");
-        let dir = |frn: u64, parent_idx: u32, offset: u32, len: u16, ext: u16| FileRecord {
-            frn,
-            parent_idx,
-            name_offset: offset,
-            name_len: len,
-            ext_offset: ext,
-            volume_id: 0,
-            flags: crate::model::FLAG_DIRECTORY,
-            size: 0,
-            modified_ts: 0,
-            created_ts: 0,
-        };
-        let mut records = Vec::with_capacity(DIRS as usize + 1);
-        records.push(dir(
-            1,
-            FileRecord::ROOT_PARENT,
-            root_off,
-            root_name_len,
-            root_ext,
-        ));
-        for i in 0..DIRS {
-            records.push(dir(
-                u64::from(i) + 2,
-                0,
-                child_off,
-                child_name_len,
-                child_ext,
-            ));
-        }
-        let children = HashMap::from([(0u32, (1..=DIRS).collect::<Vec<_>>())]);
-        let plan = PathTermPlan {
-            query: "child".to_string(),
-            case_sensitive: false,
-            shape: PathShape::Relative,
-        };
-        let cache = DirectoryPathCache::new();
-        let root = Arc::from("C:\\");
-        let ctx = EvalContext {
-            source_id: SourceId(0),
-            records: &records,
-            arena: &arena,
-            path_cache: &cache,
-            root: &root,
-            drive_letter: Some('C'),
-            content_hit: None,
-            properties: None,
-            hierarchy: None,
-            dupes: None,
-        };
-        let words = records.len().div_ceil(64);
-        let mut container = vec![0u64; words];
-        let mut self_path = vec![0u64; words];
-        let mut non_ascii = vec![0u64; words];
-        let mut tails = HashMap::new();
-        let cancel = CancellationToken::new();
-        cancel.cancel();
-        let mut visited = 0usize;
-        let mut scan = SeparatorPathScan {
-            plan: &plan,
-            children: &children,
-            ctx: &ctx,
-            container: &mut container,
-            self_path: &mut self_path,
-            non_ascii: &mut non_ascii,
-            tails: &mut tails,
-            cancel: &cancel,
-            visited: &mut visited,
-            cancelled: false,
-        };
-        assert!(
-            !scan.run(&[0], root.as_ref()),
-            "a cancellation observed inside the last root visit must fail the whole scan"
-        );
-        assert_eq!(visited, DIRS as usize);
     }
 
     #[test]

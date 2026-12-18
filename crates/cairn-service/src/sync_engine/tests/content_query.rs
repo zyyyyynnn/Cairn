@@ -116,73 +116,38 @@ fn hardlink_rows_share_the_content_hit_of_their_frn() {
 }
 
 #[test]
-fn a_negated_content_term_excludes_its_hits_from_the_result_set() {
+fn content_queries_compose_with_metadata_negation_and_disjunction() {
     let (engine, _dir) = engine_with_indexed_content();
     assert_eq!(
         matched_content_frns(&engine, "!content:needle"),
         vec![1, 9, 102, 104],
         "every record without the needle hit, directories included, must survive the negation"
     );
-}
-
-#[test]
-fn a_metadata_or_content_branch_returns_the_union() {
-    let (engine, _dir) = engine_with_indexed_content();
     assert_eq!(
         matched_content_frns(&engine, "report|content:needle"),
         vec![101, 102, 103],
         "the metadata branch and the content branch must union under Or"
     );
-}
-
-#[test]
-fn a_metadata_and_content_conjunction_keeps_requiring_both() {
-    let (engine, _dir) = engine_with_indexed_content();
     assert_eq!(
         matched_content_frns(&engine, "report content:needle"),
         vec![101]
     );
-}
-
-#[test]
-fn a_pure_positive_content_query_returns_its_hits() {
-    let (engine, _dir) = engine_with_indexed_content();
     assert_eq!(
         matched_content_frns(&engine, "content:needle"),
         vec![101, 103]
     );
-}
-
-#[test]
-fn a_three_term_content_disjunction_returns_the_merged_union() {
-    let (engine, _dir) = engine_with_indexed_content();
     assert_eq!(
         matched_content_frns(&engine, "content:needle|content:quarterly|content:filler"),
         vec![101, 102, 103, 104]
     );
-}
-
-#[test]
-fn a_negated_content_term_inside_a_metadata_conjunction_subtracts_hits() {
-    let (engine, _dir) = engine_with_indexed_content();
     assert_eq!(
         matched_content_frns(&engine, "report !content:needle"),
         vec![102]
     );
-}
-
-#[test]
-fn a_negated_content_term_without_hits_keeps_every_record() {
-    let (engine, _dir) = engine_with_indexed_content();
     assert_eq!(
         matched_content_frns(&engine, "!content:absent"),
         vec![1, 9, 101, 102, 103, 104]
     );
-}
-
-#[test]
-fn an_empty_content_term_matches_nothing() {
-    let (engine, _dir) = engine_with_indexed_content();
     assert!(matched_content_frns(&engine, "content:").is_empty());
     assert!(matched_content_frns(&engine, "content:needle content:").is_empty());
 }

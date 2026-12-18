@@ -1,9 +1,12 @@
 # SPDX-License-Identifier: Apache-2.0
+param(
+    [string]$ToolsDir = (Join-Path (Split-Path -Parent $PSScriptRoot) 'target/tools')
+)
 $ErrorActionPreference = 'Stop'
-$version = 'v0.2.2'
+$version = 'v0.2.3'
 $archive = "forge-$version-x86_64-pc-windows-msvc.tar.gz"
-$sha256 = '498938fe0ee80a2b966e993ce7a3a8f0b3a6944fc045124add14e7521526d3b1'
-$tools = Join-Path (Split-Path -Parent $PSScriptRoot) 'target/tools'
+$sha256 = 'de69e94701b5cf0fde3437d897d19e08cc676c703d3a9f62cef120362ea42b91'
+$tools = $ToolsDir
 $destination = Join-Path $tools "forge-$version"
 New-Item -ItemType Directory -Path $destination -Force | Out-Null
 $file = Join-Path $tools $archive

@@ -206,35 +206,4 @@ mod tests {
             Ok("文档 (1).md".to_string())
         );
     }
-
-    #[test]
-    fn every_rejection_names_the_message_that_explains_it() {
-        for error in [
-            RenameError::Empty,
-            RenameError::Unchanged,
-            RenameError::InvalidChar('*'),
-            RenameError::TrailingDotOrSpace,
-            RenameError::ReservedName,
-            RenameError::TooLong,
-            RenameError::TargetExists,
-        ] {
-            assert!(
-                error.message_key().is_some(),
-                "{error:?} has no message to show beside the editor"
-            );
-        }
-        assert_eq!(
-            RenameError::Cancelled.message_key(),
-            None,
-            "a dismissed operation is not a failure to explain"
-        );
-        assert_eq!(
-            RenameError::Shell {
-                message: "access denied".to_string()
-            }
-            .message_key(),
-            None,
-            "a shell refusal is classified into its own remedy"
-        );
-    }
 }

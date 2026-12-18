@@ -7,7 +7,7 @@ import type { Label } from "./window-chrome";
 
 export const resultPath = (row: SearchRow) => row.path + (/[\\/]$/.test(row.path) ? "" : "\\") + row.name;
 
-export const MAX_REVEAL_TARGETS = 8;
+const MAX_REVEAL_TARGETS = 8;
 
 /** The first selected row in each parent folder (case-insensitive), in selection order. */
 export function revealTargets(rows: SearchRow[]): SearchRow[] {

@@ -565,7 +565,8 @@ mod tests {
 
     #[test]
     fn cancelled_session_query_does_not_insert_or_evict_active_sessions() {
-        let engine = MultiVolumeEngine::new();
+        let temp = tempfile::tempdir().expect("tempdir");
+        let engine = MultiVolumeEngine::with_index_dir_and_drives(temp.path(), Vec::new());
         let mut vol = VolumeIndex::new('C');
         vol.ingest_items(vec![ExtractedItem {
             frn: 10,

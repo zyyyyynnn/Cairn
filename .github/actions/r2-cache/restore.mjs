@@ -5,6 +5,7 @@ import path from "node:path";
 import {
   ARCHIVE_FORMAT,
   R2_PREFIX,
+  SOURCES_CORRUPT_STATE,
   TARGET_PLATFORM,
   buildKeys,
   computeWorkspaceHashes,
@@ -15,6 +16,7 @@ import {
   formatTitle,
   getInput,
   getOutputMode,
+  isMainModule,
   normalizeWorkspaceRelPath,
   parseFallbackSlots,
   parseWorkspaceRelPaths,
@@ -65,61 +67,104 @@ async function restoreToolchain(client, { keys, isPr, toolchainHash, rustupHome,
   return { hit: false, status: "miss", bytes: 0, ms: Date.now() - start };
 }
 
-async function restoreSources(client, { keys, isPr, lockHash, cargoHome }) {
+function clearCargoSources(cargoHome) {
+  for (const rel of ["registry", "git"]) {
+    fs.rmSync(path.join(cargoHome, rel), { recursive: true, force: true });
+  }
+}
+
+export async function restoreSources(client, { keys, isPr, lockHash, cargoHome }) {
   const start = Date.now();
   const candidates = isPr
     ? [
-        { tier: "main", key: keys.sourcesMain },
-        { tier: "pr", key: keys.sourcesPr },
+        { tier: "pr", keys: keys.sourcesPr },
+        { tier: "main", keys: keys.sourcesMain },
       ]
-    : [{ tier: "main", key: keys.sourcesMain }];
+    : [{ tier: "main", keys: keys.sourcesMain }];
 
   const probed = [];
   for (const cand of candidates) {
-    const head = await client.headObject(cand.key);
-    if (isVerified(head)) {
-      probed.push({ ...cand, head });
-    }
+    const heads = await Promise.all(cand.keys.map((key) => client.headObject(key)));
+    if (!heads.every(isVerified)) continue;
+    const locks = heads.map((head) => head.meta["lock-hash"] || "");
+    if (!locks[0] || locks.some((lock) => lock !== locks[0])) continue;
+    const bytes = heads.reduce((sum, head) => sum + head.size, 0);
+    probed.push({
+      ...cand,
+      heads,
+      lockHash: locks[0],
+      bytes,
+      savedAt: Math.max(...heads.map((head) => Number(head.meta["saved-at"] || 0))),
+    });
   }
 
-  const exact = probed.find((entry) => entry.head.meta["lock-hash"] === lockHash);
-  if (exact) {
+  const extractShards = async (entry) => {
+    const results = await Promise.allSettled(
+      entry.keys.map((key, index) => extractR2Archive(client, key, entry.heads[index].size, cargoHome)),
+    );
+    const rejected = results.find((result) => result.status === "rejected");
+    if (rejected) throw rejected.reason;
+  };
+
+  let failedExact = false;
+  for (const exact of probed.filter((entry) => entry.lockHash === lockHash)) {
     try {
-      await extractR2Archive(client, exact.key, exact.head.size, cargoHome);
+      await extractShards(exact);
       if (process.env.CARGO_NET_OFFLINE !== "false") exportEnv("CARGO_NET_OFFLINE", "true");
-      const ms = Date.now() - start;
       return {
         hit: true,
         exact: true,
+        corrupt: failedExact,
         tier: exact.tier,
-        status: `hit (${exact.tier}, ${formatMiB(exact.head.size)})`,
-        bytes: exact.head.size,
-        ms,
+        status: `hit (${exact.tier}, ${formatMiB(exact.bytes)}, ${exact.keys.length} shards)`,
+        bytes: exact.bytes,
+        ms: Date.now() - start,
       };
     } catch (err) {
-      warn(`R2 cargo sources restore failed for ${exact.key}: ${err.message}`);
-      return { hit: false, exact: false, status: "error (fallback)", bytes: 0, ms: Date.now() - start };
+      warn(`R2 cargo sources restore failed for ${exact.tier}: ${err.message}`);
+      clearCargoSources(cargoHome);
+      failedExact = true;
     }
   }
 
-  if (probed.length > 0) {
-    probed.sort((a, b) => Number(b.head.meta["saved-at"] || 0) - Number(a.head.meta["saved-at"] || 0));
-    const latest = probed[0];
+  const fallbacks = probed
+    .filter((entry) => entry.lockHash !== lockHash)
+    .sort((a, b) => b.savedAt - a.savedAt);
+  if (fallbacks.length > 0) {
+    const latest = fallbacks[0];
     try {
-      await extractR2Archive(client, latest.key, latest.head.size, cargoHome);
-      const ms = Date.now() - start;
+      await extractShards(latest);
       return {
         hit: true,
         exact: false,
+        corrupt: failedExact,
         tier: latest.tier,
-        status: `hit (${latest.tier}/fallback, ${formatMiB(latest.head.size)})`,
-        bytes: latest.head.size,
-        ms,
+        status: `hit (${latest.tier}/fallback, ${formatMiB(latest.bytes)}, ${latest.keys.length} shards)`,
+        bytes: latest.bytes,
+        ms: Date.now() - start,
       };
     } catch (err) {
-      warn(`R2 cargo sources fallback restore failed for ${latest.key}: ${err.message}`);
-      return { hit: false, exact: false, status: "error (fallback)", bytes: 0, ms: Date.now() - start };
+      warn(`R2 cargo sources fallback restore failed for ${latest.tier}: ${err.message}`);
+      clearCargoSources(cargoHome);
+      return {
+        hit: false,
+        exact: false,
+        corrupt: true,
+        status: "error (fallback)",
+        bytes: 0,
+        ms: Date.now() - start,
+      };
     }
+  }
+  if (failedExact) {
+    return {
+      hit: false,
+      exact: false,
+      corrupt: true,
+      status: "error (fallback)",
+      bytes: 0,
+      ms: Date.now() - start,
+    };
   }
   return { hit: false, exact: false, status: "miss", bytes: 0, ms: Date.now() - start };
 }
@@ -407,6 +452,7 @@ async function main() {
   saveState("build_start_ms", String(buildStartMs));
   saveState("toolchain_hit", String(tcRes.hit));
   saveState("sources_exact", String(srcRes.exact === true));
+  saveState(SOURCES_CORRUPT_STATE, String(srcRes.corrupt === true));
   saveState("target_from_fallback", String(tgtRes.fromFallback));
   saveState("target_restored_tier", tgtRes.tier);
   saveState("target_restored_lock_hash", tgtRes.lockHash);
@@ -419,6 +465,8 @@ async function main() {
   saveState("restore_total_ms", String(totalMs));
 }
 
-main().catch((err) => {
-  warn(`R2 cache restore aborted gracefully: ${err.message}`);
-});
+if (isMainModule(import.meta.url)) {
+  main().catch((err) => {
+    warn(`R2 cache restore aborted gracefully: ${err.message}`);
+  });
+}

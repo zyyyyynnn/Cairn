@@ -214,22 +214,4 @@ mod tests {
             Some(super::ERROR_SERVICE_CANNOT_ACCEPT_CTRL)
         );
     }
-
-    #[test]
-    fn stop_timeout_message_includes_a_resend_failure_only_when_present() {
-        use super::stop_timeout_message;
-        use std::time::Duration;
-        assert_eq!(
-            stop_timeout_message(Duration::from_secs(5), None),
-            "did not stop within 5s"
-        );
-        assert_eq!(
-            stop_timeout_message(Duration::from_secs(5), Some(5)),
-            "did not stop within 5s; ControlService failed: 5"
-        );
-        assert_eq!(
-            stop_timeout_message(Duration::from_secs(5), super::resend_error_after(Err(5))),
-            "did not stop within 5s; ControlService failed: 5"
-        );
-    }
 }

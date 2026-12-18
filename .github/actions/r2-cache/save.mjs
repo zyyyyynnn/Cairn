@@ -1,9 +1,11 @@
+import crypto from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
-import { fileURLToPath } from "node:url";
 
 import {
   ARCHIVE_FORMAT,
+  SOURCE_ARCHIVE_SHARDS,
+  SOURCES_CORRUPT_STATE,
   appendSummary,
   buildKeys,
   formatMiB,
@@ -13,6 +15,7 @@ import {
   getOutputMode,
   getState,
   isArchiveProcessError,
+  isMainModule,
   logArchiveFailure,
   normalizeWorkspaceRelPath,
   parseWorkspaceRelPaths,
@@ -25,19 +28,26 @@ import {
 import { writeWorkspaceManifest } from "./manifest.mjs";
 import { R2Client } from "./s3.mjs";
 
-export function buildTargetExcludes(targetDir = "target") {
+export function buildTargetExcludes(
+  targetDir = "target",
+  extraTargetPaths = [],
+  { includeForgeTree = false } = {},
+) {
   const profile = targetCacheProfile(targetDir);
-  const base = profile.targetDir;
-  return [
-    "*.pdb",
-    `${base}/doc`,
-    `${base}/tmp`,
-    `${base}/nextest`,
-    `${base}/*/incremental`,
-    `${base}/*/*/incremental`,
-    `${base}/.rustc_info.json`,
-    ...profile.extraExcludes,
-  ];
+  const roots = [profile.targetDir, ...extraTargetPaths.map((rel) => normalizeWorkspaceRelPath(rel))];
+  const excludes = new Set(["*.pdb"]);
+  for (const root of roots) {
+    excludes.add(`${root}/doc`);
+    excludes.add(`${root}/tmp`);
+    excludes.add(`${root}/nextest`);
+    if (!includeForgeTree) excludes.add(`${root}/forge`);
+    excludes.add(`${root}/incremental`);
+    excludes.add(`${root}/*/incremental`);
+    excludes.add(`${root}/*/*/incremental`);
+    excludes.add(`${root}/.rustc_info.json`);
+  }
+  for (const extra of profile.extraExcludes) excludes.add(extra);
+  return [...excludes];
 }
 
 const TARGET_EXCLUDES = buildTargetExcludes("target");
@@ -108,8 +118,74 @@ async function saveToolchain(client, { keys, isPr, toolchainHash, toolchainHit, 
   return `uploaded ${formatMiB(res.bytes)} (${res.parts}p, ${formatSec(Date.now() - start)})`;
 }
 
-async function saveSources(client, { keys, isPr, lockHash, sourcesHit, cargoHome }) {
-  if (sourcesHit) return "skip (hit)";
+export function sourceArchiveShards(cargoHome) {
+  const meta = [];
+  for (const rel of ["registry/index", "git/db", "git/checkouts"]) {
+    if (fs.existsSync(path.join(cargoHome, rel))) meta.push(rel);
+  }
+  const buckets = [[], []];
+  const bucketFor = (rel) => crypto.createHash("sha1").update(rel).digest()[0] % buckets.length;
+  const distributeChildren = (rootRel) => {
+    const rootAbs = path.join(cargoHome, rootRel);
+    if (!fs.existsSync(rootAbs)) return false;
+    let distributed = false;
+    for (const registry of fs.readdirSync(rootAbs, { withFileTypes: true }).sort((a, b) => a.name.localeCompare(b.name))) {
+      const registryRel = `${rootRel}/${registry.name}`;
+      if (!registry.isDirectory()) {
+        meta.push(registryRel);
+        continue;
+      }
+      let children;
+      try {
+        children = fs.readdirSync(path.join(rootAbs, registry.name), { withFileTypes: true });
+      } catch {
+        meta.push(registryRel);
+        continue;
+      }
+      children.sort((a, b) => a.name.localeCompare(b.name));
+      let count = 0;
+      for (const child of children) {
+        const childRel = `${registryRel}/${child.name}`;
+        buckets[bucketFor(childRel)].push(childRel);
+        count++;
+      }
+      if (count === 0) meta.push(registryRel);
+      distributed = distributed || count > 0;
+    }
+    return distributed;
+  };
+
+  const sawCache = distributeChildren("registry/cache");
+  const sawSrc = distributeChildren("registry/src");
+  if (!sawCache && fs.existsSync(path.join(cargoHome, "registry/cache"))) meta.push("registry/cache");
+  if (!sawSrc && fs.existsSync(path.join(cargoHome, "registry/src"))) meta.push("registry/src");
+  const shardItems = [meta, buckets[0], buckets[1]];
+  return SOURCE_ARCHIVE_SHARDS.map((name, index) => ({ name, items: shardItems[index] }));
+}
+
+async function sourcesPresentForLock(client, keySets, lockHash) {
+  for (const keys of keySets) {
+    const heads = await Promise.all(keys.map((key) => client.headObject(key)));
+    if (
+      heads.every(
+        (head) =>
+          head.exists &&
+          head.size > 0 &&
+          head.meta["archive-format"] === ARCHIVE_FORMAT &&
+          head.meta["lock-hash"] === lockHash,
+      )
+    ) {
+      return true;
+    }
+  }
+  return false;
+}
+
+export async function saveSources(
+  client,
+  { keys, isPr, lockHash, sourcesHit, cargoHome, forceUpload = false },
+) {
+  if (sourcesHit && !forceUpload) return "skip (hit)";
 
   const required = ["registry/index", "registry/cache", "registry/src"];
   for (const rel of required) {
@@ -118,24 +194,54 @@ async function saveSources(client, { keys, isPr, lockHash, sourcesHit, cargoHome
     }
   }
 
-  const probeKeys = isPr ? [keys.sourcesMain, keys.sourcesPr] : [keys.sourcesMain];
-  if (await hasMatchingRemote(client, probeKeys, "lock-hash", lockHash)) {
+  const probeKeySets = isPr ? [keys.sourcesMain, keys.sourcesPr] : [keys.sourcesMain];
+  if (!forceUpload && (await sourcesPresentForLock(client, probeKeySets, lockHash))) {
     return "skip (present)";
   }
 
-  const items = [...required];
-  for (const optional of ["git/db", "git/checkouts"]) {
-    if (fs.existsSync(path.join(cargoHome, optional))) {
-      items.push(optional);
+  const shards = sourceArchiveShards(cargoHome);
+  const savedAt = String(Date.now());
+  const start = Date.now();
+  let uploadedBytes = 0;
+  let uploadedParts = 0;
+  let uploadedShards = 0;
+  for (let index = 0; index < shards.length; index++) {
+    const key = keys.sourcesWrite[index];
+    if (!forceUpload) {
+      const head = await client.headObject(key);
+      if (
+        head.exists &&
+        head.size > 0 &&
+        head.meta["archive-format"] === ARCHIVE_FORMAT &&
+        head.meta["lock-hash"] === lockHash
+      ) {
+        continue;
+      }
+    }
+    const res = await uploadR2Archive(client, key, cargoHome, shards[index].items, SOURCES_EXCLUDES, {
+      "lock-hash": lockHash,
+      "saved-at": savedAt,
+      "source-shard": shards[index].name,
+    });
+    uploadedBytes += res.bytes;
+    uploadedParts += res.parts;
+    uploadedShards++;
+  }
+  if (uploadedShards === 0) return "skip (present)";
+  return `uploaded ${formatMiB(uploadedBytes)} (${uploadedParts}p, ${formatSec(Date.now() - start)})`;
+}
+
+function isDocOnlyFingerprintDirectory(dir, entries) {
+  if (path.basename(dir) !== "fingerprint") return false;
+  let hasDoc = false;
+  for (const entry of entries) {
+    if (entry.name.startsWith("doc-")) {
+      hasDoc = true;
+    } else if (entry.name !== "invoked.timestamp" || !entry.isFile()) {
+      return false;
     }
   }
-
-  const start = Date.now();
-  const res = await uploadR2Archive(client, keys.sourcesWrite, cargoHome, items, SOURCES_EXCLUDES, {
-    "lock-hash": lockHash,
-    "saved-at": String(Date.now()),
-  });
-  return `uploaded ${formatMiB(res.bytes)} (${res.parts}p, ${formatSec(Date.now() - start)})`;
+  return hasDoc;
 }
 
 function hasArtifactWritesSince(dir, thresholdMs, depth = 0, seen = new Set()) {
@@ -153,14 +259,17 @@ function hasArtifactWritesSince(dir, thresholdMs, depth = 0, seen = new Set()) {
   } catch {
     return true;
   }
+  if (isDocOnlyFingerprintDirectory(dir, entries)) return false;
   for (const entry of entries) {
     if (
       depth === 0 &&
       (entry.name.startsWith(".cargo-") ||
+        entry.name === ".forge-fp-scan" ||
         entry.name.endsWith(".d") ||
         entry.name.startsWith("doc-") ||
         entry.name === ".cairn-src-manifest.json" ||
         entry.name === ".rustc_info.json" ||
+        entry.name === ".rustdoc_fingerprint.json" ||
         entry.name === "CACHEDIR.TAG" ||
         entry.name === "doc" ||
         entry.name === "tmp" ||
@@ -177,7 +286,14 @@ function hasArtifactWritesSince(dir, thresholdMs, depth = 0, seen = new Set()) {
       return true;
     }
     if (stat.isFile()) {
-      if (!entry.name.endsWith(".pdb") && stat.mtimeMs >= thresholdMs) return true;
+      if (
+        !entry.name.endsWith(".pdb") &&
+        !(path.basename(dir) === "fingerprint" && entry.name.startsWith("doc-")) &&
+        entry.name !== ".rustdoc_fingerprint.json" &&
+        stat.mtimeMs >= thresholdMs
+      ) {
+        return true;
+      }
     } else if (stat.isDirectory()) {
       if (hasArtifactWritesSince(full, thresholdMs, depth + 1, seen)) return true;
     }
@@ -233,6 +349,7 @@ export async function saveTarget(
   client,
   {
     keys,
+    slot = keys.slot || "",
     isPr,
     workspace,
     targetDir,
@@ -257,7 +374,7 @@ export async function saveTarget(
     restoredConfigHash === configHash &&
     restoredLockHash === lockHash &&
     (restoredTier === keys.writeTier || (isPr && restoredTier === "main"));
-  if (reusable && !profile.skipByWsHash && !hasTargetWritesSince(targetDirAbs, buildStartMs)) {
+  if (reusable && !profile.nsh && !hasTargetWritesSince(targetDirAbs, buildStartMs)) {
     return "skip (unchanged)";
   }
   const savedAtMs = Date.now();
@@ -267,8 +384,7 @@ export async function saveTarget(
     lockHash,
     targetDir: normalizedTargetDir,
   });
-  // NSH relinks the generated dev host on a fresh runner even when its sources and lock are identical.
-  if (reusable && profile.skipByWsHash && restoredWsHash === scanned.workspaceSrcHash) {
+  if (reusable && profile.nsh && restoredWsHash === scanned.workspaceSrcHash) {
     return "skip (unchanged)";
   }
 
@@ -276,7 +392,9 @@ export async function saveTarget(
     normalizedTargetDir,
     ...extraTargetPaths.filter((rel) => fs.existsSync(path.join(workspace, rel))),
   ];
-  const excludes = buildTargetExcludes(normalizedTargetDir);
+  const excludes = buildTargetExcludes(normalizedTargetDir, extraTargetPaths, {
+    includeForgeTree: slot === "windows-forge-wrapper",
+  });
   const start = Date.now();
   const res = await uploadR2Archive(client, keys.targetWrite, workspace, items, excludes, {
     "config-hash": configHash,
@@ -358,6 +476,7 @@ async function main() {
   const buildStartMs = Number(getState("build_start_ms", String(Date.now())));
   const toolchainHit = getState("toolchain_hit") === "true";
   const sourcesHit = getState("sources_exact") === "true";
+  const sourcesCorrupt = getState(SOURCES_CORRUPT_STATE) === "true";
   const fromFallback = getState("target_from_fallback") === "true";
   const restoredTier = getState("target_restored_tier");
   const restoredLockHash = getState("target_restored_lock_hash");
@@ -403,6 +522,7 @@ async function main() {
         lockHash,
         sourcesHit,
         cargoHome,
+        forceUpload: sourcesCorrupt,
       });
     } catch (err) {
       srcSave = reportLayerFailure("R2 cargo sources", err);
@@ -480,23 +600,7 @@ async function main() {
   writeSummary({ slot, writeTier: keys.writeTier, tcSave, srcSave, tgtSave, saveMs });
 }
 
-function entryRealPath(filePath) {
-  try {
-    return fs.realpathSync(filePath);
-  } catch {
-    return filePath;
-  }
-}
-
-const entryCandidate = process.argv[1] ? entryRealPath(path.resolve(process.argv[1])) : "";
-const entrySelf = entryRealPath(fileURLToPath(import.meta.url));
-const isEntryPoint =
-  Boolean(entryCandidate) &&
-  (process.platform === "win32"
-    ? entryCandidate.toLowerCase() === entrySelf.toLowerCase()
-    : entryCandidate === entrySelf);
-
-if (isEntryPoint) {
+if (isMainModule(import.meta.url)) {
   main().catch((err) => {
     if (isArchiveProcessError(err) && archiveErrorInputEnabled()) {
       logArchiveFailure(`R2 cache save aborted: ${err.message}`);

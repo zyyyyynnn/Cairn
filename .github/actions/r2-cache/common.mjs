@@ -3,39 +3,72 @@ import cp from "node:child_process";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
+import { Readable } from "node:stream";
 import { pipeline } from "node:stream/promises";
+import { fileURLToPath } from "node:url";
 import zlib from "node:zlib";
 
 export const R2_PREFIX = "ci-cache";
 export const TARGET_PLATFORM = "x86_64-pc-windows-msvc";
 export const ARCHIVE_FORMAT = "tar-zstd-verified";
+export const SOURCE_ARCHIVE_SHARDS = ["meta", "src-a", "src-b"];
+export const SOURCES_CORRUPT_STATE = "sources_corrupt";
+
+export function sourceArchiveKeys(tier) {
+  return SOURCE_ARCHIVE_SHARDS.map((shard) => `${R2_PREFIX}/sources/${tier}/windows-x64-${shard}.tar.zst`);
+}
+
+function realPathOrSelf(filePath) {
+  try {
+    return fs.realpathSync(filePath);
+  } catch {
+    return filePath;
+  }
+}
+
+export function isMainModule(metaUrl) {
+  if (!process.argv[1]) return false;
+  const candidate = realPathOrSelf(path.resolve(process.argv[1]));
+  const self = realPathOrSelf(fileURLToPath(metaUrl));
+  return process.platform === "win32"
+    ? candidate.toLowerCase() === self.toLowerCase()
+    : candidate === self;
+}
 const TARGET_LAYOUT = "runner-temp-cargo";
-export const FIXTURE_TARGET = "desktop/target";
+const NSH_TARGETS = new Map([
+  ["desktop/target", {
+    generated: "desktop/.nsh/rust",
+    hostProfile: "debug",
+    cargoProfile: ".github/nsh-fixture-cargo.toml",
+    scanDirs: ["crates", "desktop/ext", "xtask"],
+    scanRoots: ["assets/icons/cairn.ico"],
+  }],
+  ["target/bindings", {
+    generated: "desktop/.nsh/rust-describe",
+    hostProfile: "describe",
+    scanDirs: ["crates", "desktop/ext"],
+    scanRoots: [],
+  }],
+]);
 
 export function targetCacheProfile(targetDir = "target") {
   const normalized = normalizeWorkspaceRelPath(targetDir, "target");
-  const isFixture = normalized === FIXTURE_TARGET;
-  const isDefault = normalized === "target";
+  const nsh = NSH_TARGETS.get(normalized);
   const extraExcludes = [];
-  if (!isDefault) {
-    extraExcludes.push(
-      `${normalized}/release`,
-      `${normalized}/runner`,
-      `${normalized}/web`,
-      `${normalized}/web-dev`,
-    );
+  if (nsh) {
+    // NSH validates the linked hosts against .built. Bindings still need Cargo's debug check graph.
+    const host = `${normalized}/${nsh.hostProfile}`;
+    extraExcludes.push(`${host}/build`, `${host}/deps`, `${host}/.fingerprint`, `${host}/examples`);
+    for (const other of ["release", "runner", "web", "web-dev", "describe"]) {
+      if (other !== nsh.hostProfile) extraExcludes.push(`${normalized}/${other}`);
+    }
   }
-  if (isFixture) extraExcludes.push(`${normalized}/describe`);
   return {
     targetDir: normalized,
-    useFixtureConfig: isFixture,
-    skipByWsHash: isFixture,
-    syncHostDesktopMtimes: !isFixture,
+    nsh,
     extraExcludes,
-    scanRoots: isFixture
-      ? ["desktop/nsh.json", "desktop/nsh.lock", "desktop/.nsh/rust/Cargo.lock"]
-      : [],
-    scanDirs: isFixture ? ["crates", "desktop/ext"] : ["crates", "xtask", "assets", "desktop"],
+    scanRoots: nsh ? ["desktop/nsh.json", "desktop/nsh.lock", `${nsh.generated}/Cargo.lock`, ...nsh.scanRoots] : [],
+    scanDirs: nsh?.scanDirs ?? ["crates", "xtask", "assets", "desktop"],
   };
 }
 
@@ -44,15 +77,21 @@ export function computeWorkspaceHashes(workspace) {
   const lockHash = hashFileShort(path.join(workspace, "Cargo.lock"));
   const cargoConfigHash = hashFileShort(path.join(workspace, ".cargo", "config.toml"));
   const configHash = sha256Short(`${toolchainHash}:${cargoConfigHash}:${TARGET_LAYOUT}`);
-  const fixtureProfile = hashFileShort(path.join(workspace, ".github", "nsh-fixture-cargo.toml"));
   const modules = hashFileShort(path.join(workspace, "desktop", "nsh.lock"));
-  const fixtureHash = sha256Short(`${configHash}:${fixtureProfile}:${modules}`);
+  const host = hashFileShort(path.join(workspace, "crates", "cairn-host", "Cargo.toml"));
+  const compiler = hashFileShort(path.join(workspace, "scripts", "install-forge.ps1"));
+  const nshHashes = new Map();
+  for (const [dir, { generated, hostProfile, cargoProfile }] of NSH_TARGETS) {
+    const tuning = cargoProfile ? hashFileShort(path.join(workspace, cargoProfile)) : "";
+    nshHashes.set(dir, sha256Short(`${configHash}:${modules}:${host}:${generated}:${hostProfile}:${tuning}`));
+  }
+  const buildHash = sha256Short(`${configHash}:${compiler}`);
   return {
     toolchainHash,
     lockHash,
     configHashFor: (targetDir) => {
       try {
-        return targetCacheProfile(targetDir).useFixtureConfig ? fixtureHash : configHash;
+        return nshHashes.get(normalizeWorkspaceRelPath(targetDir, "target")) ?? buildHash;
       } catch {
         return null;
       }
@@ -342,20 +381,43 @@ function waitForProcess(child, label, stderrChunks) {
 }
 
 export async function createTarArchive(cwd, items, excludes, { tarExe = null, label = "tar archive" } = {}) {
+  if (items.length === 0) {
+    return {
+      stream: Readable.from([Buffer.alloc(10240)]),
+      done: Promise.resolve(),
+      kill: () => {},
+    };
+  }
   const exe = tarExe || (await resolveTarExecutable("archive"));
   const args = [];
   for (const pattern of excludes) {
     args.push(`--exclude=${pattern}`);
   }
-  args.push("-cf", "-", ...items);
-  const tar = cp.spawn(exe, args, {
-    cwd,
-    stdio: ["ignore", "pipe", "pipe"],
-    env: tarEnv(),
-  });
+  for (const item of items) {
+    if (/[\r\n]/.test(item)) {
+      throw new Error(`${label}: archive item contains a newline: ${JSON.stringify(item)}`);
+    }
+  }
+  const listDir = fs.mkdtempSync(path.join(os.tmpdir(), "cairn-tar-list-"));
+  const listFile = path.join(listDir, "items.txt");
+  fs.writeFileSync(listFile, `${items.join("\n")}\n`, "utf8");
+  args.push("-cf", "-", "-T", listFile);
+  let tar;
+  try {
+    tar = cp.spawn(exe, args, {
+      cwd,
+      stdio: ["ignore", "pipe", "pipe"],
+      env: tarEnv(),
+    });
+  } catch (err) {
+    fs.rmSync(listDir, { recursive: true, force: true });
+    throw err;
+  }
   const stderrChunks = [];
   tar.stderr.on("data", (chunk) => stderrChunks.push(chunk));
-  const done = waitForProcess(tar, label, stderrChunks);
+  const done = waitForProcess(tar, label, stderrChunks).finally(() => {
+    fs.rmSync(listDir, { recursive: true, force: true });
+  });
   done.catch(() => {});
   return { stream: tar.stdout, done, kill: () => tar.kill() };
 }
@@ -371,30 +433,37 @@ export async function extractTarArchive(readable, destDir, { tarExe = null, labe
   const stderrChunks = [];
   tar.stderr.on("data", (chunk) => stderrChunks.push(chunk));
   const done = waitForProcess(tar, label, stderrChunks);
-  const pipeDone = pipeline(readable, tar.stdin).catch((err) => {
+  const [pipeResult, tarResult] = await Promise.allSettled([
+    pipeline(readable, tar.stdin),
+    done,
+  ]);
+  if (tarResult.status === "rejected") {
     tar.kill();
-    throw err;
-  });
-  const settled = await Promise.allSettled([pipeDone, done]);
-  const failure =
-    settled.find((r) => r.status === "rejected" && isArchiveProcessError(r.reason)) ||
-    settled.find((r) => r.status === "rejected");
-  if (failure) {
-    tar.kill();
-    throw failure.reason;
+    throw tarResult.reason;
+  }
+  if (pipeResult.status === "rejected") {
+    const code = pipeResult.reason?.code;
+    if (code !== "ERR_STREAM_PREMATURE_CLOSE" && code !== "EPIPE") {
+      throw pipeResult.reason;
+    }
   }
 }
 
 export async function extractR2Archive(client, key, totalSize, destDir) {
   const decomp = zlib.createZstdDecompress();
+  const download = client.downloadToStream(key, totalSize, decomp);
   const extracted = extractTarArchive(decomp, destDir, { label: `tar extract (${key})` });
-  extracted.catch(() => {});
-  try {
-    await Promise.all([client.downloadToStream(key, totalSize, decomp), extracted]);
-  } catch (err) {
-    decomp.destroy(err);
-    await Promise.allSettled([extracted]);
-    throw err;
+  const [downloadResult, extractResult] = await Promise.allSettled([download, extracted]);
+  if (extractResult.status === "rejected") {
+    decomp.destroy();
+    throw extractResult.reason;
+  }
+  if (downloadResult.status === "rejected") {
+    const code = downloadResult.reason?.code;
+    if (code !== "ERR_STREAM_PREMATURE_CLOSE" && code !== "EPIPE") {
+      decomp.destroy();
+      throw downloadResult.reason;
+    }
   }
 }
 
@@ -433,13 +502,14 @@ export async function uploadR2Archive(client, key, cwd, items, excludes, meta) {
 export function buildKeys({ slot, isPr }) {
   const writeTier = isPr ? "pr" : "main";
   return {
+    slot,
     writeTier,
     toolchainMain: `${R2_PREFIX}/toolchain/main/windows-x64.tar.zst`,
     toolchainPr: `${R2_PREFIX}/toolchain/pr/windows-x64.tar.zst`,
     toolchainWrite: `${R2_PREFIX}/toolchain/${writeTier}/windows-x64.tar.zst`,
-    sourcesMain: `${R2_PREFIX}/sources/main/windows-x64.tar.zst`,
-    sourcesPr: `${R2_PREFIX}/sources/pr/windows-x64.tar.zst`,
-    sourcesWrite: `${R2_PREFIX}/sources/${writeTier}/windows-x64.tar.zst`,
+    sourcesMain: sourceArchiveKeys("main"),
+    sourcesPr: sourceArchiveKeys("pr"),
+    sourcesWrite: sourceArchiveKeys(writeTier),
     targetMain: `${R2_PREFIX}/target/main/${slot}.tar.zst`,
     targetPr: `${R2_PREFIX}/target/pr/${slot}.tar.zst`,
     targetWrite: `${R2_PREFIX}/target/${writeTier}/${slot}.tar.zst`,

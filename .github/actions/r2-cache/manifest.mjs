@@ -53,6 +53,28 @@ function walkFiles(workspace, relDir, out, desktopDirs) {
   }
 }
 
+function canonicalJson(value) {
+  if (Array.isArray(value)) return `[${value.map(canonicalJson).join(",")}]`;
+  if (value && typeof value === "object") {
+    const entries = Object.keys(value)
+      .sort()
+      .map((key) => `${JSON.stringify(key)}:${canonicalJson(value[key])}`);
+    return `{${entries.join(",")}}`;
+  }
+  return JSON.stringify(value);
+}
+
+function builtRecordIdentity(file) {
+  try {
+    const record = JSON.parse(fs.readFileSync(file, "utf8"));
+    if (!record || typeof record !== "object" || Array.isArray(record)) return null;
+    const { stamp: _stamp, ...identity } = record;
+    return Object.keys(identity).length > 0 ? canonicalJson(identity) : null;
+  } catch {
+    return null;
+  }
+}
+
 function scanWorkspaceSources(workspace, profile) {
   const roots = [...ROOT_FILES, ...profile.scanRoots];
   const relFiles = roots.filter((rel) => fs.existsSync(path.join(workspace, rel)));
@@ -67,6 +89,26 @@ function scanWorkspaceSources(workspace, profile) {
     const sha256 = sha256File(abs);
     files[rel] = { sha256, mtimeMs: Math.floor(stat.mtimeMs) };
     wsHasher.update(`${rel}\0${sha256}\n`);
+  }
+  if (profile.nsh) {
+    const records = path.join(workspace, profile.nsh.generated, ".built");
+    if (fs.existsSync(records)) {
+      for (const name of fs.readdirSync(records).sort()) {
+        const file = path.join(records, name);
+        const identity = builtRecordIdentity(file);
+        if (identity !== null) {
+          wsHasher.update(`.built/${name}\0${identity}\n`);
+          continue;
+        }
+        let fallback = "unreadable";
+        try {
+          fallback = sha256File(file);
+        } catch {
+          fallback = "unreadable";
+        }
+        wsHasher.update(`.built/${name}\0${fallback}\n`);
+      }
+    }
   }
   const clippyHash = files["clippy.toml"] ? files["clippy.toml"].sha256.slice(0, 16) : "none";
   return {
@@ -200,7 +242,7 @@ export function restoreWorkspaceMtimes(workspace, { targetDir = "target" } = {})
   }
 
   // Cargo's rerun-if-changed watches directory mtimes as well as the files beneath them.
-  if (profile.syncHostDesktopMtimes) {
+  if (!profile.nsh) {
     if (sharedDesktopChanged) {
       const hostBuild = path.join(workspace, "crates/cairn-host/build.rs");
       if (fs.existsSync(hostBuild)) fs.utimesSync(hostBuild, dirtyDate, dirtyDate);

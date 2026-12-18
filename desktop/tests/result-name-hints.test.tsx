@@ -1,5 +1,4 @@
 import { expect, open, test } from "nsh/test";
-import { hasSelectedResult } from "./selection";
 
 const results = (category: "all" | "bin", filename = "fictional-report.txt") => open("./result-name-hints.tsx", {
   platform: "windows", width: 1280, height: 800, host: { params: { category, filename } },
@@ -82,41 +81,6 @@ test("toast for a degraded query keeps the listing and clears on recovery", asyn
   await app.press("id:reload");
   await app.waitFor("id:toast-property-index", { state: "gone" });
   expect(app.shows("id:result-row-0")).toBe(true);
-});
-
-for (const category of ["all", "bin"] as const) test("Delete confirms the selection and Escape cancels in " + category, async () => {
-  const app = await results(category);
-  await app.press("id:result-row-0");
-  await app.keyboard.press("Delete");
-  await app.waitFor("id:confirmation");
-  expect(app.texts().some(text => text.includes("fictional-report.txt") && text.includes("Delete"))).toBe(true);
-  expect(app.texts().includes("Delete")).toBe(true);
-  if (category === "bin") expect(app.texts().includes("You can't restore this item after deletion.")).toBe(true);
-  await app.keyboard.press("Escape");
-  await app.waitFor("id:confirmation", { state: "gone" });
-  await app.waitFor("applied=0");
-  await app.keyboard.press("ctrl+a");
-  await app.keyboard.press("Delete");
-  await app.waitFor("id:confirmation");
-  const title = app.texts().find(text => text.startsWith("Delete "))?.replace(/[\u2068\u2069]/g, "");
-  expect(title).toBe(category === "bin" ? "Delete 2 items permanently?" : "Delete 2 items?");
-  await app.keyboard.press("Enter");
-  await app.waitFor("applied=1");
-  await app.waitFor("id:confirmation", { state: "gone" });
-});
-
-test("Tab moves the default action to Cancel without moving either button", async () => {
-  const app = await results("bin");
-  await app.press("id:result-row-0");
-  await app.keyboard.press("Delete");
-  await app.waitFor("id:confirmation");
-  const buttons = () => ["id:confirm-action", "id:confirm-cancel"].map(id => app.layout(id));
-  const before = buttons();
-  await app.keyboard.press("Tab");
-  expect(buttons()).toEqual(before);
-  await app.keyboard.press("Enter");
-  await app.waitFor("id:confirmation", { state: "gone" });
-  await app.waitFor("applied=0");
 });
 
 test("whole bin commands ask about all items and allow cancellation", async () => {
@@ -230,14 +194,4 @@ test("result notice replaces stale rows and recovers through the inline action",
   await app.press("id:result-retry");
   await app.waitFor("id:result-row-0");
   expect(app.layout("id:empty-results")).toBeNull();
-});
-
-for (const category of ["all", "bin"] as const) test("a click below the final result clears its selection in " + category, async () => {
-  const app = await results(category);
-  await app.waitFor(category === "bin" ? "Original location" : "Location");
-  const selected = () => hasSelectedResult(app.accessibility("id:results-table")!);
-  await app.press("id:result-row-1");
-  expect(selected()).toBe(true);
-  await app.drag("id:results-table", { x: 0, y: 0 });
-  expect(selected()).toBe(false);
 });

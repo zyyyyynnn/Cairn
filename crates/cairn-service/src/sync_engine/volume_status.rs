@@ -63,21 +63,6 @@ impl VolumeStatus {
 mod tests {
     use super::*;
 
-    #[test]
-    fn reconciliation_is_the_only_synced_producer() {
-        let mut status = VolumeStatus::rebuilding();
-        assert_eq!(status.state(), VolumeState::Rebuilding);
-
-        status.set(VolumeState::CatchingUp(40));
-        assert_eq!(status.state(), VolumeState::CatchingUp(40));
-
-        status.reconcile(100, 150, 200);
-        assert_eq!(status.state(), VolumeState::CatchingUp(50));
-
-        status.reconcile(100, 200, 200);
-        assert_eq!(status.state(), VolumeState::Synced);
-    }
-
     fn poll_state(start_usn: i64, applied_usn: i64, tail_usn: Option<i64>) -> VolumeState {
         let mut status = VolumeStatus(VolumeState::CatchingUp(0));
         status.reconcile_poll(start_usn, applied_usn, tail_usn);

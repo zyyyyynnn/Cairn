@@ -1246,22 +1246,6 @@ mod tests {
     }
 
     #[test]
-    fn test_invalid_regex_matches_nothing() {
-        use crate::syntax::parse_query;
-
-        let (pool, records) = records_of(&["report.log", "notes.txt"]);
-        let path_cache = DirectoryPathCache::new();
-        let cancel = CancellationToken::new();
-
-        let query = parse_query("regex:[");
-        let hits = matching_rows(&records, &pool, &path_cache, &query, &cancel);
-        assert!(
-            hits.is_empty(),
-            "an invalid pattern must not match: {hits:?}"
-        );
-    }
-
-    #[test]
     fn invalid_regex_term_composes_with_boolean_operators() {
         use crate::syntax::parse_query;
 

@@ -36,6 +36,9 @@ enum Action {
         /// List matching tests without running them
         #[arg(long)]
         list: bool,
+        /// Include ignored tests
+        #[arg(long)]
+        include_ignored: bool,
     },
 }
 
@@ -121,6 +124,93 @@ fn paths_overlap(left: &Path, right: &Path) -> bool {
     left.starts_with(&right) || right.starts_with(&left)
 }
 
+pub(crate) fn discover_forge_home(workspace: &Path, explicit: Option<PathBuf>) -> Option<PathBuf> {
+    let workspace = std::path::absolute(workspace).unwrap_or_else(|_| workspace.to_path_buf());
+    if let Some(home) = explicit.filter(|dir| !dir.as_os_str().is_empty()) {
+        return Some(workspace.join(home));
+    }
+    if let Some(home) = env::var_os("FORGE_HOME")
+        .map(PathBuf::from)
+        .filter(|dir| !dir.as_os_str().is_empty())
+    {
+        return Some(workspace.join(home));
+    }
+    discover_forge_in_tools(&workspace)
+}
+
+fn discover_forge_in_tools(workspace: &Path) -> Option<PathBuf> {
+    let tools_dir = workspace.join("target").join("tools");
+    let mut candidates: Vec<PathBuf> = fs::read_dir(tools_dir)
+        .ok()?
+        .flatten()
+        .map(|entry| entry.path())
+        .filter(|path| {
+            path.file_name()
+                .and_then(|name| name.to_str())
+                .is_some_and(|name| name.starts_with("forge-"))
+                && path.join("bin/forge.exe").is_file()
+        })
+        .collect();
+    candidates.sort_by_key(|path| forge_version_key(path));
+    candidates.pop()
+}
+
+fn forge_version_key(path: &Path) -> (Vec<u64>, String) {
+    let name = path
+        .file_name()
+        .and_then(|name| name.to_str())
+        .unwrap_or_default();
+    let version = name
+        .strip_prefix("forge-v")
+        .or_else(|| name.strip_prefix("forge-"))
+        .unwrap_or(name);
+    let numbers = version
+        .split('.')
+        .map_while(|part| part.parse::<u64>().ok())
+        .collect();
+    (numbers, name.to_owned())
+}
+
+pub(crate) fn base_command(
+    workspace: &Path,
+    home: &Path,
+    store: Option<PathBuf>,
+) -> Result<Command, String> {
+    let workspace = std::path::absolute(workspace).unwrap_or_else(|_| workspace.to_path_buf());
+    let home = std::path::absolute(home).unwrap_or_else(|_| home.to_path_buf());
+    let root = workspace.join("target").join("forge");
+    let target = root.join("target");
+    let store = match store {
+        None => root.join("store"),
+        Some(path) => {
+            let path = workspace.join(path);
+            let build_dir = resolve_path(&target)?;
+            let store_dir = resolve_path(&path)?;
+            if paths_overlap(&store_dir, &build_dir) {
+                return Err("Forge store and build directories must be separate".into());
+            }
+            path
+        }
+    };
+
+    let mut command = Command::new(home.join("bin/forge.exe"));
+    command
+        .current_dir(&workspace)
+        .env("FORGE_HOME", &home)
+        .env("FORGE_EXPERIMENTAL_WINDOWS", "1")
+        .env("CARGO_TARGET_DIR", target)
+        .env("FORGE_STORE", store);
+    for key in [
+        "RUSTC_WRAPPER",
+        "RUSTC_WORKSPACE_WRAPPER",
+        "CARGO_BUILD_RUSTC_WRAPPER",
+        "CARGO_BUILD_RUSTC_WORKSPACE_WRAPPER",
+    ] {
+        command.env_remove(key);
+    }
+    Ok(command)
+}
+
 impl ForgeArgs {
     pub(crate) fn run(self) -> Result<(), String> {
         let workspace = Path::new(env!("CARGO_MANIFEST_DIR"))
@@ -137,42 +227,9 @@ impl ForgeArgs {
     }
 
     fn command(self, workspace: &Path) -> Result<Command, String> {
-        let home = self
-            .forge_home
-            .or_else(|| env::var_os("FORGE_HOME").map(PathBuf::from))
-            .filter(|dir| !dir.as_os_str().is_empty())
-            .ok_or("set FORGE_HOME or pass --forge-home to select a Forge installation")?;
-        let home = workspace.join(home);
-        let root = workspace.join("target").join("forge");
-        let target = root.join("target");
-        let store = match self.store {
-            None => root.join("store"),
-            Some(path) => {
-                let path = workspace.join(path);
-                let build_dir = resolve_path(&target)?;
-                let store_dir = resolve_path(&path)?;
-                if paths_overlap(&store_dir, &build_dir) {
-                    return Err("Forge store and build directories must be separate".into());
-                }
-                path
-            }
-        };
-
-        let mut command = Command::new(home.join("bin/forge.exe"));
-        command
-            .current_dir(workspace)
-            .env("FORGE_HOME", home)
-            .env("FORGE_EXPERIMENTAL_WINDOWS", "1")
-            .env("CARGO_TARGET_DIR", target)
-            .env("FORGE_STORE", store);
-        for key in [
-            "RUSTC_WRAPPER",
-            "RUSTC_WORKSPACE_WRAPPER",
-            "CARGO_BUILD_RUSTC_WRAPPER",
-            "CARGO_BUILD_RUSTC_WORKSPACE_WRAPPER",
-        ] {
-            command.env_remove(key);
-        }
+        let home = discover_forge_home(workspace, self.forge_home)
+            .ok_or("set FORGE_HOME, run scripts/install-forge.ps1, or pass --forge-home")?;
+        let mut command = base_command(workspace, &home, self.store)?;
 
         let packages = match self.action {
             Action::Build { packages } => {
@@ -182,10 +239,17 @@ impl ForgeArgs {
                 }
                 packages
             }
-            Action::Test { packages, list } => {
+            Action::Test {
+                packages,
+                list,
+                include_ignored,
+            } => {
                 command.args(["test", "--fast"]);
                 if list {
                     command.arg("--list");
+                }
+                if include_ignored {
+                    command.arg("--include-ignored");
                 }
                 packages
             }
@@ -203,6 +267,7 @@ mod tests {
     use crate::{Cli, Commands};
     use clap::Parser;
     use std::ffi::OsStr;
+    use std::fs;
     use std::path::Path;
     use std::process::Command;
 
@@ -217,6 +282,21 @@ mod tests {
             unreachable!()
         };
         forge.command(root)
+    }
+
+    #[test]
+    fn discovery_orders_numeric_forge_versions() {
+        let tmp = tempfile::tempdir().unwrap();
+        let tools = tmp.path().join("target/tools");
+        for version in ["forge-v0.2.9", "forge-v0.2.10"] {
+            let bin = tools.join(version).join("bin");
+            fs::create_dir_all(&bin).unwrap();
+            fs::write(bin.join("forge.exe"), "").unwrap();
+        }
+        assert_eq!(
+            super::discover_forge_in_tools(tmp.path()),
+            Some(tools.join("forge-v0.2.10"))
+        );
     }
 
     #[test]
@@ -261,6 +341,17 @@ mod tests {
             "cairn-core",
             "-p",
             "cairn-ntfs"
+        ]));
+        let listed_ignored =
+            run(&["test", "-p", "cairn-core", "--list", "--include-ignored"]).unwrap();
+        assert!(listed_ignored.get_args().eq([
+            "test",
+            "--fast",
+            "--list",
+            "--include-ignored",
+            "--no-llvm-fallback",
+            "-p",
+            "cairn-core"
         ]));
         let missing_pkg = run(&["test"]).expect_err("test requires at least one package");
         assert!(missing_pkg.contains("--package"), "{missing_pkg}");

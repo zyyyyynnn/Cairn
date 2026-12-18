@@ -13,10 +13,9 @@
 
 具体版本号、提交哈希与校验值以各自锁文件为单一事实来源，维护时须遵守以下约束：
 
-- **NSH 三处同步锁定**：Native Shell 版本与校验值须在根 `Cargo.toml`、`crates/cairn-host/build.rs` 与 `.github/actions/setup-windows-rust/action.yml`（含 SHA-256）三处同步更新；升级 NSH 时须复核 Windows 明暗主题下的[图标着色](https://github.com/longbridge/nsh/pull/5077)与 [Canvas 着色](https://github.com/longbridge/nsh/pull/5078)。
-- **派生 UI 组件归属**：`desktop/components/ui/` 与 `desktop/lib/ui/` 为随应用维护的派生 `shadcn-nsh` 组件源码（来源锁定于 `desktop/nsh-ui.json`，许可见 `desktop/components/NOTICE`）；`desktop/ext/nsh-icon` 为源自 `nsh-icon` 0.2.5 的本地 nshm，仅保留应用使用的 TSX `<Icon>` 组件（许可见 `desktop/ext/nsh-icon/LICENSE`），继承根工作区精确的 `nsh-core` 版本；Lucide 图标数据位于 `desktop/lib/icons.ts`（来源 `nsh-icon-lucide` 0.2.5，仅保留实际使用的图标，许可见 `desktop/lib/icons.LICENSE`）。
+- **NSH 四处同步锁定**：Native Shell 版本与校验值须在根 `Cargo.toml`、`crates/cairn-host/Cargo.toml`（`nsh-base`、`nsh-engine`、`nsh-platform-windows` 精确版本）、`crates/cairn-host/build.rs` 与 `.github/actions/setup-windows-rust/action.yml`（含 SHA-256）同步更新；升级 NSH 时须复核 Windows 明暗主题下的[图标着色](https://github.com/longbridge/nsh/pull/5077)与 [Canvas 着色](https://github.com/longbridge/nsh/pull/5078)。
+- 应用自行维护 [shadcn-nsh 派生组件](../../desktop/components/NOTICE)，[来源锁](../../desktop/nsh-ui.json)记录上游版本。本地 [nsh-icon](../../desktop/ext/nsh-icon/LICENSE) 与工作区共用 `nsh-core`，按需收录 [Lucide 图标](../../desktop/lib/icons.LICENSE)。
 - **主题合并层**：运行时主题按基础层（`desktop/lib/ui/base.ts`）+ WinUI 预设 + 产品覆盖（`desktop/theme.json`）三层合并。
-- **测试边界**：`desktop/tests/` 为受控实窗夹具测试（CI 逐个运行）；`desktop/tests/integration/` 依赖本机运行中的 `CairnService`，仅本地运行。
 
 ## 3. 窗口生命周期与状态归属
 
@@ -26,14 +25,17 @@
 
 ## 4. 本地命令与验证
 
-在 `desktop/` 目录运行（需将 `nsh.exe` 加入 `PATH`）：
+将 `nsh.exe` 加入 `PATH`。在 `desktop/` 运行 NSH 命令，在仓库根目录运行 Cargo 命令。
 
 | 命令 | 用途 |
 | --- | --- |
 | `nsh check` | 校验原生扩展与 TypeScript 类型 |
 | `nsh run --target windows` | 启动开发宿主并连接本机 `CairnService` |
-| `nsh test --target windows tests/<file>.test.tsx` | 运行单个受控实窗用例 |
-| `nsh test tests/update-clicks.test.tsx` | 用可控时钟验证双击边界。Windows 实窗驱动按系统时间计算点击次数 |
-| `nsh test --target windows tests/integration` | 运行服务集成测试，需中文 Windows 与运行中服务 |
+| `cargo xtask-desktop` | 无窗口运行 `desktop/tests/` 顶层夹具 |
+| `cargo xtask-desktop --integration` | 无窗口运行 `integration/` 用例，通过隔离的命名管道连接模拟服务 |
+| `cargo xtask-desktop --windows-smoke` | 在真实窗口验证托盘、原生菜单、IME 组字、焦点与选区 |
+| `cargo xtask-desktop --all` | 并行运行无窗口测试，再逐个运行实窗测试，与 CI 一致 |
+
+每个集成与实窗测试文件独享模拟服务。仅非 `application` 构建接受 `CAIRN_TEST_PIPE`。连接模拟服务的测试窗口将全局快捷键留给交互式应用。
 
 IME（搜索框、文件夹路径、行内重命名）、150%/200% 多屏缩放与测试分层见 [testing.md](testing.md)。

@@ -181,8 +181,44 @@ pub(crate) fn check_ci_ignored_test_filters(
         }
     }
     if maintain_path.is_file() {
+        let workflows_dir = workspace.join(".github/workflows");
+        let mut workflows = Vec::new();
+        if workflows_dir.is_dir() {
+            let mut entries = fs::read_dir(&workflows_dir)
+                .map_err(|err| format!("{}: {err}", workflows_dir.display()))?
+                .collect::<Result<Vec<_>, _>>()
+                .map_err(|err| format!("{}: {err}", workflows_dir.display()))?;
+            entries.sort_by_key(fs::DirEntry::file_name);
+            for entry in entries {
+                let path = entry.path();
+                let Some(ext) = path.extension().and_then(|ext| ext.to_str()) else {
+                    continue;
+                };
+                if ext != "yml" && ext != "yaml" {
+                    continue;
+                }
+                let text = fs::read_to_string(&path)
+                    .map_err(|err| format!("{}: {err}", path.display()))?;
+                if !text.contains("shared-key:") {
+                    continue;
+                }
+                let rel = path
+                    .strip_prefix(workspace)
+                    .unwrap_or(&path)
+                    .to_string_lossy()
+                    .replace('\\', "/");
+                workflows.push((rel, text));
+            }
+        }
+        if !workspace.join(super::ci_scan::FORGE_WORKFLOW_DOC).is_file() {
+            violations.push(format!("{} is missing", super::ci_scan::FORGE_WORKFLOW_DOC));
+        }
+        let workflow_refs = workflows
+            .iter()
+            .map(|(doc, text)| (doc.as_str(), text.as_str()))
+            .collect::<Vec<_>>();
         violations.extend(super::ci_scan::keep_alive_slot_violations(
-            &ci_text,
+            &workflow_refs,
             &fs::read_to_string(&maintain_path)
                 .map_err(|err| format!("{}: {err}", maintain_path.display()))?,
         ));

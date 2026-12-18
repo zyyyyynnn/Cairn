@@ -47,12 +47,16 @@ mount(() => {
   const applied = signal(0);
   tab.location.set({ ...tab.location(), category: host.params.category === "bin" ? "bin" : "all",
     text: typeof host.params.query === "string" ? host.params.query : "" });
-  const source = { length: rows.length, at: (index: number) => ({ index, result: rows[index] }) };
-  tab.result.set({
-    preview: index => index === 0 ? snippets : [], current: () => source, totalSize: null, peek: index => rows[index],
-    loadedCount: rows.length, loadedIndices: limit => rows.map((_, i) => i).slice(0, limit),
-    loadedRanges: () => rows.length ? [{ start: 0, end: rows.length }] : [], dispose() {},
-  });
+  function showRows(items: SearchRow[]) {
+    const source = { length: items.length, at: (index: number) => ({ index, result: items[index] }) };
+    tab.result.set({
+      preview: index => index === 0 ? snippets : [], current: () => source, totalSize: null, peek: index => items[index],
+      loadedCount: items.length, loadedIndices: limit => items.slice(0, limit).map((_, i) => i),
+      loadedRanges: () => items.length ? [{ start: 0, end: items.length }] : [], dispose() {},
+    });
+  }
+  showRows(rows);
+  host.on<number>("rowCount", count => showRows(rows.slice(0, count)));
   if (host.params.recovery || host.params.degraded) tab.reload();
   return <Window id="main" title="Cairn">
     <ResultsTable toasts={toasts} tab={tab} modes={modes} layout={new ResultColumns()} viewportWidth={content ? 1280 : 800}
@@ -60,7 +64,7 @@ mount(() => {
       confirm={request => dialog.set({ ...request, apply: async () => { applied.update(count => count + 1); } })}
       blocked={dialog() != null} />
     <Toaster queue={toasts} dismissLabel={label("toast_dismiss")} blocked={dialog() != null} />
-    <If when={!content}><Text testID="outcome">{tab.error() || "applied=" + applied()}</Text></If>
+    <If when={!content}><Text testID="outcome" accessibilityLabel={"Rows " + tab.tableRowCount()}>{tab.error() || "applied=" + applied()}</Text></If>
     <If when={host.params.degraded}><Text role="button" testID="reload" onPress={() => tab.reload()}>{label("status_refresh")}</Text></If>
     <If when={dialog()}>{request => <ConfirmationPanel request={request()} cancel={label("delete_confirm_cancel")} close={() => dialog.set(null)} />}</If>
   </Window>;
