@@ -611,13 +611,14 @@ test("workspace manifest in desktop/target tracks and restores desktop/ext and N
   }
 });
 
-test("Cargo keeps the target archive when only unrelated sources and top-level dep-info change", async (t) => {
+test("Cargo dep-info and Forge fingerprint scans keep the archive until a binary changes", async (t) => {
   const workspace = fs.mkdtempSync(path.join(os.tmpdir(), "cairn-cargo-reuse-"));
   t.after(() => fs.rmSync(workspace, { recursive: true, force: true }));
   const profile = path.join(workspace, "target/release");
   fs.mkdirSync(path.join(profile, "build"), { recursive: true });
   const buildStartMs = Date.now() - 10_000;
   fs.writeFileSync(path.join(profile, "CairnSetup.d"), "dep-info");
+  fs.writeFileSync(path.join(profile, ".forge-fp-scan"), "startup scan");
   fs.mkdirSync(path.join(workspace, "xtask"));
   fs.writeFileSync(path.join(workspace, "xtask/main.rs"), "fn main() {}");
   const client = recordingClient();

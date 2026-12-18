@@ -159,6 +159,7 @@ function hasArtifactWritesSince(dir, thresholdMs, depth = 0, seen = new Set()) {
     if (
       depth === 0 &&
       (entry.name.startsWith(".cargo-") ||
+        entry.name === ".forge-fp-scan" ||
         entry.name.endsWith(".d") ||
         entry.name.startsWith("doc-") ||
         entry.name === ".cairn-src-manifest.json" ||
