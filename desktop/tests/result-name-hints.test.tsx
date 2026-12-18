@@ -139,7 +139,7 @@ test("row context menu shows the shortcut beside each bound command", async () =
   const app = await results("all");
   await app.rightClick("id:result-row-0");
   await app.waitFor("text:F2");
-  for (const label of ["Del", "Ctrl+Enter", "Alt+Enter", "Ctrl+C", "Ctrl+Shift+N"]) {
+  for (const label of ["Enter", "Del", "Ctrl+Enter", "Alt+Enter", "Ctrl+C", "Ctrl+Shift+N"]) {
     expect(app.shows("text:" + label)).toBe(true);
   }
 });

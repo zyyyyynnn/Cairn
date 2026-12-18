@@ -22,6 +22,7 @@ export function createPreview(tab: () => SearchTab, range: () => { start: number
     if (!request) return null;
     if (blocked() || tab().rows() !== request.rows || request.row < range().start || request.row >= range().end ||
       (request.mode === "pinned" && tab().selected() !== request.row)) {
+      // Clear the stored request so returning to a valid range does not resurrect a dismissed preview.
       requested = null;
       return null;
     }

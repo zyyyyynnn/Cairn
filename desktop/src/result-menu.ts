@@ -107,7 +107,7 @@ export function resultCommands(targets: ResultTargets, tab: SearchTab, label: La
     };
   }
   return {
-    open: command(row.payload === "" ? undefined : () => Shell.open(row.payload ?? path, actions.language)),
+    open: command(row.payload === "" ? undefined : () => openResult(row, actions.language)),
     rename: command(!bin && renameTarget ? () => actions.rename(renameTarget) : undefined),
     reveal: command(bin ? undefined : reveal),
     searchHere: command(bin ? undefined : searchHere),
@@ -123,26 +123,37 @@ export function resultCommands(targets: ResultTargets, tab: SearchTab, label: La
 
 export type ResultCommand = keyof ReturnType<typeof resultCommands>;
 
-/** Keyboard chords per result command: the first is shown in the context menu, the rest are aliases. */
-export const resultCommandKeys: Record<ResultCommand, readonly string[]> = {
-  open: [],
-  rename: ["f2"],
-  reveal: ["ctrl+enter"],
-  searchHere: [],
-  properties: ["alt+enter"],
-  copyPath: ["ctrl+c", "ctrl+insert", "ctrl+shift+c"],
-  copyName: ["ctrl+shift+n"],
-  remove: ["delete"],
-  restore: [],
-  restoreAll: [],
-  empty: [],
+export type ResultCommandBinding = {
+  readonly keys: readonly string[];
+  readonly hint?: string;
 };
+
+/** Key bindings and context-menu hints per result command; activation-only hints are not bound globally. */
+export const resultCommandBindings: Record<ResultCommand, ResultCommandBinding> = {
+  open: { keys: [], hint: "enter" },
+  rename: { keys: ["f2"] },
+  reveal: { keys: ["ctrl+enter"] },
+  searchHere: { keys: [] },
+  properties: { keys: ["alt+enter"] },
+  copyPath: { keys: ["ctrl+c", "ctrl+insert", "ctrl+shift+c"] },
+  copyName: { keys: ["ctrl+shift+n"] },
+  remove: { keys: ["delete"] },
+  restore: { keys: [] },
+  restoreAll: { keys: [] },
+  empty: { keys: [] },
+};
+
+export function openResult(row: SearchRow, language: string): Promise<void> | undefined {
+  if (row.payload === "") return undefined;
+  return Shell.open(row.payload ?? resultPath(row), language);
+}
 
 export function resultMenu(targets: ResultTargets, tab: SearchTab, label: Label, actions: ResultActions): MenuItem[] {
   const commands = resultCommands(targets, tab, label, actions);
   const bin = targets.target.binKey != null;
   const item = (key: string, command: ResultCommand, onSelect?: () => void): MenuItem => {
-    const shortcut = resultCommandKeys[command][0];
+    const binding = resultCommandBindings[command];
+    const shortcut = binding.hint ?? binding.keys[0];
     return { label: label(key), disabled: !onSelect, onSelect, ...(shortcut !== undefined ? { shortcut } : {}) };
   };
   const items = [item("ctx_open", "open", commands.open)];
