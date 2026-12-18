@@ -42,7 +42,7 @@ cargo xtask forge test -p cairn-core
 
 `cargo xtask verify` 的 worker 预构建与 workspace 测试在检测到 Forge 时默认以隔离目录（`target/forge/store` 与 `target/forge/target`）和 `--no-llvm-fallback` 构建并运行 `forge test --fast`，同时清除 `RUSTC_WRAPPER` 环境变量；`--verbose` 为 Forge 快跑器追加 `--no-capture`，传 `--cargo` 强制回退 Cargo/LLVM。`forge build` 省略 `-p` 时构建整个工作区，`forge test` 支持 `--list`，`--store <目录>` 可跨工作树复用缓存。
 
-[Forge 验证工作流](../../.github/workflows/forge.yml) 并行运行开发命令、完整发布构建、引擎、服务工具和桌面三组清单验证。每组分别用 Cargo nextest 与 Forge 构建，按二进制标识和测试名比对。两种编译器的产物分目录缓存。运行 `./scripts/forge-validation.ps1` 可在本地执行全部验证，追加 `-Stage Desktop` 可单独核对桌面组。
+[Forge 验证工作流](../../.github/workflows/forge.yml) 并行运行开发命令、完整发布构建、引擎、服务工具和桌面三组清单验证。每组并行导出 Cargo nextest 和 Forge 的测试清单，按二进制标识和测试名比对。Forge 只读复用对应 Rust 测试作业的缓存，Cargo 单独缓存。运行 `./scripts/forge-validation.ps1` 可在本地执行全部验证，追加 `-Stage Desktop` 可单独核对桌面组。
 
 ## 2. 测试分层与规则
 

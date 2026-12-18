@@ -7,11 +7,16 @@ param(
 )
 
 $ErrorActionPreference = 'Stop'
+if ($Inventory -ne 'Both' -and $Stage -in 'Wrapper','Release','All') {
+    throw 'Choose Engine, Service or Desktop to export a single inventory.'
+}
 $repo = Split-Path -Parent $PSScriptRoot
-if (!$env:FORGE_HOME) { throw 'Set $env:FORGE_HOME = ./scripts/install-forge.ps1 first.' }
-$homeDir = [IO.Path]::GetFullPath($env:FORGE_HOME, $repo)
-$forge = Join-Path $homeDir 'bin/forge.exe'
-if (!(Test-Path -LiteralPath $forge)) { throw "Missing Forge executable at $forge" }
+if ($Inventory -ne 'Cargo') {
+    if (!$env:FORGE_HOME) { throw 'Set $env:FORGE_HOME = ./scripts/install-forge.ps1 first.' }
+    $homeDir = [IO.Path]::GetFullPath($env:FORGE_HOME, $repo)
+    $forge = Join-Path $homeDir 'bin/forge.exe'
+    if (!(Test-Path -LiteralPath $forge)) { throw "Missing Forge executable at $forge" }
+}
 
 function Measure-ForgeStep([string]$StepName, [scriptblock]$Action) {
     Write-Host "Starting $StepName"
@@ -26,9 +31,9 @@ function Measure-ForgeStep([string]$StepName, [scriptblock]$Action) {
 function Test-Inventory([string]$Label, [string[]]$Packages, [string[]]$Features = @(), [switch]$Wrapper) {
     $options = @(foreach ($package in $Packages) { '-p'; $package })
     if ($Features.Count) { $options += @('--features', ($Features -join ',')) }
-    $reference = Join-Path $root "$Label.tests"
+    $reference = Join-Path $reports "$Label.Cargo.tests"
     if ($Inventory -ne 'Forge') {
-        $env:CARGO_TARGET_DIR = Join-Path $root 'llvm'
+        $env:CARGO_TARGET_DIR = if ($Inventory -eq 'Both') { Join-Path $root 'llvm' } else { $root }
         $env:RUSTC_WRAPPER = $previous.RUSTC_WRAPPER
         Measure-ForgeStep "Cargo nextest inventory ($Label)" {
             $json = & cargo nextest list --locked @options --message-format json
@@ -46,7 +51,6 @@ function Test-Inventory([string]$Label, [string[]]$Packages, [string[]]$Features
     $env:RUSTC_WRAPPER = $null
     $env:CARGO_TARGET_DIR = $root
     Measure-ForgeStep "Forge inventory ($Label)" {
-        $expected = Get-Content -LiteralPath $reference
         if ($Wrapper) {
             $lines = & $xtask forge test --list @options
         } else {
@@ -55,6 +59,13 @@ function Test-Inventory([string]$Label, [string[]]$Packages, [string[]]$Features
         if ($LASTEXITCODE) { throw "Cannot list Forge tests for $Label" }
         $prefix = ($Packages | ForEach-Object { [regex]::Escape($_) }) -join '|'
         $actual = @($lines | Where-Object { $_ -cmatch "^(?:$prefix)(?:::\S+)?\s+" })
+        if (!$actual.Count) { throw "Empty Forge inventory for $Label" }
+        $actual = $actual | Sort-Object -CaseSensitive
+        if ($Inventory -eq 'Forge') {
+            $actual | Set-Content -LiteralPath (Join-Path $reports "$Label.Forge.tests")
+            return
+        }
+        $expected = Get-Content -LiteralPath $reference
         $delta = Compare-Object $expected $actual -CaseSensitive
         if ($delta) { throw "Test inventories differ for $Label. $($delta | Out-String)" }
         Write-Host "Test inventories match for $Label ($($expected.Count) tests)"
@@ -89,10 +100,13 @@ try {
     $root = Join-Path $repo 'target/forge-validation'
     if ($env:GITHUB_ACTIONS -eq 'true') { $root = Join-Path $repo 'target' }
     New-Item -ItemType Directory -Path $root -Force | Out-Null
-    $env:FORGE_HOME = $homeDir
-    $env:FORGE_EXPERIMENTAL_WINDOWS = '1'
-    $env:FORGE_NO_LLVM_FALLBACK = '1'
-    if (!$env:FORGE_STORE) { $env:FORGE_STORE = Join-Path $repo 'target/forge/store' }
+    $reports = if ($env:GITHUB_ACTIONS -eq 'true') { $env:RUNNER_TEMP } else { $root }
+    if ($Inventory -ne 'Cargo') {
+        $env:FORGE_HOME = $homeDir
+        $env:FORGE_EXPERIMENTAL_WINDOWS = '1'
+        $env:FORGE_NO_LLVM_FALLBACK = '1'
+        if (!$env:FORGE_STORE) { $env:FORGE_STORE = Join-Path $repo 'target/forge/store' }
+    }
     if ($Stage -in 'All','Wrapper') { Test-ForgeWrapper }
     if ($Stage -in 'All','Release') {
         $env:RUSTC_WRAPPER = $null
