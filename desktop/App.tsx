@@ -18,6 +18,7 @@ import { createTableModes, ResultsTable } from "./src/results-table";
 import { ResultColumns } from "./src/result-columns";
 import { WindowChrome, type SettingsPanel } from "./src/window-chrome";
 import { createTabStrip } from "./src/document-tabs";
+import { createSearchInputMode } from "./src/search-input-mode";
 import { AboutPanel } from "./src/about-panel";
 import { createUpdates } from "./src/updates";
 import { windowPreferences, type WindowPreferences } from "./src/preferences";
@@ -62,7 +63,7 @@ function SearchWindow(preferences: WindowPreferences, desktop: ReturnType<typeof
   });
   const sidebar = signal(!launch.collapsed);
   const rail = sidebarMotion(sidebar);
-  const inputMode = signal<"blurred" | "query" | "composing">("blurred");
+  const input = createSearchInputMode();
   const sourceMenu = signal(false);
   const panelWidth = () => windowSize().width - rail().panelLeft - shellLayout.panelInset;
   const tabStrip = createTabStrip({ tabs: () => tabs(), active: () => active(), sidebar: () => sidebar() });
@@ -168,7 +169,7 @@ function SearchWindow(preferences: WindowPreferences, desktop: ReturnType<typeof
     active().navigate({ category: categories[(index + 1) % categories.length] });
   }
   const inBin = () => active().location().category === "bin";
-  const searchBlocked = () => dialog() != null || brandMenu() || sourceMenu() || inputMode() === "composing";
+  const searchBlocked = () => dialog() != null || brandMenu() || sourceMenu() || input.composing();
   const suspended = () => searchBlocked() || tableModes.busy();
   const shortcuts: [string, () => void][] = [
     ["ctrl+t", () => add()], ["ctrl+w", () => close(active().id)], ["ctrl+tab", () => cycle(1)], ["ctrl+\\", toggleSidebar],
@@ -287,8 +288,8 @@ function SearchWindow(preferences: WindowPreferences, desktop: ReturnType<typeof
             select={source => active().navigate({ source })} manage={origin => showDialog("folders", origin)} />
           <ToolbarInput ref={node => { searchInput = node; }} autoFocus testID="search-input"
             style={{ height: metrics().row - 2, fontSize: metrics().input }}
-            onFocus={() => inputMode.set("query")} onBlur={() => inputMode.set("blurred")}
-            onCompositionChange={({ composing }) => inputMode.set(composing ? "composing" : "query")}
+            onFocus={input.focus} onBlur={input.blur}
+            onCompositionChange={({ composing }) => input.composition(composing)}
             onContextMenu={event => {
               const tab = active();
               void DesktopMenu.popup([
@@ -303,7 +304,7 @@ function SearchWindow(preferences: WindowPreferences, desktop: ReturnType<typeof
             placeholder={label(inBin() ? "recycle_bin_filter_placeholder" : "search_placeholder")}
             accessibilityLabel={label(inBin() ? "recycle_bin_filter_label" : "search_box_label")} value={active().location().text}
             onChange={event => active().edit(event.value)} />
-          <If when={!active().location().text && inputMode() === "blurred" && !suspended()}>
+          <If when={!active().location().text && input.blurred() && !suspended()}>
             <View class="shrink-0 px-1"><ShortcutHint testID="search-shortcut" chord="Ctrl+F" visible ink={colors.foreground} /></View>
           </If>
           <If when={active().location().text}>
@@ -328,7 +329,7 @@ function SearchWindow(preferences: WindowPreferences, desktop: ReturnType<typeof
         <Each of={tables()} key={table => table.key}>{table =>
           <ResultsTable tab={table().tab} toasts={toasts} label={label} language={table().language} layout={table().layout}
             viewportWidth={panelWidth()} confirm={showDialog} blocked={searchBlocked()}
-            modes={tableModes} metrics={metrics()} queryFocused={inputMode() === "query"} blurQuery={() => searchInput?.blur()} />}</Each>
+            modes={tableModes} metrics={metrics()} queryFocused={input.query()} blurQuery={() => searchInput?.blur()} />}</Each>
       </View>
     </View>
     <View testID="status-bar" class="flex-row items-center gap-1 px-2" style={{ height: metrics().row }}>
