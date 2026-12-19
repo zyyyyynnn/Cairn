@@ -18,6 +18,10 @@ inputs:
     description: Optional comma-separated workspace-relative paths archived alongside target-dir
     required: false
     default: ""
+  nsh-profile:
+    description: Cargo profile containing the generated NSH host dependencies
+    required: false
+    default: ""
   cache-workspace-crates:
     description: Pass through cache-workspace-crates to Swatinem/rust-cache fallback
     required: false
@@ -87,6 +91,19 @@ runs:
         r2-endpoint: ${{ inputs.r2-endpoint }}
         r2-access-key-id: ${{ inputs.r2-access-key-id }}
         r2-secret-access-key: ${{ inputs.r2-secret-access-key }}
+
+    - name: Reuse NSH registry dependencies
+      if: inputs.nsh-profile != '' && inputs.save-cache == 'true' && steps.cache-mode.outputs.mode == 'READ_WRITE'
+      uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9
+      with:
+        key: nsh-${{ inputs.shared-key }}-${{ hashFiles('rust-toolchain.toml', '.cargo/config.toml', '.github/actions/setup-windows-rust/action.yml', '.github/nsh-fixture-cargo.toml') }}
+        lookup-only: ${{ env.CAIRN_CACHE_STATE_TARGET_RESTORED_WS_HASH != '' && env.CAIRN_CACHE_STATE_TARGET_RESTORED_WS_HASH == env.CAIRN_CACHE_STATE_RESTORE_WORKSPACE_SRC_HASH }}
+        path: |
+          ${{ inputs.target-dir }}/${{ inputs.nsh-profile }}/build/*
+          !${{ inputs.target-dir }}/${{ inputs.nsh-profile }}/build/cairn-*
+          !${{ inputs.target-dir }}/${{ inputs.nsh-profile }}/build/nsh-icon
+          !${{ inputs.target-dir }}/${{ inputs.nsh-profile }}/build/nsh-app-*
+          !${{ inputs.target-dir }}/${{ inputs.nsh-profile }}/build/**/*.pdb
 
     - name: Install sccache
       if: inputs.enable-sccache == 'true' && inputs.r2-bucket != '' && inputs.r2-endpoint != '' && inputs.r2-access-key-id != '' && inputs.r2-secret-access-key != ''
