@@ -564,6 +564,9 @@ pub(crate) fn restore_main(runtime: &Runtime) -> Result<(), String> {
     export_state("restore_mtime_note", &mtime_note)?;
     if let Some(mtime) = &tgt_res.mtime {
         export_state("restore_workspace_src_hash", &mtime.workspace_src_hash)?;
+        if mtime.skipped_reason.is_empty() && !tgt_res.from_fallback && !mtime.nsh_inputs_changed {
+            export_state("nsh_inputs_fresh", "true")?;
+        }
     }
     export_state("restore_total_ms", &total_ms.to_string())?;
     let save_cache = runtime

@@ -94,7 +94,7 @@ runs:
 
     - name: Select NSH dependency archive
       id: nsh
-      if: inputs.nsh-build != ''
+      if: inputs.nsh-build != '' && (inputs.nsh-build != 'bundle' || env.CAIRN_CACHE_STATE_NSH_INPUTS_FRESH != 'true')
       shell: pwsh
       env:
         WORKLOAD: ${{ inputs.nsh-build }}
@@ -122,11 +122,11 @@ runs:
       with:
         key: ${{ steps.nsh.outputs.key }}
         path: ${{ steps.nsh.outputs.path }}
-        lookup-only: ${{ env.CAIRN_CACHE_STATE_TARGET_RESTORED_WS_HASH != '' && env.CAIRN_CACHE_STATE_TARGET_RESTORED_WS_HASH == env.CAIRN_CACHE_STATE_RESTORE_WORKSPACE_SRC_HASH }}
+        lookup-only: ${{ env.CAIRN_CACHE_STATE_NSH_INPUTS_FRESH == 'true' }}
 
     - name: Restore binding dependencies for embedded bundles
       id: bundle
-      if: inputs.nsh-build == 'bundle' && (env.CAIRN_CACHE_STATE_TARGET_RESTORED_WS_HASH == '' || env.CAIRN_CACHE_STATE_TARGET_RESTORED_WS_HASH != env.CAIRN_CACHE_STATE_RESTORE_WORKSPACE_SRC_HASH)
+      if: inputs.nsh-build == 'bundle' && steps.nsh.outcome == 'success'
       uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9
       with:
         key: ${{ steps.nsh.outputs.key }}

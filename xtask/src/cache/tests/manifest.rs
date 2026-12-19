@@ -230,6 +230,36 @@ fn clean_checkout_reuses_embedded_ui_bundles_until_edits_additions_or_deletions(
 }
 
 #[test]
+fn dependency_downloads_follow_the_inputs_of_each_nsh_build() {
+    let temp = tempfile::tempdir().unwrap();
+    let root = temp.path();
+    let targets = ["target", "desktop/target", "target/bindings"];
+    let changed = || {
+        targets.map(|target| {
+            restore_workspace_mtimes(root, target)
+                .unwrap()
+                .nsh_inputs_changed
+        })
+    };
+    for target in targets {
+        write_workspace_manifest(root, Some(now_ms()), Some(now_ms()), None, target).unwrap();
+    }
+    write_file(root, "xtask/src/desktop_runner.rs", "runner");
+    assert_eq!(changed(), [false, false, false]);
+    write_file(root, "Cargo.toml", "manifest");
+    assert_eq!(changed(), [false, true, true]);
+    write_file(root, "desktop/src/app.tsx", "view");
+    assert_eq!(changed(), [true, true, true]);
+    for target in targets {
+        write_workspace_manifest(root, Some(now_ms()), Some(now_ms()), None, target).unwrap();
+    }
+    fs::remove_file(root.join("desktop/src/app.tsx")).unwrap();
+    assert_eq!(changed(), [true, false, false]);
+    write_file(root, "desktop/ext/native/src/lib.rs", "binding");
+    assert_eq!(changed(), [true, true, true]);
+}
+
+#[test]
 fn editing_only_desktop_app_tsx_preserves_setup_inputs_mtimes() {
     let temp = tempfile::tempdir().expect("tempdir");
     let root = temp.path();
