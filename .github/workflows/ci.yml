@@ -210,6 +210,7 @@ jobs:
         uses: ./.github/actions/cargo-cache # zizmor: ignore[self-repository]
         with:
           shared-key: windows-lint
+          nsh-build: bundle
           fallback-keys: windows-test-desktop
           enable-sccache: "false"
           r2-bucket: ${{ secrets.KACHE_R2_BUCKET }}
@@ -450,6 +451,7 @@ jobs:
         uses: ./.github/actions/cargo-cache # zizmor: ignore[self-repository]
         with:
           shared-key: windows-test-desktop
+          nsh-build: bundle
           fallback-keys: windows-lint
           enable-sccache: "false"
           r2-bucket: ${{ secrets.KACHE_R2_BUCKET }}
@@ -495,7 +497,7 @@ jobs:
           shared-key: windows-check-desktop
           target-dir: target/bindings
           extra-target-paths: desktop/.nsh/rust-describe
-          nsh-profile: describe
+          nsh-build: bindings
           enable-sccache: "false"
           r2-bucket: ${{ secrets.KACHE_R2_BUCKET }}
           r2-endpoint: ${{ secrets.KACHE_R2_ENDPOINT }}
@@ -546,7 +548,7 @@ jobs:
           shared-key: windows-test-desktop-ui
           target-dir: desktop/target
           extra-target-paths: desktop/.nsh/rust,target/debug
-          nsh-profile: debug
+          nsh-build: fixtures
           enable-sccache: "false"
           r2-bucket: ${{ secrets.KACHE_R2_BUCKET }}
           r2-endpoint: ${{ secrets.KACHE_R2_ENDPOINT }}
@@ -753,6 +755,7 @@ jobs:
         uses: ./.github/actions/cargo-cache # zizmor: ignore[self-repository]
         with:
           shared-key: windows-release-app-${{ github.event_name == 'pull_request' && 'pr' || 'main' }}
+          nsh-build: bundle
           fallback-keys: windows-release-setup-${{ github.event_name == 'pull_request' && 'pr' || 'main' }}
           enable-sccache: "false"
           r2-bucket: ${{ secrets.KACHE_R2_BUCKET }}
@@ -800,6 +803,7 @@ jobs:
         uses: ./.github/actions/cargo-cache # zizmor: ignore[self-repository]
         with:
           shared-key: windows-release-setup-${{ github.event_name == 'pull_request' && 'pr' || 'main' }}
+          nsh-build: bundle
           fallback-keys: windows-release-app-${{ github.event_name == 'pull_request' && 'pr' || 'main' }}
           enable-sccache: "false"
           r2-bucket: ${{ secrets.KACHE_R2_BUCKET }}

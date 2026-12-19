@@ -18,8 +18,8 @@ inputs:
     description: Optional comma-separated workspace-relative paths archived alongside target-dir
     required: false
     default: ""
-  nsh-profile:
-    description: Cargo profile containing the generated NSH host dependencies
+  nsh-build:
+    description: NSH workload (fixtures, bindings, or bundle)
     required: false
     default: ""
   cache-workspace-crates:
@@ -92,18 +92,52 @@ runs:
         r2-access-key-id: ${{ inputs.r2-access-key-id }}
         r2-secret-access-key: ${{ inputs.r2-secret-access-key }}
 
+    - name: Select NSH dependency archive
+      id: nsh
+      if: inputs.nsh-build != ''
+      shell: pwsh
+      env:
+        WORKLOAD: ${{ inputs.nsh-build }}
+        BUILD_HASH: ${{ hashFiles('rust-toolchain.toml', '.cargo/config.toml', '.github/actions/setup-windows-rust/action.yml', '.github/nsh-fixture-cargo.toml') }}
+      run: |
+        $slot, $build = switch ($env:WORKLOAD) {
+          'fixtures' { 'windows-test-desktop-ui', 'desktop/target/debug/build' }
+          { $_ -in 'bindings', 'bundle' } { 'windows-check-desktop', 'target/bindings/describe/build' }
+          default    { throw "Unknown NSH workload: $env:WORKLOAD" }
+        }
+        @(
+          "key=nsh-$slot-$env:BUILD_HASH"
+          'path<<END'
+          "$build/*"
+          "!$build/cairn-*"
+          "!$build/nsh-icon"
+          "!$build/nsh-app-*"
+          "!$build/**/*.pdb"
+          'END'
+        ) | Add-Content -LiteralPath $env:GITHUB_OUTPUT
+
     - name: Reuse NSH registry dependencies
-      if: inputs.nsh-profile != '' && inputs.save-cache == 'true' && steps.cache-mode.outputs.mode == 'READ_WRITE'
+      if: inputs.nsh-build != '' && inputs.nsh-build != 'bundle' && inputs.save-cache == 'true' && steps.cache-mode.outputs.mode == 'READ_WRITE'
       uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9
       with:
-        key: nsh-${{ inputs.shared-key }}-${{ hashFiles('rust-toolchain.toml', '.cargo/config.toml', '.github/actions/setup-windows-rust/action.yml', '.github/nsh-fixture-cargo.toml') }}
+        key: ${{ steps.nsh.outputs.key }}
+        path: ${{ steps.nsh.outputs.path }}
         lookup-only: ${{ env.CAIRN_CACHE_STATE_TARGET_RESTORED_WS_HASH != '' && env.CAIRN_CACHE_STATE_TARGET_RESTORED_WS_HASH == env.CAIRN_CACHE_STATE_RESTORE_WORKSPACE_SRC_HASH }}
-        path: |
-          ${{ inputs.target-dir }}/${{ inputs.nsh-profile }}/build/*
-          !${{ inputs.target-dir }}/${{ inputs.nsh-profile }}/build/cairn-*
-          !${{ inputs.target-dir }}/${{ inputs.nsh-profile }}/build/nsh-icon
-          !${{ inputs.target-dir }}/${{ inputs.nsh-profile }}/build/nsh-app-*
-          !${{ inputs.target-dir }}/${{ inputs.nsh-profile }}/build/**/*.pdb
+
+    - name: Restore binding dependencies for embedded bundles
+      id: bundle
+      if: inputs.nsh-build == 'bundle' && (env.CAIRN_CACHE_STATE_TARGET_RESTORED_WS_HASH == '' || env.CAIRN_CACHE_STATE_TARGET_RESTORED_WS_HASH != env.CAIRN_CACHE_STATE_RESTORE_WORKSPACE_SRC_HASH)
+      uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9
+      with:
+        key: ${{ steps.nsh.outputs.key }}
+        path: ${{ steps.nsh.outputs.path }}
+
+    - name: Place dependencies in the nested NSH workspace
+      if: steps.bundle.outputs.cache-hit == 'true'
+      shell: pwsh
+      run: |
+        New-Item -ItemType Directory -Force -Path desktop/target/describe | Out-Null
+        Move-Item -LiteralPath target/bindings/describe/build -Destination desktop/target/describe/build
 
     - name: Install sccache
       if: inputs.enable-sccache == 'true' && inputs.r2-bucket != '' && inputs.r2-endpoint != '' && inputs.r2-access-key-id != '' && inputs.r2-secret-access-key != ''

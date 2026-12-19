@@ -79,6 +79,7 @@ jobs:
         uses: ./.github/actions/cargo-cache # zizmor: ignore[self-repository]
         with:
           shared-key: ${{ matrix.slot }}
+          nsh-build: ${{ matrix.stage == 'Desktop' && 'bundle' || '' }}
           enable-sccache: ${{ matrix.backend == 'Cargo' }}
           save-cache: ${{ matrix.backend != 'Forge' }}
           r2-bucket: ${{ secrets.KACHE_R2_BUCKET }}
@@ -138,6 +139,7 @@ jobs:
         uses: ./.github/actions/cargo-cache # zizmor: ignore[self-repository]
         with:
           shared-key: ${{ matrix.slot }}
+          nsh-build: ${{ matrix.stage == 'Release' && 'bundle' || '' }}
           enable-sccache: "false"
           r2-bucket: ${{ secrets.KACHE_R2_BUCKET }}
           r2-endpoint: ${{ secrets.KACHE_R2_ENDPOINT }}

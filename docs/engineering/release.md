@@ -36,7 +36,7 @@ cargo run -p xtask --features package -- package
 
 CI 在同一作业中[构建安装器、Guard 和卸载器](../../.github/actions/build-release-binaries/action.yml)。PR 预检关闭 LTO 并降低发布构建的优化等级，手动运行保留完整优化。Forge 共享存储仅在作业内复用。
 
-桌面 UI 测试和绑定检查各自从 R2 恢复 NSH 宿主，由 NSH 校验指纹。工作区输入变化或宿主归档缺失时，再从 GitHub Actions 恢复对应构建配置的第三方依赖。仅改界面源码时，两项检查照常执行。
+桌面 UI 测试和绑定检查各自从 R2 恢复 NSH 宿主，由 NSH 校验指纹。工作区输入变化或宿主归档缺失时，再从 GitHub Actions 恢复对应构建配置的第三方依赖。嵌入界面的构建作业只读复用绑定检查的依赖，两个桌面作业仍独立执行。
 
 Windows 作业用[预编译工具](../../tools/xtask/README.md)并行恢复 Cargo 元数据和 crate 分片。只有全部分片匹配锁文件且覆盖 Windows 全特性依赖时，根工作区才自动启用离线模式。NSH 独立解析生成的工作区。缓存仅在构建成功后写入，非主线分支手动运行 CI 时只读访问 R2。
 
