@@ -88,7 +88,7 @@ jobs:
             file="${file%$'\r'}"
             [[ -z "$file" ]] && continue
             case "$file" in
-              Cargo.toml|Cargo.lock|rust-toolchain.toml|.cargo/config.toml|.github/workflows/ci.yml|.github/actions/*) shared=true ;;
+              Cargo.toml|Cargo.lock|rust-toolchain.toml|.cargo/config.toml|.github/workflows/ci.yml|.github/actions/*|tools/xtask/*|scripts/install-xtask.ps1) shared=true ;;
               .config/nextest.toml) engine=true; desktop_tests=true; tools=true ;;
               clippy.toml|deny.toml|.github/workflows/*) tools=true ;;
               crates/cairn-service/Cargo.toml|crates/cairn-service/build.rs) engine=true; bench=true; packaging=true ;;

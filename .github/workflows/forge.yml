@@ -17,6 +17,8 @@ on:
       - .github/actions/cargo-cache/**
       - .github/actions/r2-cache/**
       - .github/actions/build-release-binaries/action.yml
+      - tools/xtask/**
+      - scripts/install-xtask.ps1
       - scripts/install-forge.ps1
       - scripts/forge-validation.ps1
   workflow_dispatch:
