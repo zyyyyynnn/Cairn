@@ -1,7 +1,7 @@
 import { expect, test } from "nsh/test";
 import type { SearchSnapshot } from "cairn-native";
-import { SearchRows } from "../src/search-rows";
-import { ResultColumns } from "../src/result-columns";
+import { SearchRows } from "../../src/search-rows";
+import { ResultColumns } from "../../src/result-columns";
 
 test("base columns share the viewport by weight until their minimum widths", () => {
   const layout = new ResultColumns();
