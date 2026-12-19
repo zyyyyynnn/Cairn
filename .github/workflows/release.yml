@@ -149,17 +149,9 @@ jobs:
           r2-access-key-id: ${{ secrets.KACHE_R2_ACCESS_KEY_ID }}
           r2-secret-access-key: ${{ secrets.KACHE_R2_SECRET_ACCESS_KEY }}
       - name: Build engine release binaries
-        run: forge build --no-llvm-fallback --locked --release -p cairn-service -p cairn-cli -p cairn-worker
-      - name: Upload engine binaries
-        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        uses: ./.github/actions/build-release-binaries # zizmor: ignore[self-repository]
         with:
-          name: release-bin-engine
-          path: |
-            target/release/CairnService.exe
-            target/release/CairnCli.exe
-            target/release/CairnWorker.exe
-          if-no-files-found: error
-          retention-days: 1
+          group: engine
 
   release_app:
     name: Release / App
@@ -191,23 +183,15 @@ jobs:
           r2-access-key-id: ${{ secrets.KACHE_R2_ACCESS_KEY_ID }}
           r2-secret-access-key: ${{ secrets.KACHE_R2_SECRET_ACCESS_KEY }}
       - name: Build desktop application binary
-        run: forge build --no-llvm-fallback --locked --release -p cairn-app
-      - name: Upload desktop application binary
-        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        uses: ./.github/actions/build-release-binaries # zizmor: ignore[self-repository]
         with:
-          name: release-bin-app
-          path: target/release/Cairn.exe
-          if-no-files-found: error
-          retention-days: 1
+          group: app
 
   release_setup:
-    name: ${{ matrix.group == 'uninstall' && 'Release / Uninstall' || 'Release / Setup & Packager' }}
+    name: Release / Setup & Packager
     needs: tag
     runs-on: windows-latest
     timeout-minutes: 30
-    strategy:
-      matrix:
-        group: [setup, uninstall]
     permissions:
       contents: read
     steps:
@@ -224,8 +208,8 @@ jobs:
       - name: Setup Cargo cache
         uses: ./.github/actions/cargo-cache # zizmor: ignore[self-repository]
         with:
-          shared-key: windows-release-${{ matrix.group }}-main
-          fallback-keys: ${{ matrix.group == 'uninstall' && 'windows-release-setup-main' || 'windows-release-app-main' }}
+          shared-key: windows-release-setup-main
+          fallback-keys: windows-release-app-main
           enable-sccache: "false"
           save-cache: "false"
           r2-bucket: ${{ secrets.KACHE_R2_BUCKET }}
@@ -233,14 +217,12 @@ jobs:
           r2-access-key-id: ${{ secrets.KACHE_R2_ACCESS_KEY_ID }}
           r2-secret-access-key: ${{ secrets.KACHE_R2_SECRET_ACCESS_KEY }}
       - name: Build maintenance executables
-        uses: ./.github/actions/build-maintenance # zizmor: ignore[self-repository]
+        uses: ./.github/actions/build-release-binaries # zizmor: ignore[self-repository]
         with:
-          group: ${{ matrix.group }}
+          group: setup
       - name: Build packager
-        if: matrix.group == 'setup'
         run: forge build --no-llvm-fallback --locked --release -p xtask --features package
       - name: Upload packager binary
-        if: matrix.group == 'setup'
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         with:
           name: release-packager-binary

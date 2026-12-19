@@ -34,7 +34,7 @@ cargo run -p xtask --features package -- package
 | [mutants.yml](../../.github/workflows/mutants.yml) | `workflow_dispatch` | 按需变异测试。 |
 | [forge.yml](../../.github/workflows/forge.yml) | 影响 Rust/Forge 构建或测试清单的 `pull_request`、`workflow_dispatch` | 验证开发命令、完整发布构建及[测试清单一致性](testing.md)。 |
 
-PR 预检在同一作业中[构建维护程序](../../.github/actions/build-maintenance/action.yml)。完整优化时，安装器和 Guard 在同一作业中构建，卸载器独立并行构建，打包前汇合产物。Forge 共享存储仅在作业内复用。PR 预检的发布构建关闭 LTO 并降低优化等级，手动运行保持完整发布优化。
+CI 在同一作业中[构建安装器、Guard 和卸载器](../../.github/actions/build-release-binaries/action.yml)。PR 预检关闭 LTO 并降低发布构建的优化等级，手动运行保留完整优化。Forge 共享存储仅在作业内复用。
 
 桌面 UI 测试与绑定检查分别缓存 NSH 宿主和构建记录，UI 测试另存运行器的 Cargo 构建产物，绑定检查保留 Cargo 类型检查产物。仅改界面源码时仍运行测试和检查，原生输入与解析后的依赖锁均未变化时复用现有归档。R2 Sources 缓存按元数据与 crate 数据分片并行恢复。非主线分支手动运行 CI 时对 R2 只有读权限。
 

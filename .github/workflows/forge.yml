@@ -16,7 +16,7 @@ on:
       - .github/actions/setup-windows-rust/action.yml
       - .github/actions/cargo-cache/**
       - .github/actions/r2-cache/**
-      - .github/actions/build-maintenance/action.yml
+      - .github/actions/build-release-binaries/action.yml
       - scripts/install-forge.ps1
       - scripts/forge-validation.ps1
   workflow_dispatch:
