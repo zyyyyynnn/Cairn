@@ -18,6 +18,9 @@ inputs:
     description: Optional comma-separated workspace-relative paths archived alongside target-dir
     required: false
     default: ""
+  check-sccache:
+    description: Check shared storage before allowing compiler cache writes
+    default: "false"
   save-cache:
     description: Whether the explicit save step may upload updated caches
     required: false
@@ -49,6 +52,7 @@ runs:
         CAIRN_CACHE_FALLBACK_KEYS: ${{ inputs.fallback-keys }}
         CAIRN_CACHE_TARGET_DIR: ${{ inputs.target-dir }}
         CAIRN_CACHE_EXTRA_TARGET_PATHS: ${{ inputs.extra-target-paths }}
+        CAIRN_CACHE_CHECK_SCCACHE: ${{ inputs.check-sccache }}
         CAIRN_CACHE_SAVE_CACHE: ${{ inputs.save-cache }}
         CAIRN_CACHE_FAIL_ON_ARCHIVE_ERROR: ${{ inputs.fail-on-archive-error }}
         CAIRN_R2_BUCKET: ${{ inputs.r2-bucket }}
