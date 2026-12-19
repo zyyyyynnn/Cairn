@@ -1,23 +1,21 @@
 [profile.dev]
 debug = 0
 
-[profile.dev.package.cairn-maintenance]
-debug = 0
+[profile.dev.package]
+"*" = { opt-level = 0, debug = 0 }
+cairn-maintenance = { debug = 0 }
+cairn-native = { debug = 0 }
+nsh-icon = { debug = 0 }
+quickjs-jit-sys = { opt-level = 0, debug = 0 }
+taffy = { opt-level = 0, debug = 0 }
 
-[profile.dev.package.cairn-native]
-debug = 0
-
-[profile.dev.package.nsh-icon]
-debug = 0
-
-[profile.dev.package."*"]
-opt-level = 0
-debug = 0
-
-[profile.dev.package.quickjs-jit-sys]
-opt-level = 0
-debug = 0
-
-[profile.dev.package.taffy]
-opt-level = 0
-debug = 0
+# Named workspace package overrides take precedence over "*".
+aho-corasick = { opt-level = 0 }
+postcard = { opt-level = 0 }
+proc-macro2 = { opt-level = 0 }
+regex = { opt-level = 0 }
+regex-automata = { opt-level = 0 }
+sha2 = { opt-level = 0 }
+syn = { opt-level = 0 }
+toml = { opt-level = 0 }
+toml_parser = { opt-level = 0 }

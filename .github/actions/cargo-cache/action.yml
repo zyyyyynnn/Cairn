@@ -111,6 +111,7 @@ runs:
         if ($env:WORKLOAD -in 'headless', 'windows-smoke') { $key += "-$env:FIXTURE_HASH" }
         @(
           "key=$key"
+          "prefix=nsh-$slot-"
           'path<<END'
           "$build/*"
           "!$build/cairn-*"
@@ -136,6 +137,7 @@ runs:
       with:
         key: ${{ steps.nsh.outputs.key }}
         path: ${{ steps.nsh.outputs.path }}
+        restore-keys: ${{ steps.nsh.outputs.prefix }}
         lookup-only: ${{ env.CAIRN_CACHE_STATE_NSH_INPUTS_FRESH == 'true' && (inputs.nsh-build != 'windows-smoke' || steps.windows-host.outputs.cache-hit == 'true') }}
 
     - name: Restore binding dependencies for embedded bundles
@@ -145,6 +147,7 @@ runs:
       with:
         key: ${{ steps.nsh.outputs.key }}
         path: ${{ steps.nsh.outputs.path }}
+        restore-keys: ${{ steps.nsh.outputs.prefix }}
 
     - name: Place dependencies in the nested NSH workspace
       if: steps.bundle.outputs.cache-hit == 'true'
