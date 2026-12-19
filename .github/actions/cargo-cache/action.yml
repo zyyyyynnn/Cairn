@@ -1,6 +1,6 @@
 name: Setup Cargo Cache
 
-description: Stream the toolchain, Cargo sources, and target caches from Cloudflare R2 in parallel, enable the sccache R2 compilation cache when R2 credentials are present, and fall back to Swatinem/rust-cache when they are absent.
+description: Restore the toolchain, Cargo sources, and target caches from Cloudflare R2 in parallel, enable the sccache R2 compilation cache when R2 credentials are present, and fall back to Swatinem/rust-cache when they are absent.
 
 inputs:
   shared-key:
@@ -35,7 +35,7 @@ inputs:
     required: false
     default: "false"
   fail-on-archive-error:
-    description: Pass through to the R2 cache post step archive failure policy
+    description: Fail the save step on local archive errors
     required: false
     default: "true"
   r2-bucket:
@@ -72,13 +72,27 @@ runs:
         else
           echo "mode=READ_ONLY" >> "$GITHUB_OUTPUT"
         fi
+    - name: Cloudflare R2 build cache
+      if: inputs.r2-bucket != '' && inputs.r2-endpoint != '' && inputs.r2-access-key-id != '' && inputs.r2-secret-access-key != ''
+      uses: ./.github/actions/r2-cache # zizmor: ignore[self-repository]
+      with:
+        shared-key: ${{ inputs.shared-key }}
+        check-sccache: ${{ inputs.enable-sccache == 'true' && steps.cache-mode.outputs.mode == 'READ_WRITE' }}
+        fallback-keys: ${{ inputs.fallback-keys }}
+        target-dir: ${{ inputs.target-dir }}
+        extra-target-paths: ${{ inputs.extra-target-paths }}
+        save-cache: ${{ inputs.save-cache == 'true' && steps.cache-mode.outputs.mode == 'READ_WRITE' }}
+        fail-on-archive-error: ${{ inputs.fail-on-archive-error }}
+        r2-bucket: ${{ inputs.r2-bucket }}
+        r2-endpoint: ${{ inputs.r2-endpoint }}
+        r2-access-key-id: ${{ inputs.r2-access-key-id }}
+        r2-secret-access-key: ${{ inputs.r2-secret-access-key }}
+
     - name: Install sccache
       if: inputs.enable-sccache == 'true' && inputs.r2-bucket != '' && inputs.r2-endpoint != '' && inputs.r2-access-key-id != '' && inputs.r2-secret-access-key != ''
       uses: taiki-e/install-action@796b71f44efba433c90f3fb578eeb2fc2e0c364c # v2
       with:
         tool: sccache
-    # SCCACHE_CACHE_SIZE is deliberately unset: the S3 backend ignores the local-disk
-    # size knob, and unbounded prefix growth is bounded by the maintain prune budget.
     - name: Configure sccache R2 backend
       id: sccache-configure
       if: inputs.enable-sccache == 'true' && inputs.r2-bucket != '' && inputs.r2-endpoint != '' && inputs.r2-access-key-id != '' && inputs.r2-secret-access-key != ''
@@ -89,7 +103,7 @@ runs:
         SCCACHE_REGION: auto
         SCCACHE_S3_USE_SSL: "true"
         SCCACHE_S3_KEY_PREFIX: sccache/win-x64
-        SCCACHE_S3_RW_MODE: ${{ steps.cache-mode.outputs.mode }}
+        SCCACHE_S3_RW_MODE: ${{ steps.cache-mode.outputs.mode == 'READ_WRITE' && env.CAIRN_CACHE_SCCACHE_MODE == 'READ_WRITE' && 'READ_WRITE' || 'READ_ONLY' }}
         SCCACHE_IDLE_TIMEOUT: "0"
         AWS_ACCESS_KEY_ID: ${{ inputs.r2-access-key-id }}
         AWS_SECRET_ACCESS_KEY: ${{ inputs.r2-secret-access-key }}
@@ -103,26 +117,9 @@ runs:
           echo "probe-ok=false" >> "$GITHUB_OUTPUT"
         else
           echo "RUSTC_WRAPPER=sccache" >> "$GITHUB_ENV"
+          echo "CAIRN_CACHE_SCCACHE_ENABLED=true" >> "$GITHUB_ENV"
           echo "probe-ok=true" >> "$GITHUB_OUTPUT"
         fi
-    - name: Report sccache stats after job
-      if: inputs.enable-sccache == 'true' && steps.sccache-configure.outputs.probe-ok == 'true' && inputs.r2-bucket != '' && inputs.r2-endpoint != '' && inputs.r2-access-key-id != '' && inputs.r2-secret-access-key != ''
-      uses: ./.github/actions/sccache-stats # zizmor: ignore[self-repository]
-    - name: Cloudflare R2 build cache
-      if: inputs.r2-bucket != '' && inputs.r2-endpoint != '' && inputs.r2-access-key-id != '' && inputs.r2-secret-access-key != ''
-      uses: ./.github/actions/r2-cache # zizmor: ignore[self-repository]
-      with:
-        shared-key: ${{ inputs.shared-key }}
-        fallback-keys: ${{ inputs.fallback-keys }}
-        target-dir: ${{ inputs.target-dir }}
-        extra-target-paths: ${{ inputs.extra-target-paths }}
-        save-cache: ${{ inputs.save-cache == 'true' && steps.cache-mode.outputs.mode == 'READ_WRITE' }}
-        fail-on-archive-error: ${{ inputs.fail-on-archive-error }}
-        r2-bucket: ${{ inputs.r2-bucket }}
-        r2-endpoint: ${{ inputs.r2-endpoint }}
-        r2-access-key-id: ${{ inputs.r2-access-key-id }}
-        r2-secret-access-key: ${{ inputs.r2-secret-access-key }}
-
     - name: Rust cache
       id: rust-cache
       if: inputs.r2-bucket == '' || inputs.r2-endpoint == '' || inputs.r2-access-key-id == '' || inputs.r2-secret-access-key == ''

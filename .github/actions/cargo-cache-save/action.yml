@@ -1,0 +1,36 @@
+name: Save Cargo Cache
+
+description: Save Rust toolchain, Cargo sources, and Cargo target caches to Cloudflare R2.
+
+inputs:
+  r2-bucket:
+    description: Cloudflare R2 bucket name
+    required: false
+    default: ""
+  r2-endpoint:
+    description: Cloudflare R2 S3-compatible endpoint URL
+    required: false
+    default: ""
+  r2-access-key-id:
+    description: Cloudflare R2 access key ID
+    required: false
+    default: ""
+  r2-secret-access-key:
+    description: Cloudflare R2 secret access key
+    required: false
+    default: ""
+
+runs:
+  using: "composite"
+  steps:
+    - name: Save Cloudflare R2 build cache
+      if: runner.os == 'Windows' && inputs.r2-bucket != '' && inputs.r2-endpoint != '' && inputs.r2-access-key-id != '' && inputs.r2-secret-access-key != ''
+      shell: pwsh
+      env:
+        CAIRN_R2_BUCKET: ${{ inputs.r2-bucket }}
+        CAIRN_R2_ENDPOINT: ${{ inputs.r2-endpoint }}
+        CAIRN_R2_ACCESS_KEY_ID: ${{ inputs.r2-access-key-id }}
+        CAIRN_R2_SECRET_ACCESS_KEY: ${{ inputs.r2-secret-access-key }}
+      run: |
+        & "$env:RUNNER_TEMP/xtask-tools/CairnXtask.exe" save
+        exit $LASTEXITCODE

@@ -10,7 +10,7 @@ use std::path::{Path, PathBuf};
 
 use crate::gate_common::normalize_rel;
 
-use super::ci_scan::{CI_WORKFLOW_DOC, MAINTAIN_SCRIPT_DOC};
+use super::ci_scan::{CI_WORKFLOW_DOC, FORGE_WORKFLOW_DOC};
 
 pub(super) const TESTING_DOC: &str = "docs/engineering/testing.md";
 pub(super) const IGNORED_SECTION_HEADER: &str = "## 被忽略的测试";
@@ -129,12 +129,8 @@ pub(crate) fn check_ci_ignored_test_filters(
     violations: &mut Vec<String>,
 ) -> Result<(), String> {
     let ci_path = workspace.join(CI_WORKFLOW_DOC);
-    let maintain_path = workspace.join(MAINTAIN_SCRIPT_DOC);
     if !ci_path.is_file() {
         violations.push(format!("{CI_WORKFLOW_DOC} is missing"));
-        if !maintain_path.is_file() {
-            violations.push(format!("{MAINTAIN_SCRIPT_DOC} is missing"));
-        }
         return Ok(());
     }
     let ci_text =
@@ -180,52 +176,58 @@ pub(crate) fn check_ci_ignored_test_filters(
             ));
         }
     }
-    if maintain_path.is_file() {
-        let workflows_dir = workspace.join(".github/workflows");
-        let mut workflows = Vec::new();
-        if workflows_dir.is_dir() {
-            let mut entries = fs::read_dir(&workflows_dir)
-                .map_err(|err| format!("{}: {err}", workflows_dir.display()))?
-                .collect::<Result<Vec<_>, _>>()
-                .map_err(|err| format!("{}: {err}", workflows_dir.display()))?;
-            entries.sort_by_key(fs::DirEntry::file_name);
-            for entry in entries {
-                let path = entry.path();
-                let Some(ext) = path.extension().and_then(|ext| ext.to_str()) else {
-                    continue;
-                };
-                if ext != "yml" && ext != "yaml" {
-                    continue;
-                }
-                let text = fs::read_to_string(&path)
-                    .map_err(|err| format!("{}: {err}", path.display()))?;
-                if !text.contains("shared-key:") {
-                    continue;
-                }
-                let rel = path
-                    .strip_prefix(workspace)
-                    .unwrap_or(&path)
-                    .to_string_lossy()
-                    .replace('\\', "/");
-                workflows.push((rel, text));
-            }
-        }
-        if !workspace.join(super::ci_scan::FORGE_WORKFLOW_DOC).is_file() {
-            violations.push(format!("{} is missing", super::ci_scan::FORGE_WORKFLOW_DOC));
-        }
-        let workflow_refs = workflows
-            .iter()
-            .map(|(doc, text)| (doc.as_str(), text.as_str()))
-            .collect::<Vec<_>>();
-        violations.extend(super::ci_scan::keep_alive_slot_violations(
-            &workflow_refs,
-            &fs::read_to_string(&maintain_path)
-                .map_err(|err| format!("{}: {err}", maintain_path.display()))?,
-        ));
-    } else {
-        violations.push(format!("{MAINTAIN_SCRIPT_DOC} is missing"));
-    }
     let workflows_dir = workspace.join(".github/workflows");
+    let mut workflows = Vec::new();
+    if workflows_dir.is_dir() {
+        let mut entries = fs::read_dir(&workflows_dir)
+            .map_err(|err| format!("{}: {err}", workflows_dir.display()))?
+            .collect::<Result<Vec<_>, _>>()
+            .map_err(|err| format!("{}: {err}", workflows_dir.display()))?;
+        entries.sort_by_key(fs::DirEntry::file_name);
+        for entry in entries {
+            let path = entry.path();
+            let Some(ext) = path.extension().and_then(|ext| ext.to_str()) else {
+                continue;
+            };
+            if ext != "yml" && ext != "yaml" {
+                continue;
+            }
+            let text =
+                fs::read_to_string(&path).map_err(|err| format!("{}: {err}", path.display()))?;
+            let rel = path
+                .strip_prefix(workspace)
+                .unwrap_or(&path)
+                .to_string_lossy()
+                .replace('\\', "/");
+            workflows.push((rel, text));
+        }
+    }
+    if !workspace.join(FORGE_WORKFLOW_DOC).is_file() {
+        violations.push(format!("{FORGE_WORKFLOW_DOC} is missing"));
+    }
+    let shared_key_workflows = workflows
+        .iter()
+        .filter(|(_, text)| text.contains("shared-key:"))
+        .map(|(doc, text)| (doc.as_str(), text.as_str()))
+        .collect::<Vec<_>>();
+    if !shared_key_workflows.is_empty() {
+        let keep_alive: BTreeSet<String> = crate::cache_slots::KEEP_ALIVE_PR_SLOTS
+            .iter()
+            .map(|slot| (*slot).to_string())
+            .collect();
+        violations.extend(super::ci_scan::keep_alive_slot_violations(
+            &shared_key_workflows,
+            &keep_alive,
+        ));
+    }
+    let workflow_refs = workflows
+        .iter()
+        .map(|(doc, text)| (doc.as_str(), text.as_str()))
+        .collect::<Vec<_>>();
+    violations.extend(super::ci_scan::cache_action_pairing_violations(
+        &workflow_refs,
+    ));
+    violations.extend(super::ci_scan::cache_action_files_violations(workspace)?);
     violations.extend(super::ci_scan::workflow_sparse_violations(&workflows_dir)?);
     Ok(())
 }

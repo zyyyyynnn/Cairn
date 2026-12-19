@@ -2,10 +2,7 @@
 // Copyright (c) 2026 Cairn Contributors
 // SPDX-License-Identifier: Apache-2.0
 
-//! Runs desktop fixture, synthetic pipe integration, and Win32 smoke tests.
-//!
-//! The first headless file builds the shared NSH workspace and dev host before parallel workers
-//! start, because concurrent cold builds race on those outputs.
+//! NSH must finish linking its shared headless host before concurrent test processes can open it.
 
 use clap::Args;
 use std::path::{Path, PathBuf};
@@ -80,8 +77,9 @@ mod windows_runner {
             filter: args.filter.as_deref(),
         };
         let mut headless = Vec::new();
-        if args.all || (!args.integration && !args.windows_smoke) {
-            headless.extend(collect_test_files(&tests, Suite::Fixture)?);
+        let fixtures = args.all || (!args.integration && !args.windows_smoke);
+        if fixtures {
+            headless.extend(collect_test_files(&tests.join("model"), Suite::Fixture)?);
         }
         if args.all || args.integration {
             headless.extend(collect_test_files(
@@ -89,13 +87,15 @@ mod windows_runner {
                 Suite::Integration,
             )?);
         }
-        runner.run_headless(&headless)?;
-        if args.all || args.windows_smoke {
-            for file in collect_test_files(&tests.join("windows"), Suite::Windows)? {
-                runner.run_file(&file)?;
-            }
+        if fixtures {
+            headless.extend(collect_test_files(&tests, Suite::Fixture)?);
         }
-        Ok(())
+        let windows = if args.all || args.windows_smoke {
+            collect_test_files(&tests.join("windows"), Suite::Windows)?
+        } else {
+            Vec::new()
+        };
+        runner.run(&headless, &windows)
     }
 
     fn collect_test_files(dir: &Path, suite: Suite) -> Result<Vec<TestFile>, String> {
@@ -128,29 +128,27 @@ mod windows_runner {
     }
 
     impl NshRunner<'_> {
-        fn run_headless(&self, files: &[TestFile]) -> Result<(), String> {
-            let Some((bootstrap, pending)) = files.split_first() else {
-                return Ok(());
+        fn run(&self, headless: &[TestFile], windows: &[TestFile]) -> Result<(), String> {
+            let Some((bootstrap, pending)) = headless.split_first() else {
+                return self.run_windows(windows);
             };
-            self.run_file(bootstrap)?;
+            self.run_test(bootstrap)?;
             let workers = thread::available_parallelism()
                 .map_err(|err| format!("determine desktop test parallelism: {err}"))?
                 .get()
                 .min(4)
-                .min(pending.len());
+                .min(pending.len() + usize::from(!windows.is_empty()));
             let next = AtomicUsize::new(0);
+            let drain = || -> Result<(), String> {
+                while let Some(test) = pending.get(next.fetch_add(1, Ordering::Relaxed)) {
+                    self.run_test(test)?;
+                }
+                Ok(())
+            };
             thread::scope(|scope| {
-                let handles: Vec<_> = (0..workers)
-                    .map(|_| {
-                        scope.spawn(|| -> Result<(), String> {
-                            while let Some(file) = pending.get(next.fetch_add(1, Ordering::Relaxed))
-                            {
-                                self.run_file(file)?;
-                            }
-                            Ok(())
-                        })
-                    })
-                    .collect();
+                let handles: Vec<_> = (1..workers).map(|_| scope.spawn(drain)).collect();
+                self.run_windows(windows)?;
+                drain()?;
                 for handle in handles {
                     handle
                         .join()
@@ -160,9 +158,16 @@ mod windows_runner {
             })
         }
 
-        fn run_file(&self, file: &TestFile) -> Result<(), String> {
-            let path = &file.path;
-            let pipe = match file.suite {
+        fn run_windows(&self, windows: &[TestFile]) -> Result<(), String> {
+            for test in windows {
+                self.run_test(test)?;
+            }
+            Ok(())
+        }
+
+        fn run_test(&self, test: &TestFile) -> Result<(), String> {
+            let path = &test.path;
+            let pipe = match test.suite {
                 Suite::Fixture => None,
                 Suite::Integration | Suite::Windows => Some(SyntheticPipe::start()?),
             };
@@ -177,7 +182,7 @@ mod windows_runner {
             for (key, value) in FIXTURE_CARGO_ENVS {
                 command.env(key, value);
             }
-            if matches!(file.suite, Suite::Windows) {
+            if matches!(test.suite, Suite::Windows) {
                 command.args(["--target", "windows"]);
             }
             if let Some(filter) = self.filter {

@@ -8,7 +8,10 @@ use super::MUTANTS_SLOT;
 
 pub(super) const CI_WORKFLOW_DOC: &str = ".github/workflows/ci.yml";
 pub(super) const FORGE_WORKFLOW_DOC: &str = ".github/workflows/forge.yml";
-pub(super) const MAINTAIN_SCRIPT_DOC: &str = ".github/actions/r2-cache/maintain.mjs";
+pub(super) const MAINTAIN_SOURCE_DOC: &str = "xtask/src/cache_slots.rs";
+pub(super) const CARGO_CACHE_ACTION: &str = "./.github/actions/cargo-cache";
+pub(super) const CARGO_CACHE_SAVE_ACTION: &str = "./.github/actions/cargo-cache-save";
+pub(super) const SCCACHE_STATS_ACTION: &str = "./.github/actions/sccache-stats";
 use std::collections::{BTreeMap, BTreeSet};
 
 pub(super) fn strip_ci_comment(line: &str) -> &str {
@@ -150,107 +153,6 @@ fn branch_literals(expr: &str) -> Option<Vec<&str>> {
     Some(values)
 }
 
-fn definition_start(text: &str) -> Option<usize> {
-    let bytes = text.as_bytes();
-    let mut quote: Option<u8> = None;
-    let mut i = 0;
-    while i < bytes.len() {
-        let b = bytes[i];
-        match quote {
-            Some(q) => {
-                if b == b'\\' {
-                    i += 2;
-                    continue;
-                }
-                if b == q {
-                    quote = None;
-                }
-                i += 1;
-            }
-            None => {
-                if b == b'\'' || b == b'"' || b == b'`' {
-                    quote = Some(b);
-                    i += 1;
-                } else if b == b'/' && bytes.get(i + 1) == Some(&b'/') {
-                    while i < bytes.len() && bytes[i] != b'\n' {
-                        i += 1;
-                    }
-                } else if b == b'/' && bytes.get(i + 1) == Some(&b'*') {
-                    i += 2;
-                    while i + 1 < bytes.len() && !(bytes[i] == b'*' && bytes[i + 1] == b'/') {
-                        i += 1;
-                    }
-                    i += 2;
-                } else if bytes[i..].starts_with(b"KEEP_ALIVE_PR_SLOTS")
-                    && (i == 0 || !(bytes[i - 1].is_ascii_alphanumeric() || bytes[i - 1] == b'_'))
-                {
-                    let after = text[i + "KEEP_ALIVE_PR_SLOTS".len()..].trim_start();
-                    if after.starts_with("= new Set(") || after.starts_with("=new Set(") {
-                        return Some(i);
-                    }
-                    i += 1;
-                } else {
-                    i += 1;
-                }
-            }
-        }
-    }
-    None
-}
-
-fn parse_keep_alive_slots(maintain_mjs: &str) -> Option<BTreeSet<String>> {
-    let start = definition_start(maintain_mjs)?;
-    let rest = &maintain_mjs[start..];
-    let open = rest.find('[')?;
-    let bytes = rest.as_bytes();
-    let mut slots = BTreeSet::new();
-    let mut quote: Option<u8> = None;
-    let mut token_start: Option<usize> = None;
-    let mut i = open + 1;
-    while i < bytes.len() {
-        let b = bytes[i];
-        match quote {
-            Some(q) => {
-                if b == b'\\' {
-                    i += 2;
-                    continue;
-                }
-                if b == q {
-                    if let Some(s) = token_start {
-                        slots.insert(rest[s..i].to_string());
-                    }
-                    token_start = None;
-                    quote = None;
-                }
-            }
-            None => {
-                if b == b'\'' || b == b'"' || b == b'`' {
-                    quote = Some(b);
-                    token_start = Some(i + 1);
-                } else if b == b'/' && bytes.get(i + 1) == Some(&b'/') {
-                    while i < bytes.len() && bytes[i] != b'\n' {
-                        i += 1;
-                    }
-                    continue;
-                } else if b == b'/' && bytes.get(i + 1) == Some(&b'*') {
-                    i += 2;
-                    while i + 1 < bytes.len() && !(bytes[i] == b'*' && bytes[i + 1] == b'/') {
-                        i += 1;
-                    }
-                    i += 2;
-                    continue;
-                } else if b == b']' {
-                    return Some(slots);
-                } else if b == b'[' {
-                    return None;
-                }
-            }
-        }
-        i += 1;
-    }
-    None
-}
-
 fn workflow_job_header(line: &str) -> Option<String> {
     let rest = line.strip_prefix("  ")?;
     if rest.starts_with(' ') {
@@ -299,7 +201,7 @@ fn workflow_job_slots(workflow: &str) -> BTreeMap<String, BTreeSet<String>> {
 
 pub(super) fn keep_alive_slot_violations(
     workflows: &[(&str, &str)],
-    maintain_mjs: &str,
+    keep: &BTreeSet<String>,
 ) -> Vec<String> {
     let mut violations = Vec::new();
     let mut pr_slots: BTreeSet<String> = BTreeSet::new();
@@ -373,29 +275,348 @@ pub(super) fn keep_alive_slot_violations(
             }
         }
     }
-    match parse_keep_alive_slots(maintain_mjs) {
-        Some(keep) => {
-            let workflow_docs = workflows
-                .iter()
-                .map(|(doc, _)| *doc)
-                .collect::<Vec<_>>()
-                .join(", ");
-            violations.extend(pr_slots.difference(&keep).map(|s| {
-                format!(
-                    "{workflow_docs}: PR slot `{s}` missing from {MAINTAIN_SCRIPT_DOC} KEEP_ALIVE_PR_SLOTS"
-                )
-            }));
-            violations.extend(keep.difference(&pr_slots).map(|s| {
-                format!(
-                    "{MAINTAIN_SCRIPT_DOC}: stale KEEP_ALIVE_PR_SLOTS entry `{s}` (no matching PR slot in {workflow_docs})"
-                )
-            }));
+    let workflow_docs = workflows
+        .iter()
+        .map(|(doc, _)| *doc)
+        .collect::<Vec<_>>()
+        .join(", ");
+    violations.extend(pr_slots.difference(keep).map(|slot| {
+        format!(
+            "{workflow_docs}: PR slot `{slot}` missing from {MAINTAIN_SOURCE_DOC} KEEP_ALIVE_PR_SLOTS"
+        )
+    }));
+    violations.extend(keep.difference(&pr_slots).map(|slot| {
+        format!(
+            "{MAINTAIN_SOURCE_DOC}: stale KEEP_ALIVE_PR_SLOTS entry `{slot}` (no matching PR slot in {workflow_docs})"
+        )
+    }));
+    violations
+}
+
+#[derive(Default)]
+struct WorkflowStep {
+    line_no: usize,
+    uses: Option<String>,
+    condition: Option<String>,
+    with: BTreeMap<String, String>,
+}
+
+fn strip_quotes(value: &str) -> &str {
+    value.trim().trim_matches(['\'', '"'])
+}
+
+fn workflow_steps(workflow: &str) -> BTreeMap<String, Vec<WorkflowStep>> {
+    let mut jobs: BTreeMap<String, Vec<WorkflowStep>> = BTreeMap::new();
+    let mut current_job: Option<String> = None;
+    let mut in_steps = false;
+    let mut in_with = false;
+    for (idx, raw_line) in workflow.lines().enumerate() {
+        let line = strip_ci_comment(raw_line);
+        if line.trim().is_empty() {
+            continue;
         }
-        None => violations.push(format!(
-            "{MAINTAIN_SCRIPT_DOC}: KEEP_ALIVE_PR_SLOTS not found or unparseable"
-        )),
+        if let Some(job) = workflow_job_header(line) {
+            current_job = Some(job.clone());
+            jobs.entry(job).or_default();
+            in_steps = false;
+            in_with = false;
+            continue;
+        }
+        let Some(job) = current_job.as_deref() else {
+            continue;
+        };
+        let indent = line.len() - line.trim_start().len();
+        let trimmed = line.trim();
+        if !in_steps {
+            if indent == 4 && trimmed == "steps:" {
+                in_steps = true;
+            }
+            continue;
+        }
+        if indent <= 4 && trimmed != "steps:" {
+            in_steps = false;
+            in_with = false;
+            continue;
+        }
+        if indent == 6 && (trimmed.starts_with("- ") || trimmed == "-") {
+            in_with = false;
+            let mut step = WorkflowStep {
+                line_no: idx + 1,
+                ..WorkflowStep::default()
+            };
+            let content = trimmed.strip_prefix('-').map_or(trimmed, str::trim_start);
+            if let Some((key, value)) = content.split_once(':') {
+                let key = key.trim();
+                let value = value.trim();
+                if key == "uses" {
+                    step.uses = Some(value.to_string());
+                } else if key == "if" {
+                    step.condition = Some(strip_quotes(value).to_string());
+                } else if key == "with" {
+                    in_with = true;
+                }
+            }
+            jobs.entry(job.to_string()).or_default().push(step);
+            continue;
+        }
+        if in_with && indent >= 10 {
+            if let Some((key, value)) = trimmed.split_once(':') {
+                let key = key.trim();
+                if !key.is_empty()
+                    && let Some(step) = jobs.get_mut(job).and_then(|steps| steps.last_mut())
+                {
+                    step.with
+                        .insert(key.to_string(), strip_quotes(value).to_string());
+                }
+            }
+            continue;
+        }
+        if indent == 8 {
+            in_with = false;
+            if let Some(step) = jobs.get_mut(job).and_then(|steps| steps.last_mut()) {
+                let content = trimmed.strip_prefix('-').map_or(trimmed, str::trim_start);
+                if let Some((key, value)) = content.split_once(':') {
+                    let key = key.trim();
+                    let value = value.trim();
+                    if key == "uses" {
+                        step.uses = Some(value.to_string());
+                    } else if key == "if" {
+                        step.condition = Some(strip_quotes(value).to_string());
+                    } else if key == "with" {
+                        in_with = true;
+                    }
+                }
+            }
+        }
+    }
+    jobs
+}
+
+const R2_CREDENTIAL_INPUTS: [&str; 4] = [
+    "r2-bucket",
+    "r2-endpoint",
+    "r2-access-key-id",
+    "r2-secret-access-key",
+];
+
+pub(super) fn cache_action_pairing_violations(workflows: &[(&str, &str)]) -> Vec<String> {
+    let mut violations = Vec::new();
+    for (workflow_doc, workflow) in workflows {
+        for (job, steps) in workflow_steps(workflow) {
+            let restores = steps
+                .iter()
+                .enumerate()
+                .filter(|(_, step)| step.uses.as_deref() == Some(CARGO_CACHE_ACTION))
+                .collect::<Vec<_>>();
+            for (restore_index, restore) in restores {
+                let save = steps
+                    .iter()
+                    .enumerate()
+                    .skip(restore_index + 1)
+                    .find(|(_, step)| step.uses.as_deref() == Some(CARGO_CACHE_SAVE_ACTION));
+                let stats = steps
+                    .iter()
+                    .enumerate()
+                    .skip(restore_index + 1)
+                    .find(|(_, step)| step.uses.as_deref() == Some(SCCACHE_STATS_ACTION));
+                match stats {
+                    Some((stats_index, stats_step)) => {
+                        if stats_step.condition.as_deref() != Some("always()") {
+                            violations.push(format!(
+                                "{workflow_doc}:{}: job `{job}` cache stats step must use `if: always()` (found `{}`)",
+                                stats_step.line_no,
+                                stats_step.condition.as_deref().unwrap_or("missing")
+                            ));
+                        }
+                        match save {
+                            Some((save_index, save_step)) => {
+                                if save_step.condition.as_deref() != Some("success()") {
+                                    violations.push(format!(
+                                        "{workflow_doc}:{}: job `{job}` cache save step must use `if: success()` (found `{}`)",
+                                        save_step.line_no,
+                                        save_step.condition.as_deref().unwrap_or("missing")
+                                    ));
+                                }
+                                if save_index > stats_index {
+                                    violations.push(format!(
+                                        "{workflow_doc}:{}: job `{job}` cache save step must precede cache stats step",
+                                        save_step.line_no
+                                    ));
+                                }
+                                for input in R2_CREDENTIAL_INPUTS {
+                                    let Some(expected) = restore.with.get(input) else {
+                                        continue;
+                                    };
+                                    if expected.is_empty() {
+                                        continue;
+                                    }
+                                    match save_step.with.get(input) {
+                                        Some(actual) if actual == expected => {}
+                                        Some(actual) => violations.push(format!(
+                                            "{workflow_doc}:{}: job `{job}` cache save step `{input}` differs from restore step (`{actual}` vs `{expected}`)",
+                                            save_step.line_no
+                                        )),
+                                        None => violations.push(format!(
+                                            "{workflow_doc}:{}: job `{job}` cache save step silently omits `{input}` from restore step",
+                                            save_step.line_no
+                                        )),
+                                    }
+                                }
+                            }
+                            None => violations.push(format!(
+                                "{workflow_doc}:{}: job `{job}` cargo-cache restore requires an explicit `{CARGO_CACHE_SAVE_ACTION}` step with `if: success()`",
+                                restore.line_no
+                            )),
+                        }
+                    }
+                    None => {
+                        if save.is_none() {
+                            violations.push(format!(
+                                "{workflow_doc}:{}: job `{job}` cargo-cache restore requires explicit save and `{SCCACHE_STATS_ACTION}` steps",
+                                restore.line_no
+                            ));
+                        } else {
+                            violations.push(format!(
+                                "{workflow_doc}:{}: job `{job}` cargo-cache restore requires an explicit `{SCCACHE_STATS_ACTION}` step with `if: always()`",
+                                restore.line_no
+                            ));
+                        }
+                    }
+                }
+            }
+        }
     }
     violations
+}
+
+fn sha256_hex(bytes: &[u8]) -> String {
+    use sha2::{Digest, Sha256};
+    let digest = Sha256::digest(bytes);
+    let mut out = String::with_capacity(digest.len() * 2);
+    for byte in digest {
+        out.push_str(&format!("{byte:02x}"));
+    }
+    out
+}
+
+fn pinned_xtask_checksum(script: &str) -> Option<String> {
+    let marker = "$sha256 = '";
+    let start = script.find(marker)? + marker.len();
+    let rest = &script[start..];
+    let end = rest.find('\'')?;
+    let value = &rest[..end];
+    (value.len() == 64
+        && value
+            .chars()
+            .all(|ch| ch.is_ascii_hexdigit() && !ch.is_ascii_uppercase()))
+    .then(|| value.to_string())
+}
+
+pub(super) fn cache_action_files_violations(
+    workspace: &std::path::Path,
+) -> Result<Vec<String>, String> {
+    let mut violations = Vec::new();
+    let script_path = workspace.join("scripts/install-xtask.ps1");
+    let executable_path = workspace.join("tools/xtask/CairnXtask.exe");
+    let pinned = match std::fs::read_to_string(&script_path) {
+        Ok(script) => match pinned_xtask_checksum(&script) {
+            Some(pin) => Some(pin),
+            None => {
+                violations.push(
+                    "scripts/install-xtask.ps1: missing 64-character lowercase SHA-256 pin `$sha256`"
+                        .to_string(),
+                );
+                None
+            }
+        },
+        Err(_) => {
+            violations.push("scripts/install-xtask.ps1 is missing".to_string());
+            None
+        }
+    };
+    match std::fs::read(&executable_path) {
+        Ok(bytes) => {
+            if let Some(expected) = pinned {
+                let actual = sha256_hex(&bytes);
+                if actual != expected {
+                    violations.push(format!(
+                        "tools/xtask/CairnXtask.exe: sha256 {actual} does not match pinned checksum {expected} in scripts/install-xtask.ps1"
+                    ));
+                }
+            }
+        }
+        Err(_) => violations.push("tools/xtask/CairnXtask.exe is missing".to_string()),
+    }
+    let actions_dir = workspace.join(".github/actions");
+    if actions_dir.is_dir() {
+        let mut queue = vec![actions_dir];
+        while let Some(dir) = queue.pop() {
+            let entries =
+                std::fs::read_dir(&dir).map_err(|err| format!("{}: {err}", dir.display()))?;
+            for entry in entries {
+                let entry = entry.map_err(|err| format!("{}: {err}", dir.display()))?;
+                let path = entry.path();
+                if path.is_dir() {
+                    queue.push(path);
+                    continue;
+                }
+                let rel = path
+                    .strip_prefix(workspace)
+                    .unwrap_or(&path)
+                    .to_string_lossy()
+                    .replace('\\', "/");
+                if path.extension().is_some_and(|ext| ext == "mjs") {
+                    violations.push(format!("{rel}: JavaScript action modules are forbidden"));
+                }
+                if path
+                    .extension()
+                    .is_some_and(|ext| ext == "yml" || ext == "yaml")
+                {
+                    let text = std::fs::read_to_string(&path)
+                        .map_err(|err| format!("{}: {err}", path.display()))?;
+                    for (idx, line) in text.lines().enumerate() {
+                        if line.contains("using: \"node24\"") || line.contains("using: node24") {
+                            violations.push(format!(
+                                "{rel}:{}: Node 24 action runtime is forbidden",
+                                idx + 1
+                            ));
+                        }
+                    }
+                }
+            }
+        }
+    }
+    let workflows_dir = workspace.join(".github/workflows");
+    if workflows_dir.is_dir() {
+        let entries = std::fs::read_dir(&workflows_dir)
+            .map_err(|err| format!("{}: {err}", workflows_dir.display()))?;
+        for entry in entries {
+            let entry = entry.map_err(|err| format!("{}: {err}", workflows_dir.display()))?;
+            let path = entry.path();
+            if !path
+                .extension()
+                .is_some_and(|ext| ext == "yml" || ext == "yaml")
+            {
+                continue;
+            }
+            let text = std::fs::read_to_string(&path)
+                .map_err(|err| format!("{}: {err}", path.display()))?;
+            let rel = path
+                .strip_prefix(workspace)
+                .unwrap_or(&path)
+                .to_string_lossy()
+                .replace('\\', "/");
+            for (idx, line) in text.lines().enumerate() {
+                if line.contains("node --test") {
+                    violations.push(format!(
+                        "{rel}:{}: node --test invocation is forbidden",
+                        idx + 1
+                    ));
+                }
+            }
+        }
+    }
+    Ok(violations)
 }
 
 fn normalize_sparse_entry(entry: &str) -> String {

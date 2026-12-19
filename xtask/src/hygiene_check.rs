@@ -14,7 +14,7 @@ mod ci_scan;
 mod ignored_registry;
 #[cfg(test)]
 use ci_scan::{
-    CI_WORKFLOW_DOC, FORGE_WORKFLOW_DOC, MAINTAIN_SCRIPT_DOC, ci_substring_filters,
+    CI_WORKFLOW_DOC, FORGE_WORKFLOW_DOC, cache_action_pairing_violations, ci_substring_filters,
     keep_alive_slot_violations,
 };
 #[cfg(test)]
@@ -645,18 +645,30 @@ mod tests {
         )
         .expect("testing doc");
         fs::create_dir_all(root.join(".github/workflows")).expect("ci dir");
-        fs::create_dir_all(root.join(".github/actions/r2-cache")).expect("maintain dir");
+        fs::create_dir_all(root.join("scripts")).expect("scripts dir");
+        fs::create_dir_all(root.join("tools/xtask")).expect("xtask tool dir");
+        let stub = b"xtask-stub";
+        let hash = {
+            use sha2::{Digest, Sha256};
+            let digest = Sha256::digest(stub);
+            let mut out = String::new();
+            for byte in digest {
+                out.push_str(&format!("{byte:02x}"));
+            }
+            out
+        };
+        fs::write(root.join("tools/xtask/CairnXtask.exe"), stub).expect("xtask stub");
+        fs::write(
+            root.join("scripts/install-xtask.ps1"),
+            format!("$sha256 = '{hash}'\n"),
+        )
+        .expect("xtask installer");
         fs::write(root.join(".github/workflows/ci.yml"), "name: CI\n").expect("ci");
         fs::write(
             root.join(".github/workflows/forge.yml"),
             "name: Forge Validation\n",
         )
         .expect("forge");
-        fs::write(
-            root.join(".github/actions/r2-cache/maintain.mjs"),
-            "const KEEP_ALIVE_PR_SLOTS = new Set([]);\n",
-        )
-        .expect("maintain");
     }
 
     #[test]
@@ -1132,6 +1144,10 @@ if ($tests -match 'hardware_round_trip') { Write-Host $tests }
         assert!(err.contains("stale_round_trip"), "{err}");
     }
 
+    fn slot_set(items: &[&str]) -> BTreeSet<String> {
+        items.iter().map(|slot| (*slot).to_string()).collect()
+    }
+
     #[test]
     fn keep_alive_slots_expand_pr_only_and_exclude_mutants() {
         let ci = concat!(
@@ -1142,16 +1158,19 @@ if ($tests -match 'hardware_round_trip') { Write-Host $tests }
             "shared-key: windows-release-${{ matrix.group == 'both' && 'setup-pr' || matrix.group == 'setup' && 'setup-main' || 'uninstall-main' }}\n",
             "shared-key: windows-bench-query-${{ github.event_name == 'pull_request' && 'pr' || 'main' }}\n",
         );
-        let maintain = concat!(
-            "const KEEP_ALIVE_PR_SLOTS = new Set([\n",
-            "  \"windows-lint\",\n",
-            "  \"windows-release-engine-pr\",\n",
-            "  \"windows-release-setup-pr\",\n",
-            "]);\n",
-        );
-        let violations = keep_alive_slot_violations(&[(CI_WORKFLOW_DOC, ci)], maintain);
+        let keep = slot_set(&[
+            "windows-lint",
+            "windows-release-engine-pr",
+            "windows-release-setup-pr",
+        ]);
+        let violations = keep_alive_slot_violations(&[(CI_WORKFLOW_DOC, ci)], &keep);
         assert_eq!(violations.len(), 1, "{violations:?}");
-        let full = maintain.replace("]);", "  \"windows-bench-query-pr\",\n]);");
+        assert!(
+            violations[0].contains("windows-bench-query-pr"),
+            "{violations:?}"
+        );
+        let mut full = keep.clone();
+        full.insert("windows-bench-query-pr".to_string());
         assert!(keep_alive_slot_violations(&[(CI_WORKFLOW_DOC, ci)], &full).is_empty());
         let forge = concat!(
             "jobs:\n",
@@ -1165,14 +1184,13 @@ if ($tests -match 'hardware_round_trip') { Write-Host $tests }
             "      - with:\n",
             "          shared-key: ${{ matrix.slot }}\n",
         );
-        let forge_expected = full.replace(
-            "]);",
-            "  \"windows-nextest-engine\",\n  \"windows-forge-wrapper\",\n]);",
-        );
+        let mut forge_keep = full.clone();
+        forge_keep.insert("windows-nextest-engine".to_string());
+        forge_keep.insert("windows-forge-wrapper".to_string());
         assert!(
             keep_alive_slot_violations(
                 &[(CI_WORKFLOW_DOC, ci), (FORGE_WORKFLOW_DOC, forge)],
-                &forge_expected,
+                &forge_keep,
             )
             .is_empty()
         );
@@ -1190,7 +1208,7 @@ if ($tests -match 'hardware_round_trip') { Write-Host $tests }
         );
         let split_violations = keep_alive_slot_violations(
             &[(CI_WORKFLOW_DOC, ci), (FORGE_WORKFLOW_DOC, split_jobs)],
-            &forge_expected,
+            &forge_keep,
         );
         assert!(
             split_violations
@@ -1206,84 +1224,173 @@ if ($tests -match 'hardware_round_trip') { Write-Host $tests }
         assert!(
             forge_missing
                 .iter()
-                .any(|v| v.contains("windows-nextest-engine"))
+                .any(|violation| violation.contains("windows-nextest-engine"))
         );
         let ci_commented = concat!(
             "shared-key: windows-lint # primary slot\n",
             "shared-key: windows-odd-${{ matrix.slot }}\n",
         );
-        let maintain_lint = "const KEEP_ALIVE_PR_SLOTS = new Set([\"windows-lint\"]);\n";
-        let commented_violations =
-            keep_alive_slot_violations(&[(CI_WORKFLOW_DOC, ci_commented)], maintain_lint);
+        let commented_violations = keep_alive_slot_violations(
+            &[(CI_WORKFLOW_DOC, ci_commented)],
+            &slot_set(&["windows-lint"]),
+        );
         assert_eq!(commented_violations.len(), 1, "{commented_violations:?}");
         assert!(
             commented_violations[0].contains("unrecognized shared-key expression"),
             "{commented_violations:?}"
         );
         let ci_format = "shared-key: windows-odd-${{ format('pr-{0}', matrix.slot) }}\n";
-        let format_violations =
-            keep_alive_slot_violations(&[(CI_WORKFLOW_DOC, ci_format)], maintain_lint);
+        let format_violations = keep_alive_slot_violations(
+            &[(CI_WORKFLOW_DOC, ci_format)],
+            &slot_set(&["windows-lint"]),
+        );
         assert_eq!(format_violations.len(), 2, "{format_violations:?}");
-        let maintain_single_quoted = "const KEEP_ALIVE_PR_SLOTS = new Set(['windows-lint']);\n";
         assert!(
             keep_alive_slot_violations(
                 &[(CI_WORKFLOW_DOC, "shared-key: 'windows-lint'\n")],
-                maintain_single_quoted,
-            )
-            .is_empty()
-        );
-        let maintain_commented = concat!(
-            "// KEEP_ALIVE_PR_SLOTS mentioned in a comment first\n",
-            "// const KEEP_ALIVE_PR_SLOTS = new Set([\"bogus-slot\"]);\n",
-            "const KEEP_ALIVE_PR_SLOTS = new Set([\"windows-lint\"]); // ])\n",
-        );
-        assert!(
-            keep_alive_slot_violations(
-                &[(CI_WORKFLOW_DOC, "shared-key: windows-lint\n")],
-                maintain_commented,
+                &slot_set(&["windows-lint"]),
             )
             .is_empty()
         );
         for indicator in [">", "|", ">-", "|+", "|-", ">+"] {
             let block_ci = format!("shared-key: {indicator}\n");
-            let block_violations =
-                keep_alive_slot_violations(&[(CI_WORKFLOW_DOC, &block_ci)], maintain_lint);
-            assert_eq!(
-                block_violations.len(),
-                2,
-                "{indicator}: {block_violations:?}"
+            let block_violations = keep_alive_slot_violations(
+                &[(CI_WORKFLOW_DOC, &block_ci)],
+                &slot_set(&["windows-lint"]),
             );
             assert!(
-                block_violations[0].contains("unrecognized shared-key form"),
+                block_violations
+                    .iter()
+                    .any(|violation| violation.contains("unrecognized shared-key form")),
                 "{indicator}: {block_violations:?}"
             );
         }
-        let non_ascii_maintain = concat!(
-            "const NOTE = \"caf\u{00e9} KEEP_ALIVE_PR_SLOTS mention\";\n",
-            "const KEEP_ALIVE_PR_SLOTS = new Set([\"windows-lint\"]);\n",
-        );
-        assert!(
-            keep_alive_slot_violations(
-                &[(CI_WORKFLOW_DOC, "shared-key: windows-lint\n")],
-                non_ascii_maintain,
-            )
-            .is_empty()
-        );
-        let unparseable_violations = keep_alive_slot_violations(
+        let stale = keep_alive_slot_violations(
             &[(CI_WORKFLOW_DOC, "shared-key: windows-lint\n")],
-            "const OTHER = 1;\n",
+            &slot_set(&["windows-lint", "windows-stale"]),
         );
-        assert_eq!(
-            unparseable_violations.len(),
-            1,
-            "{unparseable_violations:?}"
+        assert_eq!(stale.len(), 1, "{stale:?}");
+        assert!(
+            stale[0].contains("stale KEEP_ALIVE_PR_SLOTS entry"),
+            "{stale:?}"
+        );
+        let production = slot_set(crate::cache_slots::KEEP_ALIVE_PR_SLOTS);
+        assert!(production.contains("windows-lint"));
+        assert!(production.contains("windows-forge-wrapper"));
+    }
+
+    #[test]
+    fn cargo_cache_restore_requires_explicit_save_and_stats_steps() {
+        let valid = concat!(
+            "jobs:\n",
+            "  build:\n",
+            "    steps:\n",
+            "      - name: Setup Cargo cache\n",
+            "        uses: ./.github/actions/cargo-cache\n",
+            "        with:\n",
+            "          shared-key: windows-lint\n",
+            "          r2-bucket: ${{ secrets.KEEP_R2_BUCKET }}\n",
+            "          r2-endpoint: ${{ secrets.KEEP_R2_ENDPOINT }}\n",
+            "          r2-access-key-id: ${{ secrets.KEEP_R2_ACCESS_KEY_ID }}\n",
+            "          r2-secret-access-key: ${{ secrets.KEEP_R2_SECRET_ACCESS_KEY }}\n",
+            "      - name: Test\n",
+            "        run: cargo xtask verify\n",
+            "      - name: Save Cargo cache\n",
+            "        if: success()\n",
+            "        uses: ./.github/actions/cargo-cache-save\n",
+            "        with:\n",
+            "          r2-bucket: ${{ secrets.KEEP_R2_BUCKET }}\n",
+            "          r2-endpoint: ${{ secrets.KEEP_R2_ENDPOINT }}\n",
+            "          r2-access-key-id: ${{ secrets.KEEP_R2_ACCESS_KEY_ID }}\n",
+            "          r2-secret-access-key: ${{ secrets.KEEP_R2_SECRET_ACCESS_KEY }}\n",
+            "      - name: Report sccache stats\n",
+            "        if: always()\n",
+            "        uses: ./.github/actions/sccache-stats\n",
+        );
+        assert!(cache_action_pairing_violations(&[(CI_WORKFLOW_DOC, valid)]).is_empty());
+        let fallback = concat!(
+            "jobs:\n",
+            "  gates:\n",
+            "    steps:\n",
+            "      - uses: ./.github/actions/cargo-cache\n",
+            "        with:\n",
+            "          shared-key: ubuntu-xtask\n",
+            "      - run: cargo check\n",
+            "      - if: success()\n",
+            "        uses: ./.github/actions/cargo-cache-save\n",
+            "      - if: always()\n",
+            "        uses: ./.github/actions/sccache-stats\n",
+        );
+        assert!(cache_action_pairing_violations(&[(CI_WORKFLOW_DOC, fallback)]).is_empty());
+        let missing_save = valid.replace(
+            "      - name: Save Cargo cache\n        if: success()\n        uses: ./.github/actions/cargo-cache-save\n        with:\n          r2-bucket: ${{ secrets.KEEP_R2_BUCKET }}\n          r2-endpoint: ${{ secrets.KEEP_R2_ENDPOINT }}\n          r2-access-key-id: ${{ secrets.KEEP_R2_ACCESS_KEY_ID }}\n          r2-secret-access-key: ${{ secrets.KEEP_R2_SECRET_ACCESS_KEY }}\n",
+            "",
+        );
+        let violations = cache_action_pairing_violations(&[(CI_WORKFLOW_DOC, &missing_save)]);
+        assert!(
+            violations
+                .iter()
+                .any(|violation| violation.contains("requires an explicit")
+                    && violation.contains("cargo-cache-save")),
+            "{violations:?}"
+        );
+        let missing_stats = valid.replace(
+            "      - name: Report sccache stats\n        if: always()\n        uses: ./.github/actions/sccache-stats\n",
+            "",
+        );
+        let violations = cache_action_pairing_violations(&[(CI_WORKFLOW_DOC, &missing_stats)]);
+        assert!(
+            violations
+                .iter()
+                .any(|violation| violation.contains("sccache-stats")),
+            "{violations:?}"
+        );
+        let wrong_conditions = valid
+            .replace("        if: success()\n", "        if: always()\n")
+            .replace(
+                "        if: always()\n        uses: ./.github/actions/sccache-stats",
+                "        if: success()\n        uses: ./.github/actions/sccache-stats",
+            );
+        let violations = cache_action_pairing_violations(&[(CI_WORKFLOW_DOC, &wrong_conditions)]);
+        assert_eq!(violations.len(), 2, "{violations:?}");
+        assert!(
+            violations
+                .iter()
+                .any(|violation| violation.contains("must use `if: success()`")),
+            "{violations:?}"
         );
         assert!(
-            unparseable_violations[0].contains("not found or unparseable"),
-            "{unparseable_violations:?}"
+            violations
+                .iter()
+                .any(|violation| violation.contains("must use `if: always()`")),
+            "{violations:?}"
         );
+        let omitted_secret = valid.replace(
+            "      - name: Save Cargo cache\n        if: success()\n        uses: ./.github/actions/cargo-cache-save\n        with:\n          r2-bucket: ${{ secrets.KEEP_R2_BUCKET }}\n          r2-endpoint: ${{ secrets.KEEP_R2_ENDPOINT }}\n          r2-access-key-id: ${{ secrets.KEEP_R2_ACCESS_KEY_ID }}\n          r2-secret-access-key: ${{ secrets.KEEP_R2_SECRET_ACCESS_KEY }}\n",
+            "      - name: Save Cargo cache\n        if: success()\n        uses: ./.github/actions/cargo-cache-save\n        with:\n          r2-bucket: ${{ secrets.KEEP_R2_BUCKET }}\n          r2-endpoint: ${{ secrets.KEEP_R2_ENDPOINT }}\n          r2-access-key-id: ${{ secrets.KEEP_R2_ACCESS_KEY_ID }}\n",
+        );
+        let violations = cache_action_pairing_violations(&[(CI_WORKFLOW_DOC, &omitted_secret)]);
         assert!(
-            violations[0].contains("windows-bench-query-pr"),
+            violations
+                .iter()
+                .any(|violation| violation.contains("silently omits `r2-secret-access-key`")),
+            "{violations:?}"
+        );
+        let swapped = concat!(
+            "jobs:\n",
+            "  build:\n",
+            "    steps:\n",
+            "      - uses: ./.github/actions/cargo-cache\n",
+            "      - if: always()\n",
+            "        uses: ./.github/actions/sccache-stats\n",
+            "      - if: success()\n",
+            "        uses: ./.github/actions/cargo-cache-save\n",
+        );
+        let violations = cache_action_pairing_violations(&[(CI_WORKFLOW_DOC, swapped)]);
+        assert!(
+            violations
+                .iter()
+                .any(|violation| violation.contains("must precede cache stats")),
             "{violations:?}"
         );
     }
@@ -1520,17 +1627,13 @@ if ($tests -match 'hardware_round_trip') { Write-Host $tests }
     fn missing_gate_inputs_are_all_reported() {
         let temp = tempfile::tempdir().expect("tempdir");
         seed_valid_workspace(temp.path());
+        std::fs::remove_file(temp.path().join(FORGE_WORKFLOW_DOC)).expect("remove forge");
+        let err = check_hygiene_summary(temp.path()).expect_err("missing forge must fail");
+        assert!(
+            err.contains(&format!("{FORGE_WORKFLOW_DOC} is missing")),
+            "{err}"
+        );
         std::fs::remove_file(temp.path().join(CI_WORKFLOW_DOC)).expect("remove ci");
-        std::fs::remove_file(temp.path().join(MAINTAIN_SCRIPT_DOC)).expect("remove maintain");
-        let err = check_hygiene_summary(temp.path()).expect_err("missing gate inputs must fail");
-        assert!(
-            err.contains(&format!("{CI_WORKFLOW_DOC} is missing")),
-            "{err}"
-        );
-        assert!(
-            err.contains(&format!("{MAINTAIN_SCRIPT_DOC} is missing")),
-            "{err}"
-        );
         std::fs::remove_file(temp.path().join(TESTING_DOC)).expect("remove testing doc");
         let err = check_hygiene_summary(temp.path()).expect_err("missing gate inputs must fail");
         assert!(err.contains(&format!("{TESTING_DOC} is missing")), "{err}");
@@ -1538,8 +1641,26 @@ if ($tests -match 'hardware_round_trip') { Write-Host $tests }
             err.contains(&format!("{CI_WORKFLOW_DOC} is missing")),
             "{err}"
         );
+    }
+
+    #[test]
+    fn xtask_binary_checksum_must_match_installer_pin() {
+        let temp = tempfile::tempdir().expect("tempdir");
+        seed_valid_workspace(temp.path());
+        fs::write(temp.path().join("tools/xtask/CairnXtask.exe"), b"tampered")
+            .expect("tamper binary");
+        let err = check_hygiene_summary(temp.path()).expect_err("checksum drift must fail");
+        assert!(err.contains("does not match pinned checksum"), "{err}");
+        let temp = tempfile::tempdir().expect("tempdir");
+        seed_valid_workspace(temp.path());
+        fs::write(
+            temp.path().join("scripts/install-xtask.ps1"),
+            "# no checksum pin\n",
+        )
+        .expect("remove checksum pin");
+        let err = check_hygiene_summary(temp.path()).expect_err("missing pin must fail");
         assert!(
-            err.contains(&format!("{MAINTAIN_SCRIPT_DOC} is missing")),
+            err.contains("missing 64-character lowercase SHA-256 pin"),
             "{err}"
         );
     }

@@ -1,11 +1,11 @@
 import { expect, test } from "nsh/test";
 import type { SearchClient, SearchRow, SearchSnapshot } from "cairn-native";
-import type { ToastMessage } from "../components/ui/toast";
-import { SearchRows, type ResultRows } from "../src/search-rows";
-import { SearchTab } from "../src/search-tab";
-import { resultCommands, resultMenu, revealTargets } from "../src/result-menu";
-import type { Confirmation } from "../components/panel";
-import { highlightSegments } from "../src/highlights";
+import type { ToastMessage } from "../../components/ui/toast";
+import { SearchRows, type ResultRows } from "../../src/search-rows";
+import { SearchTab } from "../../src/search-tab";
+import { resultCommands, resultMenu, revealTargets } from "../../src/result-menu";
+import type { Confirmation } from "../../components/panel";
+import { highlightSegments } from "../../src/highlights";
 
 const fictionalRow = (index: number, bin = false): SearchRow => ({
   name: "fictional-" + index + ".txt", path: "C:\\fictional", size: "0", modified: "",

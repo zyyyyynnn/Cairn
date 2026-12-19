@@ -2,7 +2,7 @@ name: Actions Cache GC
 
 on:
   schedule:
-    - cron: "0 3 */4 * *"
+    - cron: "17 3 * * *"
   workflow_dispatch:
 
 permissions: {}
@@ -12,8 +12,31 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
-  gc:
-    name: Prune Closed PR Caches
+  r2:
+    name: Prune Cloudflare R2 Cache
+    runs-on: windows-latest
+    timeout-minutes: 10
+    permissions:
+      contents: read
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+      - name: Maintain Cloudflare R2 cache
+        shell: pwsh
+        env:
+          CAIRN_R2_BUCKET: ${{ secrets.KACHE_R2_BUCKET }}
+          CAIRN_R2_ENDPOINT: ${{ secrets.KACHE_R2_ENDPOINT }}
+          CAIRN_R2_ACCESS_KEY_ID: ${{ secrets.KACHE_R2_ACCESS_KEY_ID }}
+          CAIRN_R2_SECRET_ACCESS_KEY: ${{ secrets.KACHE_R2_SECRET_ACCESS_KEY }}
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $exe = & "$env:GITHUB_WORKSPACE/scripts/install-xtask.ps1" -ToolsDir (Join-Path $env:RUNNER_TEMP 'xtask-tools')
+          & $exe maintain
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+  actions-cache:
+    name: Prune Closed PR Actions Caches
     runs-on: ubuntu-latest
     timeout-minutes: 10
     permissions:
@@ -21,17 +44,6 @@ jobs:
       contents: read
       pull-requests: read
     steps:
-      - name: Checkout repository
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
-        with:
-          persist-credentials: false
-      - name: Maintain Cloudflare R2 cache
-        env:
-          R2_BUCKET: ${{ secrets.KACHE_R2_BUCKET }}
-          R2_ENDPOINT: ${{ secrets.KACHE_R2_ENDPOINT }}
-          R2_ACCESS_KEY_ID: ${{ secrets.KACHE_R2_ACCESS_KEY_ID }}
-          R2_SECRET_ACCESS_KEY: ${{ secrets.KACHE_R2_SECRET_ACCESS_KEY }}
-        run: node .github/actions/r2-cache/maintain.mjs
       - name: Delete caches for closed pull requests
         env:
           GH_TOKEN: ${{ github.token }}

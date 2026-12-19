@@ -30,13 +30,19 @@ cargo run -p xtask --features package -- package
 | [ci.yml](../../.github/workflows/ci.yml) | `pull_request`、`merge_group`、`workflow_dispatch`、主线锁文件/工具链 `push` | 门禁、静态检查、测试、基准与安装包预检。 |
 | [release-coordinator.yml](../../.github/workflows/release-coordinator.yml) | 主线触及 `CHANGELOG.md` / `Cargo.toml`、`workflow_dispatch` | 维护发版 PR（分支 `release/prepare`）与注解 Tag 推送。 |
 | [release.yml](../../.github/workflows/release.yml) | `v*.*.*` Tag `push`、`workflow_dispatch` | 校验 Tag 一致性、发布构建并上传 Release 产物。 |
-| [cache-gc.yml](../../.github/workflows/cache-gc.yml) | 每 4 天定时、`workflow_dispatch` | 保活 R2 槽位、LRU 回收 `sccache` 并清理已关闭 PR 缓存。 |
+| [cache-gc.yml](../../.github/workflows/cache-gc.yml) | 每日定时、`workflow_dispatch` | 保活 R2 槽位、按最后修改时间回收 `sccache` 并清理已关闭 PR 缓存。 |
 | [mutants.yml](../../.github/workflows/mutants.yml) | `workflow_dispatch` | 按需变异测试。 |
 | [forge.yml](../../.github/workflows/forge.yml) | 影响 Rust/Forge 构建或测试清单的 `pull_request`、`workflow_dispatch` | 验证开发命令、完整发布构建及[测试清单一致性](testing.md)。 |
 
-PR 预检在同一作业中[构建维护程序](../../.github/actions/build-maintenance/action.yml)。完整优化时，安装器和 Guard 在同一作业中构建，卸载器独立并行构建，打包前汇合产物。Forge 共享存储仅在作业内复用。PR 预检的发布构建关闭 LTO 并降低优化等级，手动运行保持完整发布优化。
+CI 在同一作业中[构建安装器、Guard 和卸载器](../../.github/actions/build-release-binaries/action.yml)。PR 预检关闭 LTO 并降低发布构建的优化等级，手动运行保留完整优化。Forge 共享存储仅在作业内复用。
 
-桌面 UI 测试与绑定检查分别缓存 NSH 宿主和构建记录，UI 测试另存运行器的 Cargo 构建产物，绑定检查保留 Cargo 类型检查产物。仅改界面源码时仍运行测试和检查，原生输入与解析后的依赖锁均未变化时复用现有归档。R2 Sources 缓存按元数据与 crate 数据分片并行恢复。非主线分支手动运行 CI 时对 R2 只有读权限。
+桌面 UI 测试和绑定检查分别缓存 NSH 宿主，前者保留运行器构建产物，后者保留类型检查产物。仅改界面源码时，两项检查照常执行并复用原生缓存。
+
+Windows 作业用[预编译工具](../../tools/xtask/README.md)并行恢复 Cargo 元数据和 crate 分片。缓存仅在构建成功后写入。非主线分支手动运行 CI 时只读访问 R2。
+
+GC 仅续期登记的目标缓存。对同名且依赖锁、编译配置和目标目录匹配的两份缓存，优先续期 main 副本，PR 副本保留至生命周期到期。
+
+sccache 启动前按全桶用量决定是否允许写入。达到 8 GB 或清单读取失败时只读，已启动的并发作业仍可继续写入。每日 GC 先清理超过 14 天的编译缓存，再从最早修改的对象开始回收到全桶 7.5 GB。`ci-cache/` 与其他对象占用预算，仅 `sccache/` 参与容量淘汰。
 
 ### 发布协调状态机
 

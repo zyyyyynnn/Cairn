@@ -62,7 +62,7 @@ runs:
         if ((Get-FileHash -LiteralPath $archive).Hash -ne '85f8fd4be215834b92863a0fe882bab6fd4a35873017730331e6d3f253d0b896') {
           throw 'Native Shell archive checksum mismatch'
         }
-        Expand-Archive -LiteralPath $archive -DestinationPath $env:RUNNER_TEMP
+        [System.IO.Compression.ZipFile]::ExtractToDirectory($archive, $env:RUNNER_TEMP)
     - name: Install cargo-nextest
       if: inputs.install-nextest == 'true'
       uses: taiki-e/install-action@796b71f44efba433c90f3fb578eeb2fc2e0c364c
