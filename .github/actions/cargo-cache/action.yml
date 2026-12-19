@@ -138,7 +138,6 @@ runs:
           echo "probe-ok=true" >> "$GITHUB_OUTPUT"
         fi
     - name: Rust cache
-      id: rust-cache
       if: inputs.r2-bucket == '' || inputs.r2-endpoint == '' || inputs.r2-access-key-id == '' || inputs.r2-secret-access-key == ''
       uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0
       with:
@@ -148,7 +147,6 @@ runs:
         cache-workspace-crates: ${{ inputs.cache-workspace-crates }}
         save-if: ${{ inputs.save-cache }}
     - name: Cache Cargo registry index
-      id: cargo-index-save
       if: (inputs.r2-bucket == '' || inputs.r2-endpoint == '' || inputs.r2-access-key-id == '' || inputs.r2-secret-access-key == '') && inputs.save-cache == 'true'
       uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9
       with:
@@ -157,7 +155,6 @@ runs:
         restore-keys: |
           cargo-index-${{ runner.os }}-
     - name: Restore Cargo registry index
-      id: cargo-index-restore
       if: (inputs.r2-bucket == '' || inputs.r2-endpoint == '' || inputs.r2-access-key-id == '' || inputs.r2-secret-access-key == '') && inputs.save-cache != 'true'
       uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9
       with:
@@ -165,8 +162,3 @@ runs:
         key: cargo-index-${{ runner.os }}-${{ hashFiles('Cargo.lock') }}
         restore-keys: |
           cargo-index-${{ runner.os }}-
-
-    - name: Enable offline Cargo
-      if: env.CARGO_NET_OFFLINE != 'false' && steps.rust-cache.outputs.cache-hit == 'true' && (steps.cargo-index-save.outputs.cache-hit == 'true' || steps.cargo-index-restore.outputs.cache-hit == 'true')
-      shell: bash
-      run: echo "CARGO_NET_OFFLINE=true" >> "$GITHUB_ENV"

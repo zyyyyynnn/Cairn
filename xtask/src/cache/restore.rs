@@ -8,7 +8,7 @@ use super::env::{
     render_table,
 };
 use super::profile::{
-    ARCHIVE_FORMAT, SOURCES_CORRUPT_STATE, TARGET_PLATFORM, compute_workspace_hashes,
+    ARCHIVE_FORMAT, SOURCE_SAVE_STATE, TARGET_PLATFORM, compute_workspace_hashes,
     normalize_workspace_rel_path, parse_fallback_slots, parse_workspace_rel_paths,
     resolve_rust_paths, sanitize_slot,
 };
@@ -145,6 +145,7 @@ fn populate_cargo_sources(workspace: &Path, runtime: &Runtime) -> (bool, i64) {
         .args([
             "metadata",
             "--locked",
+            "--all-features",
             "--filter-platform",
             TARGET_PLATFORM,
             "--format-version",
@@ -376,7 +377,9 @@ pub(crate) fn restore_main(runtime: &Runtime) -> Result<(), String> {
             .map_err(|error| error.to_string())?;
     }
 
-    if !src_res.exact {
+    let sources_ready = if src_res.exact {
+        true
+    } else {
         let (ok, prefetch_ms) = populate_cargo_sources(&workspace, runtime);
         if ok {
             src_res.ms += prefetch_ms;
@@ -392,7 +395,8 @@ pub(crate) fn restore_main(runtime: &Runtime) -> Result<(), String> {
             src_res.ms += prefetch_ms;
             src_res.status = "miss (pre-fetch failed)".to_string();
         }
-    }
+        ok
+    };
 
     let build_start_ms = now_ms();
     let total_ms = build_start_ms - total_start;
@@ -518,8 +522,15 @@ pub(crate) fn restore_main(runtime: &Runtime) -> Result<(), String> {
     export_state("config_hash", &config_hash)?;
     export_state("build_start_ms", &build_start_ms.to_string())?;
     export_state("toolchain_hit", &tc_res.hit.to_string())?;
-    export_state("sources_exact", &src_res.exact.to_string())?;
-    export_state(SOURCES_CORRUPT_STATE, &src_res.corrupt.to_string())?;
+    export_state(
+        SOURCE_SAVE_STATE,
+        match (sources_ready, src_res.corrupt, src_res.exact) {
+            (false, _, _) => "incomplete",
+            (true, true, _) => "repair",
+            (true, false, true) => "hit",
+            (true, false, false) => "publish",
+        },
+    )?;
     export_state("target_from_fallback", &tgt_res.from_fallback.to_string())?;
     export_state("target_restored_tier", &tgt_res.tier)?;
     export_state("target_restored_lock_hash", &tgt_res.lock_hash)?;
