@@ -16,6 +16,7 @@ mod restore_sources;
 mod restore_target;
 mod save;
 mod save_writes;
+mod stats;
 mod store;
 #[cfg(test)]
 mod tests;
@@ -68,4 +69,8 @@ pub(crate) fn run_save() -> ExitCode {
 
 pub(crate) fn run_maintain() -> ExitCode {
     maintain::run_cli()
+}
+
+pub(crate) fn run_stats() -> ExitCode {
+    stats::run_cli()
 }
