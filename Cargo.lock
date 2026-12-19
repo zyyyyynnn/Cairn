@@ -420,7 +420,7 @@ checksum = "776dfebd015e2d8732c684a2c71003674ccb49457b539b9e82151ba38e96dd7c"
 
 [[package]]
 name = "cairn-app"
-version = "0.1.4"
+version = "0.1.5"
 dependencies = [
  "cairn-desktop",
  "cairn-host",
@@ -430,7 +430,7 @@ dependencies = [
 
 [[package]]
 name = "cairn-cli"
-version = "0.1.4"
+version = "0.1.5"
 dependencies = [
  "cairn-client",
  "cairn-core",
@@ -446,7 +446,7 @@ dependencies = [
 
 [[package]]
 name = "cairn-client"
-version = "0.1.4"
+version = "0.1.5"
 dependencies = [
  "cairn-protocol",
  "thiserror",
@@ -456,7 +456,7 @@ dependencies = [
 
 [[package]]
 name = "cairn-content"
-version = "0.1.4"
+version = "0.1.5"
 dependencies = [
  "cairn-core",
  "tantivy",
@@ -466,7 +466,7 @@ dependencies = [
 
 [[package]]
 name = "cairn-core"
-version = "0.1.4"
+version = "0.1.5"
 dependencies = [
  "memchr",
  "proptest",
@@ -480,7 +480,7 @@ dependencies = [
 
 [[package]]
 name = "cairn-desktop"
-version = "0.1.4"
+version = "0.1.5"
 dependencies = [
  "cairn-client",
  "cairn-core",
@@ -499,7 +499,7 @@ dependencies = [
 
 [[package]]
 name = "cairn-host"
-version = "0.1.4"
+version = "0.1.5"
 dependencies = [
  "nsh-base",
  "nsh-core",
@@ -511,7 +511,7 @@ dependencies = [
 
 [[package]]
 name = "cairn-i18n"
-version = "0.1.4"
+version = "0.1.5"
 dependencies = [
  "fluent-bundle",
  "tracing",
@@ -521,7 +521,7 @@ dependencies = [
 
 [[package]]
 name = "cairn-install-guard"
-version = "0.1.4"
+version = "0.1.5"
 dependencies = [
  "cairn-setup",
  "winresource",
@@ -529,7 +529,7 @@ dependencies = [
 
 [[package]]
 name = "cairn-maintenance"
-version = "0.1.4"
+version = "0.1.5"
 dependencies = [
  "cairn-setup",
  "nsh-core",
@@ -538,7 +538,7 @@ dependencies = [
 
 [[package]]
 name = "cairn-native"
-version = "0.1.4"
+version = "0.1.5"
 dependencies = [
  "cairn-client",
  "cairn-core",
@@ -552,7 +552,7 @@ dependencies = [
 
 [[package]]
 name = "cairn-ntfs"
-version = "0.1.4"
+version = "0.1.5"
 dependencies = [
  "cairn-core",
  "rayon",
@@ -563,7 +563,7 @@ dependencies = [
 
 [[package]]
 name = "cairn-protocol"
-version = "0.1.4"
+version = "0.1.5"
 dependencies = [
  "cairn-core",
  "postcard",
@@ -575,7 +575,7 @@ dependencies = [
 
 [[package]]
 name = "cairn-service"
-version = "0.1.4"
+version = "0.1.5"
 dependencies = [
  "cairn-content",
  "cairn-core",
@@ -601,7 +601,7 @@ dependencies = [
 
 [[package]]
 name = "cairn-setup"
-version = "0.1.4"
+version = "0.1.5"
 dependencies = [
  "cairn-i18n",
  "crc32fast",
@@ -615,7 +615,7 @@ dependencies = [
 
 [[package]]
 name = "cairn-setup-bin"
-version = "0.1.4"
+version = "0.1.5"
 dependencies = [
  "cairn-host",
  "cairn-maintenance",
@@ -625,7 +625,7 @@ dependencies = [
 
 [[package]]
 name = "cairn-worker"
-version = "0.1.4"
+version = "0.1.5"
 dependencies = [
  "cairn-content",
  "cairn-core",
@@ -2394,7 +2394,7 @@ checksum = "07faaa64dc50485fdee70a188b47499547191e13f98e140e8d4571a0c40f5840"
 
 [[package]]
 name = "nsh-icon"
-version = "0.1.4"
+version = "0.1.5"
 dependencies = [
  "nsh-core",
 ]
@@ -5055,7 +5055,7 @@ checksum = "ec7a2a501ed189703dba8b08142f057e887dfc4b2cc4db2d343ac6376ba3e0b9"
 
 [[package]]
 name = "xtask"
-version = "0.1.4"
+version = "0.1.5"
 dependencies = [
  "base64 0.22.1",
  "cairn-core",

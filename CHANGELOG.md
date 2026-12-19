@@ -4,6 +4,8 @@ All notable user-facing changes to Cairn are documented in this file.
 
 ## Unreleased
 
+## [0.1.5] - 2026-12-19
+
 ### Improvements
 
 - Refresh desktop controls, menus, overlays, theme tokens, and ease-out motion on the Native Shell 0.10 UI baseline.
