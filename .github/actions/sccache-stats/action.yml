@@ -1,9 +1,17 @@
 name: Report sccache Stats
 
-description: Report sccache statistics after the job regardless of its result.
+description: Report sccache statistics when the R2 sccache backend was enabled for the job.
 
 runs:
-  using: "node24"
-  main: "main.mjs"
-  post: "stats.mjs"
-  post-if: "always()"
+  using: "composite"
+  steps:
+    - name: Report sccache statistics
+      if: runner.os == 'Windows' && env.CAIRN_CACHE_SCCACHE_ENABLED == 'true'
+      shell: pwsh
+      run: |
+        $exe = Join-Path $env:RUNNER_TEMP 'xtask-tools/CairnXtask.exe'
+        if (Test-Path -LiteralPath $exe) {
+          & $exe stats
+        } else {
+          Write-Host '::warning::Cache bootstrap did not complete. No sccache report is available.'
+        }

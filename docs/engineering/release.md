@@ -36,7 +36,11 @@ cargo run -p xtask --features package -- package
 
 CI 在同一作业中[构建安装器、Guard 和卸载器](../../.github/actions/build-release-binaries/action.yml)。PR 预检关闭 LTO 并降低发布构建的优化等级，手动运行保留完整优化。Forge 共享存储仅在作业内复用。
 
-桌面 UI 测试与绑定检查分别缓存 NSH 宿主和构建记录，UI 测试另存运行器的 Cargo 构建产物，绑定检查保留 Cargo 类型检查产物。仅改界面源码时仍运行测试和检查，原生输入与解析后的依赖锁均未变化时复用现有归档。R2 Sources 缓存按元数据与 crate 数据分片并行恢复。非主线分支手动运行 CI 时对 R2 只有读权限。
+桌面 UI 测试和绑定检查分别缓存 NSH 宿主，前者保留运行器构建产物，后者保留类型检查产物。仅改界面源码时，两项检查照常执行并复用原生缓存。
+
+Windows 作业用[预编译工具](../../tools/xtask/README.md)并行恢复 Cargo 元数据和 crate 分片。缓存仅在构建成功后写入。非主线分支手动运行 CI 时只读访问 R2。
+
+GC 仅续期登记的目标缓存。对同名且依赖锁、编译配置和目标目录匹配的两份缓存，优先续期 main 副本，PR 副本保留至生命周期到期。
 
 ### 发布协调状态机
 

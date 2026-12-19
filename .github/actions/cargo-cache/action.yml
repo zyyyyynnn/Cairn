@@ -1,6 +1,6 @@
 name: Setup Cargo Cache
 
-description: Stream the toolchain, Cargo sources, and target caches from Cloudflare R2 in parallel, enable the sccache R2 compilation cache when R2 credentials are present, and fall back to Swatinem/rust-cache when they are absent.
+description: Restore the toolchain, Cargo sources, and target caches from Cloudflare R2 in parallel, enable the sccache R2 compilation cache when R2 credentials are present, and fall back to Swatinem/rust-cache when they are absent.
 
 inputs:
   shared-key:
@@ -35,7 +35,7 @@ inputs:
     required: false
     default: "false"
   fail-on-archive-error:
-    description: Pass through to the R2 cache post step archive failure policy
+    description: Fail the save step on local archive errors
     required: false
     default: "true"
   r2-bucket:
@@ -103,11 +103,9 @@ runs:
           echo "probe-ok=false" >> "$GITHUB_OUTPUT"
         else
           echo "RUSTC_WRAPPER=sccache" >> "$GITHUB_ENV"
+          echo "CAIRN_CACHE_SCCACHE_ENABLED=true" >> "$GITHUB_ENV"
           echo "probe-ok=true" >> "$GITHUB_OUTPUT"
         fi
-    - name: Report sccache stats after job
-      if: inputs.enable-sccache == 'true' && steps.sccache-configure.outputs.probe-ok == 'true' && inputs.r2-bucket != '' && inputs.r2-endpoint != '' && inputs.r2-access-key-id != '' && inputs.r2-secret-access-key != ''
-      uses: ./.github/actions/sccache-stats # zizmor: ignore[self-repository]
     - name: Cloudflare R2 build cache
       if: inputs.r2-bucket != '' && inputs.r2-endpoint != '' && inputs.r2-access-key-id != '' && inputs.r2-secret-access-key != ''
       uses: ./.github/actions/r2-cache # zizmor: ignore[self-repository]

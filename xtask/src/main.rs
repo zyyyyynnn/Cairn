@@ -10,7 +10,6 @@
 mod bench;
 #[cfg(feature = "cache")]
 mod cache;
-#[cfg(feature = "cache")]
 mod cache_slots;
 mod changelog_check;
 mod comment_check;

@@ -1,6 +1,6 @@
 name: Cloudflare R2 Cargo Cache
 
-description: Stream Rust toolchain, Cargo sources, and Cargo target caches over Cloudflare R2 with main/pr isolation.
+description: Restore Rust toolchain, Cargo sources, and Cargo target caches from Cloudflare R2 with main/pr isolation.
 
 inputs:
   shared-key:
@@ -19,11 +19,11 @@ inputs:
     required: false
     default: ""
   save-cache:
-    description: Whether to upload updated caches in the post step
+    description: Whether the explicit save step may upload updated caches
     required: false
     default: "true"
   fail-on-archive-error:
-    description: Fail the post step when local tar archiving fails deterministically
+    description: Fail the explicit save step when local tar archiving fails deterministically
     required: false
     default: "true"
   r2-bucket:
@@ -40,7 +40,23 @@ inputs:
     required: true
 
 runs:
-  using: "node24"
-  main: "restore.mjs"
-  post: "save.mjs"
-  post-if: "success()"
+  using: "composite"
+  steps:
+    - name: Restore Cloudflare R2 build cache
+      shell: pwsh
+      env:
+        CAIRN_CACHE_SHARED_KEY: ${{ inputs.shared-key }}
+        CAIRN_CACHE_FALLBACK_KEYS: ${{ inputs.fallback-keys }}
+        CAIRN_CACHE_TARGET_DIR: ${{ inputs.target-dir }}
+        CAIRN_CACHE_EXTRA_TARGET_PATHS: ${{ inputs.extra-target-paths }}
+        CAIRN_CACHE_SAVE_CACHE: ${{ inputs.save-cache }}
+        CAIRN_CACHE_FAIL_ON_ARCHIVE_ERROR: ${{ inputs.fail-on-archive-error }}
+        CAIRN_R2_BUCKET: ${{ inputs.r2-bucket }}
+        CAIRN_R2_ENDPOINT: ${{ inputs.r2-endpoint }}
+        CAIRN_R2_ACCESS_KEY_ID: ${{ inputs.r2-access-key-id }}
+        CAIRN_R2_SECRET_ACCESS_KEY: ${{ inputs.r2-secret-access-key }}
+      run: |
+        $ErrorActionPreference = 'Stop'
+        $exe = & "$env:GITHUB_WORKSPACE/scripts/install-xtask.ps1" -ToolsDir (Join-Path $env:RUNNER_TEMP 'xtask-tools')
+        & $exe restore
+        if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
