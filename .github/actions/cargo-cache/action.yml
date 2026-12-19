@@ -19,7 +19,7 @@ inputs:
     required: false
     default: ""
   nsh-build:
-    description: NSH workload (fixtures, bindings, or bundle)
+    description: NSH workload (headless, windows-smoke, bindings, or bundle)
     required: false
     default: ""
   cache-workspace-crates:
@@ -98,15 +98,19 @@ runs:
       shell: pwsh
       env:
         WORKLOAD: ${{ inputs.nsh-build }}
-        BUILD_HASH: ${{ hashFiles('rust-toolchain.toml', '.cargo/config.toml', '.github/actions/setup-windows-rust/action.yml', '.github/nsh-fixture-cargo.toml') }}
+        BUILD_HASH: ${{ hashFiles('rust-toolchain.toml', '.cargo/config.toml', '.github/actions/setup-windows-rust/action.yml') }}
+        FIXTURE_HASH: ${{ hashFiles('.github/nsh-fixture-cargo.toml') }}
       run: |
         $slot, $build = switch ($env:WORKLOAD) {
-          'fixtures' { 'windows-test-desktop-ui', 'desktop/target/debug/build' }
+          'headless' { 'windows-test-desktop-ui', 'desktop/target/debug/build' }
+          'windows-smoke' { 'windows-smoke', 'desktop/target/debug/build' }
           { $_ -in 'bindings', 'bundle' } { 'windows-check-desktop', 'target/bindings/describe/build' }
           default    { throw "Unknown NSH workload: $env:WORKLOAD" }
         }
+        $key = "nsh-$slot-$env:BUILD_HASH"
+        if ($env:WORKLOAD -in 'headless', 'windows-smoke') { $key += "-$env:FIXTURE_HASH" }
         @(
-          "key=nsh-$slot-$env:BUILD_HASH"
+          "key=$key"
           'path<<END'
           "$build/*"
           "!$build/cairn-*"
@@ -116,13 +120,23 @@ runs:
           'END'
         ) | Add-Content -LiteralPath $env:GITHUB_OUTPUT
 
+    - name: Reuse the Windows smoke host
+      id: windows-host
+      if: inputs.nsh-build == 'windows-smoke' && (github.event_name == 'pull_request' || github.ref == 'refs/heads/main')
+      uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9
+      with:
+        key: ${{ steps.nsh.outputs.key }}-${{ hashFiles('Cargo.toml', 'crates/**/*.rs', 'crates/**/Cargo.toml', 'desktop/ext/**', 'desktop/nsh.json', 'desktop/nsh.lock') }}
+        path: |
+          desktop/.nsh/rust/.built/*-windows-host.json
+          desktop/target/debug/nsh-app-*-windows-host.exe
+
     - name: Reuse NSH registry dependencies
-      if: inputs.nsh-build != '' && inputs.nsh-build != 'bundle' && inputs.save-cache == 'true' && steps.cache-mode.outputs.mode == 'READ_WRITE'
+      if: inputs.nsh-build != '' && inputs.nsh-build != 'bundle' && (github.event_name == 'pull_request' || github.ref == 'refs/heads/main')
       uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9
       with:
         key: ${{ steps.nsh.outputs.key }}
         path: ${{ steps.nsh.outputs.path }}
-        lookup-only: ${{ env.CAIRN_CACHE_STATE_NSH_INPUTS_FRESH == 'true' }}
+        lookup-only: ${{ env.CAIRN_CACHE_STATE_NSH_INPUTS_FRESH == 'true' && (inputs.nsh-build != 'windows-smoke' || steps.windows-host.outputs.cache-hit == 'true') }}
 
     - name: Restore binding dependencies for embedded bundles
       id: bundle

@@ -1,3 +1,15 @@
+[profile.dev]
+debug = 0
+
+[profile.dev.package.cairn-maintenance]
+debug = 0
+
+[profile.dev.package.cairn-native]
+debug = 0
+
+[profile.dev.package.nsh-icon]
+debug = 0
+
 [profile.dev.package."*"]
 opt-level = 0
 debug = 0

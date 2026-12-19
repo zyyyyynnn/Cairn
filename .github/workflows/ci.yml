@@ -528,7 +528,11 @@ jobs:
         uses: ./.github/actions/sccache-stats # zizmor: ignore[self-repository]
 
   test-desktop-ui:
-    name: Test / Desktop UI
+    name: Test / Desktop UI / ${{ matrix.suite }}
+    strategy:
+      fail-fast: false
+      matrix:
+        suite: [headless, windows-smoke]
     needs: changes
     if: needs.changes.outputs.docs_only != 'true' && needs.changes.outputs.run_desktop_tests == 'true'
     runs-on: windows-latest
@@ -548,7 +552,8 @@ jobs:
           shared-key: windows-test-desktop-ui
           target-dir: desktop/target
           extra-target-paths: desktop/.nsh/rust,target/debug
-          nsh-build: fixtures
+          nsh-build: ${{ matrix.suite }}
+          save-cache: ${{ matrix.suite == 'headless' }}
           enable-sccache: "false"
           r2-bucket: ${{ secrets.KACHE_R2_BUCKET }}
           r2-endpoint: ${{ secrets.KACHE_R2_ENDPOINT }}
@@ -559,8 +564,10 @@ jobs:
         run: |
           $ErrorActionPreference = 'Stop'
           Copy-Item -LiteralPath '.github/nsh-fixture-cargo.toml' -Destination (Join-Path $env:CARGO_HOME 'config.toml')
-      - name: Run desktop fixtures, synthetic integration, and Win32 smoke
-        run: cargo xtask-desktop --all
+      - name: Run desktop tests
+        env:
+          SUITE: ${{ matrix.suite }}
+        run: cargo xtask-desktop "--$env:SUITE"
 
       - name: Save Cargo cache
         if: success()
