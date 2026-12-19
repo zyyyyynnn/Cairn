@@ -11,7 +11,8 @@ pub(crate) const R2_PREFIX: &str = "ci-cache";
 pub(crate) const TARGET_PLATFORM: &str = "x86_64-pc-windows-msvc";
 pub(crate) const ARCHIVE_FORMAT: &str = "tar-zstd-verified";
 pub(crate) const SOURCE_ARCHIVE_SHARDS: [&str; 3] = ["meta", "src-a", "src-b"];
-pub(crate) const SOURCES_CORRUPT_STATE: &str = "sources_corrupt";
+pub(crate) const SOURCE_SCOPE: &str = "all-features";
+pub(crate) const SOURCE_SAVE_STATE: &str = "source_save";
 const TARGET_LAYOUT: &str = "runner-temp-cargo";
 
 pub(crate) const SOURCES_EXCLUDES: &[&str] = &[

@@ -9,11 +9,12 @@ use super::env::{
 };
 use super::manifest::write_workspace_manifest;
 use super::profile::{
-    ARCHIVE_FORMAT, SOURCE_ARCHIVE_SHARDS, SOURCES_CORRUPT_STATE, SOURCES_EXCLUDES,
+    ARCHIVE_FORMAT, SOURCE_ARCHIVE_SHARDS, SOURCE_SAVE_STATE, SOURCE_SCOPE, SOURCES_EXCLUDES,
     build_target_excludes, normalize_workspace_rel_path, parse_workspace_rel_paths,
     resolve_rust_paths, target_cache_profile,
 };
 use super::r2::R2Client;
+use super::restore_sources::complete_source_lock;
 pub(crate) use super::save_writes::has_target_writes_since;
 use super::store::{ObjectStore, UploadError, UploadResult};
 use crate::cache::CacheKeys;
@@ -250,11 +251,7 @@ fn sources_present_for_lock(
         let mut all = true;
         for key in *keys {
             let head = store.head_object(key)?;
-            if !(head.exists
-                && head.size > 0
-                && head.meta_value("archive-format") == Some(ARCHIVE_FORMAT)
-                && head.meta_value("lock-hash") == Some(lock_hash))
-            {
+            if complete_source_lock(&head) != Some(lock_hash) {
                 all = false;
                 break;
             }
@@ -266,72 +263,60 @@ fn sources_present_for_lock(
     Ok(false)
 }
 
-pub(crate) struct SourcesSaveOptions<'a> {
-    pub(crate) keys: &'a CacheKeys,
-    pub(crate) is_pr: bool,
-    pub(crate) lock_hash: &'a str,
-    pub(crate) sources_hit: bool,
-    pub(crate) cargo_home: &'a Path,
-    pub(crate) force_upload: bool,
-}
-
-fn save_sources(
+pub(crate) fn save_sources(
     store: &dyn ObjectStore,
-    options: SourcesSaveOptions<'_>,
+    keys: &CacheKeys,
+    is_pr: bool,
+    lock_hash: &str,
+    cargo_home: &Path,
+    state: &str,
 ) -> Result<String, UploadError> {
-    if options.sources_hit && !options.force_upload {
-        return Ok("skip (hit)".to_string());
-    }
+    let force_upload = match state {
+        "publish" => false,
+        "repair" => true,
+        "hit" => return Ok("skip (hit)".to_string()),
+        _ => return Ok("skip (incomplete prefetch)".to_string()),
+    };
     for relative in ["registry/index", "registry/cache", "registry/src"] {
-        if !options.cargo_home.join(relative).exists() {
+        if !cargo_home.join(relative).exists() {
             return Ok(format!("skip (missing {relative})"));
         }
     }
-    let probe_key_sets: Vec<&[String; 3]> = if options.is_pr {
-        vec![&options.keys.sources_main, &options.keys.sources_pr]
+    let probe_key_sets: Vec<&[String; 3]> = if is_pr {
+        vec![&keys.sources_main, &keys.sources_pr]
     } else {
-        vec![&options.keys.sources_main]
+        vec![&keys.sources_main]
     };
-    if !options.force_upload
-        && sources_present_for_lock(store, &probe_key_sets, options.lock_hash)
+    if !force_upload
+        && sources_present_for_lock(store, &probe_key_sets, lock_hash)
             .map_err(UploadError::Remote)?
     {
         return Ok("skip (present)".to_string());
     }
-    let shards = source_archive_shards(options.cargo_home);
+    let shards = source_archive_shards(cargo_home);
     let saved_at = now_ms().to_string();
     let start = now_ms();
     let mut uploaded_bytes = 0u64;
     let mut uploaded_parts = 0usize;
     let mut uploaded_shards = 0usize;
     for (index, shard) in shards.iter().enumerate() {
-        let key = &options.keys.sources_write[index];
-        if !options.force_upload {
+        let key = &keys.sources_write[index];
+        if !force_upload {
             let head = store.head_object(key).map_err(UploadError::Remote)?;
-            if head.exists
-                && head.size > 0
-                && head.meta_value("archive-format") == Some(ARCHIVE_FORMAT)
-                && head.meta_value("lock-hash") == Some(options.lock_hash)
-            {
+            if complete_source_lock(&head) == Some(lock_hash) {
                 continue;
             }
         }
         let mut meta = BTreeMap::new();
-        meta.insert("lock-hash".to_string(), options.lock_hash.to_string());
+        meta.insert("lock-hash".to_string(), lock_hash.to_string());
         meta.insert("saved-at".to_string(), saved_at.clone());
         meta.insert("source-shard".to_string(), shard.name.to_string());
+        meta.insert("source-scope".to_string(), SOURCE_SCOPE.to_string());
         let excludes = SOURCES_EXCLUDES
             .iter()
             .map(|pattern| (*pattern).to_string())
             .collect::<Vec<_>>();
-        let result = upload_r2_archive(
-            store,
-            key,
-            options.cargo_home,
-            &shard.items,
-            &excludes,
-            &meta,
-        )?;
+        let result = upload_r2_archive(store, key, cargo_home, &shard.items, &excludes, &meta)?;
         uploaded_bytes += result.bytes;
         uploaded_parts += result.parts;
         uploaded_shards += 1;
@@ -429,29 +414,6 @@ pub(crate) fn save_target(
         result.parts,
         format_sec((now_ms() - start).max(0) as u64)
     ))
-}
-
-#[cfg(test)]
-pub(crate) fn save_sources_for_tests(
-    store: &dyn ObjectStore,
-    keys: &CacheKeys,
-    is_pr: bool,
-    lock_hash: &str,
-    sources_hit: bool,
-    cargo_home: &Path,
-    force_upload: bool,
-) -> Result<String, UploadError> {
-    save_sources(
-        store,
-        SourcesSaveOptions {
-            keys,
-            is_pr,
-            lock_hash,
-            sources_hit,
-            cargo_home,
-            force_upload,
-        },
-    )
 }
 
 struct SaveSummary<'a> {
@@ -697,8 +659,7 @@ fn save_main(runtime: &Runtime) -> Result<ExitCode, String> {
     let build_start_ms_raw = runtime.state("build_start_ms", &now_ms().to_string());
     let build_start_ms = build_start_ms_raw.parse::<i64>().unwrap_or(0);
     let toolchain_hit = runtime.state("toolchain_hit", "false") == "true";
-    let sources_hit = runtime.state("sources_exact", "false") == "true";
-    let sources_corrupt = runtime.state(SOURCES_CORRUPT_STATE, "false") == "true";
+    let source_save = runtime.state(SOURCE_SAVE_STATE, "incomplete");
     let from_fallback = runtime.state("target_from_fallback", "false") == "true";
     let restored_tier = runtime.state("target_restored_tier", "");
     let restored_lock_hash = runtime.state("target_restored_lock_hash", "");
@@ -749,17 +710,8 @@ fn save_main(runtime: &Runtime) -> Result<ExitCode, String> {
         Ok(result) => result,
         Err(error) => classify_failure("R2 toolchain", &error, &mut archive_failed),
     };
-    let src_save = match save_sources(
-        &client,
-        SourcesSaveOptions {
-            keys: &keys,
-            is_pr,
-            lock_hash: &lock_hash,
-            sources_hit,
-            cargo_home: &cargo_home,
-            force_upload: sources_corrupt,
-        },
-    ) {
+    let src_save = match save_sources(&client, &keys, is_pr, &lock_hash, &cargo_home, &source_save)
+    {
         Ok(result) => result,
         Err(error) => classify_failure("R2 cargo sources", &error, &mut archive_failed),
     };

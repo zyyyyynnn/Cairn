@@ -18,7 +18,7 @@ use super::restore::{
 };
 use super::save::{
     SaveTargetOptions, archive_error_input_enabled, classify_save_failure, has_target_writes_since,
-    save_sources_for_tests, save_target, source_archive_shards, upload_r2_archive,
+    save_sources, save_target, source_archive_shards, upload_r2_archive,
 };
 use super::store::{
     DeleteFailure, DeleteObjectsResult, ListedObject, ObjectHead, ObjectStore, UploadError,

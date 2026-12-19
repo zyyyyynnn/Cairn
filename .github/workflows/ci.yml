@@ -210,6 +210,7 @@ jobs:
         uses: ./.github/actions/cargo-cache # zizmor: ignore[self-repository]
         with:
           shared-key: windows-lint
+          nsh-build: bundle
           fallback-keys: windows-test-desktop
           enable-sccache: "false"
           r2-bucket: ${{ secrets.KACHE_R2_BUCKET }}
@@ -450,6 +451,7 @@ jobs:
         uses: ./.github/actions/cargo-cache # zizmor: ignore[self-repository]
         with:
           shared-key: windows-test-desktop
+          nsh-build: bundle
           fallback-keys: windows-lint
           enable-sccache: "false"
           r2-bucket: ${{ secrets.KACHE_R2_BUCKET }}
@@ -495,6 +497,8 @@ jobs:
           shared-key: windows-check-desktop
           target-dir: target/bindings
           extra-target-paths: desktop/.nsh/rust-describe
+          nsh-build: bindings
+          enable-sccache: "false"
           r2-bucket: ${{ secrets.KACHE_R2_BUCKET }}
           r2-endpoint: ${{ secrets.KACHE_R2_ENDPOINT }}
           r2-access-key-id: ${{ secrets.KACHE_R2_ACCESS_KEY_ID }}
@@ -524,7 +528,11 @@ jobs:
         uses: ./.github/actions/sccache-stats # zizmor: ignore[self-repository]
 
   test-desktop-ui:
-    name: Test / Desktop UI
+    name: Test / Desktop UI / ${{ matrix.suite }}
+    strategy:
+      fail-fast: false
+      matrix:
+        suite: [headless, windows-smoke]
     needs: changes
     if: needs.changes.outputs.docs_only != 'true' && needs.changes.outputs.run_desktop_tests == 'true'
     runs-on: windows-latest
@@ -544,8 +552,9 @@ jobs:
           shared-key: windows-test-desktop-ui
           target-dir: desktop/target
           extra-target-paths: desktop/.nsh/rust,target/debug
-          # NSH validates .built host records against the compiler environment; toggling RUSTC_WRAPPER invalidates them.
-          enable-sccache: "true"
+          nsh-build: ${{ matrix.suite }}
+          save-cache: ${{ matrix.suite == 'headless' }}
+          enable-sccache: "false"
           r2-bucket: ${{ secrets.KACHE_R2_BUCKET }}
           r2-endpoint: ${{ secrets.KACHE_R2_ENDPOINT }}
           r2-access-key-id: ${{ secrets.KACHE_R2_ACCESS_KEY_ID }}
@@ -555,8 +564,10 @@ jobs:
         run: |
           $ErrorActionPreference = 'Stop'
           Copy-Item -LiteralPath '.github/nsh-fixture-cargo.toml' -Destination (Join-Path $env:CARGO_HOME 'config.toml')
-      - name: Run desktop fixtures, synthetic integration, and Win32 smoke
-        run: cargo xtask-desktop --all
+      - name: Run desktop tests
+        env:
+          SUITE: ${{ matrix.suite }}
+        run: cargo xtask-desktop "--$env:SUITE"
 
       - name: Save Cargo cache
         if: success()
@@ -751,6 +762,7 @@ jobs:
         uses: ./.github/actions/cargo-cache # zizmor: ignore[self-repository]
         with:
           shared-key: windows-release-app-${{ github.event_name == 'pull_request' && 'pr' || 'main' }}
+          nsh-build: bundle
           fallback-keys: windows-release-setup-${{ github.event_name == 'pull_request' && 'pr' || 'main' }}
           enable-sccache: "false"
           r2-bucket: ${{ secrets.KACHE_R2_BUCKET }}
@@ -798,6 +810,7 @@ jobs:
         uses: ./.github/actions/cargo-cache # zizmor: ignore[self-repository]
         with:
           shared-key: windows-release-setup-${{ github.event_name == 'pull_request' && 'pr' || 'main' }}
+          nsh-build: bundle
           fallback-keys: windows-release-app-${{ github.event_name == 'pull_request' && 'pr' || 'main' }}
           enable-sccache: "false"
           r2-bucket: ${{ secrets.KACHE_R2_BUCKET }}

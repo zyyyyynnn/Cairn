@@ -103,6 +103,67 @@ fn source_shards_archive_metadata_and_crate_trees_into_concurrent_streams() {
 }
 
 #[test]
+fn matching_lock_does_not_prove_all_features_were_fetched() {
+    let temp = tempfile::tempdir().unwrap();
+    let home = temp.path().join("home");
+    for file in [
+        "registry/index/index",
+        "registry/cache/sample.crate",
+        "registry/src/sample/src/lib.rs",
+    ] {
+        write_file(&home, file, "sample");
+    }
+    let store = FakeStore::new();
+    let keys = CacheKeys::build("desktop", true);
+    let env = temp.path().join("env");
+    let runtime = Runtime::from_vars(&[]).with_command_files(Some(env.clone()), None);
+    save_sources(&store, &keys, true, "lock", &home, "publish").unwrap();
+    let shard = &keys.sources_pr[0];
+    store
+        .state
+        .lock()
+        .unwrap()
+        .objects
+        .get_mut(shard)
+        .unwrap()
+        .meta
+        .remove("source-scope");
+    let restored = restore_sources(
+        &store,
+        &keys,
+        true,
+        "lock",
+        &temp.path().join("first"),
+        &runtime,
+    )
+    .unwrap();
+    assert!(restored.hit && !restored.exact);
+    assert!(!env.exists());
+    save_sources(&store, &keys, true, "lock", &home, "incomplete").unwrap();
+    assert!(
+        !store.state.lock().unwrap().objects[shard]
+            .meta
+            .contains_key("source-scope")
+    );
+    let saved = save_sources(&store, &keys, true, "lock", &home, "publish").unwrap();
+    assert!(saved.starts_with("uploaded "), "{saved}");
+    let repaired = restore_sources(
+        &store,
+        &keys,
+        true,
+        "lock",
+        &temp.path().join("second"),
+        &runtime,
+    )
+    .unwrap();
+    assert!(repaired.exact);
+    assert_eq!(
+        fs::read_to_string(env).unwrap().trim(),
+        "CARGO_NET_OFFLINE=true"
+    );
+}
+
+#[test]
 fn source_shard_restore_clears_partial_state_and_save_replaces_corrupt_shards() {
     let temp = tempfile::tempdir().expect("tempdir");
     let cargo_home = temp.path().join("cargo");
@@ -117,8 +178,8 @@ fn source_shard_restore_clears_partial_state_and_save_replaces_corrupt_shards() 
     let store = FakeStore::new();
     let keys = CacheKeys::build("probe-slot", true);
     let runtime = Runtime::from_vars(&[]);
-    let saved = save_sources_for_tests(&store, &keys, true, "lock", false, &cargo_home, false)
-        .expect("save sources");
+    let saved =
+        save_sources(&store, &keys, true, "lock", &cargo_home, "publish").expect("save sources");
     assert!(saved.starts_with("uploaded "), "{saved}");
     assert_eq!(store.object_keys().len(), 3);
     store.state.lock().expect("store lock").head_keys.clear();
@@ -145,8 +206,7 @@ fn source_shard_restore_clears_partial_state_and_save_replaces_corrupt_shards() 
     assert!(!corrupt_home.join("registry").exists());
     copy_tree(&cargo_home, &corrupt_home);
     let healed_save =
-        save_sources_for_tests(&store, &keys, true, "lock", false, &corrupt_home, true)
-            .expect("heal sources");
+        save_sources(&store, &keys, true, "lock", &corrupt_home, "repair").expect("heal sources");
     assert!(healed_save.starts_with("uploaded "), "{healed_save}");
     let healed_home = temp.path().join("healed-restore");
     let healed = restore_sources(&store, &keys, true, "lock", &healed_home, &runtime)
@@ -159,9 +219,8 @@ fn source_shard_restore_clears_partial_state_and_save_replaces_corrupt_shards() 
     );
     let mut main_keys = keys.clone();
     main_keys.sources_write = main_keys.sources_main.clone();
-    let main_save =
-        save_sources_for_tests(&store, &main_keys, false, "lock", false, &cargo_home, false)
-            .expect("save main sources");
+    let main_save = save_sources(&store, &main_keys, false, "lock", &cargo_home, "publish")
+        .expect("save main sources");
     assert!(main_save.starts_with("uploaded "), "{main_save}");
     store.corrupt(&keys.sources_write[0], b"corrupt pr meta shard");
     let fallback_home = temp.path().join("fallback-restore");
@@ -175,16 +234,8 @@ fn source_shard_restore_clears_partial_state_and_save_replaces_corrupt_shards() 
         fs::read_to_string(fallback_home.join(files[2])).expect("fallback lib"),
         format!("{}\n", files[2])
     );
-    let repaired_save = save_sources_for_tests(
-        &store,
-        &keys,
-        true,
-        "lock",
-        true,
-        &fallback_home,
-        fallback.corrupt,
-    )
-    .expect("repair pr sources");
+    let repaired_save = save_sources(&store, &keys, true, "lock", &fallback_home, "repair")
+        .expect("repair pr sources");
     assert!(repaired_save.starts_with("uploaded "), "{repaired_save}");
     let repaired_home = temp.path().join("repaired-restore");
     let repaired = restore_sources(&store, &keys, true, "lock", &repaired_home, &runtime)

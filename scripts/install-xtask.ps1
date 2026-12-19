@@ -4,7 +4,7 @@ param(
 )
 $ErrorActionPreference = 'Stop'
 $source = Join-Path (Split-Path -Parent $PSScriptRoot) 'tools/xtask/CairnXtask.exe'
-$sha256 = 'aeb41693f51b1cff6bb403e2b51318a57ed5a95fa98ec05611504d45528ae55d'
+$sha256 = '2e6fc17a9e6eac7da13e126a85877b3c3abb9ee962c71c30b6b14f4936d80031'
 if (-not (Test-Path -LiteralPath $source)) {
     throw "Missing prebuilt xtask executable at $source"
 }

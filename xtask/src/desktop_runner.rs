@@ -9,6 +9,9 @@ use std::path::{Path, PathBuf};
 
 #[derive(Debug, Args)]
 pub(crate) struct DesktopTestArgs {
+    /// Run model tests, fixtures and synthetic integrations without opening windows
+    #[arg(long, conflicts_with_all = ["integration", "windows_smoke", "all"])]
+    headless: bool,
     /// Run integration tests against an isolated synthetic Cairn IPC pipe
     #[arg(long, default_value_t = false)]
     integration: bool,
@@ -81,7 +84,7 @@ mod windows_runner {
         if fixtures {
             headless.extend(collect_test_files(&tests.join("model"), Suite::Fixture)?);
         }
-        if args.all || args.integration {
+        if args.all || args.headless || args.integration {
             headless.extend(collect_test_files(
                 &tests.join("integration"),
                 Suite::Integration,
