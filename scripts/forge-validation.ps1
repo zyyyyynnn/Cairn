@@ -119,7 +119,7 @@ try {
         Test-Inventory 'Engine' @('cairn-protocol', 'cairn-core', 'cairn-ntfs', 'cairn-content', 'cairn-client', 'cairn-worker')
     }
     if ($Stage -in 'All','Service') {
-        Test-Inventory 'Service' @('cairn-service', 'cairn-cli', 'xtask') @('xtask/bench', 'xtask/package', 'xtask/desktop-tests')
+        Test-Inventory 'Service' @('cairn-service', 'cairn-cli', 'xtask') @('xtask/cache', 'xtask/bench', 'xtask/package', 'xtask/desktop-tests')
     }
     if ($Stage -in 'All','Desktop') {
         Test-Inventory 'Desktop' @(

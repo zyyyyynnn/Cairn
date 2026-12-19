@@ -8,6 +8,8 @@
 
 #[cfg(feature = "bench")]
 mod bench;
+#[cfg(feature = "cache")]
+mod cache;
 mod changelog_check;
 mod comment_check;
 #[cfg(feature = "desktop-tests")]
@@ -135,6 +137,12 @@ enum Commands {
     },
     /// Run the isolated Forge development workflow
     Forge(forge::ForgeArgs),
+    /// Restore toolchain, Cargo sources, and target caches from Cloudflare R2
+    #[cfg(feature = "cache")]
+    Restore,
+    /// Save toolchain, Cargo sources, and target caches to Cloudflare R2
+    #[cfg(feature = "cache")]
+    Save,
     /// Run desktop tests (defaults to headless fixtures)
     #[cfg(feature = "desktop-tests")]
     TestDesktop(desktop_runner::DesktopTestArgs),
@@ -870,6 +878,10 @@ fn main() -> ExitCode {
             run_gate_command(&workspace, mode, "check-comments", &[&GATE_COMMENTS])
         }
         Commands::Forge(args) => finish_standalone(mode, "forge", None, args.run()),
+        #[cfg(feature = "cache")]
+        Commands::Restore => cache::run_restore(),
+        #[cfg(feature = "cache")]
+        Commands::Save => cache::run_save(),
         #[cfg(feature = "desktop-tests")]
         Commands::TestDesktop(args) => {
             let workspace = Path::new(env!("CARGO_MANIFEST_DIR"))

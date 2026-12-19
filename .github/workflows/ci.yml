@@ -182,6 +182,7 @@ jobs:
             cargo run -p xtask -- check --docs-only
           else
             cargo run -p xtask -- check
+            cargo test --locked -p xtask --features cache --bin CairnXtask cache::
           fi
 
   lint:
@@ -352,7 +353,7 @@ jobs:
           $ErrorActionPreference = 'Stop'
 
           function Get-XtaskFeatureArgs {
-            $names = @('xtask/desktop-tests')
+            $names = @('xtask/cache', 'xtask/desktop-tests')
             if ($env:RUN_BENCH -eq 'true') { $names += 'xtask/bench' }
             if ($env:RUN_PACKAGE -eq 'true') { $names += 'xtask/package' }
             return @('--features', ($names -join ','))
