@@ -178,6 +178,10 @@ impl OutputMode {
     pub(crate) fn is_plain(self) -> bool {
         self == Self::Plain
     }
+
+    pub(crate) fn is_github(self) -> bool {
+        self == Self::GitHubActions
+    }
 }
 
 #[derive(Clone, Copy, Debug)]

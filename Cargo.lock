@@ -5057,6 +5057,7 @@ checksum = "ec7a2a501ed189703dba8b08142f057e887dfc4b2cc4db2d343ac6376ba3e0b9"
 name = "xtask"
 version = "0.1.4"
 dependencies = [
+ "base64 0.22.1",
  "cairn-core",
  "cairn-ntfs",
  "cairn-protocol",
@@ -5064,6 +5065,8 @@ dependencies = [
  "cairn-setup",
  "clap",
  "filetime",
+ "httpdate",
+ "md-5",
  "proc-macro2",
  "quick-xml",
  "semver",

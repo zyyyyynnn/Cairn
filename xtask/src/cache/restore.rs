@@ -322,7 +322,7 @@ pub(crate) fn restore_main(runtime: &Runtime) -> Result<(), String> {
         .config_hash_for(Some(&target_dir))
         .ok_or_else(|| format!("Invalid cache target directory `{target_dir}`"))?;
     let store = R2Client::new(&endpoint, &bucket, &access_key_id, &secret_access_key)?;
-    let (tc_res, mut src_res, tgt_res) = thread::scope(|scope| {
+    let (tc_res, mut src_res, tgt_res, compiler_mode) = thread::scope(|scope| {
         let toolchain = scope.spawn(|| {
             restore_toolchain(
                 &store,
@@ -360,12 +360,21 @@ pub(crate) fn restore_main(runtime: &Runtime) -> Result<(), String> {
                 runtime,
             )
         });
+        let compiler_mode = (runtime.get("CAIRN_CACHE_CHECK_SCCACHE") == Some("true"))
+            .then(|| super::budget::compiler_cache_mode(store.list_objects(""), runtime));
         (
             finish_layer(toolchain, "toolchain", runtime),
             finish_layer(sources, "sources", runtime),
             finish_layer(target, "target", runtime),
+            compiler_mode,
         )
     });
+
+    if let Some(mode) = compiler_mode {
+        runtime
+            .export_env("CAIRN_CACHE_SCCACHE_MODE", mode)
+            .map_err(|error| error.to_string())?;
+    }
 
     if !src_res.exact {
         let (ok, prefetch_ms) = populate_cargo_sources(&workspace, runtime);

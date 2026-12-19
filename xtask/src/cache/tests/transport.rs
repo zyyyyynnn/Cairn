@@ -141,3 +141,53 @@ fn sigv4_signing_formats_paths_queries_and_headers() {
         "5bdcc146bf60754e6a042426089575c75a003f089d2739839dec58b964ec3843"
     );
 }
+
+#[test]
+fn r2_xml_parsers_handle_entities_deleted_and_failed_keys() {
+    let xml = r#"<?xml version="1.0" encoding="UTF-8"?>
+<ListBucketResult>
+  <Contents><Key>ci-cache/a&amp;b.tar.zst</Key><Size>42</Size><LastModified>2026-12-18T16:08:31.000Z</LastModified></Contents>
+  <Contents><Key>ci-cache/second.tar.zst</Key><Size>7</Size><LastModified>2026-12-17T16:08:31.000Z</LastModified></Contents>
+  <IsTruncated>true</IsTruncated>
+  <NextContinuationToken>token&amp;1</NextContinuationToken>
+</ListBucketResult>"#;
+    let page = parse_list_objects(xml).expect("list page");
+    assert_eq!(page.next.as_deref(), Some("token&1"));
+    let items = page.items;
+    assert_eq!(items.len(), 2);
+    assert_eq!(items[0].key, "ci-cache/a&b.tar.zst");
+    assert_eq!(items[0].size, 42);
+    assert_eq!(items[1].key, "ci-cache/second.tar.zst");
+    assert_eq!(items[1].size, 7);
+
+    let delete_xml = r#"<DeleteResult>
+<Deleted><Key>a</Key></Deleted>
+<Deleted><Key>not-requested</Key></Deleted>
+<Error><Key>b</Key><Code>AccessDenied</Code></Error>
+</DeleteResult>"#;
+    let requested = vec!["a".to_string(), "b".to_string(), "c".to_string()];
+    let (deleted, failures) = parse_delete_objects_for_tests(delete_xml, &requested);
+    assert_eq!(deleted, vec!["a".to_string()]);
+    assert!(
+        failures
+            .iter()
+            .any(|failure| failure.key == "b" && failure.code == "AccessDenied")
+    );
+    assert!(!deleted.contains(&"not-requested".to_string()));
+    let _ = DeleteFailure {
+        key: String::new(),
+        code: String::new(),
+    };
+}
+
+#[test]
+fn inventory_rejects_partial_pages_instead_of_undercounting_usage() {
+    for xml in [
+        "<ListBucketResult><IsTruncated>false</IsTruncated>",
+        "<ListBucketResult><IsTruncated>true</IsTruncated></ListBucketResult>",
+        "<ListBucketResult><Contents><Key>a</Key><Size>?</Size></Contents><IsTruncated>false</IsTruncated></ListBucketResult>",
+        "<ListBucketResult><Contents><Key>a</Key></Contents><IsTruncated>false</IsTruncated></ListBucketResult>",
+    ] {
+        assert!(parse_list_objects(xml).is_err(), "{xml}");
+    }
+}

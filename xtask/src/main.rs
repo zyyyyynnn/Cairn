@@ -10,6 +10,8 @@
 mod bench;
 #[cfg(feature = "cache")]
 mod cache;
+#[cfg(feature = "cache")]
+mod cache_slots;
 mod changelog_check;
 mod comment_check;
 #[cfg(feature = "desktop-tests")]
@@ -143,6 +145,9 @@ enum Commands {
     /// Save toolchain, Cargo sources, and target caches to Cloudflare R2
     #[cfg(feature = "cache")]
     Save,
+    /// Maintain Cloudflare R2 cache slots, stale objects, and sccache LRU budget
+    #[cfg(feature = "cache")]
+    Maintain,
     /// Run desktop tests (defaults to headless fixtures)
     #[cfg(feature = "desktop-tests")]
     TestDesktop(desktop_runner::DesktopTestArgs),
@@ -882,6 +887,8 @@ fn main() -> ExitCode {
         Commands::Restore => cache::run_restore(),
         #[cfg(feature = "cache")]
         Commands::Save => cache::run_save(),
+        #[cfg(feature = "cache")]
+        Commands::Maintain => cache::run_maintain(),
         #[cfg(feature = "desktop-tests")]
         Commands::TestDesktop(args) => {
             let workspace = Path::new(env!("CARGO_MANIFEST_DIR"))

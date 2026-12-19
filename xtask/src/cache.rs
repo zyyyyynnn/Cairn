@@ -3,7 +3,9 @@
 // SPDX-License-Identifier: Apache-2.0
 
 mod archive;
+mod budget;
 mod env;
+mod maintain;
 mod manifest;
 mod profile;
 mod r2;
@@ -62,4 +64,8 @@ pub(crate) fn run_restore() -> ExitCode {
 
 pub(crate) fn run_save() -> ExitCode {
     save::run_cli()
+}
+
+pub(crate) fn run_maintain() -> ExitCode {
+    maintain::run_cli()
 }

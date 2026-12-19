@@ -5,12 +5,14 @@
 use super::CacheKeys;
 use super::archive::{ArchiveError, archive_items_bytes, extract_tar_zstd, is_excluded};
 use super::env::{Runtime, now_ms};
+use super::maintain::{MainHashes, classify_object_for_tests, run_pool_for_tests};
 use super::manifest::{restore_workspace_mtimes, write_workspace_manifest};
 use super::profile::{
     ARCHIVE_FORMAT, SOURCE_ARCHIVE_SHARDS, SOURCES_EXCLUDES, build_target_excludes,
     compute_workspace_hashes, normalize_workspace_rel_path, parse_workspace_rel_paths,
 };
 use super::r2::{SignRequest, canonical_request_for_test, fixed_time, hmac_sha256_for_tests};
+use super::r2_xml::{parse_delete_objects_for_tests, parse_list_objects};
 use super::restore::{
     TargetRestoreOptions, extract_r2_archive, restore_main, restore_sources, restore_target,
 };
@@ -18,14 +20,17 @@ use super::save::{
     SaveTargetOptions, archive_error_input_enabled, classify_save_failure, has_target_writes_since,
     save_sources_for_tests, save_target, source_archive_shards, upload_r2_archive,
 };
-use super::store::{ObjectHead, ObjectStore, UploadError, UploadResult, upload_error_from_io};
+use super::store::{
+    DeleteFailure, DeleteObjectsResult, ListedObject, ObjectHead, ObjectStore, UploadError,
+    UploadResult, upload_error_from_io,
+};
 use std::collections::BTreeMap;
 use std::fs;
 use std::io::{Cursor, Read, Write};
 use std::path::Path;
 use std::sync::{Arc, Mutex};
 use std::thread;
-use std::time::{Duration, UNIX_EPOCH};
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 const EMOJI_RS: &str = "caf\u{00e9}-\u{4e2d}\u{6587}-\u{1f41b}.rs";
 const EMOJI_MD: &str = "bug-report-\u{4e2d}\u{6587}.md";
@@ -42,6 +47,8 @@ struct FakeState {
     remote_error: Option<String>,
     upload_keys: Vec<String>,
     head_keys: Vec<String>,
+    copy_keys: Vec<String>,
+    delete_calls: Vec<Vec<String>>,
 }
 
 #[derive(Clone, Default)]
@@ -159,6 +166,51 @@ impl ObjectStore for FakeStore {
             bytes: length as u64,
             parts: 1,
         })
+    }
+
+    fn delete_object(&self, key: &str) -> Result<(), String> {
+        self.state.lock().expect("store lock").objects.remove(key);
+        Ok(())
+    }
+
+    fn delete_objects(&self, keys: &[String]) -> Result<DeleteObjectsResult, String> {
+        let mut state = self.state.lock().expect("store lock");
+        state.delete_calls.push(keys.to_vec());
+        for key in keys {
+            state.objects.remove(key);
+        }
+        Ok(DeleteObjectsResult {
+            deleted_keys: keys.to_vec(),
+            failures: Vec::new(),
+        })
+    }
+
+    fn copy_object_in_place(
+        &self,
+        key: &str,
+        meta: &BTreeMap<String, String>,
+    ) -> Result<(), String> {
+        let mut state = self.state.lock().expect("store lock");
+        let Some(object) = state.objects.get_mut(key) else {
+            return Err(format!("missing object {key}"));
+        };
+        object.meta = meta.clone();
+        state.copy_keys.push(key.to_string());
+        Ok(())
+    }
+
+    fn list_objects(&self, prefix: &str) -> Result<Vec<ListedObject>, String> {
+        let state = self.state.lock().expect("store lock");
+        Ok(state
+            .objects
+            .iter()
+            .filter(|(key, _)| key.starts_with(prefix))
+            .map(|(key, object)| ListedObject {
+                key: key.clone(),
+                size: object.bytes.len() as u64,
+                last_modified: String::new(),
+            })
+            .collect())
     }
 }
 
@@ -315,6 +367,7 @@ fn copy_tree(source: &Path, destination: &Path) {
 }
 
 mod archive;
+mod maintain;
 mod manifest;
 mod profile;
 mod runtime;

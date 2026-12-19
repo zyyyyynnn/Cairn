@@ -19,6 +19,9 @@ cache = [
     "dep:serde",
     "dep:serde_json",
     "dep:sha1",
+    "dep:md-5",
+    "dep:base64",
+    "dep:httpdate",
     "dep:url",
     "dep:filetime",
     "dep:quick-xml",
@@ -39,6 +42,9 @@ serde = { workspace = true, optional = true }
 serde_json = { workspace = true, optional = true }
 sha2.workspace = true
 sha1 = { workspace = true, optional = true }
+md-5 = { workspace = true, optional = true }
+base64 = { workspace = true, optional = true }
+httpdate = { workspace = true, optional = true }
 url = { workspace = true, optional = true }
 filetime = { workspace = true, optional = true }
 quick-xml = { workspace = true, optional = true }
