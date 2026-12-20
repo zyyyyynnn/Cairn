@@ -63,6 +63,8 @@ fn main() {
         let status = Command::new("nsh")
             .env("CARGO", "forge")
             .env_remove("CARGO_TARGET_DIR")
+            .env_remove("FORGE_LTO")
+            .env_remove("FORGE_LAZY_LIBS")
             .env_remove("RUSTC_WRAPPER")
             .env_remove("RUSTC_WORKSPACE_WRAPPER")
             .current_dir(desktop)

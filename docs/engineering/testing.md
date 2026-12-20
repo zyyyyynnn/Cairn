@@ -31,7 +31,8 @@ Windows x64 MSVC 环境使用 [forge-toolchain.toml](../../forge-toolchain.toml)
 ```powershell
 $env:FORGE_HOME = ./scripts/install-forge.ps1
 ./scripts/xtask.ps1 forge diagnose
-./scripts/xtask.ps1 ci-verify quality
+./scripts/xtask.ps1 ci-verify engine-quality
+./scripts/xtask.ps1 ci-verify desktop-quality
 ./scripts/xtask.ps1 ci-verify engine
 ./scripts/xtask.ps1 ci-verify desktop
 ./scripts/xtask.ps1 ci-verify bindings

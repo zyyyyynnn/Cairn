@@ -26,6 +26,14 @@ impl Suite {
         }
     }
 
+    pub(crate) fn packages(self) -> Vec<String> {
+        self.groups()
+            .iter()
+            .flat_map(|g| g.packages())
+            .map(|s| (*s).to_owned())
+            .collect()
+    }
+
     pub(crate) fn args(self) -> Vec<&'static str> {
         self.groups()
             .iter()

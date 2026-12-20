@@ -211,14 +211,49 @@ pub(crate) struct Options {
     verbose: bool,
 }
 
-pub(crate) fn checks(workspace: &Path) -> Result<(), String> {
-    run(Options {
-        workspace: workspace.to_owned(),
-        skip_tests: true,
-        ..Options::default()
-    })
-    .then_some(())
-    .ok_or_else(|| "Rust checks failed".to_string())
+fn clippy_args(packages: &[String], use_forge: bool) -> Vec<String> {
+    let mut clippy_args = vec!["clippy".to_string()];
+    clippy_args.extend(package_target_args(packages));
+    clippy_args.push("--all-features".to_string());
+    clippy_args.extend([
+        "--all-targets".to_string(),
+        "--".to_string(),
+        "-D".to_string(),
+        "warnings".to_string(),
+    ]);
+    if use_forge {
+        clippy_args.splice(1..1, forge::POLICY.iter().map(ToString::to_string));
+    }
+    clippy_args
+}
+
+pub(crate) fn checks(workspace: &Path, suite: Option<Suite>) -> Result<(), String> {
+    let packages = suite.map(Suite::packages).unwrap_or_default();
+    let doc_packages = package_target_args(&packages);
+    if suite == Some(Suite::Desktop) {
+        let home = forge::discover_forge_home(workspace, None).ok_or("Forge unavailable")?;
+        run_forge(
+            workspace,
+            &home,
+            OutputMode::from_env(),
+            &clippy_args(&packages, true),
+        )?;
+    } else {
+        run(Options {
+            packages,
+            workspace: workspace.to_owned(),
+            skip_tests: true,
+            ..Options::default()
+        })
+        .then_some(())
+        .ok_or_else(|| "Rust checks failed".to_string())?;
+    }
+    let mut doc = forge::command(workspace, "doc")?;
+    doc.args(doc_packages);
+    execute(
+        doc.args(["--all-features", "--no-deps"])
+            .env("RUSTDOCFLAGS", "-D warnings"),
+    )
 }
 
 pub(crate) fn run(options: Options) -> bool {
@@ -317,18 +352,7 @@ pub(crate) fn run(options: Options) -> bool {
         return runner.finish();
     }
 
-    let mut clippy_args = vec!["clippy".to_string()];
-    clippy_args.extend(package_target_args(&packages));
-    clippy_args.push("--all-features".to_string());
-    clippy_args.extend([
-        "--all-targets".to_string(),
-        "--".to_string(),
-        "-D".to_string(),
-        "warnings".to_string(),
-    ]);
-    if forge_home.is_some() {
-        clippy_args.splice(1..1, forge::POLICY.iter().map(ToString::to_string));
-    }
+    let clippy_args = clippy_args(&packages, forge_home.is_some());
     let clippy_repro = format!(
         "{} {}",
         if force_cargo { "cargo" } else { "forge" },

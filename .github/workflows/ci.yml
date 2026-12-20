@@ -47,12 +47,10 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - stage: quality
-            name: Code Quality & Static Analysis
-          - stage: engine
-            name: Domain & System Test Suite
-          - stage: desktop
-            name: Desktop & Setup
+          - stage: engine-quality
+            name: Quality / Engine & Tooling
+          - stage: desktop-quality
+            name: Quality / Desktop
           - stage: bindings
             name: Desktop Bindings
           - stage: ui
@@ -62,16 +60,16 @@ jobs:
     runs-on: windows-latest
     environment: ${{ github.ref == 'refs/heads/main' && 'forge-publish' || 'forge-read' }}
     timeout-minutes: 7
-    steps:
+    steps: &verify-steps
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
           persist-credentials: false
           fetch-depth: 2
       - uses: ./.github/actions/setup-windows-rust # zizmor: ignore[self-repository]
         with:
-          install-nsh: ${{ matrix.stage != 'engine' }}
+          install-nsh: ${{ matrix.stage != 'engine' && matrix.stage != 'engine-quality' }}
       - name: Install actionlint
-        if: matrix.stage == 'quality'
+        if: matrix.stage == 'engine-quality'
         shell: pwsh
         run: |
           $archive = Join-Path $env:RUNNER_TEMP 'actionlint.zip'
@@ -82,12 +80,12 @@ jobs:
           Expand-Archive -LiteralPath $archive -DestinationPath "$env:RUNNER_TEMP/actionlint"
           "$env:RUNNER_TEMP/actionlint" | Add-Content -LiteralPath $env:GITHUB_PATH
       - name: Install zizmor
-        if: matrix.stage == 'quality'
+        if: matrix.stage == 'engine-quality'
         uses: taiki-e/install-action@796b71f44efba433c90f3fb578eeb2fc2e0c364c # v2
         with:
           tool: zizmor@1.33.1
       - name: Install cargo-deny
-        if: matrix.stage == 'quality'
+        if: matrix.stage == 'engine-quality'
         uses: taiki-e/install-action@796b71f44efba433c90f3fb578eeb2fc2e0c364c # v2
         with:
           tool: cargo-deny
@@ -107,6 +105,21 @@ jobs:
           name: parity-tests-${{ matrix.stage }}
           path: reports/${{ matrix.stage }}.xml
           if-no-files-found: ignore
+
+  tests:
+    name: ${{ matrix.name }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - stage: engine
+            name: Domain & System Test Suite
+          - stage: desktop
+            name: Desktop & Setup
+    runs-on: windows-latest
+    environment: ${{ github.ref == 'refs/heads/main' && 'forge-publish' || 'forge-read' }}
+    timeout-minutes: 7
+    steps: *verify-steps
 
   release:
     needs: binaries
@@ -134,7 +147,7 @@ jobs:
 
   parity:
     name: Compare test identities
-    needs: [reference, verify]
+    needs: [reference, tests]
     runs-on: ubuntu-latest
     timeout-minutes: 2
     steps:

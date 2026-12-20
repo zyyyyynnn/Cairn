@@ -11,6 +11,8 @@ use std::{env, fs};
 #[derive(Clone, Copy, Debug, ValueEnum)]
 pub(crate) enum Stage {
     Quality,
+    EngineQuality,
+    DesktopQuality,
     Engine,
     Desktop,
     Bindings,
@@ -73,11 +75,11 @@ pub(crate) fn reference(workspace: &Path, suite: Suite) -> Result<(), String> {
 
 pub(crate) fn verify(workspace: &Path, stage: Stage) -> Result<(), String> {
     let docs = docs_only(workspace)?;
-    if docs && !matches!(stage, Stage::Quality) {
+    if docs && !matches!(stage, Stage::Quality | Stage::EngineQuality) {
         return Ok(());
     }
     match stage {
-        Stage::Quality => {
+        Stage::Quality | Stage::EngineQuality => {
             run(Command::new("actionlint").current_dir(workspace))?;
             run(Command::new("zizmor").current_dir(workspace).args([
                 "-q",
@@ -91,14 +93,13 @@ pub(crate) fn verify(workspace: &Path, stage: Stage) -> Result<(), String> {
                     .then_some(())
                     .ok_or_else(|| "documentation gates failed".to_string());
             }
-            crate::verify::checks(workspace)?;
+            let suite = matches!(stage, Stage::EngineQuality).then_some(Suite::Engine);
+            crate::verify::checks(workspace, suite)?;
             run(Command::new("cargo")
                 .current_dir(workspace)
-                .args(["deny", "check"]))?;
-            run(forge::command(workspace, "doc")?
-                .args(["--workspace", "--all-features", "--no-deps"])
-                .env("RUSTDOCFLAGS", "-D warnings"))
+                .args(["deny", "check"]))
         }
+        Stage::DesktopQuality => crate::verify::checks(workspace, Some(Suite::Desktop)),
         Stage::Bindings => crate::verify::bindings(workspace),
         Stage::Engine => crate::verify::suite(workspace, Suite::Engine, false),
         Stage::Desktop => crate::verify::suite(workspace, Suite::Desktop, false),
@@ -156,7 +157,8 @@ pub(crate) fn build(
         return Ok(());
     }
     let mut cmd = forge::command(workspace, "build")?;
-    cmd.args(["--release", "--bins"]);
+    cmd.env("FORGE_LAZY_LIBS", "1")
+        .args(["--release", "--bins"]);
     let groups: &[Binaries] = match &group {
         Some(set) => std::slice::from_ref(set),
         None => &[Binaries::Engine, Binaries::Desktop],

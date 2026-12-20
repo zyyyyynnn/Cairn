@@ -9,7 +9,6 @@ if (!$env:FORGE_HOME) {
 $env:PATH = "$(Join-Path $env:FORGE_HOME bin);$env:PATH"
 $env:FORGE_EXPERIMENTAL_WINDOWS = '1'
 $env:FORGE_NO_LLVM_FALLBACK = '1'
-$env:FORGE_LTO = '1'
 $env:FORGE_STORE_S3_PREFIX = 'forge'
 $env:FORGE_STORE_S3_REGION = 'auto'
 if (!$env:FORGE_STORE) { $env:FORGE_STORE = Join-Path $root 'target/forge/store' }

@@ -275,7 +275,6 @@ fn configured_command(
     command
         .current_dir(&workspace)
         .env("FORGE_HOME", &home)
-        .env("FORGE_LTO", "1")
         .env("FORGE_NO_LLVM_FALLBACK", "1")
         .env("FORGE_EXPERIMENTAL_WINDOWS", "1")
         .env("CARGO_TARGET_DIR", target)
@@ -435,6 +434,7 @@ mod tests {
             Some(root.join("target/forge/store").as_path())
         );
         assert_eq!(env("FORGE_EXPERIMENTAL_WINDOWS"), Some(OsStr::new("1")));
+        assert!(!cmd.get_envs().any(|(key, _)| key == "FORGE_LTO"));
         assert_eq!(env("RUSTC_WRAPPER"), None);
         assert_eq!(env("CARGO_BUILD_RUSTC_WORKSPACE_WRAPPER"), None);
     }
