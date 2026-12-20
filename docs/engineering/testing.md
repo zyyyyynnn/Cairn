@@ -21,7 +21,7 @@
 | 4 | `check-comments` | 强制许可证头；注释仅允许模块/公开 API 文档、邻接 `unsafe` 的 `SAFETY:` 与经验证决策链接（见 [comment_check.rs](../../xtask/src/comment_check.rs)）。 |
 | 5 | `check-docs` | 校验必需文档存在、相对链接有效，以及错误码表与 [ipc-security.md](ipc-security.md) 一致。 |
 | 6 | `check-hygiene` | 校验 `[workspace.lints]`、`#![forbid(unsafe_code)]` 清单、解析依赖隔离、反抑制 lint、`#[ignore]` 台账同步与文案符号。 |
-| 7 | `version` | 校验产品版本唯一来源（`Cargo.toml`/`Cargo.lock`/`CHANGELOG.md`）、MSI 数字格式与 [release.md](release.md) 路径有效。 |
+| 7 | `version` | 校验产品版本唯一来源（`Cargo.toml`/`Cargo.lock`/`CHANGELOG.md`/`desktop/nsh.json`，`crates/cairn-desktop/tests/fixtures/signed-latest.json` 除外）、updater 身份一致性、MSI 数字格式与 [release.md](release.md) 路径有效。 |
 | 8 | `check-changelog` | 校验 `CHANGELOG.md` 结构、分类顺序、无 `#<num>` 引用及有效发布版本/日期。 |
 
 ### CI 与本机构建要点
@@ -93,7 +93,6 @@ cargo mutants -p cairn-core -p cairn-ntfs --exclude crates/cairn-ntfs/src/volume
 | --- | --- | --- |
 | `cairn-service` `sync_engine::journal_reconciliation::tests::test_live_scan_reconciles_with_the_real_change_journal` | 需要启用 USN 日志的真实 NTFS 卷，并以管理员身份读取裸卷。 | 提权后执行 `cargo test -p cairn-service test_live_scan_reconciles_with_the_real_change_journal -- --ignored`；`C:` 必须已启用 USN 日志。 |
 | `cairn-desktop` `os::tests::a_deleted_file_lists_and_restores_through_the_shell` | 手工验证删除/列举/还原均经 Shell 真实回收站。 | 手动运行 `cargo test -p cairn-desktop a_deleted_file_lists_and_restores_through_the_shell -- --ignored`，会触碰真实回收站中 `cairn-bin-round-trip.txt`。 |
-| `cairn-desktop` `update::tests::the_update_check_reaches_the_release_api` | 需要访问 GitHub Releases API。 | WinHTTP 传输、TLS 策略或代理配置变更后，执行 `cargo test -p cairn-desktop the_update_check_reaches_the_release_api -- --ignored` 验证实际请求。 |
+| `cairn-desktop` `update::tests::the_update_manifest_reaches_the_release` | 需要访问 GitHub Release 的 `latest.json`。 | WinHTTP 传输、TLS 策略或代理配置变更后，执行 `cargo test -p cairn-desktop the_update_manifest_reaches_the_release -- --ignored` 验证实际请求。 |
 | `cairn-setup` `platform::tests::staging_root_is_locked_to_administrators` | 需要管理员权限对安装包暂存目录写入 `SYSTEM` 与 `Administrators` 受保护 DACL。 | 提权后执行 `cargo test -p cairn-setup --features gui staging_root_is_locked_to_administrators -- --ignored`。 |
 | `xtask` `package::tests::real_package_builds_msi_and_setup` | 需要 WiX 7、`mt.exe` 与 `target/release` 下的发布二进制。 | 本地构建 release 资产后执行 `cargo test -p xtask --features package real_package_builds_msi_and_setup -- --ignored`。 |
-| `xtask` `package::tests::real_signed_package_builds_signed_msi_and_setup` | 本地测试使用一次性自签证书，需要 WiX 7、Windows SDK（`mt.exe`、`signtool.exe`）、PowerShell 7 和可用的 RFC3161 时间戳服务。 | 准备好 `target/release` 下的发布二进制后，执行 `cargo test -p xtask --features package real_signed_package_builds_signed_msi_and_setup -- --ignored`。测试在当前用户证书存储中创建并清理临时证书。 |
