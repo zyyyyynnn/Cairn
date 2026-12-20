@@ -96,268 +96,35 @@ jobs:
               fh.write(f"{delimiter}\n")
           PY
 
-  repo_gates:
-    name: Repository Gates
-    needs: tag
-    runs-on: ubuntu-latest
-    timeout-minutes: 10
-    permissions:
-      contents: read
-    steps:
-      - name: Checkout release tag
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
-        with:
-          ref: ${{ needs.tag.outputs.tag }}
-          persist-credentials: false
-      - name: Install Rust toolchain
-        uses: ./.github/actions/setup-ubuntu-rust # zizmor: ignore[self-repository]
-      - name: Setup Cargo cache
-        uses: ./.github/actions/cargo-cache # zizmor: ignore[self-repository]
-        with:
-          shared-key: ubuntu-xtask
-          cache-workspace-crates: "true"
-          save-cache: "false"
-      - name: Run repository gates
-        run: cargo run -p xtask -- check
-
-      - name: Save Cargo cache
-        if: success()
-        uses: ./.github/actions/cargo-cache-save # zizmor: ignore[self-repository]
-      - name: Report sccache stats
-        if: always()
-        uses: ./.github/actions/sccache-stats # zizmor: ignore[self-repository]
-
-  release_engine:
-    name: Release / Engine
-    needs: tag
-    runs-on: windows-latest
-    timeout-minutes: 30
-    permissions:
-      contents: read
-    steps:
-      - name: Checkout release tag
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
-        with:
-          ref: ${{ needs.tag.outputs.tag }}
-          persist-credentials: false
-      - name: Setup Windows Rust environment
-        uses: ./.github/actions/setup-windows-rust # zizmor: ignore[self-repository]
-        with:
-          install-forge: "true"
-      - name: Setup Cargo cache
-        uses: ./.github/actions/cargo-cache # zizmor: ignore[self-repository]
-        with:
-          shared-key: windows-release-engine-main
-          fallback-keys: windows-release-app-main
-          enable-sccache: "false"
-          save-cache: "false"
-          r2-bucket: ${{ secrets.KACHE_R2_BUCKET }}
-          r2-endpoint: ${{ secrets.KACHE_R2_ENDPOINT }}
-          r2-access-key-id: ${{ secrets.KACHE_R2_ACCESS_KEY_ID }}
-          r2-secret-access-key: ${{ secrets.KACHE_R2_SECRET_ACCESS_KEY }}
-      - name: Build engine release binaries
-        uses: ./.github/actions/build-release-binaries # zizmor: ignore[self-repository]
-        with:
-          group: engine
-
-      - name: Save Cargo cache
-        if: success()
-        uses: ./.github/actions/cargo-cache-save # zizmor: ignore[self-repository]
-        with:
-          r2-bucket: ${{ secrets.KACHE_R2_BUCKET }}
-          r2-endpoint: ${{ secrets.KACHE_R2_ENDPOINT }}
-          r2-access-key-id: ${{ secrets.KACHE_R2_ACCESS_KEY_ID }}
-          r2-secret-access-key: ${{ secrets.KACHE_R2_SECRET_ACCESS_KEY }}
-      - name: Report sccache stats
-        if: always()
-        uses: ./.github/actions/sccache-stats # zizmor: ignore[self-repository]
-
-  release_app:
-    name: Release / App
-    needs: tag
-    runs-on: windows-latest
-    timeout-minutes: 30
-    permissions:
-      contents: read
-    steps:
-      - name: Checkout release tag
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
-        with:
-          ref: ${{ needs.tag.outputs.tag }}
-          persist-credentials: false
-      - name: Setup Windows Rust environment
-        uses: ./.github/actions/setup-windows-rust # zizmor: ignore[self-repository]
-        with:
-          install-nsh: "true"
-          install-forge: "true"
-      - name: Setup Cargo cache
-        uses: ./.github/actions/cargo-cache # zizmor: ignore[self-repository]
-        with:
-          shared-key: windows-release-app-main
-          fallback-keys: windows-release-setup-main
-          enable-sccache: "false"
-          save-cache: "false"
-          r2-bucket: ${{ secrets.KACHE_R2_BUCKET }}
-          r2-endpoint: ${{ secrets.KACHE_R2_ENDPOINT }}
-          r2-access-key-id: ${{ secrets.KACHE_R2_ACCESS_KEY_ID }}
-          r2-secret-access-key: ${{ secrets.KACHE_R2_SECRET_ACCESS_KEY }}
-      - name: Build desktop application binary
-        uses: ./.github/actions/build-release-binaries # zizmor: ignore[self-repository]
-        with:
-          group: app
-
-      - name: Save Cargo cache
-        if: success()
-        uses: ./.github/actions/cargo-cache-save # zizmor: ignore[self-repository]
-        with:
-          r2-bucket: ${{ secrets.KACHE_R2_BUCKET }}
-          r2-endpoint: ${{ secrets.KACHE_R2_ENDPOINT }}
-          r2-access-key-id: ${{ secrets.KACHE_R2_ACCESS_KEY_ID }}
-          r2-secret-access-key: ${{ secrets.KACHE_R2_SECRET_ACCESS_KEY }}
-      - name: Report sccache stats
-        if: always()
-        uses: ./.github/actions/sccache-stats # zizmor: ignore[self-repository]
-
-  release_setup:
-    name: Release / Setup & Packager
-    needs: tag
-    runs-on: windows-latest
-    timeout-minutes: 30
-    permissions:
-      contents: read
-    steps:
-      - name: Checkout release tag
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
-        with:
-          ref: ${{ needs.tag.outputs.tag }}
-          persist-credentials: false
-      - name: Setup Windows Rust environment
-        uses: ./.github/actions/setup-windows-rust # zizmor: ignore[self-repository]
-        with:
-          install-nsh: "true"
-          install-forge: "true"
-      - name: Setup Cargo cache
-        uses: ./.github/actions/cargo-cache # zizmor: ignore[self-repository]
-        with:
-          shared-key: windows-release-setup-main
-          fallback-keys: windows-release-app-main
-          enable-sccache: "false"
-          save-cache: "false"
-          r2-bucket: ${{ secrets.KACHE_R2_BUCKET }}
-          r2-endpoint: ${{ secrets.KACHE_R2_ENDPOINT }}
-          r2-access-key-id: ${{ secrets.KACHE_R2_ACCESS_KEY_ID }}
-          r2-secret-access-key: ${{ secrets.KACHE_R2_SECRET_ACCESS_KEY }}
-      - name: Build maintenance executables
-        uses: ./.github/actions/build-release-binaries # zizmor: ignore[self-repository]
-        with:
-          group: setup
-      - name: Build packager
-        run: forge build --no-llvm-fallback --locked --release -p xtask --features package
-      - name: Upload packager binary
-        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
-        with:
-          name: release-packager-binary
-          path: target/release/CairnXtask.exe
-          if-no-files-found: error
-          retention-days: 1
-
-      - name: Save Cargo cache
-        if: success()
-        uses: ./.github/actions/cargo-cache-save # zizmor: ignore[self-repository]
-        with:
-          r2-bucket: ${{ secrets.KACHE_R2_BUCKET }}
-          r2-endpoint: ${{ secrets.KACHE_R2_ENDPOINT }}
-          r2-access-key-id: ${{ secrets.KACHE_R2_ACCESS_KEY_ID }}
-          r2-secret-access-key: ${{ secrets.KACHE_R2_SECRET_ACCESS_KEY }}
-      - name: Report sccache stats
-        if: always()
-        uses: ./.github/actions/sccache-stats # zizmor: ignore[self-repository]
-
   package-and-publish:
     name: Package and Publish Release
-    needs: [tag, repo_gates, release_engine, release_app, release_setup]
+    needs: tag
     runs-on: windows-latest
     timeout-minutes: 20
     permissions:
       contents: write
     steps:
-      - name: Checkout release tag
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
           ref: ${{ needs.tag.outputs.tag }}
           persist-credentials: false
-          sparse-checkout: |
-            assets/icons
-            crates/cairn-setup-bin
-            .github/actions/setup-wix
-
-      - name: Download release binaries
-        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
+      - uses: ./.github/actions/setup-windows-rust # zizmor: ignore[self-repository]
         with:
-          pattern: release-bin-*
-          path: release-bin
-          merge-multiple: true
-
-      - name: Download packager binary
-        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
-        with:
-          name: release-packager-binary
-          path: packager-bin
-
-      - name: Setup WiX Toolset
-        uses: ./.github/actions/setup-wix # zizmor: ignore[self-repository]
+          install-nsh: "true"
+      - uses: ./.github/actions/setup-wix # zizmor: ignore[self-repository]
         with:
           cache-save: "false"
-
-      - name: Normalize signing mode
-        id: signing-mode
+      - name: Build and verify release
         shell: pwsh
         env:
-          CAIRN_SIGNING_RAW: ${{ vars.CAIRN_SIGNING }}
-        run: |
-          $ErrorActionPreference = 'Stop'
-          $mode = $env:CAIRN_SIGNING_RAW.Trim().ToLowerInvariant()
-          "mode=$mode" | Out-File -FilePath $env:GITHUB_OUTPUT -Encoding utf8 -Append
-
-      - name: Package Windows installer
-        shell: pwsh
-        env:
-          CAIRN_BIN_DIR: ${{ github.workspace }}\release-bin
           GITHUB_REF_TYPE: tag
           GITHUB_REF_NAME: ${{ needs.tag.outputs.tag }}
-          CAIRN_SIGNING: ${{ steps.signing-mode.outputs.mode }}
+          CAIRN_SIGNING: ${{ vars.CAIRN_SIGNING }}
           CAIRN_SIGNTOOL: ${{ vars.CAIRN_SIGNTOOL }}
           CAIRN_SIGN_TIMESTAMP_URL: ${{ vars.CAIRN_SIGN_TIMESTAMP_URL }}
           CAIRN_SIGN_THUMBPRINT: ${{ secrets.CAIRN_SIGN_THUMBPRINT }}
-        run: |
-          $ErrorActionPreference = 'Stop'
-          & "$env:GITHUB_WORKSPACE\packager-bin\CairnXtask.exe" package
-          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-
-      - name: Verify Authenticode signatures
-        if: steps.signing-mode.outputs.mode == 'required'
-        shell: pwsh
-        env:
           CAIRN_SIGN_SUBJECT_CONTAINS: ${{ vars.CAIRN_SIGN_SUBJECT_CONTAINS }}
-        run: |
-          $ErrorActionPreference = 'Stop'
-          $signtool = (Get-Command signtool.exe -ErrorAction SilentlyContinue).Source
-          if (-not $signtool) {
-            $kits = Join-Path ${env:ProgramFiles(x86)} 'Windows Kits\10\bin'
-            $signtool = Get-ChildItem -LiteralPath $kits -Directory |
-              Sort-Object Name -Descending |
-              ForEach-Object { Join-Path $_.FullName 'x64\signtool.exe' } |
-              Where-Object { Test-Path -LiteralPath $_ } |
-              Select-Object -First 1
-          }
-          if (-not $signtool) { throw 'signtool.exe not found for signature verification.' }
-          foreach ($file in @('dist\cairn.msi', 'dist\CairnSetup.exe')) {
-            & $signtool verify /pa /v $file
-            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-            $sig = Get-AuthenticodeSignature -LiteralPath $file
-            if ($sig.Status -ne 'Valid') { throw "Signature status for $file is $($sig.Status)." }
-            if ($env:CAIRN_SIGN_SUBJECT_CONTAINS -and $sig.SignerCertificate.Subject -notlike "*$env:CAIRN_SIGN_SUBJECT_CONTAINS*") { throw "Signer for $file does not match CAIRN_SIGN_SUBJECT_CONTAINS." }
-          }
+        run: ./scripts/xtask.ps1 ci-release --smoke
       - name: Publish GitHub Release
         shell: pwsh
         env:

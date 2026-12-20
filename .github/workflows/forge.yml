@@ -7,6 +7,8 @@ on:
       - Cargo.lock
       - .cargo/config.toml
       - rust-toolchain.toml
+      - forge-toolchain.toml
+      - scripts/xtask.ps1
       - crates/**
       - desktop/ext/**
       - xtask/**
@@ -18,7 +20,6 @@ on:
       - .github/actions/cargo-cache-save/**
       - .github/actions/r2-cache/**
       - .github/actions/sccache-stats/**
-      - .github/actions/build-release-binaries/action.yml
       - tools/xtask/**
       - scripts/install-xtask.ps1
       - scripts/install-forge.ps1
@@ -51,6 +52,12 @@ jobs:
           - stage: Service
             backend: Forge
             slot: windows-test-service-worker
+          - stage: Tooling
+            backend: Cargo
+            slot: windows-nextest-tooling
+          - stage: Tooling
+            backend: Forge
+            slot: windows-test-tooling
           - stage: Desktop
             backend: Cargo
             slot: windows-nextest-desktop
@@ -69,18 +76,17 @@ jobs:
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
           persist-credentials: false
+          fetch-depth: 2
       - name: Setup Windows Rust environment
         uses: ./.github/actions/setup-windows-rust # zizmor: ignore[self-repository]
         with:
           install-nextest: ${{ matrix.backend == 'Cargo' }}
           install-nsh: ${{ matrix.stage == 'Desktop' }}
-          install-forge: ${{ matrix.backend == 'Forge' }}
       - name: Restore validation artifacts
         uses: ./.github/actions/cargo-cache # zizmor: ignore[self-repository]
         with:
           shared-key: ${{ matrix.slot }}
-          nsh-build: ${{ matrix.stage == 'Desktop' && 'bundle' || '' }}
-          enable-sccache: ${{ matrix.backend == 'Cargo' }}
+          enable-sccache: "false"
           save-cache: ${{ matrix.backend != 'Forge' }}
           r2-bucket: ${{ secrets.KACHE_R2_BUCKET }}
           r2-endpoint: ${{ secrets.KACHE_R2_ENDPOINT }}
@@ -129,17 +135,16 @@ jobs:
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
           persist-credentials: false
+          fetch-depth: 2
       - name: Setup Windows Rust environment
         uses: ./.github/actions/setup-windows-rust # zizmor: ignore[self-repository]
         with:
           install-nextest: ${{ matrix.stage == 'Wrapper' }}
           install-nsh: ${{ matrix.stage == 'Release' }}
-          install-forge: "true"
       - name: Restore validation artifacts
         uses: ./.github/actions/cargo-cache # zizmor: ignore[self-repository]
         with:
           shared-key: ${{ matrix.slot }}
-          nsh-build: ${{ matrix.stage == 'Release' && 'bundle' || '' }}
           enable-sccache: "false"
           r2-bucket: ${{ secrets.KACHE_R2_BUCKET }}
           r2-endpoint: ${{ secrets.KACHE_R2_ENDPOINT }}
@@ -150,10 +155,6 @@ jobs:
         run: ./scripts/forge-validation.ps1 -Stage Wrapper
       - name: Build the optimized release graph
         if: matrix.stage == 'Release'
-        env:
-          CARGO_PROFILE_RELEASE_LTO: ${{ github.event_name == 'pull_request' && 'off' || 'thin' }}
-          CARGO_PROFILE_RELEASE_OPT_LEVEL: ${{ github.event_name == 'pull_request' && '1' || '3' }}
-          FORGE_LTO: ${{ github.event_name == 'pull_request' && '0' || '1' }}
         run: ./scripts/forge-validation.ps1 -Stage Release
 
       - name: Save Cargo cache
@@ -195,7 +196,7 @@ jobs:
         working-directory: inventories
         run: |
           set -euo pipefail
-          for stage in Engine Service Desktop; do
+          for stage in Engine Service Tooling Desktop; do
             test -s "$stage.Cargo.tests"
             diff -u "$stage.Cargo.tests" "$stage.Forge.tests"
             echo "$stage matched $(wc -l < "$stage.Cargo.tests") tests" | tee -a "$GITHUB_STEP_SUMMARY"
