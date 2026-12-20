@@ -7,6 +7,41 @@
 use clap::Args;
 use std::path::{Path, PathBuf};
 
+#[cfg(windows)]
+pub(crate) const NSH_HOST: &str = "CAIRN_NSH_HOST";
+
+#[cfg(windows)]
+pub(crate) fn build_host(host: std::ffi::OsString) -> std::process::ExitCode {
+    use std::process::{Command, ExitCode};
+    let args: Vec<_> = std::env::args_os().skip(1).collect();
+    let mut forge = Command::new("forge");
+    forge.env_remove(NSH_HOST).env("CARGO", "forge").args(&args);
+    if let Some(prefix) = descriptor_prefix(&args) {
+        let mut package = std::ffi::OsString::from(prefix);
+        package.push(host);
+        forge.arg("-p").arg(package);
+    }
+    match forge.status() {
+        Ok(status) if status.success() => ExitCode::SUCCESS,
+        Ok(_) => ExitCode::FAILURE,
+        Err(err) => {
+            eprintln!("launch Forge for NSH: {err}");
+            ExitCode::FAILURE
+        }
+    }
+}
+
+#[cfg(any(windows, test))]
+fn descriptor_prefix(args: &[std::ffi::OsString]) -> Option<&str> {
+    if args.first()? != "build" {
+        return None;
+    }
+    let name = args.windows(2).find(|pair| pair[0] == "-p")?[1].to_str()?;
+    name.starts_with("nsh-app-")
+        .then_some(name)?
+        .strip_suffix("describe")
+}
+
 #[derive(Debug, Args, Default)]
 pub(crate) struct DesktopTestArgs {
     /// Run model tests, fixtures and synthetic integrations without opening windows
@@ -225,7 +260,15 @@ mod windows_runner {
                 .stdin(Stdio::null())
                 .stdout(Stdio::inherit())
                 .stderr(Stdio::inherit());
-            command.env("CARGO", "forge").env_remove("CARGO_TARGET_DIR");
+            let xtask = std::env::current_exe().map_err(|err| err.to_string())?;
+            let host = match test.suite {
+                Suite::Windows => "windows-host",
+                Suite::Integration | Suite::Fixture => "test",
+            };
+            command
+                .env("CARGO", xtask)
+                .env(super::NSH_HOST, host)
+                .env_remove("CARGO_TARGET_DIR");
             if matches!(test.suite, Suite::Windows) {
                 command.args(["--target", "windows"]);
             }
@@ -255,6 +298,25 @@ mod synthetic_pipe;
 #[cfg(test)]
 mod tests {
     use super::Shard;
+    #[test]
+    fn only_nsh_descriptor_builds_request_a_companion() {
+        let select = |command: &str| {
+            let args: Vec<_> = command.split_whitespace().map(Into::into).collect();
+            super::descriptor_prefix(&args).map(str::to_owned)
+        };
+        assert_eq!(
+            select("build --manifest-path Cargo.toml -p nsh-app-x-abc-describe").as_deref(),
+            Some("nsh-app-x-abc-")
+        );
+        for command in [
+            "tree -p nsh-app-x-describe",
+            "metadata --format-version 1",
+            "build -p nsh-app-x-windows-host",
+            "build -p another-describe",
+        ] {
+            assert_eq!(select(command), None);
+        }
+    }
     #[test]
     fn shards_cover_each_file_once() {
         for n in 1..=11 {

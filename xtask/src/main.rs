@@ -545,6 +545,10 @@ fn run(command: &mut Command) -> Result<(), String> {
 }
 
 fn main() -> ExitCode {
+    #[cfg(all(windows, feature = "desktop-tests"))]
+    if let Some(host) = std::env::var_os(desktop_runner::NSH_HOST) {
+        return desktop_runner::build_host(host);
+    }
     let cli = Cli::parse();
     let mode = OutputMode::from_env();
 
