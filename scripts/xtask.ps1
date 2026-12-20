@@ -17,23 +17,26 @@ if (!$env:CARGO_TARGET_DIR) { $env:CARGO_TARGET_DIR = Join-Path $root 'target/fo
 Push-Location $root
 try {
     $features = @(switch ($args[0]) {
+        'ci-verify' { if ($args[1] -in 'ui','windows') { '--features'; 'desktop-tests' } }
         'test-desktop' { '--features'; 'desktop-tests' }
         'bench-query' { '--features'; 'bench' }
         'package' { '--features'; 'package' }
         'cache' { if ($args -contains '--remote') { '--features'; 'cache' } }
     })
+    $profile = if ($args[0] -eq 'bench-query') { 'release' } else { 'dev' }
     $build = [Diagnostics.ProcessStartInfo]::new((Join-Path $env:FORGE_HOME 'bin/forge.exe'))
     $build.WorkingDirectory = $root
     foreach ($name in @($build.Environment.Keys) -like 'FORGE_STORE_S3_*') {
         [void]$build.Environment.Remove($name)
     }
-    foreach ($arg in @('build', '--release', '--no-llvm-fallback', '--locked', '-p', 'xtask', '--bin', 'CairnXtask') + $features) {
+    foreach ($arg in @('build', '--profile', $profile, '--no-llvm-fallback', '--locked', '-p', 'xtask', '--bin', 'CairnXtask') + $features) {
         $build.ArgumentList.Add($arg)
     }
     $compiler = [Diagnostics.Process]::Start($build)
     $compiler.WaitForExit()
     if ($compiler.ExitCode) { exit $compiler.ExitCode }
-    & (Join-Path $env:CARGO_TARGET_DIR 'release/CairnXtask.exe') @args
+    $dir = if ($profile -eq 'dev') { 'debug' } else { 'release' }
+    & (Join-Path $env:CARGO_TARGET_DIR "$dir/CairnXtask.exe") @args
     exit $LASTEXITCODE
 } finally {
     Pop-Location

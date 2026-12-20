@@ -90,6 +90,9 @@ thiserror = "2.0"
 tempfile = "3.27"
 winresource = "0.1.34"
 
+[profile.dev]
+debug = 0
+
 [profile.release]
 opt-level = 2
 lto = "thin"

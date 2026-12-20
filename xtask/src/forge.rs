@@ -18,7 +18,7 @@ pub(crate) struct ForgeArgs {
     /// Content store to share across worktrees (defaults to target/forge/store)
     #[arg(long, global = true)]
     store: Option<PathBuf>,
-    /// Select the release profile (also the default)
+    /// Use the release profile for tests (build always produces release binaries)
     #[arg(long, global = true)]
     release: bool,
     #[command(subcommand)]
@@ -210,7 +210,7 @@ fn discover_forge_in_tools(workspace: &Path) -> Option<PathBuf> {
     home.join("bin/forge.exe").is_file().then_some(home)
 }
 
-pub(crate) const RELEASE: &[&str] = &["--release", "--no-llvm-fallback", "--locked"];
+pub(crate) const POLICY: &[&str] = &["--no-llvm-fallback", "--locked"];
 pub(crate) const TEST: &[&str] = &[
     "--fast",
     "--no-fail-fast",
@@ -232,7 +232,7 @@ pub(crate) fn command(workspace: &Path, action: &str) -> Result<Command, String>
     if action == "test" {
         cmd.args(TEST);
     }
-    cmd.args(RELEASE);
+    cmd.args(POLICY);
     Ok(cmd)
 }
 
@@ -337,6 +337,7 @@ impl ForgeArgs {
             .ok_or("set FORGE_HOME, run scripts/install-forge.ps1, or pass --forge-home")?;
         let mut command = configured_command(workspace, &home, self.store.or(store), target)?;
 
+        let optimized = self.release || matches!(self.action, Action::Build { .. });
         let packages = match self.action {
             Action::Diagnose => unreachable!(),
             Action::Build { packages } => {
@@ -361,7 +362,10 @@ impl ForgeArgs {
                 packages
             }
         };
-        command.args(RELEASE);
+        if optimized {
+            command.arg("--release");
+        }
+        command.args(POLICY);
         for package in packages {
             command.arg("-p").arg(package);
         }
@@ -449,7 +453,6 @@ mod tests {
             "--timeout",
             "120",
             "--list",
-            "--release",
             "--no-llvm-fallback",
             "--locked",
             "-p",
@@ -469,12 +472,13 @@ mod tests {
             "120",
             "--list",
             "--include-ignored",
-            "--release",
             "--no-llvm-fallback",
             "--locked",
             "-p",
             "cairn-core"
         ]));
+        let optimized = run(&["test", "--release", "-p", "cairn-core"]).unwrap();
+        assert!(optimized.get_args().any(|arg| arg == "--release"));
         let missing_pkg = run(&["test"]).expect_err("test requires at least one package");
         assert!(missing_pkg.contains("--package"), "{missing_pkg}");
         let release = run(&["build", "--release"]).unwrap();

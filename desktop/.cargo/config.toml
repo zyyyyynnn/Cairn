@@ -1,0 +1,11 @@
+# NSH's generated workspaces request optimized dependencies for interactive development.
+[profile.dev]
+debug = 0
+
+[profile.dev.package]
+"*" = { opt-level = 0, debug = 0 }
+quickjs-jit-sys = { opt-level = 0 }
+taffy = { opt-level = 0 }
+cairn-maintenance = { debug = 0 }
+cairn-native = { debug = 0 }
+nsh-icon = { debug = 0 }

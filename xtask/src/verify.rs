@@ -107,7 +107,7 @@ fn verify_forge_test_args(packages: &[String], verbose: bool) -> Vec<String> {
     let mut args: Vec<_> = ["test"]
         .iter()
         .chain(forge::TEST)
-        .chain(forge::RELEASE)
+        .chain(forge::POLICY)
         .map(ToString::to_string)
         .collect();
     if verbose {
@@ -152,7 +152,7 @@ fn has_cargo_nextest(workspace: &Path) -> bool {
         .is_ok_and(|status| status.success())
 }
 
-fn test(workspace: &Path, suite: Suite, verbose: bool) -> Result<(), String> {
+pub(crate) fn suite(workspace: &Path, suite: Suite, verbose: bool) -> Result<(), String> {
     let reports = workspace.join("reports");
     fs::create_dir_all(&reports).map_err(|err| err.to_string())?;
     let mut test = forge::command(workspace, "test")?;
@@ -166,37 +166,27 @@ fn test(workspace: &Path, suite: Suite, verbose: bool) -> Result<(), String> {
     )
 }
 
-pub(crate) fn suite(workspace: &Path, suite: Suite, verbose: bool) -> Result<(), String> {
-    match suite {
-        Suite::Engine => {
-            execute(forge::command(workspace, "build")?.args([
-                "-p",
-                "cairn-worker",
-                "-p",
-                "xtask",
-                "--features",
-                "xtask/bench",
-                "--bins",
-            ]))?;
-            let bench = xtask::target_dir(workspace).join("release/CairnXtask.exe");
-            execute(
-                Command::new(bench)
-                    .current_dir(workspace)
-                    .args(["bench-query", "--check"]),
-            )?;
-            test(workspace, suite, verbose)
-        }
-        Suite::Desktop => {
-            test(workspace, suite, verbose)?;
-            execute(
-                Command::new("nsh")
-                    .current_dir(workspace.join("desktop"))
-                    .env("CARGO", "forge")
-                    .env_remove("CARGO_TARGET_DIR")
-                    .arg("check"),
-            )
-        }
-    }
+pub(crate) fn bindings(workspace: &Path) -> Result<(), String> {
+    execute(
+        Command::new("nsh")
+            .current_dir(workspace.join("desktop"))
+            .env("CARGO", "forge")
+            .env_remove("CARGO_TARGET_DIR")
+            .arg("check"),
+    )
+}
+
+pub(crate) fn benchmark(workspace: &Path) -> Result<(), String> {
+    execute(forge::command(workspace, "run")?.args([
+        "--release",
+        "-p",
+        "xtask",
+        "--features",
+        "bench",
+        "--",
+        "bench-query",
+        "--check",
+    ]))
 }
 
 #[derive(clap::Args, Default)]
@@ -249,7 +239,11 @@ pub(crate) fn run(options: Options) -> bool {
     print_title(mode, "Cairn Verify", Some(&scope_label));
     let suites = packages.is_empty() && !skip_tests && !force_cargo;
     let prebuild_worker = !skip_tests && !suites && service_tests_selected(&packages);
-    let total = 3 + usize::from(!skip_tests) + usize::from(prebuild_worker || suites);
+    let total = if suites {
+        7
+    } else {
+        3 + usize::from(!skip_tests) + usize::from(prebuild_worker)
+    };
     let mut runner = StepRunner::new(mode, total);
 
     let forge_home = if !force_cargo {
@@ -333,7 +327,7 @@ pub(crate) fn run(options: Options) -> bool {
         "warnings".to_string(),
     ]);
     if forge_home.is_some() {
-        clippy_args.splice(1..1, forge::RELEASE.iter().map(ToString::to_string));
+        clippy_args.splice(1..1, forge::POLICY.iter().map(ToString::to_string));
     }
     let clippy_repro = format!(
         "{} {}",
@@ -363,6 +357,24 @@ pub(crate) fn run(options: Options) -> bool {
                 || suite(&workspace, selection, verbose),
             );
             if tests.is_err() && !keep_going {
+                return runner.finish();
+            }
+        }
+        for (name, task) in [
+            ("bindings", bindings as fn(&Path) -> Result<(), String>),
+            ("benchmark", benchmark),
+        ] {
+            let result = runner.run_step(
+                name,
+                "passed",
+                Some(if name == "benchmark" {
+                    "./scripts/xtask.ps1 bench-query --check".to_string()
+                } else {
+                    format!("./scripts/xtask.ps1 ci-verify {name}")
+                }),
+                || task(&workspace),
+            );
+            if result.is_err() && !keep_going {
                 break;
             }
         }
@@ -372,7 +384,7 @@ pub(crate) fn run(options: Options) -> bool {
         let prebuild = if let Some(home) = &forge_home {
             let args: Vec<_> = ["build"]
                 .iter()
-                .chain(forge::RELEASE)
+                .chain(forge::POLICY)
                 .chain(&["-p", "cairn-worker", "--bin", "CairnWorker"])
                 .map(ToString::to_string)
                 .collect();
@@ -455,7 +467,6 @@ mod tests {
                 "30",
                 "--timeout",
                 "120",
-                "--release",
                 "--no-llvm-fallback",
                 "--locked",
                 "--workspace",
@@ -472,7 +483,6 @@ mod tests {
                 "30",
                 "--timeout",
                 "120",
-                "--release",
                 "--no-llvm-fallback",
                 "--locked",
                 "-p",
@@ -490,7 +500,6 @@ mod tests {
                 "30",
                 "--timeout",
                 "120",
-                "--release",
                 "--no-llvm-fallback",
                 "--locked",
                 "--no-capture",

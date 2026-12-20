@@ -7,7 +7,7 @@
 use clap::Args;
 use std::path::{Path, PathBuf};
 
-#[derive(Debug, Args)]
+#[derive(Debug, Args, Default)]
 pub(crate) struct DesktopTestArgs {
     /// Run model tests, fixtures and synthetic integrations without opening windows
     #[arg(long, conflicts_with_all = ["integration", "windows_smoke", "all"])]
@@ -58,6 +58,15 @@ impl Shard {
 }
 
 impl DesktopTestArgs {
+    pub(crate) fn run_ci(workspace: &Path, windows: bool) -> Result<(), String> {
+        Self {
+            windows_smoke: windows,
+            headless: !windows,
+            ..Self::default()
+        }
+        .run(workspace)
+    }
+
     pub(crate) fn run(self, workspace: &Path) -> Result<(), String> {
         #[cfg(not(windows))]
         {

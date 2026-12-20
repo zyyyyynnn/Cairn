@@ -13,6 +13,7 @@ pub(crate) enum Stage {
     Quality,
     Engine,
     Desktop,
+    Bindings,
     Ui,
     Windows,
     Wrapper,
@@ -65,14 +66,7 @@ pub(crate) fn reference(workspace: &Path, suite: Suite) -> Result<(), String> {
     let output = fs::File::create(path).map_err(|err| err.to_string())?;
     run(Command::new("cargo")
         .current_dir(workspace)
-        .args([
-            "nextest",
-            "list",
-            "--locked",
-            "--release",
-            "--message-format",
-            "json",
-        ])
+        .args(["nextest", "list", "--locked", "--message-format", "json"])
         .args(suite.args())
         .stdout(output))
 }
@@ -105,6 +99,7 @@ pub(crate) fn verify(workspace: &Path, stage: Stage) -> Result<(), String> {
                 .args(["--workspace", "--all-features", "--no-deps"])
                 .env("RUSTDOCFLAGS", "-D warnings"))
         }
+        Stage::Bindings => crate::verify::bindings(workspace),
         Stage::Engine => crate::verify::suite(workspace, Suite::Engine, false),
         Stage::Desktop => crate::verify::suite(workspace, Suite::Desktop, false),
         Stage::Wrapper => {
@@ -125,47 +120,91 @@ pub(crate) fn verify(workspace: &Path, stage: Stage) -> Result<(), String> {
             }
             Ok(())
         }
-        Stage::Windows => desktop_tests(workspace, "--windows-smoke"),
-        Stage::Ui => desktop_tests(workspace, "--headless"),
+        Stage::Windows | Stage::Ui => {
+            #[cfg(feature = "desktop-tests")]
+            return crate::desktop_runner::DesktopTestArgs::run_ci(
+                workspace,
+                matches!(stage, Stage::Windows),
+            );
+            #[cfg(not(feature = "desktop-tests"))]
+            Err("desktop verification requires the desktop-tests feature".into())
+        }
     }
 }
 
-fn desktop_tests(workspace: &Path, suite: &str) -> Result<(), String> {
-    run(forge::command(workspace, "run")?.args([
-        "-p",
-        "xtask",
-        "--features",
-        "desktop-tests",
-        "--",
-        "test-desktop",
-        suite,
-    ]))
+#[derive(Clone, Copy, Debug, ValueEnum)]
+pub(crate) enum Binaries {
+    Engine,
+    Desktop,
 }
 
-pub(crate) fn release(workspace: &Path, smoke: bool) -> Result<(), String> {
+impl Binaries {
+    fn packages(self) -> &'static [&'static str] {
+        match self {
+            Self::Engine => &["cairn-service", "cairn-worker", "cairn-cli"],
+            Self::Desktop => &["cairn-app", "cairn-setup-bin", "cairn-install-guard"],
+        }
+    }
+}
+
+pub(crate) fn build(
+    workspace: &Path,
+    group: Option<Binaries>,
+    benchmark: bool,
+) -> Result<(), String> {
+    if docs_only(workspace)? {
+        return Ok(());
+    }
+    let mut cmd = forge::command(workspace, "build")?;
+    cmd.args(["--release", "--bins"]);
+    let groups: &[Binaries] = match &group {
+        Some(set) => std::slice::from_ref(set),
+        None => &[Binaries::Engine, Binaries::Desktop],
+    };
+    for set in groups {
+        for package in set.packages() {
+            cmd.args(["-p", package]);
+        }
+    }
+    let check = benchmark && !matches!(group, Some(Binaries::Desktop));
+    if check {
+        cmd.args(["-p", "xtask", "--features", "xtask/bench"]);
+    }
+    run(&mut cmd)?;
+    let dir = xtask::target_dir(workspace).join("release");
+    if check {
+        run(Command::new(dir.join("CairnXtask.exe"))
+            .current_dir(workspace)
+            .args(["bench-query", "--check"]))?;
+    }
+    if let Some(output) = env::var_os("GITHUB_OUTPUT") {
+        use std::io::Write;
+        let mut file = fs::OpenOptions::new()
+            .append(true)
+            .open(output)
+            .map_err(|e| e.to_string())?;
+        writeln!(file, "directory={}", dir.display()).map_err(|e| e.to_string())?;
+    }
+    Ok(())
+}
+
+pub(crate) fn release(workspace: &Path, smoke: bool, input: Option<&Path>) -> Result<(), String> {
     if docs_only(workspace)? {
         return Ok(());
     }
     if !crate::run_check(workspace, false, false) {
         return Err("release gates failed".into());
     }
-    run(forge::command(workspace, "build")?.args([
-        "-p",
-        "cairn-service",
-        "-p",
-        "cairn-worker",
-        "-p",
-        "cairn-cli",
-        "-p",
-        "cairn-app",
-        "-p",
-        "cairn-setup-bin",
-        "-p",
-        "cairn-install-guard",
-    ]))?;
+    let bin_dir = if let Some(path) = input {
+        workspace.join(path)
+    } else {
+        build(workspace, None, false)?;
+        xtask::target_dir(workspace).join("release")
+    };
     if smoke && env::var("GITHUB_REF_TYPE").as_deref() != Ok("tag") {
         run(forge::command(workspace, "test")?
             .env("CAIRN_PACKAGE_TEST_OUTPUT", workspace.join("dist"))
+            .env("CAIRN_BIN_DIR", &bin_dir)
             .args([
                 "-p",
                 "xtask",
@@ -177,22 +216,17 @@ pub(crate) fn release(workspace: &Path, smoke: bool) -> Result<(), String> {
                 "package::tests::real_package_builds_msi_and_setup",
             ]))?;
     } else {
-        run(forge::command(workspace, "run")?.args([
-            "-p",
-            "xtask",
-            "--features",
-            "package",
-            "--",
-            "package",
-        ]))?;
+        run(forge::command(workspace, "run")?
+            .env("CAIRN_BIN_DIR", &bin_dir)
+            .args(["-p", "xtask", "--features", "package", "--", "package"]))?;
     }
     if smoke {
-        smoke_release(workspace)?;
+        smoke_release(workspace, &bin_dir)?;
     }
     Ok(())
 }
 
-pub(crate) fn smoke_release(workspace: &Path) -> Result<(), String> {
+pub(crate) fn smoke_release(workspace: &Path, bin_dir: &Path) -> Result<(), String> {
     run(Command::new("pwsh")
         .current_dir(workspace)
         .args([
@@ -201,7 +235,7 @@ pub(crate) fn smoke_release(workspace: &Path) -> Result<(), String> {
             "scripts/smoke-release.ps1",
             "-BinDir",
         ])
-        .arg(xtask::target_dir(workspace).join("release")))
+        .arg(bin_dir))
 }
 
 #[derive(clap::Args)]
@@ -228,8 +262,6 @@ impl Mutants {
             .env("FORGE_NO_LLVM_FALLBACK", "1")
             .args([
                 "mutants",
-                "--profile",
-                "release",
                 "--cargo-arg=--locked",
                 "-p",
                 "cairn-core",

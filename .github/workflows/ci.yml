@@ -28,12 +28,18 @@ jobs:
   reference:
     if: github.event_name == 'pull_request'
     uses: ./.github/workflows/forge.yml # zizmor: ignore[self-repository]
-    secrets:
+    secrets: &store-secrets
       FORGE_STORE_S3_BUCKET: ${{ secrets.FORGE_STORE_S3_BUCKET }}
       FORGE_STORE_S3_ENDPOINT: ${{ secrets.FORGE_STORE_S3_ENDPOINT }}
       FORGE_STORE_S3_ACCESS_KEY_ID: ${{ secrets.FORGE_STORE_S3_ACCESS_KEY_ID }}
       FORGE_STORE_S3_SECRET_ACCESS_KEY: ${{ secrets.FORGE_STORE_S3_SECRET_ACCESS_KEY }}
       FORGE_STORE_S3_SESSION_TOKEN: ${{ secrets.FORGE_STORE_S3_SESSION_TOKEN }}
+
+  binaries:
+    uses: ./.github/workflows/binaries.yml # zizmor: ignore[self-repository]
+    with:
+      ref: ${{ github.sha }}
+    secrets: *store-secrets
 
   verify:
     name: ${{ matrix.name }}
@@ -46,7 +52,9 @@ jobs:
           - stage: engine
             name: Domain & System Test Suite
           - stage: desktop
-            name: Desktop & Bindings
+            name: Desktop & Setup
+          - stage: bindings
+            name: Desktop Bindings
           - stage: ui
             name: Desktop UI / Headless
           - stage: windows
@@ -101,6 +109,7 @@ jobs:
           if-no-files-found: ignore
 
   release:
+    needs: binaries
     name: Installer Package
     runs-on: windows-latest
     environment: ${{ github.ref == 'refs/heads/main' && 'forge-publish' || 'forge-read' }}
@@ -111,14 +120,17 @@ jobs:
           persist-credentials: false
           fetch-depth: 2
       - uses: ./.github/actions/setup-windows-rust # zizmor: ignore[self-repository]
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
         with:
-          install-nsh: "true"
+          pattern: release-*
+          merge-multiple: true
+          path: target/package-input
       - uses: ./.github/actions/setup-wix # zizmor: ignore[self-repository]
         with:
           cache-save: "true"
-      - name: Build and verify the release
+      - name: Package and verify the release
         env: *store
-        run: ./scripts/xtask.ps1 ci-release --smoke
+        run: ./scripts/xtask.ps1 ci-release --smoke --bin-dir target/package-input
 
   parity:
     name: Compare test identities

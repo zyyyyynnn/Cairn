@@ -34,7 +34,7 @@
 | [mutants.yml](../../.github/workflows/mutants.yml) | `workflow_dispatch` | 按需变异测试。 |
 | [forge.yml](../../.github/workflows/forge.yml) | 由 PR 工作流调用 | 验证开发命令及[测试清单一致性](testing.md)。 |
 
-[CI](../../.github/workflows/ci.yml) 和发布使用同一套 `release` 编译配置。`ci-release --smoke` 构建 7 个程序并打包，随后校验版本资源、命令行入口、Worker 提取和 MSI 内容。
+[CI](../../.github/workflows/ci.yml) 和标签发布共享[二进制构建](../../.github/workflows/binaries.yml)。引擎与桌面程序并行生成，查询基准与引擎共用优化构建。安装包只消费本次运行产出的程序。本地 `ci-release --smoke` 可一次构建和验证 7 个程序，检查版本资源、CLI、Worker 提取和 MSI 内容。
 
 本地和 CI 通过 `./scripts/xtask.ps1` 构建工作区工具。引导只使用 Forge 本地 store，业务构建通过 `FORGE_STORE_S3_*` 接入 R2。PR 只读，main 和发布标签使用受保护环境的读写凭据。用 `cache configure` 检查远端访问，`cache status` 查看本地用量。
 

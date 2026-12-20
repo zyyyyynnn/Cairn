@@ -70,8 +70,17 @@ enum Commands {
     ClassifyChanges,
     /// Run a verification stage locally or on a Windows runner
     CiVerify { stage: ci::Stage },
+    /// Build a group of optimized binaries for packaging
+    CiBuild {
+        group: ci::Binaries,
+        #[arg(long)]
+        benchmark: bool,
+    },
     /// Build and package the release
     CiRelease {
+        /// Consume binaries from this run instead of building them locally
+        #[arg(long)]
+        bin_dir: Option<PathBuf>,
         #[arg(long)]
         smoke: bool,
     },
@@ -557,12 +566,24 @@ fn main() -> ExitCode {
         Commands::CiVerify { stage } => {
             finish_standalone(mode, "ci-verify", Some(root), ci::verify(root, stage))
         }
-        Commands::CiRelease { smoke } => {
-            finish_standalone(mode, "ci-release", Some(root), ci::release(root, smoke))
-        }
-        Commands::SmokeRelease => {
-            finish_standalone(mode, "smoke-release", Some(root), ci::smoke_release(root))
-        }
+        Commands::CiBuild { group, benchmark } => finish_standalone(
+            mode,
+            "ci-build",
+            Some(root),
+            ci::build(root, Some(group), benchmark),
+        ),
+        Commands::CiRelease { smoke, bin_dir } => finish_standalone(
+            mode,
+            "ci-release",
+            Some(root),
+            ci::release(root, smoke, bin_dir.as_deref()),
+        ),
+        Commands::SmokeRelease => finish_standalone(
+            mode,
+            "smoke-release",
+            Some(root),
+            ci::smoke_release(root, &xtask::target_dir(root).join("release")),
+        ),
         Commands::Check {
             workspace,
             docs_only,

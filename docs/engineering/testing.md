@@ -7,7 +7,7 @@
 | `./scripts/xtask.ps1 verify` | 检查格式、仓库门禁和 Clippy。全量验证与 CI 共用引擎和桌面测试、查询基准及绑定检查。 |
 | `./scripts/xtask.ps1 test-desktop` | 默认运行无窗口夹具。分层命令见[桌面验证](frontend.md)。 |
 | `./scripts/xtask.ps1 check` | 运行全部 8 项轻量门禁（`--fail-fast` 首错即停；`--docs-only` 仅文档相关门禁）。 |
-| `forge doc --release --locked --no-llvm-fallback --workspace --all-features --no-deps` | `RUSTDOCFLAGS=-D warnings` 零警告。 |
+| `forge doc --locked --no-llvm-fallback --workspace --all-features --no-deps` | `RUSTDOCFLAGS=-D warnings` 零警告。 |
 | `cargo deny check` | 按 `x86_64-pc-windows-msvc` 校验许可证与漏洞（例外见 [deny.toml](../../deny.toml)）。 |
 | `./scripts/xtask.ps1 bench-query --check` | 内存与查询延迟回归门禁（口径见 [performance.md](performance.md)）。 |
 
@@ -34,12 +34,13 @@ $env:FORGE_HOME = ./scripts/install-forge.ps1
 ./scripts/xtask.ps1 ci-verify quality
 ./scripts/xtask.ps1 ci-verify engine
 ./scripts/xtask.ps1 ci-verify desktop
+./scripts/xtask.ps1 ci-verify bindings
 ./scripts/xtask.ps1 ci-verify ui
 ./scripts/xtask.ps1 ci-verify windows
 ./scripts/xtask.ps1 ci-release --smoke
 ```
 
-[CI](../../.github/workflows/ci.yml) 与本地共享以上命令。工程门禁运行格式、依赖策略、Clippy 和 Rustdoc。引擎阶段包含服务、工具测试与查询基准。桌面原生测试包含安装预览功能，正式安装器单独构建。[清单对拍](../../.github/workflows/forge.yml) 按二进制标识和用例名比较 Forge 实际执行的 JUnit 与 nextest 清单。
+[CI](../../.github/workflows/ci.yml) 与本地共享以上命令。工程门禁运行格式、依赖策略、Clippy 和 Rustdoc。引擎阶段包含服务与工具测试。Rust 测试和 NSH 测试宿主优先缩短编译时间。查询基准复用优化构建。桌面原生测试包含安装预览功能，正式安装器单独构建。[清单对拍](../../.github/workflows/forge.yml) 按二进制标识和用例名比较 Forge 实际执行的 JUnit 与 nextest 清单。
 
 ## 2. 测试分层与规则
 
@@ -92,5 +93,5 @@ git diff origin/main --output=scratch/changes.diff
 | `cairn-desktop` `os::tests::a_deleted_file_lists_and_restores_through_the_shell` | 手工验证删除/列举/还原均经 Shell 真实回收站。 | 手动运行 `cargo test -p cairn-desktop a_deleted_file_lists_and_restores_through_the_shell -- --ignored`，会触碰真实回收站中 `cairn-bin-round-trip.txt`。 |
 | `cairn-desktop` `update::tests::the_update_check_reaches_the_release_api` | 需要访问 GitHub Releases API。 | WinHTTP 传输、TLS 策略或代理配置变更后，执行 `cargo test -p cairn-desktop the_update_check_reaches_the_release_api -- --ignored` 验证实际请求。 |
 | `cairn-setup` `platform::tests::staging_root_is_locked_to_administrators` | 需要管理员权限对安装包暂存目录写入 `SYSTEM` 与 `Administrators` 受保护 DACL。 | 提权后执行 `cargo test -p cairn-setup --features gui staging_root_is_locked_to_administrators -- --ignored`。 |
-| `xtask` `package::tests::real_package_builds_msi_and_setup` | 需要 WiX 7、`mt.exe` 与 `CARGO_TARGET_DIR` 对应的发布二进制。 | 本地构建 release 资产后执行 `forge test --locked --release --no-llvm-fallback -p xtask --features package real_package_builds_msi_and_setup -- --ignored`。 |
-| `xtask` `package::tests::real_signed_package_builds_signed_msi_and_setup` | 本地测试使用一次性自签证书，需要 WiX 7、Windows SDK（`mt.exe`、`signtool.exe`）、PowerShell 7 和可用的 RFC3161 时间戳服务。 | 准备好 `CARGO_TARGET_DIR` 对应的发布二进制后，执行 `forge test --locked --release --no-llvm-fallback -p xtask --features package real_signed_package_builds_signed_msi_and_setup -- --ignored`。测试在当前用户证书存储中创建并清理临时证书。 |
+| `xtask` `package::tests::real_package_builds_msi_and_setup` | 需要 WiX 7、`mt.exe` 与 `CARGO_TARGET_DIR` 对应的发布二进制。 | 本地构建 release 资产后执行 `forge test --locked --no-llvm-fallback -p xtask --features package real_package_builds_msi_and_setup -- --ignored`。 |
+| `xtask` `package::tests::real_signed_package_builds_signed_msi_and_setup` | 本地测试使用一次性自签证书，需要 WiX 7、Windows SDK（`mt.exe`、`signtool.exe`）、PowerShell 7 和可用的 RFC3161 时间戳服务。 | 准备好 `CARGO_TARGET_DIR` 对应的发布二进制后，执行 `forge test --locked --no-llvm-fallback -p xtask --features package real_signed_package_builds_signed_msi_and_setup -- --ignored`。测试在当前用户证书存储中创建并清理临时证书。 |

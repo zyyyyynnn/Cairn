@@ -94,9 +94,23 @@ jobs:
               fh.write(f"{delimiter}\n")
           PY
 
+  binaries:
+    needs: tag
+    permissions:
+      contents: read
+    uses: ./.github/workflows/binaries.yml # zizmor: ignore[self-repository]
+    with:
+      ref: ${{ needs.tag.outputs.tag }}
+    secrets:
+      FORGE_STORE_S3_BUCKET: ${{ secrets.FORGE_STORE_S3_BUCKET }}
+      FORGE_STORE_S3_ENDPOINT: ${{ secrets.FORGE_STORE_S3_ENDPOINT }}
+      FORGE_STORE_S3_ACCESS_KEY_ID: ${{ secrets.FORGE_STORE_S3_ACCESS_KEY_ID }}
+      FORGE_STORE_S3_SECRET_ACCESS_KEY: ${{ secrets.FORGE_STORE_S3_SECRET_ACCESS_KEY }}
+      FORGE_STORE_S3_SESSION_TOKEN: ${{ secrets.FORGE_STORE_S3_SESSION_TOKEN }}
+
   package-and-publish:
     name: Package and Publish Release
-    needs: tag
+    needs: [tag, binaries]
     runs-on: windows-latest
     environment: forge-publish
     timeout-minutes: 7
@@ -108,8 +122,11 @@ jobs:
           ref: ${{ needs.tag.outputs.tag }}
           persist-credentials: false
       - uses: ./.github/actions/setup-windows-rust # zizmor: ignore[self-repository]
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
         with:
-          install-nsh: "true"
+          pattern: release-*
+          merge-multiple: true
+          path: target/package-input
       - uses: ./.github/actions/setup-wix # zizmor: ignore[self-repository]
         with:
           cache-save: "false"
@@ -129,7 +146,7 @@ jobs:
           CAIRN_SIGN_TIMESTAMP_URL: ${{ vars.CAIRN_SIGN_TIMESTAMP_URL }}
           CAIRN_SIGN_THUMBPRINT: ${{ secrets.CAIRN_SIGN_THUMBPRINT }}
           CAIRN_SIGN_SUBJECT_CONTAINS: ${{ vars.CAIRN_SIGN_SUBJECT_CONTAINS }}
-        run: ./scripts/xtask.ps1 ci-release --smoke
+        run: ./scripts/xtask.ps1 ci-release --smoke --bin-dir target/package-input
       - name: Publish GitHub Release
         shell: pwsh
         env:
