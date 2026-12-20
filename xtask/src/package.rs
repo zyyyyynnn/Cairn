@@ -68,7 +68,7 @@ pub const LOGO_NAME: &str = "cairn-64.png";
 
 /// Executes the full packaging workflow into `out_dir`.
 ///
-/// Binaries are read from `CAIRN_BIN_DIR` when set, otherwise from `target/release` of the
+/// Binaries are read from `CAIRN_BIN_DIR` when set, otherwise from the release directory of the
 /// workspace. The WiX executable is taken from `CAIRN_WIX` when set, otherwise from `PATH`.
 pub fn run_package<P: AsRef<Path>>(out_dir: P) -> Result<(), Box<dyn Error>> {
     validate_package_version()?;
@@ -76,7 +76,7 @@ pub fn run_package<P: AsRef<Path>>(out_dir: P) -> Result<(), Box<dyn Error>> {
     let signing_config = signing::config_from_env()?;
     let workspace_root = workspace_root();
     let bin_dir = std::env::var_os("CAIRN_BIN_DIR").map_or_else(
-        || workspace_root.join("target").join("release"),
+        || crate::target_dir(&workspace_root).join("release"),
         PathBuf::from,
     );
 

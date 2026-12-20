@@ -2,7 +2,7 @@
 // Copyright (c) 2026 Cairn Contributors
 // SPDX-License-Identifier: Apache-2.0
 
-//! Isolated development builds and targeted tests with Forge.
+//! Forge toolchain discovery and build policy.
 
 use clap::{Args, Subcommand};
 use std::env;
@@ -18,13 +18,18 @@ pub(crate) struct ForgeArgs {
     /// Content store to share across worktrees (defaults to target/forge/store)
     #[arg(long, global = true)]
     store: Option<PathBuf>,
+    /// Select the release profile (also the default)
+    #[arg(long, global = true)]
+    release: bool,
     #[command(subcommand)]
     action: Action,
 }
 
 #[derive(Debug, Subcommand)]
 enum Action {
-    /// Build development artifacts for the selected packages or the whole workspace
+    /// Report the active compiler and store configuration
+    Diagnose,
+    /// Build release artifacts for the selected packages or the whole workspace
     Build {
         #[arg(short = 'p', long = "package", value_name = "PKG", value_parser = parse_package)]
         packages: Vec<String>,
@@ -139,36 +144,38 @@ pub(crate) fn discover_forge_home(workspace: &Path, explicit: Option<PathBuf>) -
 }
 
 fn discover_forge_in_tools(workspace: &Path) -> Option<PathBuf> {
-    let tools_dir = workspace.join("target").join("tools");
-    let mut candidates: Vec<PathBuf> = fs::read_dir(tools_dir)
-        .ok()?
-        .flatten()
-        .map(|entry| entry.path())
-        .filter(|path| {
-            path.file_name()
-                .and_then(|name| name.to_str())
-                .is_some_and(|name| name.starts_with("forge-"))
-                && path.join("bin/forge.exe").is_file()
-        })
-        .collect();
-    candidates.sort_by_key(|path| forge_version_key(path));
-    candidates.pop()
+    let pin: toml::Table = include_str!("../../forge-toolchain.toml").parse().ok()?;
+    let version = pin.get("version")?.as_str()?;
+    let home = workspace
+        .join("target/tools")
+        .join(format!("forge-v{version}"));
+    home.join("bin/forge.exe").is_file().then_some(home)
 }
 
-fn forge_version_key(path: &Path) -> (Vec<u64>, String) {
-    let name = path
-        .file_name()
-        .and_then(|name| name.to_str())
-        .unwrap_or_default();
-    let version = name
-        .strip_prefix("forge-v")
-        .or_else(|| name.strip_prefix("forge-"))
-        .unwrap_or(name);
-    let numbers = version
-        .split('.')
-        .map_while(|part| part.parse::<u64>().ok())
-        .collect();
-    (numbers, name.to_owned())
+pub(crate) const RELEASE: &[&str] = &["--release", "--no-llvm-fallback", "--locked"];
+pub(crate) const TEST: &[&str] = &[
+    "--fast",
+    "--no-fail-fast",
+    "--slow",
+    "30",
+    "--timeout",
+    "120",
+];
+
+pub(crate) fn command(workspace: &Path, action: &str) -> Result<Command, String> {
+    let home =
+        discover_forge_home(workspace, None).ok_or("install the pinned Forge toolchain first")?;
+    let mut cmd = base_command(
+        workspace,
+        &home,
+        env::var_os("FORGE_STORE").map(PathBuf::from),
+    )?;
+    cmd.arg(action);
+    if action == "test" {
+        cmd.args(TEST);
+    }
+    cmd.args(RELEASE);
+    Ok(cmd)
 }
 
 pub(crate) fn base_command(
@@ -176,10 +183,23 @@ pub(crate) fn base_command(
     home: &Path,
     store: Option<PathBuf>,
 ) -> Result<Command, String> {
+    configured_command(
+        workspace,
+        home,
+        store.or_else(|| env::var_os("FORGE_STORE").map(PathBuf::from)),
+        xtask::target_dir(workspace),
+    )
+}
+
+fn configured_command(
+    workspace: &Path,
+    home: &Path,
+    store: Option<PathBuf>,
+    target: PathBuf,
+) -> Result<Command, String> {
     let workspace = std::path::absolute(workspace).unwrap_or_else(|_| workspace.to_path_buf());
     let home = std::path::absolute(home).unwrap_or_else(|_| home.to_path_buf());
     let root = workspace.join("target").join("forge");
-    let target = root.join("target");
     let store = match store {
         None => root.join("store"),
         Some(path) => {
@@ -197,6 +217,8 @@ pub(crate) fn base_command(
     command
         .current_dir(&workspace)
         .env("FORGE_HOME", &home)
+        .env("FORGE_LTO", "1")
+        .env("FORGE_NO_LLVM_FALLBACK", "1")
         .env("FORGE_EXPERIMENTAL_WINDOWS", "1")
         .env("CARGO_TARGET_DIR", target)
         .env("FORGE_STORE", store);
@@ -216,7 +238,28 @@ impl ForgeArgs {
         let workspace = Path::new(env!("CARGO_MANIFEST_DIR"))
             .parent()
             .expect("xtask workspace");
-        let mut command = self.command(workspace)?;
+        if matches!(self.action, Action::Diagnose) {
+            let home =
+                discover_forge_home(workspace, self.forge_home).ok_or("Forge unavailable")?;
+            for args in [&["--version"][..], &["store", "status"]] {
+                crate::ci::run(
+                    base_command(
+                        workspace,
+                        &home,
+                        self.store
+                            .clone()
+                            .or_else(|| env::var_os("FORGE_STORE").map(PathBuf::from)),
+                    )?
+                    .args(args),
+                )?;
+            }
+            return Ok(());
+        }
+        let mut command = self.command(
+            workspace,
+            xtask::target_dir(workspace),
+            env::var_os("FORGE_STORE").map(PathBuf::from),
+        )?;
         let status = command
             .status()
             .map_err(|err| format!("run {}: {err}", Path::new(command.get_program()).display()))?;
@@ -226,12 +269,18 @@ impl ForgeArgs {
         Ok(())
     }
 
-    fn command(self, workspace: &Path) -> Result<Command, String> {
+    fn command(
+        self,
+        workspace: &Path,
+        target: PathBuf,
+        store: Option<PathBuf>,
+    ) -> Result<Command, String> {
         let home = discover_forge_home(workspace, self.forge_home)
             .ok_or("set FORGE_HOME, run scripts/install-forge.ps1, or pass --forge-home")?;
-        let mut command = base_command(workspace, &home, self.store)?;
+        let mut command = configured_command(workspace, &home, self.store.or(store), target)?;
 
         let packages = match self.action {
+            Action::Diagnose => unreachable!(),
             Action::Build { packages } => {
                 command.arg("build");
                 if packages.is_empty() {
@@ -244,7 +293,7 @@ impl ForgeArgs {
                 list,
                 include_ignored,
             } => {
-                command.args(["test", "--fast"]);
+                command.arg("test").args(TEST);
                 if list {
                     command.arg("--list");
                 }
@@ -254,7 +303,7 @@ impl ForgeArgs {
                 packages
             }
         };
-        command.arg("--no-llvm-fallback");
+        command.args(RELEASE);
         for package in packages {
             command.arg("-p").arg(package);
         }
@@ -281,26 +330,24 @@ mod tests {
         let Commands::Forge(forge) = cli.command else {
             unreachable!()
         };
-        forge.command(root)
+        forge.command(root, root.join("target/forge/target"), None)
     }
 
     #[test]
-    fn discovery_orders_numeric_forge_versions() {
+    fn discovery_only_uses_the_pinned_version() {
         let tmp = tempfile::tempdir().unwrap();
-        let tools = tmp.path().join("target/tools");
-        for version in ["forge-v0.2.9", "forge-v0.2.10"] {
-            let bin = tools.join(version).join("bin");
-            fs::create_dir_all(&bin).unwrap();
-            fs::write(bin.join("forge.exe"), "").unwrap();
+        let pin: toml::Table = include_str!("../../forge-toolchain.toml").parse().unwrap();
+        let version = pin["version"].as_str().unwrap();
+        let home = tmp.path().join(format!("target/tools/forge-v{version}"));
+        for dir in [tmp.path().join("target/tools/forge-v99.0.0"), home.clone()] {
+            fs::create_dir_all(dir.join("bin")).unwrap();
+            fs::write(dir.join("bin/forge.exe"), "").unwrap();
         }
-        assert_eq!(
-            super::discover_forge_in_tools(tmp.path()),
-            Some(tools.join("forge-v0.2.10"))
-        );
+        assert_eq!(super::discover_forge_in_tools(tmp.path()), Some(home));
     }
 
     #[test]
-    fn development_build_owns_its_artifacts_and_disables_competing_wrappers() {
+    fn release_build_owns_its_artifacts_and_disables_competing_wrappers() {
         let tmp = tempfile::tempdir().unwrap();
         let root = tmp.path();
         let cmd = invocation(root, &["build"]).unwrap();
@@ -309,10 +356,13 @@ mod tests {
             Path::new(cmd.get_program()),
             root.join("tools/forge/bin/forge.exe")
         );
-        assert!(
-            cmd.get_args()
-                .eq(["build", "--workspace", "--no-llvm-fallback"])
-        );
+        assert!(cmd.get_args().eq([
+            "build",
+            "--workspace",
+            "--release",
+            "--no-llvm-fallback",
+            "--locked"
+        ]));
         let env = |name: &str| cmd.get_envs().find(|(k, _)| *k == name).unwrap().1;
         assert_eq!(
             env("CARGO_TARGET_DIR").map(Path::new),
@@ -335,8 +385,15 @@ mod tests {
         assert!(cmd.get_args().eq([
             "test",
             "--fast",
+            "--no-fail-fast",
+            "--slow",
+            "30",
+            "--timeout",
+            "120",
             "--list",
+            "--release",
             "--no-llvm-fallback",
+            "--locked",
             "-p",
             "cairn-core",
             "-p",
@@ -347,16 +404,26 @@ mod tests {
         assert!(listed_ignored.get_args().eq([
             "test",
             "--fast",
+            "--no-fail-fast",
+            "--slow",
+            "30",
+            "--timeout",
+            "120",
             "--list",
             "--include-ignored",
+            "--release",
             "--no-llvm-fallback",
+            "--locked",
             "-p",
             "cairn-core"
         ]));
         let missing_pkg = run(&["test"]).expect_err("test requires at least one package");
         assert!(missing_pkg.contains("--package"), "{missing_pkg}");
-        let release_flag = run(&["build", "--release"]).expect_err("release build is disallowed");
-        assert!(release_flag.contains("--release"), "{release_flag}");
+        let release = run(&["build", "--release"]).unwrap();
+        assert_eq!(
+            release.get_args().filter(|arg| *arg == "--release").count(),
+            1
+        );
         let flag_pkg =
             run(&["build", "-p=--target-dir=x"]).expect_err("flag-like package is disallowed");
         assert!(flag_pkg.contains("invalid package name"), "{flag_pkg}");

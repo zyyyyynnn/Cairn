@@ -21,12 +21,40 @@ pub(crate) struct DesktopTestArgs {
     /// Run headless fixtures, headless integration tests, and Win32 smoke tests
     #[arg(long, default_value_t = false)]
     all: bool,
+    /// Run one deterministic partition of the selected files (I/N, starting at one)
+    #[arg(long, value_name = "I/N")]
+    shard: Option<Shard>,
     /// Forward --filter to `nsh test`
     #[arg(long, value_name = "PATTERN")]
     filter: Option<String>,
     /// Path to `nsh.exe` (defaults to `nsh` on PATH)
     #[arg(long, value_name = "PATH")]
     nsh: Option<PathBuf>,
+}
+
+#[derive(Debug, Clone, Copy)]
+struct Shard {
+    index: usize,
+    total: usize,
+}
+
+impl std::str::FromStr for Shard {
+    type Err = &'static str;
+    fn from_str(s: &str) -> Result<Self, Self::Err> {
+        let error = "expected I/N where 1 <= I <= N";
+        let (i, n) = s.split_once('/').ok_or(error)?;
+        let index = i.parse().map_err(|_| error)?;
+        let total = n.parse().map_err(|_| error)?;
+        if !(1..=total).contains(&index) {
+            return Err(error);
+        }
+        Ok(Self { index, total })
+    }
+}
+impl Shard {
+    fn contains(self, offset: usize) -> bool {
+        offset % self.total == self.index - 1
+    }
 }
 
 impl DesktopTestArgs {
@@ -51,13 +79,6 @@ mod windows_runner {
     use std::process::{Command, Stdio};
     use std::sync::atomic::{AtomicUsize, Ordering};
     use std::thread;
-
-    const FIXTURE_CARGO_ENVS: &[(&str, &str)] = &[
-        ("CARGO_PROFILE_DEV_PACKAGE_QUICKJS_JIT_SYS_OPT_LEVEL", "0"),
-        ("CARGO_PROFILE_DEV_PACKAGE_QUICKJS_JIT_SYS_DEBUG", "0"),
-        ("CARGO_PROFILE_DEV_PACKAGE_TAFFY_OPT_LEVEL", "0"),
-        ("CARGO_PROFILE_DEV_PACKAGE_TAFFY_DEBUG", "0"),
-    ];
 
     #[derive(Clone, Copy)]
     enum Suite {
@@ -93,11 +114,24 @@ mod windows_runner {
         if fixtures {
             headless.extend(collect_test_files(&tests, Suite::Fixture)?);
         }
-        let windows = if args.all || args.windows_smoke {
+        let mut windows = if args.all || args.windows_smoke {
             collect_test_files(&tests.join("windows"), Suite::Windows)?
         } else {
             Vec::new()
         };
+        if let Some(shard) = args.shard {
+            let mut offset = 0;
+            let mut select = |_: &TestFile| {
+                let keep = shard.contains(offset);
+                offset += 1;
+                keep
+            };
+            headless.retain(&mut select);
+            windows.retain(select);
+            if headless.is_empty() && windows.is_empty() {
+                return Err("desktop shard has no files".into());
+            }
+        }
         runner.run(&headless, &windows)
     }
 
@@ -182,9 +216,7 @@ mod windows_runner {
                 .stdin(Stdio::null())
                 .stdout(Stdio::inherit())
                 .stderr(Stdio::inherit());
-            for (key, value) in FIXTURE_CARGO_ENVS {
-                command.env(key, value);
-            }
+            command.env("CARGO", "forge").env_remove("CARGO_TARGET_DIR");
             if matches!(test.suite, Suite::Windows) {
                 command.args(["--target", "windows"]);
             }
@@ -210,3 +242,22 @@ mod windows_runner {
 
 #[cfg(windows)]
 mod synthetic_pipe;
+
+#[cfg(test)]
+mod tests {
+    use super::Shard;
+    #[test]
+    fn shards_cover_each_file_once() {
+        for n in 1..=11 {
+            let partitions: Vec<Shard> = (1..=n)
+                .map(|i| format!("{i}/{n}").parse().unwrap())
+                .collect();
+            for offset in 0..31 {
+                assert_eq!(partitions.iter().filter(|s| s.contains(offset)).count(), 1);
+            }
+        }
+        for invalid in ["0/2", "1/0", "3/2", "2", "2/3/4"] {
+            assert!(invalid.parse::<Shard>().is_err());
+        }
+    }
+}

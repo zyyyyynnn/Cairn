@@ -61,6 +61,10 @@ fn main() {
         let source = format!("{entry}.tsx");
         println!("cargo:rerun-if-changed={}", desktop.join(&source).display());
         let status = Command::new("nsh")
+            .env("CARGO", "forge")
+            .env_remove("CARGO_TARGET_DIR")
+            .env_remove("RUSTC_WRAPPER")
+            .env_remove("RUSTC_WORKSPACE_WRAPPER")
             .current_dir(desktop)
             .arg("build")
             .arg(&source)

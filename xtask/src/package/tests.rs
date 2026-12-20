@@ -780,13 +780,13 @@ fn required_signing_without_credentials_fails_before_wix() {
 }
 
 #[test]
-#[ignore = "requires WiX 7, mt.exe, signtool.exe, pwsh, a reachable RFC3161 timestamp service, and release binaries in target/release"]
+#[ignore = "requires WiX 7, mt.exe, signtool.exe, pwsh, a reachable RFC3161 timestamp service, and release binaries in the release directory"]
 fn real_signed_package_builds_signed_msi_and_setup() {
     let temp_dir = tempfile::tempdir().expect("tempdir");
     let dist = temp_dir.path().join("dist");
     fs::create_dir_all(&dist).expect("create dist");
     let bin_dir = std::env::var_os("CAIRN_BIN_DIR").map_or_else(
-        || workspace_root().join("target").join("release"),
+        || crate::target_dir(&workspace_root()).join("release"),
         PathBuf::from,
     );
     let config = signing::SigningConfig {
@@ -847,7 +847,7 @@ fn real_signed_package_builds_signed_msi_and_setup() {
     assert_eq!(authenticode_signature(&tampered).0, "HashMismatch");
 }
 #[test]
-#[ignore = "requires WiX 7, mt.exe, and release binaries in target/release"]
+#[ignore = "requires WiX 7, mt.exe, and release binaries in the release directory"]
 fn real_package_builds_msi_and_setup() {
     let temp_dir = tempfile::tempdir().expect("tempdir");
     let dist = temp_dir.path().join("dist");
@@ -897,7 +897,7 @@ fn real_package_builds_msi_and_setup() {
     );
 
     let bin_dir = std::env::var_os("CAIRN_BIN_DIR").map_or_else(
-        || workspace_root().join("target").join("release"),
+        || crate::target_dir(&workspace_root()).join("release"),
         PathBuf::from,
     );
     let guard = bin_dir.join(GUARD_NAME);
