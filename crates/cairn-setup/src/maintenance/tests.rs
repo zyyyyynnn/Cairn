@@ -139,7 +139,7 @@ fn residual_registration_is_disclosed_until_absence_is_confirmed() {
     assert!(!registration_remaining(Ok(Vec::new())));
 }
 
-#[cfg(debug_assertions)]
+#[cfg(feature = "setup-preview")]
 #[test]
 fn a_preview_never_dispatches_a_real_transaction() {
     let mut preview = Session::from_preview(crate::preview::Preview::location());

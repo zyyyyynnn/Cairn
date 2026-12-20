@@ -644,6 +644,13 @@ fn check_crate_doctests_and_entrypoints(
             .and_then(|lib| lib.get("doctest"))
             .and_then(toml::Value::as_bool)
             == Some(false);
+        if !doctest_disabled
+            && (parsed.contains_key("lib") || crate_dir.join("src/lib.rs").is_file())
+        {
+            failures.push(format!(
+                "{rel_manifest}: Forge fast tests require [lib] doctest = false"
+            ));
+        }
         if doctest_disabled {
             let src_dir = crate_dir.join("src");
             if src_dir.is_dir() {

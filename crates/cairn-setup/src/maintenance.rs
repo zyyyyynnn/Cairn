@@ -79,7 +79,7 @@ enum Step {
         incomplete: bool,
         registration: bool,
     },
-    #[cfg(debug_assertions)]
+    #[cfg(feature = "setup-preview")]
     PreviewProgress(Progress),
 }
 
@@ -90,7 +90,7 @@ pub struct Session {
     log: Option<PathBuf>,
     step: Step,
     codes: Vec<String>,
-    #[cfg(debug_assertions)]
+    #[cfg(feature = "setup-preview")]
     preview: bool,
 }
 
@@ -103,7 +103,7 @@ pub struct Window {
 impl Window {
     /// A development runner can only inspect preview state.
     pub fn open(launch: Option<Launch>) -> Result<Self, String> {
-        #[cfg(debug_assertions)]
+        #[cfg(feature = "setup-preview")]
         if let Some(preview) = crate::preview::Preview::from_env()
             .or_else(|| launch.is_none().then(crate::preview::Preview::location))
         {
@@ -163,12 +163,12 @@ impl Session {
             step,
             log: info.log,
             codes: Vec::new(),
-            #[cfg(debug_assertions)]
+            #[cfg(feature = "setup-preview")]
             preview: false,
         }
     }
 
-    #[cfg(debug_assertions)]
+    #[cfg(feature = "setup-preview")]
     fn from_preview(preview: crate::preview::Preview) -> Self {
         let step = match preview.screen {
             Screen::Location => Step::Location,
@@ -209,9 +209,9 @@ impl Session {
             Step::Failed { .. } => Screen::Failed,
             Step::Complete { .. } if self.launch == Launch::Setup => Screen::Finished,
             Step::Complete { .. } => Screen::Uninstalled,
-            #[cfg(debug_assertions)]
+            #[cfg(feature = "setup-preview")]
             Step::PreviewProgress(_) if self.launch == Launch::Setup => Screen::Installing,
-            #[cfg(debug_assertions)]
+            #[cfg(feature = "setup-preview")]
             Step::PreviewProgress(_) => Screen::Uninstalling,
         }
     }
@@ -238,7 +238,7 @@ impl Session {
     }
 
     pub fn progress(&self) -> Option<Progress> {
-        #[cfg(debug_assertions)]
+        #[cfg(feature = "setup-preview")]
         if let Step::PreviewProgress(progress) = self.step {
             return Some(progress);
         }
@@ -259,11 +259,11 @@ impl Session {
                 registration: true, ..
             } => "uninstall_files_removed_title",
             Step::Complete { .. } if self.launch == Launch::Uninstall => "uninstall_done_title",
-            #[cfg(debug_assertions)]
+            #[cfg(feature = "setup-preview")]
             Step::PreviewProgress(_) if self.launch == Launch::Uninstall => {
                 "uninstall_progress_title"
             }
-            #[cfg(debug_assertions)]
+            #[cfg(feature = "setup-preview")]
             Step::PreviewProgress(_) => "progress_title",
             _ => "finish_title",
         }
@@ -294,7 +294,7 @@ impl Session {
             } => locale.get("uninstall_record_remaining"),
             Step::Complete { .. } if self.launch == Launch::Setup => locale.get("finish_body"),
             Step::Complete { .. } => locale.get("uninstall_done_body"),
-            #[cfg(debug_assertions)]
+            #[cfg(feature = "setup-preview")]
             Step::PreviewProgress(_) => String::new(),
         }
     }
@@ -324,7 +324,7 @@ impl Session {
         if self.action() != Some(&Action::Open) {
             return Err("Cairn is not installed".into());
         }
-        #[cfg(debug_assertions)]
+        #[cfg(feature = "setup-preview")]
         if self.preview {
             return Ok(());
         }
@@ -341,7 +341,7 @@ impl Session {
         path: String,
         mut publish: impl FnMut(Progress),
     ) -> Result<(), String> {
-        #[cfg(debug_assertions)]
+        #[cfg(feature = "setup-preview")]
         if self.preview {
             return Err("Maintenance previews cannot modify the computer".into());
         }
