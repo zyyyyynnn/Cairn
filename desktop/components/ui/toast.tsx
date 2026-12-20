@@ -1,7 +1,24 @@
 // Derived from NSH examples/nsh-gallery-ui (Apache-2.0, © Longbridge); modified. See NOTICE.
 
-import { AnimatedValue, cleanup, effect, Overlay, reduceMotion, signal, Text, View } from "nsh";
-import { Toast, ToastManager, ToastStack, type ToastEntry, type ToastProps } from "nsh/base";
+import {
+  announce,
+  AnimatedValue,
+  cleanup,
+  createAnimatedValue,
+  effect,
+  Overlay,
+  PanResponder,
+  reduceMotion,
+  signal,
+  Text,
+  untracked,
+  View,
+  type AccessibilityRole,
+  type JSX,
+  type StyleProp,
+  type ViewStyle,
+} from "nsh";
+import { ToastManager, ToastStack, type ToastEntry } from "nsh/base";
 import { Icon } from "nsh-icon";
 import { X } from "../../lib/icons";
 import { hasModalRoot, registerLayer } from "../../lib/ui/layer";
@@ -29,9 +46,9 @@ export type ToastMessage = {
 
 export type ToastSink = { show(message: ToastMessage): void; dismiss(id: string): void };
 type NoticeEntry = Pick<ToastEntry, "id" | "status"> & { message: ToastMessage };
-type ToastRecord = { message: ToastMessage; duration: number; start?: number };
+type ToastRecord = { message: ToastMessage; duration: number; start?: number; announced?: boolean };
 
-function toastRole(kind: ToastMessage["kind"]): ToastProps["role"] {
+function toastRole(kind: ToastMessage["kind"]): AccessibilityRole {
   return kind === "error" ? "alert" : "status";
 }
 
@@ -106,6 +123,13 @@ export function createToasts() {
     if (action && dismiss(id)) action.run();
   }
 
+  function claimAnnouncement(id: string, label: string) {
+    const record = records.get(id);
+    if (!record || record.announced || !label) return null;
+    record.announced = true;
+    return label;
+  }
+
   function progress(id: string) {
     const now = elapsed();
     const record = records.get(id);
@@ -113,10 +137,86 @@ export function createToasts() {
   }
 
   cleanup(() => manager.dispose());
-  return { show, dismiss, dismissAll, invoke, shown, expanded, focused, progress };
+  return { show, dismiss, dismissAll, invoke, claimAnnouncement, shown, expanded, focused, progress };
 }
 
 type ToastControls = { queue: ReturnType<typeof createToasts>; dismissLabel: string };
+
+const SWIPE_SLOP = 10;
+const SWIPE_THRESHOLD = 50;
+const FLICK_SPEED = 500;
+const SETTLE_MS = 200;
+
+type StartingState = { opacity: number | null; offsetY: number };
+
+type ToastRootProps = {
+  testID: string;
+  label: string;
+  role: AccessibilityRole;
+  status: ToastEntry["status"];
+  starting: StartingState | null;
+  style: StyleProp<ViewStyle>;
+  onDismiss: () => void;
+  children: JSX.Element;
+};
+
+function ToastRoot(props: ToastRootProps) {
+  const entered = signal(false);
+  const swiping = signal(false);
+  const offsetX = createAnimatedValue(0);
+  let width = 0;
+  let frame: number | undefined;
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  cleanup(() => {
+    cancelAnimationFrame(frame);
+    clearTimeout(timer);
+    void offsetX.stop();
+  });
+  if (!entered()) {
+    frame = requestAnimationFrame(() => entered.set(true));
+    timer = setTimeout(() => entered.set(true), 50);
+  }
+  const settle = (target: number) => {
+    void offsetX.timing(target, { duration: SETTLE_MS, easing: motion.fast.timingFunction });
+  };
+  const pan = PanResponder.create({
+    onStartShouldSetPanResponder: () => false,
+    onMoveShouldSetPanResponder: (_event, gesture) =>
+      props.status !== "ending" && gesture.dx >= SWIPE_SLOP && gesture.dx > Math.abs(gesture.dy),
+    onPanResponderTerminationRequest: () => false,
+    onPanResponderGrant: () => swiping.set(true),
+    onPanResponderMove: (_event, gesture) => offsetX.set(Math.max(0, gesture.dx)),
+    onPanResponderRelease: (_event, gesture) => {
+      swiping.set(false);
+      const distance = Math.max(0, gesture.dx);
+      if (distance >= SWIPE_THRESHOLD || gesture.vx >= FLICK_SPEED) {
+        settle(Math.max(width, distance) + 16);
+        props.onDismiss();
+      } else {
+        settle(0);
+      }
+    },
+    onPanResponderTerminate: () => {
+      swiping.set(false);
+      settle(0);
+    },
+  });
+  const starting = () => props.status === "starting" && !entered() ? props.starting : null;
+  const ending = () => props.status === "ending";
+  return <View {...pan.panHandlers} testID={props.testID} role={props.role}
+    accessibilityLabel={props.label}
+    onLayout={({ bounds }) => { width = bounds.size.width; }}
+    style={[
+      props.style,
+      swiping() ? { transitionProperty: "none" } : null,
+      {
+        opacity: starting()?.opacity ?? (ending() ? 0 : 1),
+        transform: [{ translateY: starting()?.offsetY ?? 0 }, { translateX: offsetX }],
+      },
+    ]}>
+    {props.children}
+  </View>;
+}
 
 export function Toaster(props: ToastControls & { blocked: boolean }) {
   const queue = props.queue;
@@ -160,6 +260,10 @@ function Notice(props: ToastControls & { entry: NoticeEntry; front: boolean; inc
   const action = () => message().action;
   const summary = () => action() && message().description ? message().description! : message().title;
   const accessibleName = () => [message().title, message().description].filter(Boolean).join(". ");
+  effect(() => {
+    const label = queue.claimAnnouncement(id, accessibleName());
+    if (label) untracked(() => announce(label));
+  });
   const titleInk = () => message().kind === "error" ? colors.destructive : colors.foreground;
   const ending = () => props.entry.status === "ending";
   const detailed = () => props.front || props.incoming;
@@ -181,15 +285,13 @@ function Notice(props: ToastControls & { entry: NoticeEntry; front: boolean; inc
     wasHistory = history;
   });
   cleanup(() => { void shift.stop(); });
-  function enter() {
-    if (props.stacked) return reduceMotion() ? null : "translate-y-1";
-    return reduceMotion() ? "opacity-0" : "opacity-0 translate-y-2";
+  function enter(): StartingState | null {
+    if (reduceMotion()) return { opacity: 0, offsetY: 0 };
+    if (props.stacked) return { opacity: null, offsetY: 4 };
+    return { opacity: 0, offsetY: 8 };
   }
-  return <Toast testID={"toast-" + id} transitionStatus={props.entry.status}
-    accessibilityLabel={accessibleName()} role={toastRole(message().kind)}
-    startingClass={enter()}
-    endingClass="opacity-0"
-    swipingClass="transition-none" onDismissRequest={() => queue.dismiss(id)}
+  return <ToastRoot testID={"toast-" + id} label={accessibleName()} role={toastRole(message().kind)}
+    status={props.entry.status} starting={enter()} onDismiss={() => queue.dismiss(id)}
     style={{ transitionProperty: reduceMotion() ? "opacity" : "opacity, transform",
       transitionDuration: ending() ? motion.fast.duration : motion.base.duration, transitionTimingFunction: "ease-out" }}>
     <View accessibilityElementsHidden={!interactive()} style={{ pointerEvents: interactive() ? "auto" : "none" }}
@@ -231,5 +333,5 @@ function Notice(props: ToastControls & { entry: NoticeEntry; front: boolean; inc
         </View>
       </View>
     </View>
-  </Toast>;
+  </ToastRoot>;
 }

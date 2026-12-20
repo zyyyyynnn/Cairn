@@ -1,0 +1,193 @@
+name: OTA Release
+
+on:
+  workflow_dispatch:
+    inputs:
+      release_tag:
+        description: Existing stable release tag whose manifest this package updates (vX.Y.Z)
+        required: true
+        type: string
+      build:
+        description: Package build number; must exceed the shipped build and any published package build
+        required: true
+        type: number
+      source_ref:
+        description: Ref to publish the TSX package from
+        required: false
+        default: main
+        type: string
+
+permissions: {}
+
+jobs:
+  ota:
+    name: Publish OTA Package
+    runs-on: windows-latest
+    timeout-minutes: 20
+    permissions:
+      contents: write
+    steps:
+      - name: Checkout publish source
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          ref: ${{ inputs.source_ref }}
+          persist-credentials: false
+
+      - name: Checkout shipped baseline
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          ref: ${{ inputs.release_tag }}
+          path: baseline
+          persist-credentials: false
+
+      - name: Setup Windows Rust environment (NSH)
+        uses: ./.github/actions/setup-windows-rust # zizmor: ignore[self-repository]
+        with:
+          install-nsh: "true"
+
+      - name: Prepare NSH update keys
+        shell: pwsh
+        env:
+          NSH_RELEASE_KEY: ${{ secrets.NSH_RELEASE_KEY }}
+          NSH_RELEASE_CERT: ${{ secrets.NSH_RELEASE_CERT }}
+          NSH_UPDATE_KEY: ${{ secrets.NSH_UPDATE_KEY }}
+        run: |
+          $ErrorActionPreference = 'Stop'
+          foreach ($name in @('NSH_RELEASE_KEY', 'NSH_RELEASE_CERT', 'NSH_UPDATE_KEY')) {
+            if ([string]::IsNullOrWhiteSpace([Environment]::GetEnvironmentVariable($name))) {
+              throw "$name secret is required to sign the NSH update manifest; see docs/engineering/release.md"
+            }
+          }
+          $keys = Join-Path $env:RUNNER_TEMP 'nsh-keys'
+          New-Item -ItemType Directory -Force -Path $keys | Out-Null
+          [System.IO.File]::WriteAllText((Join-Path $keys 'release.secret'), $env:NSH_RELEASE_KEY.Trim())
+          [System.IO.File]::WriteAllText((Join-Path $keys 'release.cert'), $env:NSH_RELEASE_CERT.Trim())
+          [System.IO.File]::WriteAllText((Join-Path $keys 'update.secret'), $env:NSH_UPDATE_KEY.Trim())
+
+      - name: Gate native, service, and protocol changes against the shipped baseline
+        shell: pwsh
+        env:
+          RELEASE_TAG: ${{ inputs.release_tag }}
+        run: |
+          $ErrorActionPreference = 'Stop'
+          foreach ($path in @('crates', 'desktop\ext')) {
+            git diff --no-index --quiet -- (Join-Path 'baseline' $path) $path
+            if ($LASTEXITCODE -eq 1) {
+              throw "OTA source changes $path relative to $env:RELEASE_TAG; ship a full release instead"
+            }
+            if ($LASTEXITCODE -ne 0) {
+              throw "Failed to compare $path against $env:RELEASE_TAG ($LASTEXITCODE)"
+            }
+          }
+
+      - name: Gate build numbers and baseline versions
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RELEASE_TAG: ${{ inputs.release_tag }}
+          OTA_BUILD: ${{ inputs.build }}
+        run: |
+          $ErrorActionPreference = 'Stop'
+          if ($env:RELEASE_TAG -notmatch '^v\d+\.\d+\.\d+$') {
+            throw "OTA releases target a stable vX.Y.Z tag, got $env:RELEASE_TAG"
+          }
+          $build = [int64]$env:OTA_BUILD
+          $baseline = Get-Content -LiteralPath 'baseline\desktop\nsh.json' -Raw | ConvertFrom-Json
+          if ($build -le [int64]$baseline.build) {
+            throw "OTA build $build must exceed the shipped build $($baseline.build)"
+          }
+          $work = Join-Path $env:RUNNER_TEMP 'ota-gate'
+          New-Item -ItemType Directory -Force -Path $work | Out-Null
+          gh release download $env:RELEASE_TAG --repo ${{ github.repository }} --pattern latest.json --dir $work
+          if ($LASTEXITCODE -ne 0) { throw "Release $env:RELEASE_TAG has no latest.json; it predates the NSH updater" }
+          $current = Get-Content -LiteralPath (Join-Path $work 'latest.json') -Raw | ConvertFrom-Json
+          if ($current.package -and $build -le [int64]$current.package.build) {
+            throw "OTA build $build must exceed the published package build $($current.package.build)"
+          }
+
+      - name: Publish package and regenerate manifest
+        id: publish-ota
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RELEASE_TAG: ${{ inputs.release_tag }}
+          OTA_BUILD: ${{ inputs.build }}
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $keys = Join-Path $env:RUNNER_TEMP 'nsh-keys'
+          $version = $env:RELEASE_TAG.TrimStart('v')
+          $work = Join-Path $env:RUNNER_TEMP 'ota-work'
+          New-Item -ItemType Directory -Force -Path $work | Out-Null
+          gh release download $env:RELEASE_TAG --repo ${{ github.repository }} --pattern CairnSetup.exe --dir $work
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          $archiveName = "Cairn-$version-windows-x86_64.zip"
+          Copy-Item -LiteralPath (Join-Path $work 'CairnSetup.exe') -Destination (Join-Path $work $archiveName)
+          $current = Get-Content -LiteralPath (Join-Path $env:RUNNER_TEMP 'ota-gate\latest.json') -Raw | ConvertFrom-Json
+          $notesFile = Join-Path $work 'notes.md'
+          [System.IO.File]::WriteAllText($notesFile, [string]$current.notes)
+          $source = Get-Content -LiteralPath 'desktop\nsh.json' -Raw | ConvertFrom-Json
+          $packageName = "$($source.id)-$env:OTA_BUILD.nshpkg"
+          $package = Join-Path $work $packageName
+          Push-Location 'desktop'
+          nsh publish --key (Join-Path $keys 'release.secret') --cert (Join-Path $keys 'release.cert') --app-version $version --build $env:OTA_BUILD -o $package
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          Pop-Location
+          nsh update-manifest --entry 'desktop' (Join-Path $work $archiveName) --package $package --notes $notesFile --key (Join-Path $keys 'update.secret') -o $work --base-url "https://github.com/${{ github.repository }}/releases/download/$env:RELEASE_TAG"
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          $baseline = Get-Content -LiteralPath 'baseline\desktop\nsh.json' -Raw | ConvertFrom-Json
+          $rootFile = Join-Path $keys 'root.pub'
+          [System.IO.File]::WriteAllText($rootFile, [string]$baseline.updater.packages.roots[0])
+          nsh verify $package --root $rootFile
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          Add-Content -LiteralPath $env:GITHUB_OUTPUT -Value "package_name=$packageName"
+          Add-Content -LiteralPath $env:GITHUB_OUTPUT -Value "archive_name=$archiveName"
+
+      - name: Gate native requirements against the shipped baseline
+        shell: pwsh
+        env:
+          RELEASE_TAG: ${{ inputs.release_tag }}
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $work = Join-Path $env:RUNNER_TEMP 'ota-work'
+          $manifest = Get-Content -LiteralPath (Join-Path $work 'latest.json') -Raw | ConvertFrom-Json
+          $lock = Get-Content -LiteralPath 'baseline\desktop\nsh.lock' -Raw | ConvertFrom-Json
+          foreach ($required in $manifest.package.requires.PSObject.Properties) {
+            $name = $required.Name
+            $needed = $required.Value.version
+            $shipped = $lock.packages | Where-Object { $_.name -eq $name } | Select-Object -First 1
+            if (-not $shipped -or $needed -ne $shipped.version) {
+              $linked = if ($shipped) { $shipped.version } else { 'none' }
+              throw "Package requires $name $needed but the shipped app links $linked; ship a full release instead"
+            }
+          }
+          $runtimePin = Select-String -LiteralPath 'baseline\Cargo.toml' -Pattern '^\s*nsh-core\s*=\s*"=([^"]+)"\s*$' | Select-Object -First 1
+          if (-not $runtimePin) {
+            throw 'baseline Cargo.toml does not pin nsh-core'
+          }
+          $shippedRuntime = $runtimePin.Matches[0].Groups[1].Value
+          if ([version]$manifest.package.minRuntime -gt [version]$shippedRuntime) {
+            throw "Package needs runtime $($manifest.package.minRuntime) but $env:RELEASE_TAG ships $shippedRuntime; ship a full release instead"
+          }
+          if (-not $manifest.platforms.'windows-x86_64') {
+            throw 'Regenerated manifest lost the windows asset'
+          }
+
+      - name: Upload OTA release assets
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RELEASE_TAG: ${{ inputs.release_tag }}
+          OTA_BUILD: ${{ inputs.build }}
+          PACKAGE_NAME: ${{ steps.publish-ota.outputs.package_name }}
+          ARCHIVE_NAME: ${{ steps.publish-ota.outputs.archive_name }}
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $work = Join-Path $env:RUNNER_TEMP 'ota-work'
+          gh release upload $env:RELEASE_TAG `
+            (Join-Path $work 'latest.json') `
+            (Join-Path $work 'latest.json.sig') `
+            (Join-Path $work $env:PACKAGE_NAME) `
+            (Join-Path $work $env:ARCHIVE_NAME) `
+            --repo ${{ github.repository }} --clobber
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          Write-Host "OTA build $env:OTA_BUILD published to $env:RELEASE_TAG. Commit build $env:OTA_BUILD to desktop/nsh.json on the default branch so the next full release exceeds it."

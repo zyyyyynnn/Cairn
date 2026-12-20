@@ -20,7 +20,7 @@ import { WindowChrome, type SettingsPanel } from "./src/window-chrome";
 import { createTabStrip } from "./src/document-tabs";
 import { createSearchInputMode } from "./src/search-input-mode";
 import { AboutPanel } from "./src/about-panel";
-import { createUpdates } from "./src/updates";
+import { createUpdates, nshUpdater } from "./src/updates";
 import { windowPreferences, type WindowPreferences } from "./src/preferences";
 import { createDesktop } from "./src/desktop";
 import { bindLiveIndex } from "./src/live-index";
@@ -205,7 +205,7 @@ function SearchWindow(preferences: WindowPreferences, desktop: ReturnType<typeof
     }, { when: "always" }));
   });
   const updateClient = new UpdateClient();
-  const updates = createUpdates(updateClient, {
+  const updates = createUpdates(nshUpdater(updateClient), {
     quit: () => Application.quit(),
     error: message => preferences.error.set(message),
     finished: status => {
@@ -214,8 +214,9 @@ function SearchWindow(preferences: WindowPreferences, desktop: ReturnType<typeof
         description: status.hint ? label(status.hint) : status.version ?? undefined,
         action: status.next === "check" ? undefined : { label: label("update_view"), run: () => showDialog("about") } });
     },
-  });
-  if (!appInfo().development) void UpdateClient.startup().then(updates.startup)
+  }, { locale: () => locale() });
+  if (!appInfo().development) void UpdateClient.startup()
+    .then(report => { updates.startup(report); return updates.checkSilently(); })
     .catch(reason => preferences.error.set(String(reason)));
   cleanup(() => updateClient.dispose());
   desktop.attach({

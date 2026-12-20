@@ -46,11 +46,4 @@ try {
     Remove-Item -LiteralPath $unpack -Recurse -Force
 }
 if ((Get-Item -LiteralPath (Join-Path $Dist 'CairnSetup.exe')).VersionInfo.FileVersion -ne $version) { throw 'Unexpected setup bootstrapper version' }
-if ($env:CAIRN_SIGNING -eq 'required') {
-    foreach ($file in @($msi, (Join-Path $Dist 'CairnSetup.exe'))) {
-        $sig = Get-AuthenticodeSignature -LiteralPath $file
-        if ($sig.Status -ne 'Valid') { throw "Signature status for $file is $($sig.Status)" }
-        if ($env:CAIRN_SIGN_SUBJECT_CONTAINS -and $sig.SignerCertificate.Subject -notlike "*$env:CAIRN_SIGN_SUBJECT_CONTAINS*") { throw "Signer for $file does not match" }
-    }
-}
 Write-Host "Verified seven x64 version resources, CLI, Worker extraction and MSI contents for $version."

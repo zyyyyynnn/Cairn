@@ -4,7 +4,7 @@
 
 //! Cairn release packaging automation.
 //! Builds a WiX MSI and appends it to the NSH setup executable.
-//! Both maintenance binaries receive their elevation manifests before signing.
+//! Both maintenance binaries receive their elevation manifests before packaging.
 
 use crate::output::{
     Cell, KeyValues, OutputMode, Table, clean_path, format_bytes, format_duration, print_section,
@@ -16,9 +16,6 @@ use std::io::{BufReader, Read};
 use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
-
-#[path = "signing.rs"]
-pub(crate) mod signing;
 
 pub const CAIRN_VERSION: &str = env!("CARGO_PKG_VERSION");
 
@@ -57,12 +54,6 @@ fn package_binaries() -> impl Iterator<Item = &'static str> {
         .chain(std::iter::once(GUARD_NAME))
 }
 
-fn inner_sign_files() -> Vec<&'static str> {
-    package_binaries()
-        .filter(|name| *name != SETUP_EXE_NAME)
-        .collect()
-}
-
 const ICON_NAME: &str = "cairn.ico";
 pub const LOGO_NAME: &str = "cairn-64.png";
 
@@ -73,7 +64,6 @@ pub const LOGO_NAME: &str = "cairn-64.png";
 pub fn run_package<P: AsRef<Path>>(out_dir: P) -> Result<(), Box<dyn Error>> {
     validate_package_version()?;
     let compression = msi_compression_from_env()?;
-    let signing_config = signing::config_from_env()?;
     let workspace_root = workspace_root();
     let bin_dir = std::env::var_os("CAIRN_BIN_DIR").map_or_else(
         || crate::target_dir(&workspace_root).join("release"),
@@ -86,7 +76,6 @@ pub fn run_package<P: AsRef<Path>>(out_dir: P) -> Result<(), Box<dyn Error>> {
         &wix_executable(),
         &mt_executable(),
         compression,
-        &signing_config,
     )
 }
 
@@ -169,10 +158,7 @@ fn run_package_with(
     wix: &Path,
     mt: &Path,
     msi_compression: Option<&str>,
-    signing_config: &signing::SigningConfig,
 ) -> Result<(), Box<dyn Error>> {
-    let mut signer = signing::Signer::new(signing_config.clone());
-    signer.validate()?;
     let mode = OutputMode::from_env();
     let started = Instant::now();
     fs::create_dir_all(out_dir)?;
@@ -191,17 +177,13 @@ fn run_package_with(
             msi_compression.unwrap_or("default")
         ),
     );
-    for (key, value) in signer.summary() {
-        cfg.push(key, value);
-    }
     print!("{}", cfg.render(mode, 2));
 
     check_binaries(&bin_dir)?;
     let wix = check_wix(wix)?;
-    signer.prepare()?;
 
     let staging_dir = create_staging_dir(&out_dir)?;
-    let outcome = build_package(&staging_dir, &bin_dir, &wix, mt, msi_compression, &signer)
+    let outcome = build_package(&staging_dir, &bin_dir, &wix, mt, msi_compression)
         .and_then(|metrics| publish_package(&staging_dir, &out_dir).map(|()| metrics));
     let succeeded = outcome.is_ok();
     let backup_remaining = staging_dir
@@ -269,7 +251,6 @@ fn build_package(
     wix: &WixToolset<'_>,
     mt: &Path,
     msi_compression: Option<&str>,
-    signer: &signing::Signer,
 ) -> Result<BuildMetrics, Box<dyn Error>> {
     let wxs_path = staging_dir.join(WIX_TEMPLATE_NAME);
     generate_wix_template(&wxs_path)?;
@@ -292,7 +273,7 @@ fn build_package(
     }
     fs::copy(&logo_source, staging_dir.join(LOGO_NAME))?;
 
-    copy_binaries(bin_dir, staging_dir, signer)?;
+    copy_binaries(bin_dir, staging_dir)?;
 
     let manifest_source = workspace_root()
         .join("crates")
@@ -311,10 +292,6 @@ fn build_package(
     let manifest_started = Instant::now();
     inject_manifests_parallel(staging_dir, mt, &manifest_path)?;
     let manifest_elapsed = manifest_started.elapsed();
-
-    for name in inner_sign_files() {
-        signer.sign(&staging_dir.join(name))?;
-    }
 
     let msi_started = Instant::now();
     let msi_path = staging_dir.join(MSI_NAME);
@@ -342,14 +319,12 @@ fn build_package(
         .arg(&wxs_path);
     run_command(&mut msi_cmd, "WiX MSI build")?;
     require_artifact(&msi_path, "WiX MSI build")?;
-    signer.sign(&msi_path)?;
     let msi_elapsed = msi_started.elapsed();
 
     let setup_started = Instant::now();
     let setup_path = staging_dir.join(SETUP_EXE_NAME);
     cairn_setup::payload::append_payload(&setup_path, &msi_path)
         .map_err(|error| format!("embed the MSI into {}: {error}", setup_path.display()))?;
-    signer.sign(&setup_path)?;
     let setup_elapsed = setup_started.elapsed();
 
     let sums_started = Instant::now();
@@ -384,11 +359,7 @@ fn stage_binary(source: &Path, dest: &Path, mutable: bool) -> Result<(), String>
         .map_err(|err| format!("failed to copy {}: {err}", source.display()))
 }
 
-fn copy_binaries(
-    bin_dir: &Path,
-    staging_dir: &Path,
-    signer: &signing::Signer,
-) -> Result<(), Box<dyn Error>> {
+fn copy_binaries(bin_dir: &Path, staging_dir: &Path) -> Result<(), Box<dyn Error>> {
     let names: Vec<&'static str> = package_binaries().collect();
     std::thread::scope(|scope| {
         let handles: Vec<_> = names
@@ -396,7 +367,7 @@ fn copy_binaries(
             .map(|name| {
                 let source = bin_dir.join(name);
                 let dest = staging_dir.join(name);
-                let mutable = matches!(name, SETUP_EXE_NAME | UNINSTALLER_NAME) || signer.enabled();
+                let mutable = matches!(name, SETUP_EXE_NAME | UNINSTALLER_NAME);
                 scope.spawn(move || stage_binary(&source, &dest, mutable))
             })
             .collect();

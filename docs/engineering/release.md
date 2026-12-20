@@ -6,20 +6,30 @@
 | --- | --- |
 | `cairn.msi` | WiX v7 构建（v4 schema），安装 `Cairn.exe`、`CairnService.exe`、`CairnCli.exe`、`CairnWorker.exe`、`CairnUninstall.exe`，内嵌 `CairnInstallGuard.exe`（拒绝 Program Files 外路径）与 `cairn.ico`。 |
 | `CairnSetup.exe` | NSH 单文件安装器，尾部追加 `cairn.msi` 载荷，负责路径、进度与提权启动。 |
-| `SHA256SUMS.txt` | `dist/` 校验清单；GitHub Release 上传 `CairnSetup.exe`、`cairn.msi` 与校验清单（`dist/` 另含 `cairn.ico`、`cairn-64.png` 与生成的 WiX 源码 `cairn.wxs`）。 |
+| `SHA256SUMS.txt` | `dist/` 校验清单。 |
+| `latest.json` / `latest.json.sig` | NSH 签名更新清单，包含平台完整包与 OTA 包条目。 |
+| `io.github.zyyyyynnn.cairn-<build>.nshpkg` | 与完整包同次发布的签名 OTA 包（纯 TSX 层）。 |
+| `Cairn-<version>-windows-x86_64.zip` | 清单中的 Windows 完整包资产，内容为 `CairnSetup.exe`。 |
+
+GitHub Release 上传以上全部产物（`dist/` 另含 `cairn.ico`、`cairn-64.png` 与生成的 WiX 源码 `cairn.wxs`）。
 
 ```powershell
 ./scripts/xtask.ps1 ci-release --smoke
 ```
 
 - 需将匹配版本的 `nsh.exe` 加入 `PATH`（见 [frontend.md](frontend.md)）；默认输出 `dist/`，`CAIRN_MSI_COMPRESSION`（`none`/`low`/`medium`/`high`/`mszip`）可覆盖压缩级别。
-- 流程：生成 `cairn.wxs` → `mt.exe` 注入 `installer.manifest` → WiX v7 构建 MSI → 追加载荷至 `CairnSetup.exe`（配证书时签名）→ 写出 `SHA256SUMS.txt`；任一步失败保留上次成功产物。
+- 流程：`xtask package` 生成 `cairn.wxs` → `mt.exe` 注入 `installer.manifest` → WiX v7 构建 MSI → 追加载荷至 `CairnSetup.exe` → 写出 `SHA256SUMS.txt`；`release.yml` 再执行 `nsh publish` 签 OTA 包、`nsh update-manifest` 写出 `latest.json` 与签名并上传。打包任一步失败保留上次成功产物。
 
 ## 2. 安装模式与更新
 
 - **每机器安装**：`CairnSetup.exe` 声明 `requireAdministrator`，MSI 注册 `CairnService`（LocalSystem），`%ProgramData%\Cairn` 与暂存目录 `%ProgramData%\CairnSetup` 均施加仅 SYSTEM / Administrators 的受保护 DACL（无法加固时 release 拒绝继续）。
 - **清理规则**：卸载移除服务、IPC、程序目录、机器数据与全部本地用户数据（占用中目录由退出后延迟清理）；升级安装清理旧 `%APPDATA%\Cairn\settings.toml` 与 `%LOCALAPPDATA%\Cairn\logs\`，保留 `%LOCALAPPDATA%\Cairn\updates\`。
-- **应用内更新**：从 GitHub Releases 下载 `CairnSetup.exe` 与 `SHA256SUMS.txt` 并校验 SHA-256，以拒绝写删句柄锁定后提权执行 `CairnSetup.exe /quiet /restart-app /expected-sha256 <hex>`（子进程重验自身哈希并从同一句柄读取 MSI）；LocalAppData 目标版本标记用于在下次启动报告成功或中断。
+- **应用内更新**：以签名清单 `latest.json` 为唯一分发源；`nsh/updater` 先查 OTA 包，再查完整 app。完整包校验清单 SHA-256/大小后交 `CairnSetup.exe` 提权静默安装（`/expected-sha256` 复核），保留 service 停启、MSI 升级、注册表清理与安装守卫。原生安装执行器固定为 `CairnSetup.exe`（perMachine MSI）；NSH archive 替换仅适用于可写安装布局。OTA 包由 `cairn-host` 启动时试运行，首启失败自动回滚，下发受 `minRuntime` 与 nshm `requires` 约束。
+
+### 密钥与 OTA 发布
+
+- `root.secret` 离线保管，永不入库、永不进 CI；`NSH_RELEASE_KEY`、`NSH_RELEASE_CERT`、`NSH_UPDATE_KEY` 仅存 CI secret。当前 release 证书到期日：2027-12-19。
+- OTA 发布走 `ota.yml`：build 须高于 shipped build 与已发布 package build，`requires` 中每个扩展版本须与目标 tag 的 `desktop/nsh.lock` 一致，`minRuntime` 不高于目标 tag 的 `nsh-core` 版本；`crates/` 与 `desktop/ext/` 相对目标 tag 有差异时拒绝。发布后须将 build 提交回默认分支 `desktop/nsh.json`，发版协调器递增 `max(nsh.json build, 已发布 package build) + 1`。
 
 ## 3. 发布门禁与自动化工作流
 
@@ -29,7 +39,8 @@
 | --- | --- | --- |
 | [ci.yml](../../.github/workflows/ci.yml) | `pull_request`、`merge_group`、`workflow_dispatch`、主线锁文件/工具链 `push` | 门禁、静态检查、测试、基准与安装包预检。 |
 | [release-coordinator.yml](../../.github/workflows/release-coordinator.yml) | 主线触及 `CHANGELOG.md` / `Cargo.toml`、`workflow_dispatch` | 维护发版 PR（分支 `release/prepare`）与注解 Tag 推送。 |
-| [release.yml](../../.github/workflows/release.yml) | `v*.*.*` Tag `push`、`workflow_dispatch` | 校验 Tag 一致性、发布构建并上传 Release 产物。 |
+| [release.yml](../../.github/workflows/release.yml) | `v*.*.*` Tag `push`、`workflow_dispatch` | 校验 Tag 一致性、发布构建并上传 Release 产物（含签名清单与 OTA 包）。 |
+| [ota.yml](../../.github/workflows/ota.yml) | `workflow_dispatch` | 对既有 stable Release 发布 OTA 包与签名清单（门禁见 §2）。 |
 | [cache-gc.yml](../../.github/workflows/cache-gc.yml) | 每日定时、`workflow_dispatch` | 按全桶预算回收 Forge 缓存并清理已关闭 PR 缓存。 |
 | [mutants.yml](../../.github/workflows/mutants.yml) | `workflow_dispatch` | 按需变异测试。 |
 | [forge.yml](../../.github/workflows/forge.yml) | 由 PR 工作流调用 | 验证开发命令及[测试清单一致性](testing.md)。 |
@@ -46,7 +57,7 @@
 
 | 条件 | 动作 |
 | --- | --- |
-| `## Unreleased` 非空 | 递增根 `Cargo.toml` 补丁位、更新 `Cargo.lock`、切分当日发布节并在 `release/prepare` 分支维护发版 PR。 |
+| `## Unreleased` 非空 | 递增根 `Cargo.toml` 补丁位、更新 `Cargo.lock`、同步 `desktop/nsh.json` 的版本与 build、切分当日发布节并在 `release/prepare` 分支维护发版 PR。 |
 | `## Unreleased` 为空且 Tag 不存在 | 校验 `CHANGELOG.md` 存在对应发布节后创建并推送注解 Tag，触发 `release.yml`。 |
 | `## Unreleased` 为空且 Tag 已存在 | 空操作成功退出。 |
 
@@ -61,8 +72,10 @@
 
 | 标识 | 单一来源 | 递增规则与消费方 |
 | --- | --- | --- |
-| 产品版本 | 根 `Cargo.toml` 的 `[workspace.package].version`（成员 `version.workspace = true`） | 发版递增；须与 `vMAJOR.MINOR.PATCH` Tag 及 MSI 规则一致，二进制经 `CARGO_PKG_VERSION` 读取。 |
-| `PROTOCOL_VERSION` | `crates/cairn-protocol/src/message.rs` | wire 布局或消息语义变化时递增；帧头与 `Hello` 校验，`codec::wire_layout` 锁字节。 |
+| 产品版本 | 根 `Cargo.toml` 的 `[workspace.package].version`（成员 `version.workspace = true`） | 发版递增；须与 `vMAJOR.MINOR.PATCH` Tag 及 MSI 规则一致，二进制经 `CARGO_PKG_VERSION` 读取。`desktop/nsh.json` 的 `version` 由发版协调器同步且受 `xtask check` 校验。 |
+| NSH build 计数器 | `desktop/nsh.json` 的 `build` | 完整包与 OTA 包共用、只增；发版协调器取 `max(当前值, 已发布 package build) + 1`，OTA 发布后提交回默认值。 |
+| 更新签名公钥与包 roots | `crates/cairn-shared/identity.rs` | 与 `desktop/nsh.json` 的 `updater` 块一致（`xtask check` parity 门禁）。 |
+| `PROTOCOL_VERSION` | `crates/cairn-protocol/src/message.rs` | wire 布局或消息语义变化时递增；帧头与 `Hello` 校验，`codec::wire_layout` 锁字节。递增须走完整发布。 |
 | `INDEX_MAGIC` / `INDEX_VERSION` | `crates/cairn-core/src/index_file.rs` | 索引快照格式变更时递增，旧快照视作不兼容。 |
 | `CONTENT_BACKFILL_SCHEMA` | `crates/cairn-service/src/sync_engine/content_pipeline/mod.rs` | 回填标记结构变更时递增，旧标记丢弃重建。 |
 | 文件夹文档种子 | `crates/cairn-service/src/sync_engine/content_pipeline/mod.rs`（魔数与 schema） | 结构变更递增 schema；启动由 `crates/cairn-service/src/sync_engine/content_pipeline/status.rs` 校验，不匹配即重建。 |
