@@ -74,6 +74,7 @@ lopdf = { version = "0.48", default-features = false }
 
 # GUI & Desktop
 nsh-core = "=0.10.1"
+nsh-updater = "=0.10.1"
 nsh-icon = { path = "desktop/ext/nsh-icon" }
 fluent-bundle = "0.16"
 unic-langid = "0.9"

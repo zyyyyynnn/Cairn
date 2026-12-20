@@ -485,6 +485,7 @@ dependencies = [
  "cairn-client",
  "cairn-core",
  "cairn-protocol",
+ "nsh-updater",
  "semver",
  "serde",
  "serde_json",

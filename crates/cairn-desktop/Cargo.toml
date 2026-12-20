@@ -9,6 +9,7 @@ publish.workspace = true
 cairn-client.workspace = true
 cairn-core.workspace = true
 cairn-protocol.workspace = true
+nsh-updater.workspace = true
 semver.workspace = true
 serde.workspace = true
 serde_json.workspace = true
