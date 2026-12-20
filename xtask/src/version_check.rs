@@ -3,9 +3,10 @@
 // SPDX-License-Identifier: Apache-2.0
 
 //! Version governance gate: keeps the product version in one place, requires every workspace
-//! member to inherit it, rejects the current product version outside the manifests/lockfile/
-//! changelog, validates MSI numeric fields and registered release sources, and leaves release-tag
-//! equality to the packaging path that sees the tag environment.
+//! member to inherit it, rejects the current product version outside the declared manifests,
+//! lockfile, changelog, and signed update fixture, validates updater identity parity, MSI
+//! numeric fields and registered release sources, and leaves release-tag equality to the
+//! packaging path that sees the tag environment.
 
 use std::fs;
 use std::path::{Component, Path};
@@ -15,7 +16,13 @@ use toml::{Table, Value};
 use crate::gate_common::normalize_rel;
 use xtask::versioning::{msi_version, read_toml};
 
-const PRODUCT_VERSION_ALLOWED_PATHS: &[&str] = &["Cargo.toml", "Cargo.lock", "CHANGELOG.md"];
+const PRODUCT_VERSION_ALLOWED_PATHS: &[&str] = &[
+    "Cargo.toml",
+    "Cargo.lock",
+    "CHANGELOG.md",
+    "desktop/nsh.json",
+    "crates/cairn-desktop/tests/fixtures/signed-latest.json",
+];
 const SKIPPED_DIRS: &[&str] = &[
     ".git",
     "target",
@@ -104,6 +111,7 @@ fn check_versions_inner(workspace: &Path) -> Result<(usize, String), String> {
     let members = check_member_manifests(workspace, &mut violations)?;
     let scanned = scan_version_literals(workspace, &version, &mut violations)?;
     check_registry(workspace, &mut violations)?;
+    check_updater_identity(workspace, &version, &mut violations)?;
 
     if !violations.is_empty() {
         return Err(format!(
@@ -223,7 +231,7 @@ fn scan_path(
     };
     if has_product_version(&text, version) {
         violations.push(format!(
-            "{rel}: product version `{version}` must live only in Cargo.toml, Cargo.lock, or CHANGELOG.md"
+            "{rel}: product version `{version}` must live only in Cargo.toml, Cargo.lock, CHANGELOG.md, desktop/nsh.json, or the signed update fixture"
         ));
     }
     Ok(1usize)
@@ -308,6 +316,131 @@ fn check_registry(workspace: &Path, violations: &mut Vec<String>) -> Result<(), 
             "{}: missing `版本登记` section for version registry validation",
             path.display()
         ));
+    }
+    Ok(())
+}
+
+#[derive(Debug, PartialEq, Eq)]
+struct UpdaterIdentity {
+    github: String,
+    public_key: String,
+    package_roots: Vec<String>,
+}
+
+fn string_literal(expr: &syn::Expr) -> Option<String> {
+    match expr {
+        syn::Expr::Lit(syn::ExprLit {
+            lit: syn::Lit::Str(value),
+            ..
+        }) => Some(value.value()),
+        _ => None,
+    }
+}
+
+fn string_array(expr: &syn::Expr) -> Option<Vec<String>> {
+    let syn::Expr::Array(syn::ExprArray { elems, .. }) = expr else {
+        return None;
+    };
+    elems.iter().map(string_literal).collect()
+}
+
+fn parse_updater_identity(text: &str) -> Result<UpdaterIdentity, String> {
+    let file = syn::parse_file(text).map_err(|err| format!("cannot parse Rust: {err}"))?;
+    let mut github = None;
+    let mut public_key = None;
+    let mut package_roots = None;
+    for item in file.items {
+        let syn::Item::Const(item) = item else {
+            continue;
+        };
+        match item.ident.to_string().as_str() {
+            "UPDATE_GITHUB_REPO" => github = string_literal(item.expr.as_ref()),
+            "UPDATE_PUBLIC_KEY" => public_key = string_literal(item.expr.as_ref()),
+            "UPDATE_PACKAGE_ROOTS" => package_roots = string_array(item.expr.as_ref()),
+            _ => {}
+        }
+    }
+    Ok(UpdaterIdentity {
+        github: github.ok_or("UPDATE_GITHUB_REPO must be a string literal")?,
+        public_key: public_key.ok_or("UPDATE_PUBLIC_KEY must be a string literal")?,
+        package_roots: package_roots
+            .ok_or("UPDATE_PACKAGE_ROOTS must be an array of string literals")?,
+    })
+}
+
+fn check_updater_identity(
+    workspace: &Path,
+    version: &str,
+    violations: &mut Vec<String>,
+) -> Result<(), String> {
+    let manifest_path = workspace.join("desktop/nsh.json");
+    let identity_path = workspace.join("crates/cairn-shared/identity.rs");
+    if !manifest_path.is_file() {
+        violations.push("desktop/nsh.json: updater manifest is missing".to_string());
+        return Ok(());
+    }
+    if !identity_path.is_file() {
+        violations.push("crates/cairn-shared/identity.rs: updater identity is missing".to_string());
+        return Ok(());
+    }
+    let manifest_text = fs::read_to_string(&manifest_path)
+        .map_err(|err| format!("{}: {err}", manifest_path.display()))?;
+    let manifest: serde_json::Value = serde_json::from_str(&manifest_text)
+        .map_err(|err| format!("{}: {err}", manifest_path.display()))?;
+    let identity_text = fs::read_to_string(&identity_path)
+        .map_err(|err| format!("{}: {err}", identity_path.display()))?;
+    let identity = match parse_updater_identity(&identity_text) {
+        Ok(identity) => identity,
+        Err(reason) => {
+            violations.push(format!("crates/cairn-shared/identity.rs: {reason}"));
+            return Ok(());
+        }
+    };
+    let rel = "desktop/nsh.json";
+    let strings = |pointer: &str| manifest.pointer(pointer).and_then(|value| value.as_str());
+    if strings("/version") != Some(version) {
+        violations.push(format!(
+            "{rel}: updater version must match the workspace version `{version}`"
+        ));
+    }
+    if manifest
+        .pointer("/build")
+        .and_then(serde_json::Value::as_u64)
+        .is_none()
+    {
+        violations.push(format!("{rel}: updater build number is missing"));
+    }
+    let roots: Option<Vec<String>> = manifest
+        .pointer("/updater/packages/roots")
+        .and_then(|value| value.as_array())
+        .and_then(|values| {
+            values
+                .iter()
+                .map(|value| value.as_str().map(str::to_owned))
+                .collect()
+        });
+    if roots.as_deref() != Some(identity.package_roots.as_slice()) {
+        violations.push(format!(
+            "{rel}: updater package roots must match UPDATE_PACKAGE_ROOTS"
+        ));
+    }
+    for (pointer, expected, constant) in [
+        (
+            "/updater/github",
+            identity.github.as_str(),
+            "UPDATE_GITHUB_REPO",
+        ),
+        (
+            "/updater/publicKey",
+            identity.public_key.as_str(),
+            "UPDATE_PUBLIC_KEY",
+        ),
+    ] {
+        if strings(pointer) != Some(expected) {
+            violations.push(format!(
+                "{rel}: updater `{pointer}` must match `{constant}`"
+            ));
+        }
     }
     Ok(())
 }
@@ -419,6 +552,37 @@ mod tests {
             .join(".")
     }
 
+    const TEST_GITHUB: &str = "owner/repo";
+    const TEST_PUBLIC_KEY: &str = "pubkey";
+    const TEST_ROOTS: &[&str] = &["rootkey"];
+
+    fn updater_manifest(version: &str, public_key: &str) -> String {
+        serde_json::json!({
+            "version": version,
+            "build": 1,
+            "updater": {
+                "github": TEST_GITHUB,
+                "publicKey": public_key,
+                "packages": { "roots": TEST_ROOTS }
+            }
+        })
+        .to_string()
+    }
+
+    fn updater_identity_source(public_key: &str, roots: &[&str]) -> String {
+        let count = roots.len();
+        let roots = roots
+            .iter()
+            .map(|root| format!("{root:?}"))
+            .collect::<Vec<_>>()
+            .join(", ");
+        format!(
+            "pub const UPDATE_GITHUB_REPO: &str = {TEST_GITHUB:?};\n\
+             pub const UPDATE_PUBLIC_KEY: &str = {public_key:?};\n\
+             pub const UPDATE_PACKAGE_ROOTS: [&str; {count}] = [{roots}];\n"
+        )
+    }
+
     fn workspace(version: &str) -> tempfile::TempDir {
         let temp = tempfile::tempdir().expect("tempdir");
         fs::write(
@@ -434,6 +598,18 @@ mod tests {
             "[package]\nname = \"demo\"\nversion.workspace = true\n",
         )
         .expect("member manifest");
+        fs::create_dir_all(temp.path().join("desktop")).expect("desktop dir");
+        fs::write(
+            temp.path().join("desktop/nsh.json"),
+            updater_manifest(version, TEST_PUBLIC_KEY),
+        )
+        .expect("nsh manifest");
+        fs::create_dir_all(temp.path().join("crates/cairn-shared")).expect("shared dir");
+        fs::write(
+            temp.path().join("crates/cairn-shared/identity.rs"),
+            updater_identity_source(TEST_PUBLIC_KEY, TEST_ROOTS),
+        )
+        .expect("identity");
         temp
     }
 
@@ -626,5 +802,67 @@ mod tests {
         .expect("missing section");
         let err = check_versions_summary(temp.path()).expect_err("missing registry section fails");
         assert!(err.contains("missing `版本登记` section"), "{err}");
+    }
+
+    #[test]
+    fn updater_identity_must_match_nsh_json() {
+        let temp = workspace("1.2.3");
+        check_versions_summary(temp.path()).expect("matching updater identity passes");
+
+        fs::write(
+            temp.path().join("desktop/nsh.json"),
+            updater_manifest("1.2.3", "otherkey"),
+        )
+        .expect("nsh manifest");
+        let err = check_versions_summary(temp.path()).expect_err("public key drift fails");
+        assert!(err.contains("updater"), "{err}");
+
+        fs::write(
+            temp.path().join("desktop/nsh.json"),
+            updater_manifest("9.9.9", TEST_PUBLIC_KEY),
+        )
+        .expect("nsh manifest");
+        let err = check_versions_summary(temp.path()).expect_err("version drift fails");
+        assert!(err.contains("updater version"), "{err}");
+
+        fs::write(
+            temp.path().join("desktop/nsh.json"),
+            updater_manifest("1.2.3", TEST_PUBLIC_KEY),
+        )
+        .expect("nsh manifest");
+        fs::write(
+            temp.path().join("crates/cairn-shared/identity.rs"),
+            updater_identity_source(TEST_PUBLIC_KEY, &["otherroot"]),
+        )
+        .expect("identity");
+        let err = check_versions_summary(temp.path()).expect_err("root drift fails");
+        assert!(err.contains("package roots"), "{err}");
+
+        fs::write(
+            temp.path().join("crates/cairn-shared/identity.rs"),
+            "pub const UPDATE_PUBLIC_KEY: &str = \"pubkey\";\n",
+        )
+        .expect("malformed identity");
+        let err = check_versions_summary(temp.path()).expect_err("malformed identity fails");
+        assert!(err.contains("UPDATE_GITHUB_REPO"), "{err}");
+
+        fs::write(
+            temp.path().join("crates/cairn-shared/identity.rs"),
+            updater_identity_source(TEST_PUBLIC_KEY, TEST_ROOTS),
+        )
+        .expect("identity");
+        fs::remove_file(temp.path().join("desktop/nsh.json")).expect("remove manifest");
+        let err = check_versions_summary(temp.path()).expect_err("missing manifest fails");
+        assert!(err.contains("updater manifest is missing"), "{err}");
+
+        fs::write(
+            temp.path().join("desktop/nsh.json"),
+            updater_manifest("1.2.3", TEST_PUBLIC_KEY),
+        )
+        .expect("nsh manifest");
+        fs::remove_file(temp.path().join("crates/cairn-shared/identity.rs"))
+            .expect("remove identity");
+        let err = check_versions_summary(temp.path()).expect_err("missing identity fails");
+        assert!(err.contains("updater identity is missing"), "{err}");
     }
 }

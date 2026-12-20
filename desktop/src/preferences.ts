@@ -1,4 +1,4 @@
-import { batch, computed, effect, setColorScheme, signal, Storage } from "nsh";
+import { computed, setColorScheme, signal, Storage } from "nsh";
 import { Locale } from "cairn-native";
 
 export const baseColumns = ["name", "path", "size", "modified"] as const;
@@ -85,26 +85,27 @@ export function windowPreferences() {
   const locale = computed(() => language() === "system" ? system : language());
   const scheme = computed(() => current().theme);
   let saved = defaults;
-  effect(() => {
-    void Storage.getItem(storageKey).then(text => {
-      saved = text === null ? defaults : settingsFrom(text);
-      stored.set(saved);
-    }).catch(reason => batch(() => {
-      error.set(String(reason));
-      stored.set(defaults);
-    }));
+  function apply(next: Settings) {
+    stored.set(next);
+    setColorScheme(next.theme);
+  }
+  void Storage.getItem(storageKey).then(text => {
+    saved = text === null ? defaults : settingsFrom(text);
+    apply(saved);
+  }).catch(reason => {
+    error.set(String(reason));
+    apply(defaults);
   });
-  effect(() => { if (ready()) setColorScheme(scheme()); });
   async function change(patch: Partial<Settings>) {
     const next = { ...current(), ...patch };
-    stored.set(next);
+    apply(next);
     try {
       await Storage.setItem(storageKey, JSON.stringify(next));
       saved = next;
       error.set("");
     } catch (reason) {
       if (current() === next) {
-        stored.set(saved);
+        apply(saved);
         error.set(String(reason));
       }
     }

@@ -2,7 +2,9 @@
 // Copyright (c) 2026 Cairn Contributors
 // SPDX-License-Identifier: Apache-2.0
 
-//! GitHub release checks and verified Windows installer handoff.
+//! Signed NSH manifest downloads: verifies `latest.json` through
+//! `nsh-updater`, downloads its Windows installer asset, and hands it to the
+//! elevated silent installer. Checking and OTA packages live in `nsh/updater`.
 
 use std::path::{Path, PathBuf};
 use std::time::Duration;
@@ -12,14 +14,10 @@ mod winhttp;
 use crate::elevation::{
     ElevationError, InstallerLockError, launch_elevated_installer, lock_verified_installer,
 };
+use cairn_protocol::product;
 use semver::Version;
-use serde::Deserialize;
-use sha2::{Digest, Sha256};
 
 pub const REPOSITORY_URL: &str = "https://github.com/zyyyyynnn/Cairn";
-const RELEASES_API: &str = "https://api.github.com/repos/zyyyyynnn/Cairn/releases/latest";
-const SETUP_ASSET: &str = cairn_protocol::product::SETUP_EXE_NAME;
-const SUMS_ASSET: &str = cairn_protocol::product::SHA256SUMS_NAME;
 const CURRENT_VERSION: &str = env!("CARGO_PKG_VERSION");
 
 pub fn current_version() -> String {
@@ -35,36 +33,22 @@ pub fn current_version() -> String {
 
 const CHECK_TIMEOUT: Duration = Duration::from_secs(20);
 const DOWNLOAD_TIMEOUT: Duration = Duration::from_secs(300);
-const MAX_API_RESPONSE_BYTES: usize = 512 * 1024;
-const MAX_SUMS_BYTES: usize = 1024 * 1024;
+const MAX_MANIFEST_BYTES: u64 = 1024 * 1024;
+const MAX_SIGNATURE_BYTES: u64 = 64 * 1024;
 const MAX_SETUP_BYTES: u64 = 256 * 1024 * 1024;
 const PENDING_VERSION_FILE: &str = "update-target.txt";
-const TRUSTED_API_HOSTS: &[&str] = &["api.github.com"];
-const TRUSTED_RELEASE_HOSTS: &[&str] = &[
+const TRUSTED_HOSTS: &[&str] = &[
     "github.com",
     "objects.githubusercontent.com",
     "release-assets.githubusercontent.com",
 ];
 
-#[derive(Clone, Debug, Deserialize)]
-struct GitHubRelease {
-    tag_name: String,
-    assets: Vec<GitHubAsset>,
-}
-
-#[derive(Clone, Debug, Deserialize)]
-struct GitHubAsset {
-    name: String,
-    browser_download_url: String,
-    size: Option<u64>,
-}
-
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub struct ReleaseInfo {
+pub struct DownloadedApp {
     pub version: String,
+    pub path: PathBuf,
+    pub sha256: String,
     pub size: Option<u64>,
-    pub setup_url: String,
-    pub sums_url: String,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -80,7 +64,6 @@ pub enum UpdateError {
     Network,
     Response,
     Data,
-    Incomplete,
     Download,
     Verify,
 }
@@ -89,135 +72,104 @@ fn user_agent() -> String {
     format!("Cairn/{}", current_version())
 }
 
-fn validate_release_url(url: &str) -> Result<String, UpdateError> {
-    winhttp::HttpsUrl::parse(url, TRUSTED_RELEASE_HOSTS).map_err(|_| UpdateError::Data)?;
-    Ok(url.to_string())
+fn updater_config(current: &str) -> nsh_updater::Config {
+    let mut config = nsh_updater::Config::default();
+    config.id = product::APP_ID.to_string();
+    config.version = current.to_string();
+    config.github = Some(product::UPDATE_GITHUB_REPO.to_string());
+    config.public_key = Some(product::UPDATE_PUBLIC_KEY.to_string());
+    config
 }
 
-pub async fn check_latest() -> Result<Option<ReleaseInfo>, UpdateError> {
-    tokio::task::spawn_blocking(check_latest_blocking)
-        .await
-        .map_err(|_| UpdateError::Network)?
+fn parse_available(
+    manifest: &[u8],
+    signature: &[u8],
+    current: &str,
+) -> Result<Option<nsh_updater::Available>, UpdateError> {
+    let config = updater_config(current);
+    match config.check(manifest, Some(signature), &nsh_updater::platform()) {
+        Ok(available) => Ok(available),
+        Err(error) => {
+            tracing::warn!("update manifest rejected: {error}");
+            Err(UpdateError::Data)
+        }
+    }
 }
 
-fn check_latest_blocking() -> Result<Option<ReleaseInfo>, UpdateError> {
-    let client =
-        winhttp::Client::open(&user_agent(), CHECK_TIMEOUT).map_err(|_| UpdateError::Network)?;
+fn fetch_bytes(
+    client: &winhttp::Client,
+    url: &str,
+    max_bytes: u64,
+) -> Result<Vec<u8>, UpdateError> {
     let mut body = Vec::new();
     let status = client
-        .get(
-            RELEASES_API,
-            TRUSTED_API_HOSTS,
-            &[("Accept", "application/vnd.github+json")],
-            MAX_API_RESPONSE_BYTES as u64,
-            |chunk| {
-                body.extend_from_slice(chunk);
-                Ok(())
-            },
-        )
+        .get(url, TRUSTED_HOSTS, &[], max_bytes, |chunk| {
+            body.extend_from_slice(chunk);
+            Ok(())
+        })
         .map_err(|_| UpdateError::Network)?;
-
     match status {
-        200 => {}
-        404 => return Ok(None),
-        _ => return Err(UpdateError::Response),
+        200..300 => Ok(body),
+        _ => Err(UpdateError::Response),
     }
-
-    let body = String::from_utf8(body).map_err(|_| UpdateError::Data)?;
-    release_from_json(&body).map(Some)
 }
 
-fn release_from_json(body: &str) -> Result<ReleaseInfo, UpdateError> {
-    let release: GitHubRelease = serde_json::from_str(body).map_err(|_| UpdateError::Data)?;
-    let version = normalize_version(&release.tag_name);
-    if Version::parse(&version).is_err() {
-        return Err(UpdateError::Data);
-    }
-    let setup = release
-        .assets
-        .iter()
-        .find(|asset| asset.name == SETUP_ASSET)
-        .ok_or(UpdateError::Incomplete)?;
-    let sums = release
-        .assets
-        .iter()
-        .find(|asset| asset.name == SUMS_ASSET)
-        .ok_or(UpdateError::Incomplete)?;
-    let setup_url = validate_release_url(&setup.browser_download_url)?;
-    let sums_url = validate_release_url(&sums.browser_download_url)?;
-    Ok(ReleaseInfo {
-        version,
-        size: setup.size,
-        setup_url,
-        sums_url,
-    })
-}
-
-pub async fn download_and_verify(
-    release: &ReleaseInfo,
-    received: impl FnMut(u64) + Send + 'static,
-) -> Result<(PathBuf, String), UpdateError> {
-    let release = release.clone();
-    tokio::task::spawn_blocking(move || download_and_verify_blocking(&release, received))
+pub async fn download_app_update(
+    received: impl FnMut(u64, Option<u64>) + Send + 'static,
+) -> Result<Option<DownloadedApp>, UpdateError> {
+    tokio::task::spawn_blocking(move || download_app_update_blocking(received))
         .await
         .map_err(|_| UpdateError::Download)?
 }
 
-fn download_and_verify_blocking(
-    release: &ReleaseInfo,
-    mut received: impl FnMut(u64),
-) -> Result<(PathBuf, String), UpdateError> {
+fn download_app_update_blocking(
+    mut received: impl FnMut(u64, Option<u64>),
+) -> Result<Option<DownloadedApp>, UpdateError> {
     use std::io::Write as _;
 
-    let client = winhttp::Client::open(&user_agent(), DOWNLOAD_TIMEOUT)
-        .map_err(|_| UpdateError::Download)?;
-
-    let mut sums = Vec::new();
-    let status = client
-        .get(
-            &release.sums_url,
-            TRUSTED_RELEASE_HOSTS,
-            &[],
-            MAX_SUMS_BYTES as u64,
-            |chunk| {
-                sums.extend_from_slice(chunk);
-                Ok(())
-            },
-        )
-        .map_err(|_| UpdateError::Download)?;
-    if !(200..300).contains(&status) {
-        return Err(UpdateError::Download);
+    let config = updater_config(&current_version());
+    let client =
+        winhttp::Client::open(&user_agent(), CHECK_TIMEOUT).map_err(|_| UpdateError::Network)?;
+    let manifest = fetch_bytes(&client, &config.manifest_url(), MAX_MANIFEST_BYTES)?;
+    let signature_url = config.signature_url().ok_or(UpdateError::Data)?;
+    let signature = fetch_bytes(&client, &signature_url, MAX_SIGNATURE_BYTES)?;
+    let Some(available) = parse_available(&manifest, &signature, &current_version())? else {
+        return Ok(None);
+    };
+    let expected = available.sha256.clone().ok_or(UpdateError::Data)?;
+    if available.size.is_some_and(|size| size > MAX_SETUP_BYTES) {
+        return Err(UpdateError::Data);
     }
-    let sums = String::from_utf8(sums).map_err(|_| UpdateError::Data)?;
-    let expected = parse_checksum(&sums, SETUP_ASSET).ok_or(UpdateError::Data)?;
 
     let dir = updates_dir();
     std::fs::create_dir_all(&dir).map_err(|_| UpdateError::Download)?;
     cleanup_updates_dir(&dir);
     let stem = format!(
         "{}-{}",
-        SETUP_ASSET.trim_end_matches(".exe"),
-        safe_version(&release.version)
+        product::SETUP_EXE_NAME.trim_end_matches(".exe"),
+        safe_version(&available.version)
     );
     let setup_path = dir.join(format!("{stem}.exe"));
 
     let (staged, mut file) = cairn_core::atomic_file::StagedFile::create(&dir, &stem)
         .map_err(|_| UpdateError::Download)?;
-    let mut hasher = Sha256::new();
+    let mut verifier = nsh_updater::Download::new(&expected, available.size);
     let mut written = 0;
 
+    let client = winhttp::Client::open(&user_agent(), DOWNLOAD_TIMEOUT)
+        .map_err(|_| UpdateError::Download)?;
     let result = (|| {
         let status = client
             .get(
-                &release.setup_url,
-                TRUSTED_RELEASE_HOSTS,
+                &available.url,
+                TRUSTED_HOSTS,
                 &[],
                 MAX_SETUP_BYTES,
                 |chunk| {
                     file.write_all(chunk)?;
-                    hasher.update(chunk);
+                    verifier.update(chunk).map_err(std::io::Error::other)?;
                     written += chunk.len() as u64;
-                    received(written);
+                    received(written, available.size);
                     Ok(())
                 },
             )
@@ -227,11 +179,7 @@ fn download_and_verify_blocking(
         }
         file.flush().map_err(|_| UpdateError::Download)?;
         file.sync_all().map_err(|_| UpdateError::Download)?;
-
-        let actual = cairn_protocol::encode_lower_hex(&hasher.finalize());
-        if !actual.eq_ignore_ascii_case(&expected) {
-            return Err(UpdateError::Verify);
-        }
+        verifier.finish().map_err(|_| UpdateError::Verify)?;
         Ok(())
     })();
 
@@ -240,7 +188,12 @@ fn download_and_verify_blocking(
     staged
         .commit(&setup_path)
         .map_err(|_| UpdateError::Download)?;
-    Ok((setup_path, expected))
+    Ok(Some(DownloadedApp {
+        version: available.version,
+        path: setup_path,
+        sha256: expected,
+        size: available.size,
+    }))
 }
 
 fn normalize_version(tag: &str) -> String {
@@ -262,15 +215,6 @@ pub fn is_newer(candidate: &str, current: &str) -> bool {
         return false;
     };
     candidate.cmp_precedence(&current) == std::cmp::Ordering::Greater
-}
-
-fn parse_checksum(sums: &str, file: &str) -> Option<String> {
-    sums.lines().find_map(|line| {
-        let mut parts = line.split_whitespace();
-        let hash = parts.next()?;
-        let name = parts.next()?;
-        (name == file).then(|| hash.to_string())
-    })
 }
 
 fn updates_dir() -> PathBuf {
@@ -314,7 +258,7 @@ fn cleanup_updates_dir(dir: &Path) {
     let Ok(entries) = std::fs::read_dir(dir) else {
         return;
     };
-    let prefix = format!("{}-", SETUP_ASSET.trim_end_matches(".exe"));
+    let prefix = format!("{}-", product::SETUP_EXE_NAME.trim_end_matches(".exe"));
     for entry in entries.flatten() {
         let Ok(file_type) = entry.file_type() else {
             continue;
@@ -379,6 +323,62 @@ pub fn verify_and_launch_installer(
 mod tests {
     use super::*;
 
+    const MANIFEST: &str = include_str!("../tests/fixtures/signed-latest.json");
+    const SIGNATURE: &str = include_str!("../tests/fixtures/signed-latest.json.sig");
+
+    #[test]
+    fn a_signed_manifest_offers_its_windows_asset_only_to_older_versions() {
+        let available = parse_available(
+            MANIFEST.as_bytes(),
+            SIGNATURE.trim().as_bytes(),
+            &current_version(),
+        )
+        .expect("signed manifest")
+        .expect("newer version");
+        assert_eq!(available.version, "1.0.0");
+        assert_eq!(
+            available.sha256.as_deref(),
+            Some("8687aa6d20efe3621c3b689984db0c9adebb383accc870ff9e524f266faba398")
+        );
+        assert_eq!(available.size, Some(22));
+        assert!(available.url.ends_with("Cairn-1.0.0-windows-x86_64.zip"));
+        assert!(
+            parse_available(MANIFEST.as_bytes(), SIGNATURE.trim().as_bytes(), "1.0.0")
+                .expect("same version")
+                .is_none(),
+            "the same or an older version is never offered"
+        );
+        assert!(
+            parse_available(MANIFEST.as_bytes(), SIGNATURE.trim().as_bytes(), "2.0.0")
+                .expect("newer current")
+                .is_none()
+        );
+    }
+
+    #[test]
+    fn a_tampered_manifest_or_signature_is_rejected() {
+        let tampered_body = MANIFEST.replacen("8687aa6d", "00000000", 1);
+        assert_eq!(
+            parse_available(
+                tampered_body.as_bytes(),
+                SIGNATURE.trim().as_bytes(),
+                &current_version()
+            ),
+            Err(UpdateError::Data)
+        );
+        let mut signature = SIGNATURE.trim().as_bytes().to_vec();
+        signature[0] = b'A';
+        assert_eq!(
+            parse_available(MANIFEST.as_bytes(), &signature, &current_version()),
+            Err(UpdateError::Data)
+        );
+        assert_eq!(
+            parse_available(MANIFEST.as_bytes(), b"", &current_version()),
+            Err(UpdateError::Data),
+            "an unsigned manifest is refused once a public key is set"
+        );
+    }
+
     #[test]
     fn release_tags_compare_numerically_not_lexically() {
         let v = |parts: &[u64]| {
@@ -406,121 +406,10 @@ mod tests {
     }
 
     #[test]
-    fn checksum_parser_reads_the_installer_line_only() {
-        let sums = "abc  cairn.msi\ndef  CairnSetup.exe\nghi  SHA256SUMS.txt\n";
-        assert_eq!(parse_checksum(sums, "CairnSetup.exe"), Some("def".into()));
-        assert_eq!(parse_checksum(sums, "CairnCli.exe"), None);
-    }
-
-    #[test]
     fn asset_versions_cannot_escape_the_update_directory() {
         let version = format!("{}.{}.{}", 1, 2, 3);
         assert_eq!(safe_version("v1.2.3/../x"), "v1.2.3..x");
         assert!(safe_version(&version).starts_with(&version));
-    }
-
-    #[test]
-    fn a_github_release_deserializes_with_its_assets() {
-        let version = format!("{}.{}.{}", 1, 2, 3);
-        let body = format!(
-            r#"{{
-                "tag_name":"v{version}",
-                "html_url":"https://github.com/zyyyyynnn/Cairn/releases/tag/v{version}",
-                "assets":[
-                    {{"name":"CairnSetup.exe","size":1048576,"browser_download_url":"https://github.com/zyyyyynnn/Cairn/releases/download/v{version}/CairnSetup.exe"}},
-                    {{"name":"SHA256SUMS.txt","browser_download_url":"https://objects.githubusercontent.com/github-production-release-asset/SHA256SUMS.txt"}}
-                ]
-            }}"#
-        );
-        let release = release_from_json(&body).expect("valid release");
-        assert_eq!(release.version, version);
-        assert_eq!(release.size, Some(1048576));
-        assert!(release.setup_url.ends_with("CairnSetup.exe"));
-        assert!(release.sums_url.ends_with("SHA256SUMS.txt"));
-    }
-
-    #[test]
-    fn release_tags_must_parse_as_semver_and_publish_both_assets() {
-        let version = format!("{}.{}.{}", 1, 2, 3);
-        let malformed_version = format!("v{}.{}", 1, 2);
-        let malformed = format!(
-            r#"{{
-                "tag_name":"{malformed_version}",
-                "assets":[
-                    {{"name":"CairnSetup.exe","browser_download_url":"https://github.com/zyyyyynnn/Cairn/releases/download/{malformed_version}/CairnSetup.exe"}},
-                    {{"name":"SHA256SUMS.txt","browser_download_url":"https://github.com/zyyyyynnn/Cairn/releases/download/{malformed_version}/SHA256SUMS.txt"}}
-                ]
-            }}"#
-        );
-        assert!(matches!(
-            release_from_json(&malformed),
-            Err(UpdateError::Data)
-        ));
-
-        let missing_sums = format!(
-            r#"{{
-                "tag_name":"v{version}",
-                "assets":[
-                    {{"name":"CairnSetup.exe","browser_download_url":"https://github.com/zyyyyynnn/Cairn/releases/download/v{version}/CairnSetup.exe"}}
-                ]
-            }}"#
-        );
-        assert!(matches!(
-            release_from_json(&missing_sums),
-            Err(UpdateError::Incomplete)
-        ));
-
-        let missing_setup = format!(
-            r#"{{
-                "tag_name":"v{version}",
-                "assets":[
-                    {{"name":"SHA256SUMS.txt","browser_download_url":"https://github.com/zyyyyynnn/Cairn/releases/download/v{version}/SHA256SUMS.txt"}}
-                ]
-            }}"#
-        );
-        assert!(matches!(
-            release_from_json(&missing_setup),
-            Err(UpdateError::Incomplete)
-        ));
-    }
-
-    #[test]
-    fn untrusted_or_non_https_release_urls_are_rejected() {
-        let version = format!("{}.{}.{}", 1, 2, 3);
-        assert!(
-            validate_release_url(
-                "https://release-assets.githubusercontent.com/assets/CairnSetup.exe"
-            )
-            .is_ok()
-        );
-        for bad in [
-            format!(
-                "http://github.com/zyyyyynnn/Cairn/releases/download/v{version}/CairnSetup.exe"
-            ),
-            "https://example.invalid/CairnSetup.exe".to_string(),
-            "https://evil-github.com/CairnSetup.exe".to_string(),
-            "https://user@github.com/CairnSetup.exe".to_string(),
-            "https://github.com:8443/CairnSetup.exe".to_string(),
-        ] {
-            assert!(
-                matches!(validate_release_url(&bad), Err(UpdateError::Data)),
-                "{bad} must be rejected"
-            );
-        }
-
-        let untrusted_asset = format!(
-            r#"{{
-                "tag_name":"v{version}",
-                "assets":[
-                    {{"name":"CairnSetup.exe","browser_download_url":"https://example.invalid/CairnSetup.exe"}},
-                    {{"name":"SHA256SUMS.txt","browser_download_url":"https://github.com/zyyyyynnn/Cairn/releases/download/v{version}/SHA256SUMS.txt"}}
-                ]
-            }}"#
-        );
-        assert!(matches!(
-            release_from_json(&untrusted_asset),
-            Err(UpdateError::Data)
-        ));
     }
 
     #[test]
@@ -551,8 +440,10 @@ mod tests {
     }
 
     #[tokio::test]
-    #[ignore = "requires network access to the GitHub releases API"]
-    async fn the_update_check_reaches_the_release_api() {
-        let _ = check_latest().await.expect("the release API answers");
+    #[ignore = "requires network access to the GitHub release manifest"]
+    async fn the_update_manifest_reaches_the_release() {
+        let _ = download_app_update(|_, _| {})
+            .await
+            .expect("manifest answered");
     }
 }

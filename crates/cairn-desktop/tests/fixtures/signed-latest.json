@@ -1,0 +1,28 @@
+{
+  "id": "io.github.zyyyyynnn.cairn",
+  "version": "1.0.0",
+  "notes": "notes test\r\n",
+  "platforms": {
+    "windows-x86_64": {
+      "url": "https://github.com/zyyyyynnn/Cairn/releases/download/v0.1.5/Cairn-1.0.0-windows-x86_64.zip",
+      "sha256": "8687aa6d20efe3621c3b689984db0c9adebb383accc870ff9e524f266faba398",
+      "size": 22
+    }
+  },
+  "package": {
+    "version": "0.1.5",
+    "build": 2,
+    "url": "https://github.com/zyyyyynnn/Cairn/releases/download/v0.1.5/cairn-test.nshpkg",
+    "sha256": "5f52fdef6ccc59495019b7d6a919feaea813f1d3197a7f95fb4be0508f6dc8f5",
+    "size": 1722996,
+    "minRuntime": "0.10.1",
+    "requires": {
+      "cairn-native": {
+        "version": "0.1.4"
+      },
+      "nsh-icon": {
+        "version": "0.1.4"
+      }
+    }
+  }
+}

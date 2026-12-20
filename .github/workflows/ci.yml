@@ -94,7 +94,7 @@ jobs:
               crates/cairn-service/Cargo.toml|crates/cairn-service/build.rs) engine=true; bench=true; packaging=true ;;
               crates/cairn-cli/Cargo.toml|crates/cairn-cli/build.rs|crates/cairn-worker/Cargo.toml|crates/cairn-worker/build.rs) engine=true; packaging=true ;;
               crates/cairn-setup/*) packaging=true; desktop_tests=true ;;
-              xtask/src/package.rs|xtask/src/package/*|xtask/src/signing.rs|xtask/src/versioning.rs|xtask/src/lib.rs|crates/cairn-setup-bin/*|crates/cairn-install-guard/*) packaging=true ;;
+              xtask/src/package.rs|xtask/src/package/*|xtask/src/versioning.rs|xtask/src/lib.rs|crates/cairn-setup-bin/*|crates/cairn-install-guard/*) packaging=true ;;
               xtask/Cargo.toml|xtask/build.rs) bench=true; packaging=true; desktop_tests=true ;;
               xtask/src/bench.rs) bench=true; tools=true ;;
               xtask/src/main.rs) bench=true; packaging=true; tools=true; desktop_tests=true ;;

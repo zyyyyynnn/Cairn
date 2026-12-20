@@ -42,8 +42,41 @@ fn main() {
         APP_ID,
         "desktop/nsh.json and crates/cairn-shared/identity.rs must name the same application"
     );
+    let version = env::var("CARGO_PKG_VERSION").expect("package version");
+    assert_eq!(
+        manifest["version"]
+            .as_str()
+            .expect("desktop application version"),
+        version,
+        "desktop/nsh.json version must match the workspace version"
+    );
+    assert!(
+        manifest["build"].is_number(),
+        "desktop/nsh.json must declare the shipped build number"
+    );
+    let updater = manifest["updater"].as_object().expect("updater config");
+    let mut config = serde_json::Map::new();
+    config.insert("id".into(), manifest["id"].clone());
+    config.insert("version".into(), manifest["version"].clone());
+    for key in ["name", "build"] {
+        config.insert(key.into(), manifest[key].clone());
+    }
+    for key in ["github", "publicKey", "channels"] {
+        if let Some(value) = updater.get(key) {
+            config.insert(key.into(), value.clone());
+        }
+    }
+    if let Some(packages) = updater.get("packages") {
+        config.insert("packages".into(), packages.clone());
+    }
     println!("cargo:rustc-env=CAIRN_APP_ID={APP_ID}");
     println!("cargo:rustc-env=CAIRN_SETUP_APP_ID={SETUP_APP_ID}");
+    let out = PathBuf::from(env::var_os("OUT_DIR").unwrap());
+    std::fs::write(
+        out.join("nsh-updater.json"),
+        serde_json::to_vec(&config).expect("serialize updater config"),
+    )
+    .expect("write nsh-updater.json");
 
     let cli = Command::new("nsh")
         .arg("--version")

@@ -286,10 +286,6 @@ jobs:
         with:
           ref: ${{ needs.tag.outputs.tag }}
           persist-credentials: false
-          sparse-checkout: |
-            assets/icons
-            crates/cairn-setup-bin
-            .github/actions/setup-wix
 
       - name: Download release binaries
         uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
@@ -309,15 +305,10 @@ jobs:
         with:
           cache-save: "false"
 
-      - name: Normalize signing mode
-        id: signing-mode
-        shell: pwsh
-        env:
-          CAIRN_SIGNING_RAW: ${{ vars.CAIRN_SIGNING }}
-        run: |
-          $ErrorActionPreference = 'Stop'
-          $mode = $env:CAIRN_SIGNING_RAW.Trim().ToLowerInvariant()
-          "mode=$mode" | Out-File -FilePath $env:GITHUB_OUTPUT -Encoding utf8 -Append
+      - name: Setup Windows Rust environment (NSH)
+        uses: ./.github/actions/setup-windows-rust # zizmor: ignore[self-repository]
+        with:
+          install-nsh: "true"
 
       - name: Package Windows installer
         shell: pwsh
@@ -325,59 +316,85 @@ jobs:
           CAIRN_BIN_DIR: ${{ github.workspace }}\release-bin
           GITHUB_REF_TYPE: tag
           GITHUB_REF_NAME: ${{ needs.tag.outputs.tag }}
-          CAIRN_SIGNING: ${{ steps.signing-mode.outputs.mode }}
-          CAIRN_SIGNTOOL: ${{ vars.CAIRN_SIGNTOOL }}
-          CAIRN_SIGN_TIMESTAMP_URL: ${{ vars.CAIRN_SIGN_TIMESTAMP_URL }}
-          CAIRN_SIGN_THUMBPRINT: ${{ secrets.CAIRN_SIGN_THUMBPRINT }}
         run: |
           $ErrorActionPreference = 'Stop'
           & "$env:GITHUB_WORKSPACE\packager-bin\CairnXtask.exe" package
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
-      - name: Verify Authenticode signatures
-        if: steps.signing-mode.outputs.mode == 'required'
+      - name: Prepare NSH update keys
         shell: pwsh
         env:
-          CAIRN_SIGN_SUBJECT_CONTAINS: ${{ vars.CAIRN_SIGN_SUBJECT_CONTAINS }}
+          NSH_RELEASE_KEY: ${{ secrets.NSH_RELEASE_KEY }}
+          NSH_RELEASE_CERT: ${{ secrets.NSH_RELEASE_CERT }}
+          NSH_UPDATE_KEY: ${{ secrets.NSH_UPDATE_KEY }}
         run: |
           $ErrorActionPreference = 'Stop'
-          $signtool = (Get-Command signtool.exe -ErrorAction SilentlyContinue).Source
-          if (-not $signtool) {
-            $kits = Join-Path ${env:ProgramFiles(x86)} 'Windows Kits\10\bin'
-            $signtool = Get-ChildItem -LiteralPath $kits -Directory |
-              Sort-Object Name -Descending |
-              ForEach-Object { Join-Path $_.FullName 'x64\signtool.exe' } |
-              Where-Object { Test-Path -LiteralPath $_ } |
-              Select-Object -First 1
+          foreach ($name in @('NSH_RELEASE_KEY', 'NSH_RELEASE_CERT', 'NSH_UPDATE_KEY')) {
+            if ([string]::IsNullOrWhiteSpace([Environment]::GetEnvironmentVariable($name))) {
+              throw "$name secret is required to sign the NSH update manifest; see docs/engineering/release.md"
+            }
           }
-          if (-not $signtool) { throw 'signtool.exe not found for signature verification.' }
-          foreach ($file in @('dist\cairn.msi', 'dist\CairnSetup.exe')) {
-            & $signtool verify /pa /v $file
-            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-            $sig = Get-AuthenticodeSignature -LiteralPath $file
-            if ($sig.Status -ne 'Valid') { throw "Signature status for $file is $($sig.Status)." }
-            if ($env:CAIRN_SIGN_SUBJECT_CONTAINS -and $sig.SignerCertificate.Subject -notlike "*$env:CAIRN_SIGN_SUBJECT_CONTAINS*") { throw "Signer for $file does not match CAIRN_SIGN_SUBJECT_CONTAINS." }
+          $keys = Join-Path $env:RUNNER_TEMP 'nsh-keys'
+          New-Item -ItemType Directory -Force -Path $keys | Out-Null
+          [System.IO.File]::WriteAllText((Join-Path $keys 'release.secret'), $env:NSH_RELEASE_KEY.Trim())
+          [System.IO.File]::WriteAllText((Join-Path $keys 'release.cert'), $env:NSH_RELEASE_CERT.Trim())
+          [System.IO.File]::WriteAllText((Join-Path $keys 'update.secret'), $env:NSH_UPDATE_KEY.Trim())
+
+      - name: Publish OTA package and signed manifest
+        id: publish-ota
+        shell: pwsh
+        env:
+          RELEASE_TAG: ${{ needs.tag.outputs.tag }}
+          RELEASE_VERSION: ${{ needs.tag.outputs.version }}
+          RELEASE_NOTES: ${{ needs.tag.outputs.release_notes }}
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $keys = Join-Path $env:RUNNER_TEMP 'nsh-keys'
+          $app = Get-Content -LiteralPath 'desktop\nsh.json' -Raw | ConvertFrom-Json
+          $build = [int64]$app.build
+          $packageName = "$($app.id)-$build.nshpkg"
+          $archiveName = "Cairn-$env:RELEASE_VERSION-windows-x86_64.zip"
+          $notesFile = Join-Path $env:RUNNER_TEMP 'release-notes.md'
+          [System.IO.File]::WriteAllText($notesFile, $env:RELEASE_NOTES + "`n")
+          Copy-Item -LiteralPath 'dist\CairnSetup.exe' -Destination (Join-Path 'dist' $archiveName)
+          $package = Join-Path $env:GITHUB_WORKSPACE "dist\$packageName"
+          Push-Location 'desktop'
+          nsh publish --key (Join-Path $keys 'release.secret') --cert (Join-Path $keys 'release.cert') --app-version $env:RELEASE_VERSION --build $build -o $package
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          Pop-Location
+          nsh update-manifest --entry 'desktop' (Join-Path 'dist' $archiveName) --package $package --notes $notesFile --key (Join-Path $keys 'update.secret') -o 'dist' --base-url "https://github.com/${{ github.repository }}/releases/download/$env:RELEASE_TAG"
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          $rootFile = Join-Path $env:RUNNER_TEMP 'nsh-keys\root.pub'
+          [System.IO.File]::WriteAllText($rootFile, [string]$app.updater.packages.roots[0])
+          nsh verify $package --root $rootFile
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          $manifest = Get-Content -LiteralPath 'dist\latest.json' -Raw | ConvertFrom-Json
+          if ([int64]$manifest.package.build -ne $build -or -not $manifest.platforms.'windows-x86_64') {
+            throw 'Generated latest.json lacks the package build or the windows asset'
           }
+          Add-Content -LiteralPath $env:GITHUB_OUTPUT -Value "package_name=$packageName"
+          Add-Content -LiteralPath $env:GITHUB_OUTPUT -Value "archive_name=$archiveName"
+
       - name: Publish GitHub Release
         shell: pwsh
         env:
           GH_TOKEN: ${{ github.token }}
           RELEASE_TAG: ${{ needs.tag.outputs.tag }}
+          PACKAGE_NAME: ${{ steps.publish-ota.outputs.package_name }}
+          ARCHIVE_NAME: ${{ steps.publish-ota.outputs.archive_name }}
           RELEASE_NOTES: ${{ needs.tag.outputs.release_notes }}
         run: |
           $ErrorActionPreference = 'Stop'
-          foreach ($file in @('dist\CairnSetup.exe', 'dist\cairn.msi', 'dist\SHA256SUMS.txt')) {
+          foreach ($file in @('dist\CairnSetup.exe', 'dist\cairn.msi', 'dist\SHA256SUMS.txt', 'dist\latest.json', 'dist\latest.json.sig', "dist\$env:PACKAGE_NAME", "dist\$env:ARCHIVE_NAME")) {
             if (-not (Test-Path -LiteralPath $file)) {
               throw "Missing release artifact: $file"
             }
           }
           $notesFile = Join-Path $env:RUNNER_TEMP 'release-notes.md'
           [System.IO.File]::WriteAllText($notesFile, $env:RELEASE_NOTES + "`n")
-          gh release create $env:RELEASE_TAG `
-            'dist\CairnSetup.exe' `
-            'dist\cairn.msi' `
-            'dist\SHA256SUMS.txt' `
-            --title $env:RELEASE_TAG `
-            --notes-file $notesFile `
-            --verify-tag
+          $createArgs = @('release', 'create', $env:RELEASE_TAG,
+            'dist\CairnSetup.exe', 'dist\cairn.msi', 'dist\SHA256SUMS.txt',
+            'dist\latest.json', 'dist\latest.json.sig', "dist\$env:PACKAGE_NAME", "dist\$env:ARCHIVE_NAME",
+            '--title', $env:RELEASE_TAG, '--notes-file', $notesFile, '--verify-tag')
+          gh @createArgs
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
