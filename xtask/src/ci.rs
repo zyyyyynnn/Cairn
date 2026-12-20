@@ -109,8 +109,11 @@ pub(crate) fn verify(workspace: &Path, stage: Stage) -> Result<(), String> {
         Stage::Desktop => crate::verify::suite(workspace, Suite::Desktop, false),
         Stage::Wrapper => {
             let exe = env::current_exe().map_err(|err| err.to_string())?;
-            run(Command::new(&exe).args(["forge", "diagnose"]))?;
+            if env::var_os("FORGE_STORE_S3_BUCKET").is_some_and(|value| !value.is_empty()) {
+                forge::Store::Configure.run(workspace)?;
+            }
             run(Command::new(&exe).args(["forge", "test", "-p", "cairn-core"]))?;
+            run(Command::new(&exe).args(["forge", "diagnose"]))?;
             let missing = "cairn-forge-missing-package";
             let output = Command::new(exe)
                 .args(["forge", "build", "-p", missing])

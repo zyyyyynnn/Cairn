@@ -16,20 +16,23 @@ if (!$env:FORGE_STORE) { $env:FORGE_STORE = Join-Path $root 'target/forge/store'
 if (!$env:CARGO_TARGET_DIR) { $env:CARGO_TARGET_DIR = Join-Path $root 'target/forge/target' }
 Push-Location $root
 try {
-    $features = switch ($args[0]) {
+    $features = @(switch ($args[0]) {
         'test-desktop' { '--features'; 'desktop-tests' }
         'bench-query' { '--features'; 'bench' }
         'package' { '--features'; 'package' }
+        'cache' { if ($args -contains '--remote') { '--features'; 'cache' } }
+    })
+    $build = [Diagnostics.ProcessStartInfo]::new((Join-Path $env:FORGE_HOME 'bin/forge.exe'))
+    $build.WorkingDirectory = $root
+    foreach ($name in @($build.Environment.Keys) -like 'FORGE_STORE_S3_*') {
+        [void]$build.Environment.Remove($name)
     }
-    if ($args[0] -eq 'cache' -and $args -contains '--remote') { $features = @('--features', 'cache') }
-    $offline = $env:FORGE_OFFLINE
-    try {
-        $env:FORGE_OFFLINE = '1'
-        & (Join-Path $env:FORGE_HOME 'bin/forge.exe') build --release --no-llvm-fallback --locked -p xtask --bin CairnXtask @features
-        if ($LASTEXITCODE) { exit $LASTEXITCODE }
-    } finally {
-        $env:FORGE_OFFLINE = $offline
+    foreach ($arg in @('build', '--release', '--no-llvm-fallback', '--locked', '-p', 'xtask', '--bin', 'CairnXtask') + $features) {
+        $build.ArgumentList.Add($arg)
     }
+    $compiler = [Diagnostics.Process]::Start($build)
+    $compiler.WaitForExit()
+    if ($compiler.ExitCode) { exit $compiler.ExitCode }
     & (Join-Path $env:CARGO_TARGET_DIR 'release/CairnXtask.exe') @args
     exit $LASTEXITCODE
 } finally {
