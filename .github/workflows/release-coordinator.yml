@@ -176,14 +176,19 @@ jobs:
       - name: Prepare version bump and release notes
         if: steps.plan.outputs.mode == 'prepare_pr'
         env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
           NEXT_VERSION: ${{ steps.plan.outputs.version }}
           NEXT_TAG: ${{ steps.plan.outputs.tag }}
         run: |
           set -euo pipefail
           python3 - <<'PY'
+          import json
           import os
           import re
+          import subprocess
           import sys
+          import tempfile
           from datetime import datetime, timezone
           from pathlib import Path
 
@@ -229,6 +234,45 @@ jobs:
           if replaced != 1:
               sys.exit(f"Expected 1 version replacement in [workspace.package], got {replaced}")
           cargo_path.write_text("".join(updated_cargo), encoding="utf-8")
+
+          nsh_path = Path("desktop/nsh.json")
+          nsh_data = json.loads(nsh_path.read_text(encoding="utf-8"))
+          nsh_data["version"] = next_version
+          repo = os.environ["GH_REPO"]
+          published_build = 0
+          with tempfile.TemporaryDirectory() as tmp:
+              repo_probe = subprocess.run(
+                  ["gh", "api", f"repos/{repo}"],
+                  capture_output=True, text=True, timeout=60,
+              )
+              if repo_probe.returncode != 0:
+                  sys.exit(f"Failed to query repository `{repo}` for the OTA build: {repo_probe.stderr.strip()}")
+              probe = subprocess.run(
+                  ["gh", "api", f"repos/{repo}/releases/latest"],
+                  capture_output=True, text=True, timeout=60,
+              )
+              if probe.returncode != 0:
+                  combined = f"{probe.stdout}\n{probe.stderr}"
+                  if "404" not in combined and "Not Found" not in combined:
+                      sys.exit(f"Failed to query the latest release for the OTA build: {combined.strip()}")
+                  print("No published release found; using desktop/nsh.json.")
+              else:
+                  release = json.loads(probe.stdout)
+                  assets = release.get("assets") or []
+                  if any(isinstance(asset, dict) and asset.get("name") == "latest.json" for asset in assets):
+                      tag = release["tag_name"]
+                      download = subprocess.run(
+                          ["gh", "release", "download", tag, "--repo", repo, "--pattern", "latest.json", "--dir", tmp],
+                          capture_output=True, text=True, timeout=60,
+                      )
+                      if download.returncode != 0:
+                          sys.exit(f"Failed to download latest.json from {tag}: {download.stderr.strip()}")
+                      manifest = json.loads((Path(tmp) / "latest.json").read_text(encoding="utf-8"))
+                      published_build = int(manifest.get("package", {}).get("build", 0))
+                  else:
+                      print(f"Latest release {release.get('tag_name')} has no latest.json; using desktop/nsh.json.")
+          nsh_data["build"] = max(int(nsh_data.get("build", 0)), published_build) + 1
+          nsh_path.write_text(json.dumps(nsh_data, indent=2) + "\n", encoding="utf-8")
 
           head = text[:unreleased_match.end()].rstrip("\r\n")
           tail_part = f"\n\n{tail.lstrip()}" if tail.strip() else "\n"
@@ -307,6 +351,7 @@ jobs:
             Cargo.toml
             Cargo.lock
             CHANGELOG.md
+            desktop/nsh.json
           branch: release/prepare
           base: main
           delete-branch: true
