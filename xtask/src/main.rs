@@ -30,7 +30,7 @@ mod visibility;
 
 use clap::{Parser, Subcommand};
 use std::path::{Path, PathBuf};
-use std::process::ExitCode;
+use std::process::{Command, ExitCode};
 use std::time::Instant;
 use xtask::output::{
     Cell, OutputMode, StepRecord, StepStatus, Table, TableFooter, finish_check_report,
@@ -61,8 +61,11 @@ fn parse_property_ratio(value: &str) -> Result<f64, String> {
 
 #[derive(Subcommand)]
 enum Commands {
+    /// Manage Forge's local store and Cloudflare R2
+    #[command(subcommand)]
+    Cache(forge::Store),
     /// Exercise mutations with the Forge compiler
-    Mutants,
+    Mutants(ci::Mutants),
     /// Resolve documentation-only PR changes from the checked-out merge
     ClassifyChanges,
     /// Run a verification stage locally or on a Windows runner
@@ -71,15 +74,11 @@ enum Commands {
     CiRelease {
         #[arg(long)]
         smoke: bool,
-        #[arg(long, conflicts_with = "smoke")]
-        build_only: bool,
     },
     /// Inspect the packaged release and exercise the installed programs
     SmokeRelease,
-    /// List Forge identities for the reference comparison
-    Inventory { group: test_groups::Group },
-    /// Print the package and feature selection for reference inventory tools
-    TestGroups { group: Option<test_groups::Group> },
+    /// Export the nextest reference for comparison with Forge JUnit
+    CiReference { suite: test_groups::Suite },
     /// Run all fast repository gates (check-i18n, check-size, check-tests, check-comments, check-docs, check-hygiene, version governance, check-changelog)
     Check {
         /// The workspace root to check.
@@ -93,26 +92,7 @@ enum Commands {
         fail_fast: bool,
     },
     /// Run the local pre-commit verification sequence.
-    Verify {
-        /// The workspace root to verify.
-        #[arg(default_value = ".")]
-        workspace: PathBuf,
-        /// Limit clippy and tests to a package; may be repeated.
-        #[arg(short = 'p', long = "package", value_name = "PKG")]
-        packages: Vec<String>,
-        /// Continue after a failed top-level command.
-        #[arg(long, default_value_t = false)]
-        keep_going: bool,
-        /// Skip test execution.
-        #[arg(long, default_value_t = false)]
-        skip_tests: bool,
-        /// Use Cargo for the worker build and tests, with nextest when available.
-        #[arg(long, default_value_t = false)]
-        cargo: bool,
-        /// Show individual passing tests instead of concise summary output.
-        #[arg(short = 'v', long, default_value_t = false)]
-        verbose: bool,
-    },
+    Verify(verify::Options),
     /// Check that every locale pair is aligned, and that the code reading them agrees
     CheckI18n {
         /// The workspace root that holds the crates.
@@ -545,6 +525,16 @@ fn finish_standalone(
     }
 }
 
+fn run(command: &mut Command) -> Result<(), String> {
+    let name = command.get_program().to_string_lossy().into_owned();
+    let status = command.status().map_err(|err| format!("{name}: {err}"))?;
+    if status.success() {
+        Ok(())
+    } else {
+        Err(format!("{name} exited with {status}"))
+    }
+}
+
 fn main() -> ExitCode {
     let cli = Cli::parse();
     let mode = OutputMode::from_env();
@@ -553,26 +543,10 @@ fn main() -> ExitCode {
         .parent()
         .expect("workspace root");
     match cli.command {
-        Commands::Mutants => finish_standalone(mode, "mutants", Some(root), ci::mutants(root)),
-        Commands::Inventory { group } => finish_standalone(
-            mode,
-            "inventory",
-            Some(root),
-            forge::command(root, "test").and_then(|mut cmd| {
-                ci::run(cmd.args(["--include-ignored", "--list"]).args(group.args()))
-            }),
-        ),
-        Commands::TestGroups { group } => {
-            if let Some(group) = group {
-                for arg in group.args() {
-                    println!("{arg}")
-                }
-            } else {
-                for group in test_groups::Group::ALL {
-                    println!("{}", group.name())
-                }
-            }
-            ExitCode::SUCCESS
+        Commands::Cache(action) => finish_standalone(mode, "cache", Some(root), action.run(root)),
+        Commands::Mutants(args) => finish_standalone(mode, "mutants", Some(root), args.run(root)),
+        Commands::CiReference { suite } => {
+            finish_standalone(mode, "ci-reference", Some(root), ci::reference(root, suite))
         }
         Commands::ClassifyChanges => finish_standalone(
             mode,
@@ -583,12 +557,9 @@ fn main() -> ExitCode {
         Commands::CiVerify { stage } => {
             finish_standalone(mode, "ci-verify", Some(root), ci::verify(root, stage))
         }
-        Commands::CiRelease { smoke, build_only } => finish_standalone(
-            mode,
-            "ci-release",
-            Some(root),
-            ci::release(root, smoke, build_only),
-        ),
+        Commands::CiRelease { smoke } => {
+            finish_standalone(mode, "ci-release", Some(root), ci::release(root, smoke))
+        }
         Commands::SmokeRelease => {
             finish_standalone(mode, "smoke-release", Some(root), ci::smoke_release(root))
         }
@@ -603,15 +574,8 @@ fn main() -> ExitCode {
                 ExitCode::FAILURE
             }
         }
-        Commands::Verify {
-            workspace,
-            packages,
-            keep_going,
-            skip_tests,
-            cargo,
-            verbose,
-        } => {
-            if verify::run(workspace, packages, keep_going, skip_tests, cargo, verbose) {
+        Commands::Verify(options) => {
+            if verify::run(options) {
                 ExitCode::SUCCESS
             } else {
                 ExitCode::FAILURE

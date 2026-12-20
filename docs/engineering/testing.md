@@ -4,7 +4,7 @@
 
 | 命令 | 用途 |
 | --- | --- |
-| `./scripts/xtask.ps1 verify` | 检查格式、仓库门禁和 Clippy 警告，运行工作区测试。选中 `cairn-service` 时先构建 `CairnWorker`。 |
+| `./scripts/xtask.ps1 verify` | 检查格式、仓库门禁和 Clippy。全量验证与 CI 共用引擎和桌面测试、查询基准及绑定检查。 |
 | `./scripts/xtask.ps1 test-desktop` | 默认运行无窗口夹具。分层命令见[桌面验证](frontend.md)。 |
 | `./scripts/xtask.ps1 check` | 运行全部 8 项轻量门禁（`--fail-fast` 首错即停；`--docs-only` 仅文档相关门禁）。 |
 | `forge doc --release --locked --no-llvm-fallback --workspace --all-features --no-deps` | `RUSTDOCFLAGS=-D warnings` 零警告。 |
@@ -35,10 +35,11 @@ $env:FORGE_HOME = ./scripts/install-forge.ps1
 ./scripts/xtask.ps1 ci-verify engine
 ./scripts/xtask.ps1 ci-verify desktop
 ./scripts/xtask.ps1 ci-verify ui
+./scripts/xtask.ps1 ci-verify windows
 ./scripts/xtask.ps1 ci-release --smoke
 ```
 
-[CI](../../.github/workflows/ci.yml) 与本地共享以上命令。工程门禁运行格式、依赖策略、Clippy 和 Rustdoc。引擎阶段包含服务、工具测试与查询基准。桌面原生测试包含安装预览功能，正式安装器单独构建。[清单对拍](../../.github/workflows/forge.yml) 按二进制标识和用例名比较 Forge 与 nextest。
+[CI](../../.github/workflows/ci.yml) 与本地共享以上命令。工程门禁运行格式、依赖策略、Clippy 和 Rustdoc。引擎阶段包含服务、工具测试与查询基准。桌面原生测试包含安装预览功能，正式安装器单独构建。[清单对拍](../../.github/workflows/forge.yml) 按二进制标识和用例名比较 Forge 实际执行的 JUnit 与 nextest 清单。
 
 ## 2. 测试分层与规则
 
@@ -57,7 +58,7 @@ $env:FORGE_HOME = ./scripts/install-forge.ps1
 ```powershell
 New-Item -ItemType Directory -Force scratch | Out-Null
 git diff origin/main --output=scratch/changes.diff
-cargo mutants -p cairn-core -p cairn-ntfs --exclude crates/cairn-ntfs/src/volume.rs --exclude crates/cairn-ntfs/src/file_id.rs --exclude crates/cairn-ntfs/src/volume_identity.rs --in-diff scratch/changes.diff
+./scripts/xtask.ps1 mutants --in-diff scratch/changes.diff
 ```
 
 ## 二进制夹具偏移

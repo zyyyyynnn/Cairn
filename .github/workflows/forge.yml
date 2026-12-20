@@ -1,76 +1,35 @@
-name: Forge Validation
+name: Forge reference
 
 on:
-  pull_request:
-    paths:
-      - Cargo.toml
-      - Cargo.lock
-      - .cargo/config.toml
-      - rust-toolchain.toml
-      - forge-toolchain.toml
-      - scripts/xtask.ps1
-      - crates/**
-      - desktop/ext/**
-      - xtask/**
-      - .github/workflows/forge.yml
-      - .github/workflows/ci.yml
-      - .github/workflows/release.yml
-      - .github/actions/setup-windows-rust/action.yml
-      - .github/actions/cargo-cache/**
-      - .github/actions/cargo-cache-save/**
-      - .github/actions/r2-cache/**
-      - .github/actions/sccache-stats/**
-      - tools/xtask/**
-      - scripts/install-xtask.ps1
-      - scripts/install-forge.ps1
-      - scripts/forge-validation.ps1
-  workflow_dispatch:
+  workflow_call:
+    secrets:
+      FORGE_STORE_S3_BUCKET:
+        required: false
+      FORGE_STORE_S3_ENDPOINT:
+        required: false
+      FORGE_STORE_S3_ACCESS_KEY_ID:
+        required: false
+      FORGE_STORE_S3_SECRET_ACCESS_KEY:
+        required: false
+      FORGE_STORE_S3_SESSION_TOKEN:
+        required: false
 
 permissions:
   contents: read
 
-concurrency:
-  group: ${{ github.workflow }}-${{ github.event_name == 'pull_request' && format('pr-{0}', github.event.pull_request.number) || format('{0}-{1}', github.event_name, github.sha) }}
-  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
-
 jobs:
-  inventory:
-    name: ${{ matrix.stage }} / ${{ matrix.backend }}
+  reference:
+    name: Nextest / ${{ matrix.stage }}
     strategy:
       fail-fast: false
       matrix:
         include:
-          - stage: Engine
-            backend: Cargo
-            slot: windows-nextest-engine
-          - stage: Engine
-            backend: Forge
-            slot: windows-test-engine
-          - stage: Service
-            backend: Cargo
-            slot: windows-nextest-service
-          - stage: Service
-            backend: Forge
-            slot: windows-test-service-worker
-          - stage: Tooling
-            backend: Cargo
-            slot: windows-nextest-tooling
-          - stage: Tooling
-            backend: Forge
-            slot: windows-test-tooling
-          - stage: Desktop
-            backend: Cargo
-            slot: windows-nextest-desktop
-          - stage: Desktop
-            backend: Forge
-            slot: windows-test-desktop
+          - stage: engine
+          - stage: desktop
     runs-on: windows-latest
-    timeout-minutes: 25
+    timeout-minutes: 7
     env:
-      CARGO_INCREMENTAL: "0"
-      CARGO_HTTP_MULTIPLEXING: "false"
       STAGE: ${{ matrix.stage }}
-      BACKEND: ${{ matrix.backend }}
     steps:
       - name: Checkout repository
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
@@ -80,56 +39,22 @@ jobs:
       - name: Setup Windows Rust environment
         uses: ./.github/actions/setup-windows-rust # zizmor: ignore[self-repository]
         with:
-          install-nextest: ${{ matrix.backend == 'Cargo' }}
-          install-nsh: ${{ matrix.stage == 'Desktop' }}
-      - name: Restore validation artifacts
-        uses: ./.github/actions/cargo-cache # zizmor: ignore[self-repository]
-        with:
-          shared-key: ${{ matrix.slot }}
-          enable-sccache: "false"
-          save-cache: ${{ matrix.backend != 'Forge' }}
-          r2-bucket: ${{ secrets.KACHE_R2_BUCKET }}
-          r2-endpoint: ${{ secrets.KACHE_R2_ENDPOINT }}
-          r2-access-key-id: ${{ secrets.KACHE_R2_ACCESS_KEY_ID }}
-          r2-secret-access-key: ${{ secrets.KACHE_R2_SECRET_ACCESS_KEY }}
+          install-nextest: "true"
+          install-nsh: ${{ matrix.stage == 'desktop' }}
       - name: Collect test identities
-        run: ./scripts/forge-validation.ps1 -Stage $env:STAGE -Inventory $env:BACKEND
+        run: ./scripts/xtask.ps1 ci-reference $env:STAGE
       - name: Upload test inventory
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         with:
-          name: inventory-${{ matrix.stage }}-${{ matrix.backend }}
-          path: ${{ runner.temp }}/${{ matrix.stage }}.${{ matrix.backend }}.tests
+          name: parity-reference-${{ matrix.stage }}
+          path: reports/*.json
           if-no-files-found: error
           retention-days: 1
 
-      - name: Save Cargo cache
-        if: success()
-        uses: ./.github/actions/cargo-cache-save # zizmor: ignore[self-repository]
-        with:
-          r2-bucket: ${{ secrets.KACHE_R2_BUCKET }}
-          r2-endpoint: ${{ secrets.KACHE_R2_ENDPOINT }}
-          r2-access-key-id: ${{ secrets.KACHE_R2_ACCESS_KEY_ID }}
-          r2-secret-access-key: ${{ secrets.KACHE_R2_SECRET_ACCESS_KEY }}
-      - name: Report sccache stats
-        if: always()
-        uses: ./.github/actions/sccache-stats # zizmor: ignore[self-repository]
-
   support:
-    name: ${{ matrix.stage }} / Forge
-    strategy:
-      fail-fast: false
-      matrix:
-        include:
-          - stage: Wrapper
-            slot: windows-forge-wrapper
-          - stage: Release
-            slot: windows-forge-release-preflight
+    name: Wrapper / Forge
     runs-on: windows-latest
-    timeout-minutes: 25
-    env:
-      CARGO_INCREMENTAL: "0"
-      CARGO_HTTP_MULTIPLEXING: "false"
-      STAGE: ${{ matrix.stage }}
+    timeout-minutes: 7
     steps:
       - name: Checkout repository
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
@@ -138,66 +63,12 @@ jobs:
           fetch-depth: 2
       - name: Setup Windows Rust environment
         uses: ./.github/actions/setup-windows-rust # zizmor: ignore[self-repository]
-        with:
-          install-nextest: ${{ matrix.stage == 'Wrapper' }}
-          install-nsh: ${{ matrix.stage == 'Release' }}
-      - name: Restore validation artifacts
-        uses: ./.github/actions/cargo-cache # zizmor: ignore[self-repository]
-        with:
-          shared-key: ${{ matrix.slot }}
-          enable-sccache: "false"
-          r2-bucket: ${{ secrets.KACHE_R2_BUCKET }}
-          r2-endpoint: ${{ secrets.KACHE_R2_ENDPOINT }}
-          r2-access-key-id: ${{ secrets.KACHE_R2_ACCESS_KEY_ID }}
-          r2-secret-access-key: ${{ secrets.KACHE_R2_SECRET_ACCESS_KEY }}
-      - name: Validate development commands and test parity
-        if: matrix.stage == 'Wrapper'
-        run: ./scripts/forge-validation.ps1 -Stage Wrapper
-      - name: Build the optimized release graph
-        if: matrix.stage == 'Release'
-        run: ./scripts/forge-validation.ps1 -Stage Release
-
-      - name: Save Cargo cache
-        if: success()
-        uses: ./.github/actions/cargo-cache-save # zizmor: ignore[self-repository]
-        with:
-          r2-bucket: ${{ secrets.KACHE_R2_BUCKET }}
-          r2-endpoint: ${{ secrets.KACHE_R2_ENDPOINT }}
-          r2-access-key-id: ${{ secrets.KACHE_R2_ACCESS_KEY_ID }}
-          r2-secret-access-key: ${{ secrets.KACHE_R2_SECRET_ACCESS_KEY }}
-      - name: Report sccache stats
-        if: always()
-        uses: ./.github/actions/sccache-stats # zizmor: ignore[self-repository]
-
-  compare:
-    name: Forge development path
-    needs: [inventory, support]
-    if: always() && !cancelled()
-    runs-on: ubuntu-latest
-    timeout-minutes: 5
-    steps:
-      - name: Require successful validation jobs
+      - name: Validate Forge wrapper
         env:
-          INVENTORY_RESULT: ${{ needs.inventory.result }}
-          SUPPORT_RESULT: ${{ needs.support.result }}
-        run: |
-          set -euo pipefail
-          if [[ "$INVENTORY_RESULT" != "success" || "$SUPPORT_RESULT" != "success" ]]; then
-            echo "Inventory validation: $INVENTORY_RESULT; support validation: $SUPPORT_RESULT."
-            exit 1
-          fi
-      - name: Download test inventories
-        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
-        with:
-          pattern: inventory-*
-          merge-multiple: true
-          path: inventories
-      - name: Compare test identities
-        working-directory: inventories
-        run: |
-          set -euo pipefail
-          for stage in Engine Service Tooling Desktop; do
-            test -s "$stage.Cargo.tests"
-            diff -u "$stage.Cargo.tests" "$stage.Forge.tests"
-            echo "$stage matched $(wc -l < "$stage.Cargo.tests") tests" | tee -a "$GITHUB_STEP_SUMMARY"
-          done
+          FORGE_STORE_S3_BUCKET: ${{ secrets.FORGE_STORE_S3_BUCKET }}
+          FORGE_STORE_S3_ENDPOINT: ${{ secrets.FORGE_STORE_S3_ENDPOINT }}
+          FORGE_STORE_S3_ACCESS_KEY_ID: ${{ secrets.FORGE_STORE_S3_ACCESS_KEY_ID }}
+          FORGE_STORE_S3_SECRET_ACCESS_KEY: ${{ secrets.FORGE_STORE_S3_SECRET_ACCESS_KEY }}
+          FORGE_STORE_S3_SESSION_TOKEN: ${{ secrets.FORGE_STORE_S3_SESSION_TOKEN }}
+          FORGE_STORE_S3_READ_ONLY: "true"
+        run: ./scripts/xtask.ps1 ci-verify wrapper

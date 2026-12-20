@@ -646,23 +646,6 @@ mod tests {
         .expect("testing doc");
         fs::create_dir_all(root.join(".github/workflows")).expect("ci dir");
         fs::create_dir_all(root.join("scripts")).expect("scripts dir");
-        fs::create_dir_all(root.join("tools/xtask")).expect("xtask tool dir");
-        let stub = b"xtask-stub";
-        let hash = {
-            use sha2::{Digest, Sha256};
-            let digest = Sha256::digest(stub);
-            let mut out = String::new();
-            for byte in digest {
-                out.push_str(&format!("{byte:02x}"));
-            }
-            out
-        };
-        fs::write(root.join("tools/xtask/CairnXtask.exe"), stub).expect("xtask stub");
-        fs::write(
-            root.join("scripts/install-xtask.ps1"),
-            format!("$sha256 = '{hash}'\n"),
-        )
-        .expect("xtask installer");
         fs::write(root.join(".github/workflows/ci.yml"), "name: CI\n").expect("ci");
         fs::write(
             root.join(".github/workflows/forge.yml"),
@@ -1280,6 +1263,20 @@ if ($tests -match 'hardware_round_trip') { Write-Host $tests }
     }
 
     #[test]
+    fn read_only_cache_consumers_cannot_publish_archives() {
+        let consumer = concat!(
+            "jobs:\n  build:\n    steps:\n",
+            "      - uses: ./.github/actions/cargo-cache\n",
+            "        with:\n          save-cache: \"false\"\n          enable-sccache: \"false\"\n",
+        );
+        assert!(cache_action_pairing_violations(&[(CI_WORKFLOW_DOC, consumer)]).is_empty());
+        let writer = format!("{consumer}      - uses: ./.github/actions/cargo-cache-save\n");
+        let violations = cache_action_pairing_violations(&[(CI_WORKFLOW_DOC, &writer)]);
+        assert_eq!(violations.len(), 1);
+        assert!(violations[0].contains("read-only"));
+    }
+
+    #[test]
     fn cargo_cache_restore_requires_explicit_save_and_stats_steps() {
         let valid = concat!(
             "jobs:\n",
@@ -1644,25 +1641,13 @@ if ($tests -match 'hardware_round_trip') { Write-Host $tests }
     }
 
     #[test]
-    fn xtask_binary_checksum_must_match_installer_pin() {
+    fn precompiled_xtask_cannot_replace_the_workspace_source() {
         let temp = tempfile::tempdir().expect("tempdir");
         seed_valid_workspace(temp.path());
-        fs::write(temp.path().join("tools/xtask/CairnXtask.exe"), b"tampered")
-            .expect("tamper binary");
-        let err = check_hygiene_summary(temp.path()).expect_err("checksum drift must fail");
-        assert!(err.contains("does not match pinned checksum"), "{err}");
-        let temp = tempfile::tempdir().expect("tempdir");
-        seed_valid_workspace(temp.path());
-        fs::write(
-            temp.path().join("scripts/install-xtask.ps1"),
-            "# no checksum pin\n",
-        )
-        .expect("remove checksum pin");
-        let err = check_hygiene_summary(temp.path()).expect_err("missing pin must fail");
-        assert!(
-            err.contains("missing 64-character lowercase SHA-256 pin"),
-            "{err}"
-        );
+        fs::create_dir_all(temp.path().join("tools/xtask")).expect("tool path");
+        fs::write(temp.path().join("tools/xtask/CairnXtask.exe"), b"stub").expect("binary");
+        let err = check_hygiene_summary(temp.path()).expect_err("binary bypassed source");
+        assert!(err.contains("use the workspace xtask source"), "{err}");
     }
 
     #[test]

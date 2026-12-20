@@ -12,19 +12,37 @@ pub(crate) enum Group {
     Desktop,
 }
 
-impl Group {
-    pub(crate) const ALL: [Self; 4] = [Self::Engine, Self::Service, Self::Tooling, Self::Desktop];
+#[derive(Clone, Copy, Debug, PartialEq, Eq, ValueEnum)]
+pub(crate) enum Suite {
+    Engine,
+    Desktop,
+}
+
+impl Suite {
+    pub(crate) fn groups(self) -> &'static [Group] {
+        match self {
+            Self::Engine => &[Group::Engine, Group::Service, Group::Tooling],
+            Self::Desktop => &[Group::Desktop],
+        }
+    }
+
+    pub(crate) fn args(self) -> Vec<&'static str> {
+        self.groups()
+            .iter()
+            .flat_map(|group| group.args())
+            .collect()
+    }
 
     pub(crate) fn name(self) -> &'static str {
         match self {
             Self::Engine => "engine",
-            Self::Service => "service",
-            Self::Tooling => "tooling",
             Self::Desktop => "desktop",
         }
     }
+}
 
-    pub(crate) fn packages(self) -> &'static [&'static str] {
+impl Group {
+    fn packages(self) -> &'static [&'static str] {
         match self {
             Self::Engine => &[
                 "cairn-protocol",
@@ -86,7 +104,10 @@ mod tests {
             })
             .collect();
         let mut seen = BTreeSet::new();
-        for group in Group::ALL {
+        for group in [Suite::Engine, Suite::Desktop]
+            .into_iter()
+            .flat_map(Suite::groups)
+        {
             for &name in group.packages() {
                 assert!(seen.insert(name.to_owned()), "duplicate package {name}");
             }

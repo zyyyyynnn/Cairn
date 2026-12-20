@@ -850,7 +850,8 @@ fn real_signed_package_builds_signed_msi_and_setup() {
 #[ignore = "requires WiX 7, mt.exe, and release binaries in the release directory"]
 fn real_package_builds_msi_and_setup() {
     let temp_dir = tempfile::tempdir().expect("tempdir");
-    let dist = temp_dir.path().join("dist");
+    let dist = std::env::var_os("CAIRN_PACKAGE_TEST_OUTPUT")
+        .map_or_else(|| temp_dir.path().join("dist"), PathBuf::from);
     fs::create_dir_all(&dist).expect("create dist");
     run_package(&dist).expect("real packaging");
 

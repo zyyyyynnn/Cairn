@@ -2,9 +2,10 @@
 // Copyright (c) 2026 Cairn Contributors
 // SPDX-License-Identifier: Apache-2.0
 
-use crate::{forge, gates, gates_table};
+use crate::{forge, gates, gates_table, run as execute, test_groups::Suite};
 use std::env;
 use std::ffi::OsString;
+use std::fs;
 use std::io::{self, Write};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
@@ -107,7 +108,7 @@ fn verify_forge_test_args(packages: &[String], verbose: bool) -> Vec<String> {
         .iter()
         .chain(forge::TEST)
         .chain(forge::RELEASE)
-        .map(|s| s.to_string())
+        .map(ToString::to_string)
         .collect();
     if verbose {
         args.push("--no-capture".to_string());
@@ -151,14 +152,94 @@ fn has_cargo_nextest(workspace: &Path) -> bool {
         .is_ok_and(|status| status.success())
 }
 
-pub(crate) fn run(
+fn test(workspace: &Path, suite: Suite, verbose: bool) -> Result<(), String> {
+    let reports = workspace.join("reports");
+    fs::create_dir_all(&reports).map_err(|err| err.to_string())?;
+    let mut test = forge::command(workspace, "test")?;
+    if verbose {
+        test.arg("--no-capture");
+    }
+    execute(
+        test.arg("--junit")
+            .arg(reports.join(format!("{}.xml", suite.name())))
+            .args(suite.args()),
+    )
+}
+
+pub(crate) fn suite(workspace: &Path, suite: Suite, verbose: bool) -> Result<(), String> {
+    match suite {
+        Suite::Engine => {
+            execute(forge::command(workspace, "build")?.args([
+                "-p",
+                "cairn-worker",
+                "-p",
+                "xtask",
+                "--features",
+                "xtask/bench",
+                "--bins",
+            ]))?;
+            let bench = xtask::target_dir(workspace).join("release/CairnXtask.exe");
+            execute(
+                Command::new(bench)
+                    .current_dir(workspace)
+                    .args(["bench-query", "--check"]),
+            )?;
+            test(workspace, suite, verbose)
+        }
+        Suite::Desktop => {
+            test(workspace, suite, verbose)?;
+            execute(
+                Command::new("nsh")
+                    .current_dir(workspace.join("desktop"))
+                    .env("CARGO", "forge")
+                    .env_remove("CARGO_TARGET_DIR")
+                    .arg("check"),
+            )
+        }
+    }
+}
+
+#[derive(clap::Args, Default)]
+pub(crate) struct Options {
+    /// The workspace root to verify.
+    #[arg(default_value = ".")]
     workspace: PathBuf,
+    /// Limit clippy and tests to a package; may be repeated.
+    #[arg(short = 'p', long = "package", value_name = "PKG")]
     packages: Vec<String>,
+    /// Continue after a failed top-level command.
+    #[arg(long, default_value_t = false)]
     keep_going: bool,
+    /// Skip test execution.
+    #[arg(long, default_value_t = false)]
     skip_tests: bool,
-    force_cargo: bool,
+    /// Use Cargo for the worker build and tests, with nextest when available.
+    #[arg(long, default_value_t = false)]
+    cargo: bool,
+    /// Show individual passing tests instead of concise summary output.
+    #[arg(short = 'v', long, default_value_t = false)]
     verbose: bool,
-) -> bool {
+}
+
+pub(crate) fn checks(workspace: &Path) -> Result<(), String> {
+    run(Options {
+        workspace: workspace.to_owned(),
+        skip_tests: true,
+        ..Options::default()
+    })
+    .then_some(())
+    .ok_or_else(|| "Rust checks failed".to_string())
+}
+
+pub(crate) fn run(options: Options) -> bool {
+    let Options {
+        workspace,
+        packages,
+        keep_going,
+        skip_tests,
+        cargo: force_cargo,
+        verbose,
+    } = options;
     let mode = OutputMode::from_env();
     let scope_label = if packages.is_empty() {
         "workspace".to_string()
@@ -166,8 +247,9 @@ pub(crate) fn run(
         packages.join(", ")
     };
     print_title(mode, "Cairn Verify", Some(&scope_label));
-    let prebuild_worker = !skip_tests && service_tests_selected(&packages);
-    let total = 3 + usize::from(!skip_tests) + usize::from(prebuild_worker);
+    let suites = packages.is_empty() && !skip_tests && !force_cargo;
+    let prebuild_worker = !skip_tests && !suites && service_tests_selected(&packages);
+    let total = 3 + usize::from(!skip_tests) + usize::from(prebuild_worker || suites);
     let mut runner = StepRunner::new(mode, total);
 
     let forge_home = if !force_cargo {
@@ -251,7 +333,7 @@ pub(crate) fn run(
         "warnings".to_string(),
     ]);
     if forge_home.is_some() {
-        clippy_args.splice(1..1, forge::RELEASE.iter().map(|s| s.to_string()));
+        clippy_args.splice(1..1, forge::RELEASE.iter().map(ToString::to_string));
     }
     let clippy_repro = format!(
         "{} {}",
@@ -271,18 +353,29 @@ pub(crate) fn run(
         return runner.finish();
     }
 
+    if suites {
+        for selection in [Suite::Engine, Suite::Desktop] {
+            let name = selection.name();
+            let tests = runner.run_step(
+                name,
+                "Forge tests passed",
+                Some(format!("./scripts/xtask.ps1 ci-verify {name}")),
+                || suite(&workspace, selection, verbose),
+            );
+            if tests.is_err() && !keep_going {
+                break;
+            }
+        }
+        return runner.finish();
+    }
     if prebuild_worker {
         let prebuild = if let Some(home) = &forge_home {
-            let args = vec![
-                "build".to_string(),
-                "--release".to_string(),
-                "--locked".to_string(),
-                "--no-llvm-fallback".to_string(),
-                "-p".to_string(),
-                "cairn-worker".to_string(),
-                "--bin".to_string(),
-                "CairnWorker".to_string(),
-            ];
+            let args: Vec<_> = ["build"]
+                .iter()
+                .chain(forge::RELEASE)
+                .chain(&["-p", "cairn-worker", "--bin", "CairnWorker"])
+                .map(ToString::to_string)
+                .collect();
             let repro = format!("forge {}", args.join(" "));
             runner.run_step(
                 "worker-prebuild",

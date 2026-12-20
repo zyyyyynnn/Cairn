@@ -33,13 +33,17 @@ try {
     if (Test-Path -LiteralPath $report) { Remove-Item -LiteralPath $report }
 }
 $msi = (Resolve-Path (Join-Path $Dist 'cairn.msi')).Path
-$unpack = Join-Path $BinDir ("msi-image-" + [guid]::NewGuid().ToString('N'))
-$install = Start-Process msiexec.exe -WindowStyle Hidden -Wait -PassThru -ArgumentList "/a `"$msi`" /qn TARGETDIR=`"$unpack`""
-if ($install.ExitCode) { throw "MSI extraction failed: $($install.ExitCode)" }
-foreach ($name in $names) {
-    if ($name -notin 'CairnInstallGuard','CairnSetup' -and !(Get-ChildItem $unpack -Recurse -Filter "$name.exe")) {
-        throw "Missing MSI payload: $name"
+$unpack = [IO.Directory]::CreateTempSubdirectory('cairn-msi-').FullName
+try {
+    $install = Start-Process msiexec.exe -WindowStyle Hidden -Wait -PassThru -ArgumentList "/a `"$msi`" /qn TARGETDIR=`"$unpack`""
+    if ($install.ExitCode) { throw "MSI extraction failed: $($install.ExitCode)" }
+    foreach ($name in $names) {
+        if ($name -notin 'CairnInstallGuard','CairnSetup' -and !(Get-ChildItem $unpack -Recurse -Filter "$name.exe")) {
+            throw "Missing MSI payload: $name"
+        }
     }
+} finally {
+    Remove-Item -LiteralPath $unpack -Recurse -Force
 }
 if ((Get-Item -LiteralPath (Join-Path $Dist 'CairnSetup.exe')).VersionInfo.FileVersion -ne $version) { throw 'Unexpected setup bootstrapper version' }
 if ($env:CAIRN_SIGNING -eq 'required') {

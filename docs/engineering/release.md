@@ -30,17 +30,15 @@
 | [ci.yml](../../.github/workflows/ci.yml) | `pull_request`、`merge_group`、`workflow_dispatch`、主线锁文件/工具链 `push` | 门禁、静态检查、测试、基准与安装包预检。 |
 | [release-coordinator.yml](../../.github/workflows/release-coordinator.yml) | 主线触及 `CHANGELOG.md` / `Cargo.toml`、`workflow_dispatch` | 维护发版 PR（分支 `release/prepare`）与注解 Tag 推送。 |
 | [release.yml](../../.github/workflows/release.yml) | `v*.*.*` Tag `push`、`workflow_dispatch` | 校验 Tag 一致性、发布构建并上传 Release 产物。 |
-| [cache-gc.yml](../../.github/workflows/cache-gc.yml) | 每日定时、`workflow_dispatch` | 保活 R2 槽位、按最后修改时间回收 `sccache` 并清理已关闭 PR 缓存。 |
+| [cache-gc.yml](../../.github/workflows/cache-gc.yml) | 每日定时、`workflow_dispatch` | 按全桶预算回收 Forge 缓存并清理已关闭 PR 缓存。 |
 | [mutants.yml](../../.github/workflows/mutants.yml) | `workflow_dispatch` | 按需变异测试。 |
-| [forge.yml](../../.github/workflows/forge.yml) | 影响 Rust/Forge 构建或测试清单的 `pull_request`、`workflow_dispatch` | 验证开发命令、完整发布构建及[测试清单一致性](testing.md)。 |
+| [forge.yml](../../.github/workflows/forge.yml) | 由 PR 工作流调用 | 验证开发命令及[测试清单一致性](testing.md)。 |
 
 [CI](../../.github/workflows/ci.yml) 和发布使用同一套 `release` 编译配置。`ci-release --smoke` 构建 7 个程序并打包，随后校验版本资源、命令行入口、Worker 提取和 MSI 内容。
 
-Windows 作业用[预编译工具](../../tools/xtask/README.md)并行恢复 Cargo 元数据和 crate 分片。只有全部分片匹配锁文件且覆盖 Windows 全特性依赖时，根工作区才自动启用离线模式。NSH 独立解析生成的工作区。缓存仅在构建成功后写入，非主线分支手动运行 CI 时只读访问 R2。
+本地和 CI 通过 `./scripts/xtask.ps1` 构建工作区工具。引导只使用 Forge 本地 store，业务构建通过 `FORGE_STORE_S3_*` 接入 R2。PR 只读，main 和发布标签使用受保护环境的读写凭据。用 `cache configure` 检查远端访问，`cache status` 查看本地用量。
 
-GC 仅续期登记的目标缓存。对同名且依赖锁、编译配置和目标目录匹配的两份缓存，优先续期 main 副本，PR 副本保留至生命周期到期。
-
-sccache 启动前按全桶用量决定是否允许写入。达到 8 GB 或清单读取失败时只读，已启动的并发作业仍可继续写入。每日 GC 先清理超过 14 天的编译缓存，再从最早修改的对象开始回收到全桶 7.5 GB。`ci-cache/` 与其他对象占用预算，仅 `sccache/` 参与容量淘汰。
+每日维护任务负责删除。全桶达到 8 GB 时，按最后修改时间从早到晚回收 `forge/` 对象，目标为 7.5 GB。用 `cache gc --remote --dry-run` 预览回收范围。
 
 ### 发布协调状态机
 

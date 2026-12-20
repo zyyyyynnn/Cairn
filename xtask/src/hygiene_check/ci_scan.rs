@@ -419,6 +419,16 @@ pub(super) fn cache_action_pairing_violations(workflows: &[(&str, &str)]) -> Vec
                     .enumerate()
                     .skip(restore_index + 1)
                     .find(|(_, step)| step.uses.as_deref() == Some(SCCACHE_STATS_ACTION));
+                let disabled = |name| restore.with.get(name).is_some_and(|value| value == "false");
+                if disabled("save-cache") && disabled("enable-sccache") {
+                    if let Some((_, step)) = save {
+                        violations.push(format!(
+                            "{workflow_doc}:{}: job `{job}` must not save a read-only cache",
+                            step.line_no
+                        ));
+                    }
+                    continue;
+                }
                 match stats {
                     Some((stats_index, stats_step)) => {
                         if stats_step.condition.as_deref() != Some("always()") {
@@ -489,63 +499,14 @@ pub(super) fn cache_action_pairing_violations(workflows: &[(&str, &str)]) -> Vec
     violations
 }
 
-fn sha256_hex(bytes: &[u8]) -> String {
-    use sha2::{Digest, Sha256};
-    let digest = Sha256::digest(bytes);
-    let mut out = String::with_capacity(digest.len() * 2);
-    for byte in digest {
-        out.push_str(&format!("{byte:02x}"));
-    }
-    out
-}
-
-fn pinned_xtask_checksum(script: &str) -> Option<String> {
-    let marker = "$sha256 = '";
-    let start = script.find(marker)? + marker.len();
-    let rest = &script[start..];
-    let end = rest.find('\'')?;
-    let value = &rest[..end];
-    (value.len() == 64
-        && value
-            .chars()
-            .all(|ch| ch.is_ascii_hexdigit() && !ch.is_ascii_uppercase()))
-    .then(|| value.to_string())
-}
-
 pub(super) fn cache_action_files_violations(
     workspace: &std::path::Path,
 ) -> Result<Vec<String>, String> {
     let mut violations = Vec::new();
-    let script_path = workspace.join("scripts/install-xtask.ps1");
-    let executable_path = workspace.join("tools/xtask/CairnXtask.exe");
-    let pinned = match std::fs::read_to_string(&script_path) {
-        Ok(script) => match pinned_xtask_checksum(&script) {
-            Some(pin) => Some(pin),
-            None => {
-                violations.push(
-                    "scripts/install-xtask.ps1: missing 64-character lowercase SHA-256 pin `$sha256`"
-                        .to_string(),
-                );
-                None
-            }
-        },
-        Err(_) => {
-            violations.push("scripts/install-xtask.ps1 is missing".to_string());
-            None
+    for path in ["scripts/install-xtask.ps1", "tools/xtask/CairnXtask.exe"] {
+        if workspace.join(path).exists() {
+            violations.push(format!("{path}: use the workspace xtask source"));
         }
-    };
-    match std::fs::read(&executable_path) {
-        Ok(bytes) => {
-            if let Some(expected) = pinned {
-                let actual = sha256_hex(&bytes);
-                if actual != expected {
-                    violations.push(format!(
-                        "tools/xtask/CairnXtask.exe: sha256 {actual} does not match pinned checksum {expected} in scripts/install-xtask.ps1"
-                    ));
-                }
-            }
-        }
-        Err(_) => violations.push("tools/xtask/CairnXtask.exe is missing".to_string()),
     }
     let actions_dir = workspace.join(".github/actions");
     if actions_dir.is_dir() {

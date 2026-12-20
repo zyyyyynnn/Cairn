@@ -47,6 +47,64 @@ enum Action {
     },
 }
 
+#[derive(Debug, Subcommand)]
+pub(crate) enum Store {
+    /// Validate the configured native S3 store and bucket access
+    Configure,
+    /// Report Forge store usage
+    Status,
+    /// Prune unused entries or enforce the R2 storage budget
+    Gc {
+        #[arg(long)]
+        remote: bool,
+        #[arg(long, requires = "remote")]
+        dry_run: bool,
+    },
+    /// Remove all entries from the selected Forge store
+    Purge {
+        #[arg(long)]
+        remote: bool,
+        #[arg(long, requires = "remote")]
+        dry_run: bool,
+    },
+}
+
+impl Store {
+    pub(crate) fn run(self, workspace: &Path) -> Result<(), String> {
+        let args: &[&str] = match self {
+            Self::Configure => &["s3", "check"],
+            Self::Status => &["status"],
+            Self::Gc { remote: false, .. } => &["gc"],
+            Self::Purge { remote: false, .. } => &["gc", "--all"],
+            Self::Gc {
+                remote: true,
+                dry_run,
+            }
+            | Self::Purge {
+                remote: true,
+                dry_run,
+            } => {
+                #[cfg(feature = "cache")]
+                return crate::cache::forge_store::maintain(
+                    matches!(self, Self::Purge { .. }),
+                    dry_run,
+                );
+                #[cfg(not(feature = "cache"))]
+                {
+                    let _ = dry_run;
+                    return Err("remote store maintenance requires the cache feature".into());
+                }
+            }
+        };
+        let home = discover_forge_home(workspace, None).ok_or("Forge unavailable")?;
+        crate::run(
+            base_command(workspace, &home, None)?
+                .arg("store")
+                .args(args),
+        )
+    }
+}
+
 fn parse_package(value: &str) -> Result<String, String> {
     if value.is_empty() || value.starts_with('-') {
         return Err(format!("invalid package name: {value:?}"));
@@ -242,7 +300,7 @@ impl ForgeArgs {
             let home =
                 discover_forge_home(workspace, self.forge_home).ok_or("Forge unavailable")?;
             for args in [&["--version"][..], &["store", "status"]] {
-                crate::ci::run(
+                crate::run(
                     base_command(
                         workspace,
                         &home,

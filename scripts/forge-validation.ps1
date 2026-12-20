@@ -1,70 +1,25 @@
 # SPDX-License-Identifier: Apache-2.0
-param(
-    [ValidateSet('All','Engine','Service','Tooling','Desktop','Wrapper','Release')]
-    [string]$Stage = 'All',
-    [ValidateSet('Both','Cargo','Forge')]
-    [string]$Inventory = 'Both'
-)
+param([string]$Reports = (Join-Path (Split-Path -Parent $PSScriptRoot) 'reports'))
 $ErrorActionPreference = 'Stop'
-$root = Split-Path -Parent $PSScriptRoot
-$xtask = Join-Path $PSScriptRoot 'xtask.ps1'
-$reports = if ($env:GITHUB_ACTIONS -eq 'true') { $env:RUNNER_TEMP } else { Join-Path $root 'target/forge-validation' }
-New-Item -ItemType Directory -Force -Path $reports | Out-Null
-function Get-CairnSelection([string]$Group) {
-    $selection = & $xtask test-groups $Group
-    if ($LASTEXITCODE -or !$selection) { throw "Missing test plan for $Group" }
-    $selection
-}
-function Compare-CairnInventory([string]$Label) {
-    $group = $Label.ToLowerInvariant()
-    $options = @(Get-CairnSelection $group)
-    $packages = for ($i=0; $i -lt $options.Count; $i++) {
-        if ($options[$i] -eq '-p') { $options[$i+1] }
+foreach ($suite in 'engine', 'desktop') {
+    $reference = Get-Content -Raw -LiteralPath (Join-Path $Reports "$suite.json") | ConvertFrom-Json -AsHashtable
+    if ($reference.docs_only -eq $true) { continue }
+    $expected = @(foreach ($binary in $reference['rust-suites'].Values) {
+        foreach ($name in $binary.testcases.Keys) { "$($binary['binary-id']) $name" }
+    })
+    [xml]$report = Get-Content -Raw -LiteralPath (Join-Path $Reports "$suite.xml")
+    $actual = @(foreach ($binary in $report.testsuites.testsuite) {
+        foreach ($case in $binary.testcase) { "$($binary.name) $($case.name)" }
+    })
+    if (!$expected.Count -or !$actual.Count -or $actual.Count -ne [int]$report.testsuites.tests) {
+        throw "$suite has an empty or incomplete test inventory"
     }
-    if ($Inventory -ne 'Forge') {
-        $target = $env:CARGO_TARGET_DIR
-        try {
-            $env:CARGO_TARGET_DIR = Join-Path $root 'target/nextest'
-            $json = & cargo nextest list --release --locked @options --message-format json
-            if ($LASTEXITCODE) { throw "Cannot list nextest tests for $Label" }
-            $suites = ($json -join "`n" | ConvertFrom-Json -AsHashtable)['rust-suites']
-            $expected = @(foreach ($suite in $suites.Values) {
-                foreach ($name in $suite.testcases.Keys) { "$($suite['binary-id']) $name" }
-            })
-            if (!$expected.Count) { throw "Empty nextest inventory for $Label" }
-            $expected | Sort-Object -CaseSensitive | Set-Content (Join-Path $reports "$Label.Cargo.tests")
-        } finally { $env:CARGO_TARGET_DIR = $target }
-    }
-    if ($Inventory -eq 'Cargo') { return }
-    $lines = & $xtask inventory $group
-    if ($LASTEXITCODE) { throw "Forge test inventory failed for $Label" }
-    $prefix = ($packages | ForEach-Object { [regex]::Escape($_) }) -join '|'
-    $actual = @($lines | Where-Object { $_ -cmatch "^(?:$prefix)(?:::\S+)?\s+" })
-    if (!$actual.Count) { throw "Empty Forge inventory for $Label" }
-    $actual | Sort-Object -CaseSensitive | Set-Content (Join-Path $reports "$Label.Forge.tests")
-    if ($Inventory -eq 'Both') {
-        $delta = Compare-Object $expected $actual -CaseSensitive
-        if ($delta) { throw "Test inventories differ for $Label. $($delta | Out-String)" }
-        Write-Host "$Label matched $($actual.Count) tests"
+    $delta = Compare-Object $expected $actual -CaseSensitive
+    if ($delta) { throw "Test identities differ in $suite. $($delta | Out-String)" }
+    foreach ($group in $report.testsuites.testsuite | Group-Object { ($_.name -split '::')[0] }) {
+        $count = ($group.Group | Measure-Object -Property tests -Sum).Sum
+        $line = "$($group.Name) matched $count tests"
+        Write-Host $line
+        if ($env:GITHUB_STEP_SUMMARY) { Add-Content -LiteralPath $env:GITHUB_STEP_SUMMARY -Value "- $line" }
     }
 }
-Push-Location $root
-try {
-    if ($Stage -eq 'Wrapper') {
-        & $xtask forge diagnose
-        if ($LASTEXITCODE) { throw 'Forge diagnostics failed' }
-        & $xtask forge test -p cairn-core
-        if ($LASTEXITCODE) { throw 'Forge test failed' }
-        $output = & $xtask forge build -p cairn-forge-missing-package 2>&1 | Out-String
-        if (!$LASTEXITCODE -or $output -notmatch 'cairn-forge-missing-package') { throw "Expected a missing-package failure. $output" }
-        exit 0
-    }
-    if ($Stage -eq 'Release') {
-        & $xtask ci-release --build-only
-        exit $LASTEXITCODE
-    }
-    $groups = if ($Stage -eq 'All') { & $xtask test-groups } else { $Stage }
-    if (!$groups) { throw 'Empty group list' }
-    foreach ($group in $groups) { Compare-CairnInventory $group }
-} finally { Pop-Location }
-exit 0

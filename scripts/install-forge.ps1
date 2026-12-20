@@ -3,6 +3,8 @@ param(
     [string]$ToolsDir = (Join-Path (Split-Path -Parent $PSScriptRoot) 'target/tools')
 )
 $ErrorActionPreference = 'Stop'
+& rustup show active-toolchain | Out-Host
+if ($LASTEXITCODE) { throw 'Cannot activate the workspace Rust toolchain' }
 $pin = @{}
 foreach ($line in Get-Content -LiteralPath (Join-Path (Split-Path -Parent $PSScriptRoot) 'forge-toolchain.toml')) {
     if ($line -notmatch '^(version|asset|sha256) = "([a-zA-Z0-9._-]+)"$') { throw "Invalid Forge pin: $line" }

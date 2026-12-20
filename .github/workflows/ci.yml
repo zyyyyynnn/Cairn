@@ -23,10 +23,18 @@ concurrency:
 
 env:
   CARGO_TERM_COLOR: always
-  CARGO_INCREMENTAL: "0"
-  CARGO_HTTP_MULTIPLEXING: "false"
 
 jobs:
+  reference:
+    if: github.event_name == 'pull_request'
+    uses: ./.github/workflows/forge.yml # zizmor: ignore[self-repository]
+    secrets:
+      FORGE_STORE_S3_BUCKET: ${{ secrets.FORGE_STORE_S3_BUCKET }}
+      FORGE_STORE_S3_ENDPOINT: ${{ secrets.FORGE_STORE_S3_ENDPOINT }}
+      FORGE_STORE_S3_ACCESS_KEY_ID: ${{ secrets.FORGE_STORE_S3_ACCESS_KEY_ID }}
+      FORGE_STORE_S3_SECRET_ACCESS_KEY: ${{ secrets.FORGE_STORE_S3_SECRET_ACCESS_KEY }}
+      FORGE_STORE_S3_SESSION_TOKEN: ${{ secrets.FORGE_STORE_S3_SESSION_TOKEN }}
+
   verify:
     name: ${{ matrix.name }}
     strategy:
@@ -35,18 +43,17 @@ jobs:
         include:
           - stage: quality
             name: Code Quality & Static Analysis
-            slot: windows-lint
           - stage: engine
             name: Domain & System Test Suite
-            slot: windows-test-engine
           - stage: desktop
-            name: Desktop, Bindings & Win32
-            slot: windows-test-desktop
+            name: Desktop & Bindings
           - stage: ui
             name: Desktop UI / Headless
-            slot: windows-test-desktop-ui
+          - stage: windows
+            name: Desktop UI / Win32
     runs-on: windows-latest
-    timeout-minutes: 20
+    environment: ${{ github.ref == 'refs/heads/main' && 'forge-publish' || 'forge-read' }}
+    timeout-minutes: 7
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
@@ -55,19 +62,17 @@ jobs:
       - uses: ./.github/actions/setup-windows-rust # zizmor: ignore[self-repository]
         with:
           install-nsh: ${{ matrix.stage != 'engine' }}
-      - uses: ./.github/actions/cargo-cache # zizmor: ignore[self-repository]
-        with:
-          shared-key: ${{ matrix.slot }}
-          enable-sccache: "false"
-          r2-bucket: ${{ secrets.KACHE_R2_BUCKET }}
-          r2-endpoint: ${{ secrets.KACHE_R2_ENDPOINT }}
-          r2-access-key-id: ${{ secrets.KACHE_R2_ACCESS_KEY_ID }}
-          r2-secret-access-key: ${{ secrets.KACHE_R2_SECRET_ACCESS_KEY }}
       - name: Install actionlint
         if: matrix.stage == 'quality'
-        uses: taiki-e/install-action@796b71f44efba433c90f3fb578eeb2fc2e0c364c # v2
-        with:
-          tool: actionlint@1.7.12
+        shell: pwsh
+        run: |
+          $archive = Join-Path $env:RUNNER_TEMP 'actionlint.zip'
+          Invoke-WebRequest 'https://github.com/rhysd/actionlint/releases/download/v1.7.12/actionlint_1.7.12_windows_amd64.zip' -OutFile $archive
+          if ((Get-FileHash -LiteralPath $archive).Hash -ne '6e7241b51e6817ea6a047693d8e6fed13b31819c9a0dd6c5a726e1592d22f6e9') {
+            throw 'actionlint archive checksum mismatch'
+          }
+          Expand-Archive -LiteralPath $archive -DestinationPath "$env:RUNNER_TEMP/actionlint"
+          "$env:RUNNER_TEMP/actionlint" | Add-Content -LiteralPath $env:GITHUB_PATH
       - name: Install zizmor
         if: matrix.stage == 'quality'
         uses: taiki-e/install-action@796b71f44efba433c90f3fb578eeb2fc2e0c364c # v2
@@ -79,32 +84,27 @@ jobs:
         with:
           tool: cargo-deny
       - name: Verify
-        env:
-          STAGE: ${{ matrix.stage }}
-        run: ./scripts/xtask.ps1 ci-verify $env:STAGE
+        env: &store
+          FORGE_STORE_S3_BUCKET: ${{ secrets.FORGE_STORE_S3_BUCKET }}
+          FORGE_STORE_S3_ENDPOINT: ${{ secrets.FORGE_STORE_S3_ENDPOINT }}
+          FORGE_STORE_S3_ACCESS_KEY_ID: ${{ secrets.FORGE_STORE_S3_ACCESS_KEY_ID }}
+          FORGE_STORE_S3_SECRET_ACCESS_KEY: ${{ secrets.FORGE_STORE_S3_SECRET_ACCESS_KEY }}
+          FORGE_STORE_S3_SESSION_TOKEN: ${{ secrets.FORGE_STORE_S3_SESSION_TOKEN }}
+          FORGE_STORE_S3_READ_ONLY: ${{ github.ref != 'refs/heads/main' }}
+        run: ./scripts/xtask.ps1 ci-verify ${{ matrix.stage }}
       - name: Upload test reports
         if: always() && (matrix.stage == 'desktop' || matrix.stage == 'engine')
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         with:
-          name: tests-${{ matrix.stage }}
-          path: reports/*.xml
+          name: parity-tests-${{ matrix.stage }}
+          path: reports/${{ matrix.stage }}.xml
           if-no-files-found: ignore
-      - name: Save Cargo cache
-        if: success()
-        uses: ./.github/actions/cargo-cache-save # zizmor: ignore[self-repository]
-        with:
-          r2-bucket: ${{ secrets.KACHE_R2_BUCKET }}
-          r2-endpoint: ${{ secrets.KACHE_R2_ENDPOINT }}
-          r2-access-key-id: ${{ secrets.KACHE_R2_ACCESS_KEY_ID }}
-          r2-secret-access-key: ${{ secrets.KACHE_R2_SECRET_ACCESS_KEY }}
-      - name: Report sccache stats
-        if: always()
-        uses: ./.github/actions/sccache-stats # zizmor: ignore[self-repository]
 
   release:
     name: Installer Package
     runs-on: windows-latest
-    timeout-minutes: 20
+    environment: ${{ github.ref == 'refs/heads/main' && 'forge-publish' || 'forge-read' }}
+    timeout-minutes: 7
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
@@ -113,27 +113,28 @@ jobs:
       - uses: ./.github/actions/setup-windows-rust # zizmor: ignore[self-repository]
         with:
           install-nsh: "true"
-      - uses: ./.github/actions/cargo-cache # zizmor: ignore[self-repository]
-        with:
-          shared-key: windows-release-app-${{ github.event_name == 'pull_request' && 'pr' || 'main' }}
-          enable-sccache: "false"
-          r2-bucket: ${{ secrets.KACHE_R2_BUCKET }}
-          r2-endpoint: ${{ secrets.KACHE_R2_ENDPOINT }}
-          r2-access-key-id: ${{ secrets.KACHE_R2_ACCESS_KEY_ID }}
-          r2-secret-access-key: ${{ secrets.KACHE_R2_SECRET_ACCESS_KEY }}
       - uses: ./.github/actions/setup-wix # zizmor: ignore[self-repository]
         with:
           cache-save: "true"
       - name: Build and verify the release
+        env: *store
         run: ./scripts/xtask.ps1 ci-release --smoke
-      - name: Save Cargo cache
-        if: success()
-        uses: ./.github/actions/cargo-cache-save # zizmor: ignore[self-repository]
+
+  parity:
+    name: Compare test identities
+    needs: [reference, verify]
+    runs-on: ubuntu-latest
+    timeout-minutes: 2
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
-          r2-bucket: ${{ secrets.KACHE_R2_BUCKET }}
-          r2-endpoint: ${{ secrets.KACHE_R2_ENDPOINT }}
-          r2-access-key-id: ${{ secrets.KACHE_R2_ACCESS_KEY_ID }}
-          r2-secret-access-key: ${{ secrets.KACHE_R2_SECRET_ACCESS_KEY }}
-      - name: Report sccache stats
-        if: always()
-        uses: ./.github/actions/sccache-stats # zizmor: ignore[self-repository]
+          persist-credentials: false
+          fetch-depth: 2
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
+        with:
+          pattern: 'parity-*'
+          merge-multiple: true
+          path: reports
+      - name: Compare nextest and Forge JUnit
+        shell: pwsh
+        run: ./scripts/forge-validation.ps1

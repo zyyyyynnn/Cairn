@@ -2,29 +2,20 @@
 // Copyright (c) 2026 Cairn Contributors
 // SPDX-License-Identifier: Apache-2.0
 
-use crate::{forge, test_groups::Group};
+use crate::{forge, run, test_groups::Suite};
 use clap::ValueEnum;
 use std::path::Path;
 use std::process::Command;
 use std::{env, fs};
 
-pub(crate) fn run(command: &mut Command) -> Result<(), String> {
-    let name = command.get_program().to_string_lossy().into_owned();
-    let status = command.status().map_err(|err| format!("{name}: {err}"))?;
-    if status.success() {
-        Ok(())
-    } else {
-        Err(format!("{name} exited with {status}"))
-    }
-}
-
 #[derive(Clone, Copy, Debug, ValueEnum)]
 pub(crate) enum Stage {
     Quality,
     Engine,
-    Service,
     Desktop,
     Ui,
+    Windows,
+    Wrapper,
 }
 
 pub(crate) fn classify(paths: &[String]) -> bool {
@@ -63,13 +54,27 @@ pub(crate) fn docs_only(workspace: &Path) -> Result<bool, String> {
     ))
 }
 
-fn test(workspace: &Path, group: Group) -> Result<(), String> {
+pub(crate) fn reference(workspace: &Path, suite: Suite) -> Result<(), String> {
     let reports = workspace.join("reports");
     fs::create_dir_all(&reports).map_err(|err| err.to_string())?;
-    run(forge::command(workspace, "test")?
-        .arg("--junit")
-        .arg(reports.join(format!("{}.xml", group.name())))
-        .args(group.args()))
+    let name = suite.name();
+    let path = reports.join(format!("{name}.json"));
+    if docs_only(workspace)? {
+        return fs::write(path, r#"{"docs_only":true}"#).map_err(|err| err.to_string());
+    }
+    let output = fs::File::create(path).map_err(|err| err.to_string())?;
+    run(Command::new("cargo")
+        .current_dir(workspace)
+        .args([
+            "nextest",
+            "list",
+            "--locked",
+            "--release",
+            "--message-format",
+            "json",
+        ])
+        .args(suite.args())
+        .stdout(output))
 }
 
 pub(crate) fn verify(workspace: &Path, stage: Stage) -> Result<(), String> {
@@ -87,58 +92,37 @@ pub(crate) fn verify(workspace: &Path, stage: Stage) -> Result<(), String> {
                 ".github/workflows",
                 ".github/actions",
             ]))?;
-            if !crate::run_check(workspace, docs, false) {
-                return Err("repository gates failed".into());
-            }
             if docs {
-                return Ok(());
+                return crate::run_check(workspace, true, false)
+                    .then_some(())
+                    .ok_or_else(|| "documentation gates failed".to_string());
             }
-            run(Command::new("cargo").args(["fmt", "--all", "--", "--check"]))?;
-            run(Command::new("cargo").args(["deny", "check"]))?;
-            run(forge::command(workspace, "clippy")?.args([
-                "--workspace",
-                "--all-targets",
-                "--all-features",
-                "--",
-                "-D",
-                "warnings",
-            ]))?;
+            crate::verify::checks(workspace)?;
+            run(Command::new("cargo")
+                .current_dir(workspace)
+                .args(["deny", "check"]))?;
             run(forge::command(workspace, "doc")?
                 .args(["--workspace", "--all-features", "--no-deps"])
                 .env("RUSTDOCFLAGS", "-D warnings"))
         }
-        Stage::Engine => {
-            test(workspace, Group::Engine)?;
-            verify(workspace, Stage::Service)?;
-            run(forge::command(workspace, "run")?.args([
-                "-p",
-                "xtask",
-                "--features",
-                "bench",
-                "--",
-                "bench-query",
-                "--check",
-            ]))
+        Stage::Engine => crate::verify::suite(workspace, Suite::Engine, false),
+        Stage::Desktop => crate::verify::suite(workspace, Suite::Desktop, false),
+        Stage::Wrapper => {
+            let exe = env::current_exe().map_err(|err| err.to_string())?;
+            run(Command::new(&exe).args(["forge", "diagnose"]))?;
+            run(Command::new(&exe).args(["forge", "test", "-p", "cairn-core"]))?;
+            let missing = "cairn-forge-missing-package";
+            let output = Command::new(exe)
+                .args(["forge", "build", "-p", missing])
+                .output()
+                .map_err(|err| err.to_string())?;
+            let error = String::from_utf8_lossy(&output.stderr);
+            if output.status.success() || !error.contains(missing) {
+                return Err(format!("expected a missing-package failure, got {error}"));
+            }
+            Ok(())
         }
-        Stage::Service => {
-            run(forge::command(workspace, "build")?.args([
-                "-p",
-                "cairn-worker",
-                "--bin",
-                "CairnWorker",
-            ]))?;
-            test(workspace, Group::Service)?;
-            test(workspace, Group::Tooling)
-        }
-        Stage::Desktop => {
-            test(workspace, Group::Desktop)?;
-            run(Command::new("nsh")
-                .current_dir(workspace.join("desktop"))
-                .env("CARGO", "forge")
-                .env_remove("CARGO_TARGET_DIR")
-                .arg("check"))?;
-            desktop_tests(workspace, "--windows-smoke")
-        }
+        Stage::Windows => desktop_tests(workspace, "--windows-smoke"),
         Stage::Ui => desktop_tests(workspace, "--headless"),
     }
 }
@@ -155,7 +139,7 @@ fn desktop_tests(workspace: &Path, suite: &str) -> Result<(), String> {
     ]))
 }
 
-pub(crate) fn release(workspace: &Path, smoke: bool, build_only: bool) -> Result<(), String> {
+pub(crate) fn release(workspace: &Path, smoke: bool) -> Result<(), String> {
     if docs_only(workspace)? {
         return Ok(());
     }
@@ -176,20 +160,10 @@ pub(crate) fn release(workspace: &Path, smoke: bool, build_only: bool) -> Result
         "-p",
         "cairn-install-guard",
     ]))?;
-    if build_only {
-        return Ok(());
-    }
-    run(forge::command(workspace, "run")?.args([
-        "-p",
-        "xtask",
-        "--features",
-        "package",
-        "--",
-        "package",
-    ]))?;
-    if smoke {
-        if env::var("GITHUB_REF_TYPE").as_deref() != Ok("tag") {
-            run(forge::command(workspace, "test")?.args([
+    if smoke && env::var("GITHUB_REF_TYPE").as_deref() != Ok("tag") {
+        run(forge::command(workspace, "test")?
+            .env("CAIRN_PACKAGE_TEST_OUTPUT", workspace.join("dist"))
+            .args([
                 "-p",
                 "xtask",
                 "--features",
@@ -199,7 +173,17 @@ pub(crate) fn release(workspace: &Path, smoke: bool, build_only: bool) -> Result
                 "--filter",
                 "package::tests::real_package_builds_msi_and_setup",
             ]))?;
-        }
+    } else {
+        run(forge::command(workspace, "run")?.args([
+            "-p",
+            "xtask",
+            "--features",
+            "package",
+            "--",
+            "package",
+        ]))?;
+    }
+    if smoke {
         smoke_release(workspace)?;
     }
     Ok(())
@@ -217,27 +201,58 @@ pub(crate) fn smoke_release(workspace: &Path) -> Result<(), String> {
         .arg(xtask::target_dir(workspace).join("release")))
 }
 
-pub(crate) fn mutants(workspace: &Path) -> Result<(), String> {
-    let home = forge::discover_forge_home(workspace, None).ok_or("Forge unavailable")?;
-    run(Command::new("cargo-mutants")
-        .env("CARGO", home.join("bin/forge.exe"))
-        .env("FORGE_NO_LLVM_FALLBACK", "1")
-        .args([
-            "mutants",
-            "--profile",
-            "release",
-            "--cargo-arg=--locked",
-            "-p",
-            "cairn-core",
-            "-p",
-            "cairn-ntfs",
-            "--exclude",
-            "crates/cairn-ntfs/src/volume.rs",
-            "--exclude",
-            "crates/cairn-ntfs/src/file_id.rs",
-            "--exclude",
-            "crates/cairn-ntfs/src/volume_identity.rs",
-        ]))
+#[derive(clap::Args)]
+pub(crate) struct Mutants {
+    /// Zero-based cargo-mutants shard (K/N)
+    #[arg(long)]
+    shard: Option<String>,
+    #[arg(short, long)]
+    jobs: Option<std::num::NonZeroUsize>,
+    #[arg(long)]
+    in_diff: Option<std::path::PathBuf>,
+    #[arg(long)]
+    list: bool,
+}
+
+impl Mutants {
+    pub(crate) fn run(self, workspace: &Path) -> Result<(), String> {
+        let home = forge::discover_forge_home(workspace, None).ok_or("Forge unavailable")?;
+        let mut command = Command::new("cargo-mutants");
+        command
+            .current_dir(workspace)
+            .env_remove("CARGO_TARGET_DIR")
+            .env("CARGO", home.join("bin/forge.exe"))
+            .env("FORGE_NO_LLVM_FALLBACK", "1")
+            .args([
+                "mutants",
+                "--profile",
+                "release",
+                "--cargo-arg=--locked",
+                "-p",
+                "cairn-core",
+                "-p",
+                "cairn-ntfs",
+                "--exclude",
+                "crates/cairn-ntfs/src/volume.rs",
+                "--exclude",
+                "crates/cairn-ntfs/src/file_id.rs",
+                "--exclude",
+                "crates/cairn-ntfs/src/volume_identity.rs",
+            ]);
+        if let Some(shard) = self.shard {
+            command.args(["--shard", &shard, "--sharding", "round-robin"]);
+        }
+        if let Some(jobs) = self.jobs {
+            command.arg("--jobs").arg(jobs.to_string());
+        }
+        if let Some(diff) = self.in_diff {
+            command.arg("--in-diff").arg(diff);
+        }
+        if self.list {
+            command.arg("--list");
+        }
+        run(&mut command)
+    }
 }
 
 #[cfg(test)]
