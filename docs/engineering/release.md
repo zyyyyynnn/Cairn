@@ -9,10 +9,10 @@
 | `SHA256SUMS.txt` | `dist/` 校验清单；GitHub Release 上传 `CairnSetup.exe`、`cairn.msi` 与校验清单（`dist/` 另含 `cairn.ico`、`cairn-64.png` 与生成的 WiX 源码 `cairn.wxs`）。 |
 
 ```powershell
-cargo run -p xtask --features package -- package
+./scripts/xtask.ps1 ci-release --smoke
 ```
 
-- 需将匹配版本的 `nsh.exe` 加入 `PATH`（见 [frontend.md](frontend.md)）；默认输出 `dist/`，`CAIRN_MSI_COMPRESSION`（`none`/`low`/`medium`/`high`/`mszip`）可覆盖压缩级别（PR 预检用 `none`）。
+- 需将匹配版本的 `nsh.exe` 加入 `PATH`（见 [frontend.md](frontend.md)）；默认输出 `dist/`，`CAIRN_MSI_COMPRESSION`（`none`/`low`/`medium`/`high`/`mszip`）可覆盖压缩级别。
 - 流程：生成 `cairn.wxs` → `mt.exe` 注入 `installer.manifest` → WiX v7 构建 MSI → 追加载荷至 `CairnSetup.exe`（配证书时签名）→ 写出 `SHA256SUMS.txt`；任一步失败保留上次成功产物。
 
 ## 2. 安装模式与更新
@@ -23,7 +23,7 @@ cargo run -p xtask --features package -- package
 
 ## 3. 发布门禁与自动化工作流
 
-发布前须全部通过 `cargo xtask verify`、`cargo doc`、`cargo deny check` 与 `bench-query --check`（见 [testing.md](testing.md)）。
+发布前须全部通过 `./scripts/xtask.ps1 verify`、`./scripts/xtask.ps1 ci-verify quality`、`cargo deny check` 与 `bench-query --check`（见 [testing.md](testing.md)）。
 
 | 工作流 | 触发事件 | 职责 |
 | --- | --- | --- |
@@ -34,9 +34,7 @@ cargo run -p xtask --features package -- package
 | [mutants.yml](../../.github/workflows/mutants.yml) | `workflow_dispatch` | 按需变异测试。 |
 | [forge.yml](../../.github/workflows/forge.yml) | 影响 Rust/Forge 构建或测试清单的 `pull_request`、`workflow_dispatch` | 验证开发命令、完整发布构建及[测试清单一致性](testing.md)。 |
 
-CI 在同一作业中[构建安装器、Guard 和卸载器](../../.github/actions/build-release-binaries/action.yml)。PR 预检关闭 LTO 并降低发布构建的优化等级，手动运行保留完整优化。Forge 共享存储仅在作业内复用。
-
-桌面 UI 测试和绑定检查各自从 R2 恢复 NSH 宿主，由 NSH 校验指纹。对应的原生构建输入变化或宿主归档缺失时，再从 GitHub Actions 恢复对应构建配置的第三方依赖。嵌入界面的构建作业只读复用绑定检查的依赖，两个桌面作业仍独立执行。
+[CI](../../.github/workflows/ci.yml) 和发布使用同一套 `release` 编译配置。`ci-release --smoke` 构建 7 个程序并打包，随后校验版本资源、命令行入口、Worker 提取和 MSI 内容。
 
 Windows 作业用[预编译工具](../../tools/xtask/README.md)并行恢复 Cargo 元数据和 crate 分片。只有全部分片匹配锁文件且覆盖 Windows 全特性依赖时，根工作区才自动启用离线模式。NSH 独立解析生成的工作区。缓存仅在构建成功后写入，非主线分支手动运行 CI 时只读访问 R2。
 

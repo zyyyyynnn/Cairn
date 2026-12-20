@@ -11,7 +11,7 @@ Cairn is a local file search and indexing workbench for Windows built with Rust 
 
 ## Local Checks
 
-Before submitting, run `cargo xtask verify` and `cargo xtask-desktop --all`. See the [testing guide](docs/engineering/testing.md) for Forge setup and tests that require elevation.
+Before submitting, run `./scripts/xtask.ps1 verify` and `./scripts/xtask.ps1 test-desktop --all`. See the [testing guide](docs/engineering/testing.md) for Forge setup and tests that require elevation.
 
 ## Engineering Standards
 
