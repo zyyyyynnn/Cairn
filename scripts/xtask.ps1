@@ -20,6 +20,7 @@ if (!$env:CARGO_TARGET_DIR) { $env:CARGO_TARGET_DIR = Join-Path $root 'target/fo
 function Invoke-CairnTool([string]$exe, [string[]]$arguments, [bool]$localStore) {
     $start = [Diagnostics.ProcessStartInfo]::new($exe)
     $start.WorkingDirectory = $root
+    $start.Environment['RUSTUP_TOOLCHAIN'] = $toolchain
     if ($exe -eq (Join-Path $env:FORGE_HOME 'bin/forge.exe')) {
         [void]$start.Environment.Remove('CAIRN_BUNDLE_TOKEN')
     }
@@ -36,6 +37,8 @@ function Invoke-CairnTool([string]$exe, [string[]]$arguments, [bool]$localStore)
 
 Push-Location $root
 try {
+    $toolchain = & (Join-Path $root 'xtask/rust-toolchain.ps1')
+    if ($env:GITHUB_ACTIONS) { Write-Host "Rust toolchain: $toolchain" }
     $features = @(switch ($args[0]) {
         'ci-verify' { if ($args[1] -in 'ui','windows') { '--features'; 'desktop-tests' } }
         'test-desktop' { '--features'; 'desktop-tests' }
