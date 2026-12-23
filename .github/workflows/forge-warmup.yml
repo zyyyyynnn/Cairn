@@ -1,0 +1,50 @@
+name: Warm Forge store
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: forge-store-warmup
+  cancel-in-progress: false
+
+jobs:
+  warm:
+    if: github.ref == 'refs/heads/main'
+    runs-on: windows-latest
+    environment: forge-publish
+    timeout-minutes: 7
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+      - uses: ./.github/actions/setup-windows-rust # zizmor: ignore[self-repository]
+        with:
+          install-forge: "true"
+      - name: Populate the native store from locked libraries
+        shell: pwsh
+        env:
+          FORGE_STORE_S3_BUCKET: ${{ secrets.FORGE_STORE_S3_BUCKET }}
+          FORGE_STORE_S3_ENDPOINT: ${{ secrets.FORGE_STORE_S3_ENDPOINT }}
+          FORGE_STORE_S3_ACCESS_KEY_ID: ${{ secrets.FORGE_STORE_S3_ACCESS_KEY_ID }}
+          FORGE_STORE_S3_SECRET_ACCESS_KEY: ${{ secrets.FORGE_STORE_S3_SECRET_ACCESS_KEY }}
+          FORGE_STORE_S3_SESSION_TOKEN: ${{ secrets.FORGE_STORE_S3_SESSION_TOKEN }}
+          FORGE_STORE_S3_READ_ONLY: "false"
+          FORGE_STORE_S3_PREFIX: forge
+          FORGE_STORE_S3_REGION: auto
+          CARGO_TARGET_DIR: ${{ github.workspace }}\target\forge\target
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $PSNativeCommandUseErrorActionPreference = $true
+          forge store s3 check
+          forge build --locked --no-llvm-fallback --lib --no-default-features -p cairn-host -p cairn-native -p cairn-maintenance
+          $report = forge store status
+          $report | Write-Host
+          $stats = $report -match '^remote stats'
+          if (!$stats -or $stats[0] -notmatch ', 0 errors? -or $stats[0] -notmatch '\b[1-9]\d* (hit|uploaded)') {
+            throw 'Expected Forge remote hits or uploads without errors'
+          }
+          $stats | Add-Content -LiteralPath $env:GITHUB_STEP_SUMMARY
