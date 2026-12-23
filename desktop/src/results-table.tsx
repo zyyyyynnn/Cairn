@@ -20,6 +20,7 @@ import { ContentPreview, createPreview } from "./content-preview";
 import { resultIcons } from "./result-icon";
 import { highlightSegments } from "./highlights";
 import { createScrollHints } from "../components/ui/tooltip";
+import { createRejectShake } from "../lib/ui/motion";
 
 import { minimumWidths, type ResultColumns } from "./result-columns";
 
@@ -184,7 +185,13 @@ export function ResultsTable(props: { tab: SearchTab; label: Labels; language: s
     if (!row) return;
     void openResult(row, props.language)?.catch(error => fileActionFailed(toasts, props.label, error));
   };
-  const clearRenameError = () => toasts.dismiss("rename-" + tab.id);
+  const renameInvalid = signal(false);
+  const renameReject = signal(0);
+  const renameShake = createRejectShake(() => renameReject() || undefined);
+  const clearRenameError = () => {
+    renameInvalid.set(false);
+    toasts.dismiss("rename-" + tab.id);
+  };
   const beginName = (row: SearchRow) => {
     clearRenameError();
     editing.set({ row, stage: "editing" });
@@ -209,6 +216,8 @@ export function ResultsTable(props: { tab: SearchTab; label: Labels; language: s
       table?.focus();
     } catch (error) {
       editing.set(draft);
+      renameInvalid.set(true);
+      renameReject.update(count => count + 1);
       toasts.show({ id: "rename-" + tab.id, kind: "error", escape: "passThrough", title: props.label("rename_failed_title"),
         description: error instanceof Error ? error.message : String(error) });
     }
@@ -337,9 +346,10 @@ export function ResultsTable(props: { tab: SearchTab; label: Labels; language: s
             tooltip={cell.text && (cell.key === "name" || cell.key === "path") && !preview.active() ? <Hint>{cell.text}</Hint> : undefined}
             class={cell.selected ? "flex-1 min-w-0 text-foreground" : "flex-1 min-w-0 text-muted-foreground"}
             style={{ fontSize: metrics().label, numberOfLines: 1, textOverflow: "ellipsis", ...(tabularColumns.has(cell.key) ? { fontVariant: ["tabular-nums"] } : {}) }}>{cellText()}</Text>}>
+          <View class="flex-1 min-w-0" style={renameShake.style()}>
           <ToolbarInput testID="rename-result" focusStyle={feedback.focusRing()} autoFocus defaultValue={cell.text} submitBehavior="submit"
             readonly={editing()?.stage === "saving"} style={{ fontFamily: "system-ui", fontSize: metrics().label, height: metrics().row - 2 }}
-            accessibilityLabel={props.label("ctx_rename")}
+            accessibilityLabel={props.label("ctx_rename")} accessibilityState={{ invalid: renameInvalid() }}
             ref={node => {
               const dot = cell.text.lastIndexOf(".");
               node.setSelection(0, dot > 0 && dot + 1 < cell.text.length ? dot : cell.text.length);
@@ -348,6 +358,7 @@ export function ResultsTable(props: { tab: SearchTab; label: Labels; language: s
             onChange={clearRenameError}
             onBlur={() => { if (editing()?.stage === "editing") { editing.set(null); clearRenameError(); } }}
             onSubmit={({ text }) => void commitName(text)} />
+          </View>
         </If>
         <If when={cell.key === "name" && !isEditingName() && (result()?.snippetCount ?? 0) > 0}>
           <ContentPreview preview={preview} row={cell.row} count={result()!.snippetCount!} label={props.label("result_content_match")} />
@@ -384,7 +395,7 @@ export function ResultsTable(props: { tab: SearchTab; label: Labels; language: s
       {menuItems()?.map((item, index) => "type" in item ? <MenuSeparator /> :
         item.checked != null ? <MenuCheckboxItem testID={"context-menu-item-" + index} accessibilityLabel={item.label} checked={item.checked} disabled={item.disabled} shortcut={item.shortcut}
           onSelect={() => item.onSelect?.()}>{item.label}</MenuCheckboxItem> :
-        <MenuRow testID={"context-menu-item-" + index} accessibilityLabel={item.label} disabled={item.disabled} shortcut={item.shortcut} onSelect={() => item.onSelect?.()}>{item.label}</MenuRow>)}
+        <MenuRow testID={"context-menu-item-" + index} accessibilityLabel={item.label} disabled={item.disabled} destructive={item.destructive} shortcut={item.shortcut} onSelect={() => item.onSelect?.()}>{item.label}</MenuRow>)}
     </ContextMenu>
   </View>;
 }

@@ -56,7 +56,7 @@ export function ResultStatus(props: { tab: SearchTab; label: (key: string) => st
       <If when={status().action}>{action =>
         <IconButton testID="result-retry" size="sm" {...shellLayout.compactIconButton} disabled={!props.tab.canRetry()}
           accessibilityLabel={props.label(action())} tooltip={tooltipBubble(props.label(action()))}
-          focusVisibleStyle={feedback.hoverStyle()} onMouseEnter={() => hovered.set(props.tab.notice())} onMouseLeave={() => hovered.set(undefined)}
+          focusVisibleStyle={feedback.focusRing()} onMouseEnter={() => hovered.set(props.tab.notice())} onMouseLeave={() => hovered.set(undefined)}
           onPress={() => {
             if (!props.tab.canRetry()) return;
             hovered.set(undefined);

@@ -155,6 +155,8 @@ settings_folder_picker_title = Choose a folder to index
 settings_source_kind_folder = Folder source
 settings_index = Indexing
 index_read_failed = Couldn’t load index settings
+index_settings_loading = Loading index settings
+index_settings_saving = Saving index settings
 index_change_failed = Couldn’t change index settings
 index_clear_failed = Couldn’t clear the content index
 settings_content_index = Content index
@@ -194,6 +196,8 @@ scope_manage = Manage folder sources
 sidebar_toggle = Show or hide sidebar
 nav_back = Back
 nav_forward = Forward
+nav_back_unavailable = No previous location
+nav_forward_unavailable = No next location
 empty_index_empty_title = The index is empty. Check whether the scan has finished
 recycle_bin_empty_title = The Recycle Bin is empty
 recycle_bin_no_matches_title = No matches. Clear the search to see all items
@@ -269,6 +273,7 @@ journal_dialog_disable_hint = Turning off recording clears the log
 journal_dialog_status_summary = Entries: { $count } ({ $size })
 
 journal_dialog_refresh = Refresh
+journal_dialog_busy = Wait for the journal to finish updating
 
 journal_dialog_col_kind = Type
 
@@ -307,6 +312,9 @@ folder_sources_remove = Remove
 folder_sources_rescan = Rescan
 
 folder_sources_empty = Enter a path or choose a folder to index
+folder_sources_busy = Wait for the current folder action to finish
 
 tab_scroll_left = Scroll tabs left
 tab_scroll_right = Scroll tabs right
+tab_scroll_left_unavailable = Already at the first tab
+tab_scroll_right_unavailable = Already at the last tab

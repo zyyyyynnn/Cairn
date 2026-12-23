@@ -43,7 +43,8 @@ test("service acknowledgements govern switches across pending changes, conflicts
   expect(app.shows("id:confirmation")).toBe(true);
   await app.host.send("reply", { outcome: "failed", content: true, property: true });
   await app.waitFor("text:无法清空内容索引");
-  expect(app.accessibility("id:confirm-action")?.disabled).toBe(true);
+  expect(app.accessibility("id:confirm-action")?.disabled).not.toBe(true);
+  expect(app.shows("id:confirm-error")).toBe(true);
   expect(app.shows("text:revision 1")).toBe(true);
   await app.press("id:confirm-cancel");
   await show();

@@ -10,6 +10,7 @@ import { Scrollbar } from "../components/ui/scrollbar";
 import { TitleBar } from "../components/title-bar";
 import { ToolbarInput } from "../components/toolbar-input";
 import { colors, font, shape, stroke } from "../lib/ui/theme";
+import { createRejectShake } from "../lib/ui/motion";
 import { shellLayout } from "../lib/shell-layout";
 import { fadeTiming } from "../lib/shell-motion";
 
@@ -127,6 +128,8 @@ export function SetupWindow(props: { client: Client }) {
   const action = () => state().action;
   const folder = signal(initial.folder);
   const error = signal("");
+  const reject = signal(0);
+  const shake = createRejectShake(() => reject() || undefined);
   const log = signal<string[] | null>(null);
   const location = () => state().page === "location";
   let input: InputRef | undefined;
@@ -172,6 +175,7 @@ export function SetupWindow(props: { client: Client }) {
       const invalid = client.pathError(folder());
       if (invalid) {
         error.set(invalid);
+        reject.update(count => count + 1);
         input?.focus();
         return;
       }
@@ -223,10 +227,11 @@ export function SetupWindow(props: { client: Client }) {
           <If when={progress()} else={<View class="gap-2">
             <If when={location()}>
               <View class="flex-row items-center gap-2">
-                <View class="flex-1 min-w-0 flex-row items-center border rounded px-2" style={{ borderColor: error() ? colors.destructive : colors.input }}>
+                <View class="flex-1 min-w-0 flex-row items-center border rounded px-2" style={[{ borderColor: error() ? colors.destructive : colors.input }, shake.style()]}>
                   <ToolbarInput testID="setup-path" ref={node => { input = node; }} value={folder()} disabled={busy()}
                     style={{ fontFamily: font.sans, fontSize: copy.fontSize }}
-                    accessibilityLabel={error() ? heading() + " " + error() : heading()} onSubmit={() => void submit()}
+                    accessibilityLabel={heading()} accessibilityDescription={error() || undefined}
+                    accessibilityState={{ invalid: !!error() }} onSubmit={() => void submit()}
                     onChange={event => { folder.set(event.value); if (error()) error.set(client.pathError(event.value) ?? ""); }} />
                 </View>
                 <Button {...actionSize} testID="setup-browse" variant="outline" disabled={busy()} onPress={() => void auxiliary("browse")}>

@@ -1,6 +1,7 @@
 import { cleanup, computed, effect, signal, untracked } from "nsh";
 import type { IndexChange, IndexClient, IndexOutcome, IndexSettings } from "cairn-native";
 import { MenuCheckboxItem, MenuItem, MenuSeparator, MenuSub, MenuSubContent, MenuSubTrigger } from "../components/ui/menu";
+import { tooltipBubble } from "../components/ui/tooltip";
 import type { Confirmation } from "../components/panel";
 import type { WindowPreferences } from "./preferences";
 
@@ -77,20 +78,30 @@ export type IndexControls = ReturnType<typeof createIndexSettings>;
 export function IndexSettingsMenu(props: { controls: IndexControls; label: Label; confirm: (request: Confirmation) => void }) {
   const { state, values, toggle, clear, read } = props.controls;
   const ready = () => state().kind === "ready";
+  const blockedReason = () => {
+    const kind = state().kind;
+    if (kind === "saving") return props.label("index_settings_saving");
+    if (kind === "ready" || kind === "unavailable" || kind === "closed") return undefined;
+    return props.label("index_settings_loading");
+  };
   return <MenuSub>
     <MenuSubTrigger testID="brand-index">{props.label("settings_index")}</MenuSubTrigger>
     <MenuSubContent>
       <If when={state().kind === "unavailable"} else={<>
         <MenuCheckboxItem testID="index-content" disabled={!ready()} checked={values()?.content}
+          accessibilityDescription={blockedReason()} tooltip={blockedReason() ? tooltipBubble(blockedReason()!) : undefined}
           onSelect={() => toggle(values()?.content ? "disableContent" : "enableContent")}>
           {props.label("settings_content_index")}
         </MenuCheckboxItem>
         <MenuCheckboxItem testID="index-property" disabled={!ready()} checked={values()?.property}
+          accessibilityDescription={blockedReason()} tooltip={blockedReason() ? tooltipBubble(blockedReason()!) : undefined}
           onSelect={() => toggle(values()?.property ? "disableProperty" : "enableProperty")}>
           {props.label("settings_property_index")}
         </MenuCheckboxItem>
         <MenuSeparator />
-        <MenuItem testID="index-clear" disabled={!ready()} onSelect={() => props.confirm(clear())}>
+        <MenuItem testID="index-clear" disabled={!ready()}
+          accessibilityDescription={blockedReason()} tooltip={blockedReason() ? tooltipBubble(blockedReason()!) : undefined}
+          onSelect={() => props.confirm(clear())}>
           {props.label("menu_clear_content_index")}
         </MenuItem>
       </>}>

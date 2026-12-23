@@ -14,7 +14,7 @@ export function LocationButton(props: {
       transitionDuration: fadeTiming().duration, transitionTimingFunction: "ease-out" }} />
     <Button testID={props.testID} selected={props.selected} accessibilityLabel={props.label} onPress={props.onPress}
       hoverStyle={props.selected ? undefined : feedback.hoverStyle()} activeStyle={feedback.press("ghost").activeStyle}
-      focusVisibleStyle={props.selected ? feedback.focusRing() : feedback.hoverStyle()}
+      focusVisibleStyle={feedback.focusRing()}
       class="flex-row items-center justify-start px-2 rounded text-foreground" style={{ height: props.metrics.row, gap: props.metrics.gap }}>
       <Icon icon={props.icon} size={props.metrics.icon} class="text-foreground" />
       <Text class="text-foreground" style={{ fontSize: props.metrics.label,

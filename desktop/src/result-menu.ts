@@ -154,7 +154,8 @@ export function resultMenu(targets: ResultTargets, tab: SearchTab, label: Label,
   const item = (key: string, command: ResultCommand, onSelect?: () => void): MenuItem => {
     const binding = resultCommandBindings[command];
     const shortcut = binding.hint ?? binding.keys[0];
-    return { label: label(key), disabled: !onSelect, onSelect, ...(shortcut !== undefined ? { shortcut } : {}) };
+    return { label: label(key), disabled: !onSelect, onSelect, destructive: command === "remove" || command === "empty",
+      ...(shortcut !== undefined ? { shortcut } : {}) };
   };
   const items = [item("ctx_open", "open", commands.open)];
   if (bin) {

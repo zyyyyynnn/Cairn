@@ -70,7 +70,7 @@ export function WindowChrome(props: {
         selectedPanel = null;
       }}>
         <MenuTrigger>
-          <View ref={node => { trigger = node; }} testID="brand-menu" focusVisibleStyle={feedback.hoverStyle()} accessibilityLabel={props.label("menu_settings")} role="button"
+          <View ref={node => { trigger = node; }} testID="brand-menu" focusVisibleStyle={feedback.focusRing()} accessibilityLabel={props.label("menu_settings")} role="button"
             accessibilityState={{ expanded: props.menuOpen }}
             hoverStyle={feedback.hoverStyle()} activeStyle={feedback.press("ghost").activeStyle}
             class="flex-row items-center gap-1 rounded px-2" style={{ height: shellLayout.titleButtonSize }}>
@@ -135,10 +135,12 @@ export function WindowChrome(props: {
       <View class="flex-1" />
       <View focusable={false} class="flex-row items-center gap-1">
         <IconButton icon={ArrowLeft} size="sm" {...shellLayout.compactIconButton} accessibilityLabel={props.label("nav_back")}
-          tooltip={tooltipBubble(props.label("nav_back"), { shortcut: "Alt+←", placement: "bottom" })}
+          accessibilityHint={props.active.canBack() ? undefined : props.label("nav_back_unavailable")}
+          tooltip={tooltipBubble(props.active.canBack() ? props.label("nav_back") : props.label("nav_back_unavailable"), { shortcut: "Alt+←", placement: "bottom" })}
           disabled={!props.active.canBack()} onPress={() => props.active.back()} />
         <IconButton icon={ArrowRight} size="sm" {...shellLayout.compactIconButton} accessibilityLabel={props.label("nav_forward")}
-          tooltip={tooltipBubble(props.label("nav_forward"), { shortcut: "Alt+→", placement: "bottom" })}
+          accessibilityHint={props.active.canForward() ? undefined : props.label("nav_forward_unavailable")}
+          tooltip={tooltipBubble(props.active.canForward() ? props.label("nav_forward") : props.label("nav_forward_unavailable"), { shortcut: "Alt+→", placement: "bottom" })}
           disabled={!props.active.canForward()} onPress={() => props.active.forward()} />
         <IconButton icon={PanelLeftClose} size="sm" {...shellLayout.compactIconButton} testID="sidebar-toggle" accessibilityLabel={props.label("sidebar_toggle")}
           tooltip={tooltipBubble(props.label("sidebar_toggle"), { shortcut: "Ctrl+\\", placement: "bottom" })} onPress={props.toggleSidebar} />
