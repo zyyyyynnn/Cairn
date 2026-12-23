@@ -6,7 +6,7 @@ All notable user-facing changes to Cairn are documented in this file.
 
 ### Improvements
 
-- Tighten desktop interaction states: keyboard focus rings on icon and ghost controls, confirmation actions that stay busy without losing retry, folder-path errors next to the field, and disabled navigation or index controls that explain why they cannot run.
+- Tighten desktop interaction states: keyboard focus rings on icon and ghost controls, confirmation actions that stay busy without losing retry, and folder-path errors next to the field.
 - Move in-app updates onto the signed NSH manifest: TSX-only fixes now arrive as signed OTA packages with automatic rollback, and full upgrades are verified against the manifest before the installer runs.
 - Refresh desktop controls, menus, overlays, theme tokens, and ease-out motion on the Native Shell 0.10 UI baseline.
 - Show primary keyboard shortcut hints in the result row context menu and announce toast severity with alert/status accessibility roles.

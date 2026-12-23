@@ -149,8 +149,7 @@ export function DocumentTabs(props: {
     onLayout={({ bounds }) => strip.available.set(bounds.size.width)}>
     <If when={strip.overflow()}><View class="items-center justify-center" style={{ width: scrollButtonWidth }}>
       <IconButton icon={ChevronLeft} size="sm" {...shellLayout.compactIconButton} accessibilityLabel={props.label("tab_scroll_left")} testID="tab-scroll-left"
-        accessibilityHint={strip.offset() <= 0.5 ? props.label("tab_scroll_left_unavailable") : undefined}
-        tooltip={tooltipBubble(strip.offset() <= 0.5 ? props.label("tab_scroll_left_unavailable") : props.label("tab_scroll_left"), { placement: "bottom" })}
+        tooltip={tooltipBubble(props.label("tab_scroll_left"), { placement: "bottom" })}
         disabled={strip.offset() <= 0.5} onPress={() => scroll(strip.offset() - strip.viewport() * 0.8)} /></View></If>
     <View testID="tab-viewport" style={{ width: strip.viewport(), height: shellLayout.titleHeight }}
       onWheel={event => {
@@ -230,8 +229,7 @@ export function DocumentTabs(props: {
     </View>
     <If when={strip.overflow()}><View class="items-center justify-center" style={{ width: scrollButtonWidth }}>
       <IconButton icon={ChevronRight} size="sm" {...shellLayout.compactIconButton} accessibilityLabel={props.label("tab_scroll_right")} testID="tab-scroll-right"
-        accessibilityHint={strip.offset() >= strip.maxOffset() - 0.5 ? props.label("tab_scroll_right_unavailable") : undefined}
-        tooltip={tooltipBubble(strip.offset() >= strip.maxOffset() - 0.5 ? props.label("tab_scroll_right_unavailable") : props.label("tab_scroll_right"), { placement: "bottom" })}
+        tooltip={tooltipBubble(props.label("tab_scroll_right"), { placement: "bottom" })}
         disabled={strip.offset() >= strip.maxOffset() - 0.5} onPress={() => scroll(strip.offset() + strip.viewport() * 0.8)} /></View></If>
     <View desktop={{ windowDrag: true }} class="flex-1" />
   </View>;

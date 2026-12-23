@@ -135,12 +135,10 @@ export function WindowChrome(props: {
       <View class="flex-1" />
       <View focusable={false} class="flex-row items-center gap-1">
         <IconButton icon={ArrowLeft} size="sm" {...shellLayout.compactIconButton} accessibilityLabel={props.label("nav_back")}
-          accessibilityHint={props.active.canBack() ? undefined : props.label("nav_back_unavailable")}
-          tooltip={tooltipBubble(props.active.canBack() ? props.label("nav_back") : props.label("nav_back_unavailable"), { shortcut: "Alt+←", placement: "bottom" })}
+          tooltip={tooltipBubble(props.label("nav_back"), { shortcut: "Alt+←", placement: "bottom" })}
           disabled={!props.active.canBack()} onPress={() => props.active.back()} />
         <IconButton icon={ArrowRight} size="sm" {...shellLayout.compactIconButton} accessibilityLabel={props.label("nav_forward")}
-          accessibilityHint={props.active.canForward() ? undefined : props.label("nav_forward_unavailable")}
-          tooltip={tooltipBubble(props.active.canForward() ? props.label("nav_forward") : props.label("nav_forward_unavailable"), { shortcut: "Alt+→", placement: "bottom" })}
+          tooltip={tooltipBubble(props.label("nav_forward"), { shortcut: "Alt+→", placement: "bottom" })}
           disabled={!props.active.canForward()} onPress={() => props.active.forward()} />
         <IconButton icon={PanelLeftClose} size="sm" {...shellLayout.compactIconButton} testID="sidebar-toggle" accessibilityLabel={props.label("sidebar_toggle")}
           tooltip={tooltipBubble(props.label("sidebar_toggle"), { shortcut: "Ctrl+\\", placement: "bottom" })} onPress={props.toggleSidebar} />

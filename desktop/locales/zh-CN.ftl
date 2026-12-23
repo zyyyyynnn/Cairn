@@ -150,8 +150,6 @@ settings_folder_picker_title = 选择要索引的文件夹
 settings_source_kind_folder = 文件夹源
 settings_index = 索引设置
 index_read_failed = 无法读取索引设置
-index_settings_loading = 正在读取索引设置
-index_settings_saving = 正在保存索引设置
 index_change_failed = 无法更改索引设置
 index_clear_failed = 无法清空内容索引
 settings_content_index = 内容索引
@@ -191,8 +189,6 @@ scope_manage = 管理文件夹源
 sidebar_toggle = 显示或隐藏侧边栏
 nav_back = 后退
 nav_forward = 前进
-nav_back_unavailable = 没有可后退的位置
-nav_forward_unavailable = 没有可前进的位置
 empty_index_empty_title = 索引为空，检查后台服务是否已完成扫描
 recycle_bin_empty_title = 回收站为空
 recycle_bin_no_matches_title = 没有匹配的项目，清空搜索可查看全部
@@ -264,7 +260,6 @@ journal_dialog_disable_hint = 关闭记录会清空已有日志
 journal_dialog_status_summary = 共 { $count } 条（{ $size }）
 
 journal_dialog_refresh = 刷新
-journal_dialog_busy = 请等待索引日志更新完成
 
 journal_dialog_col_kind = 类型
 
@@ -303,9 +298,6 @@ folder_sources_remove = 移除
 folder_sources_rescan = 重新扫描
 
 folder_sources_empty = 输入路径或选择要索引的文件夹
-folder_sources_busy = 请等待当前文件夹操作完成
 
 tab_scroll_left = 向左滚动标签页
 tab_scroll_right = 向右滚动标签页
-tab_scroll_left_unavailable = 已经是第一个标签页
-tab_scroll_right_unavailable = 已经是最后一个标签页

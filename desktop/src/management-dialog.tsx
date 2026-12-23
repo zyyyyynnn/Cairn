@@ -134,7 +134,6 @@ function FolderSources(props: DialogProps) {
   const toasts = createToasts();
   const task = operation();
   const folders = computed(() => props.sources.filter(source => source.kind === "folder"));
-  const busyHint = () => task.busy() ? props.label("folder_sources_busy") : undefined;
   let pathField: InputRef | undefined;
   const failField = (message: string) => {
     fieldError.set(message);
@@ -170,16 +169,14 @@ function FolderSources(props: DialogProps) {
   return <Panel name={props.label("settings_source_kind_folder")} width={dialogLayout.folderWidth} close={props.close} style={dialogLayout.surface}>
     <ManagementToolbar testID="folder-path" invalid={!!fieldError()} shake={shake.style()}
         leading={<IconButton {...shellLayout.queryIconButton} testID="folder-picker" size="sm" icon={FolderOpen} accessibilityLabel={props.label("settings_folder_picker_title")}
-          accessibilityHint={busyHint()}
-          tooltip={tooltipBubble(busyHint() ?? props.label("settings_folder_picker_title"))} disabled={task.busy()}
+          tooltip={tooltipBubble(props.label("settings_folder_picker_title"))} disabled={task.busy()}
           onPress={() => void task.run(() => Shell.pickFolder(props.label("settings_folder_picker_title")), path => { if (path) { draft.set(path); fieldError.set(""); } })} />}
         accessibilityLabel={props.label("folder_sources_path_label")} placeholder={props.label("folder_sources_path_label")}
         accessibilityDescription={fieldError() || undefined}
         ref={node => { pathField = node; }}
         value={draft()} onChange={event => { draft.set(event.value); if (fieldError()) fieldError.set(""); }} onSubmit={add}>
       <IconButton testID="folder-add" size="sm" icon={Plus} accessibilityLabel={props.label("folder_sources_add")}
-        accessibilityHint={busyHint()}
-        tooltip={tooltipBubble(busyHint() ?? props.label("settings_add_folder_source"))} onPress={add}
+        tooltip={tooltipBubble(props.label("settings_add_folder_source"))} onPress={add}
         disabled={task.busy()} />
     </ManagementToolbar>
     <If when={folders().length > 0}>
@@ -194,12 +191,10 @@ function FolderSources(props: DialogProps) {
               </Text>
             </View>
             <IconButton testID={"rescan-" + item().id} icon={RefreshCw} size="sm" disabled={task.busy()}
-              accessibilityLabel={props.label("folder_sources_rescan")} accessibilityHint={busyHint()}
-              tooltip={<Hint>{busyHint() ?? props.label("folder_sources_rescan")}</Hint>}
+              accessibilityLabel={props.label("folder_sources_rescan")} tooltip={<Hint>{props.label("folder_sources_rescan")}</Hint>}
               onPress={() => void rescan(item())} />
             <IconButton testID={"remove-" + item().id} icon={Trash2} size="sm" disabled={task.busy()}
-              accessibilityLabel={props.label("folder_sources_remove")} accessibilityHint={busyHint()}
-              tooltip={<Hint>{busyHint() ?? props.label("folder_sources_remove")}</Hint>}
+              accessibilityLabel={props.label("folder_sources_remove")} tooltip={<Hint>{props.label("folder_sources_remove")}</Hint>}
               onPress={() => void task.run(() => props.client.removeFolder(item().root), props.updateSources)} />
           </View>
         </View>}
@@ -376,9 +371,7 @@ function IndexJournal(props: DialogProps) {
         <MenuContent collisionPadding={8}><Each of={kinds}>{key =>
           <MenuRadioItem testID={"journal-kind-" + key()} value={key()} checked={kind() === key()} onSelect={() => kind.set(key())}>{kindName(key())}</MenuRadioItem>
         }</Each></MenuContent></Menu>
-      <IconButton size="sm" icon={RefreshCw} accessibilityLabel={props.label("journal_dialog_refresh")}
-        accessibilityHint={task.busy() ? props.label("journal_dialog_busy") : undefined}
-        tooltip={tooltipBubble(task.busy() ? props.label("journal_dialog_busy") : props.label("journal_dialog_refresh"))} disabled={task.busy()} onPress={() => void refresh()} />
+      <IconButton size="sm" icon={RefreshCw} accessibilityLabel={props.label("journal_dialog_refresh")} tooltip={tooltipBubble(props.label("journal_dialog_refresh"))} disabled={task.busy()} onPress={() => void refresh()} />
     </ManagementToolbar>
     <If when={entries().length > 0}>
       <ManagementList testID="journal-list" each={entries()} hints={hints}
