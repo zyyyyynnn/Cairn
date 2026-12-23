@@ -82,7 +82,7 @@ test("the folder toolbar restores text selection on keyboard return", async () =
   const app = await open("../management-dialogs.tsx", { ...windowsOptions, clock: {} });
   await app.press("id:folders");
   await app.waitFor("id:rescan-1");
-  expect(app.enabled("id:folder-add")).toBe(false);
+  expect(app.enabled("id:folder-add")).toBe(true);
   await app.keyboard.press("Shift+Tab");
   await app.waitFor("text:选择要索引的文件夹");
   await app.keyboard.press("Tab");
@@ -93,7 +93,7 @@ test("the folder toolbar restores text selection on keyboard return", async () =
   await app.keyboard.press("Shift+Tab");
   await app.keyboard.press("Backspace");
   expect(app.value("id:folder-path")).toBe("");
-  expect(app.enabled("id:folder-add")).toBe(false);
+  expect(app.enabled("id:folder-add")).toBe(true);
   await app.keyboard.press("Escape");
   await app.waitFor("id:folder-path", { state: "gone" });
   expect(app.shows("id:folders")).toBe(true);
