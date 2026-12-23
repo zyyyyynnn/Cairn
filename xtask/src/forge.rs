@@ -456,13 +456,19 @@ mod tests {
                 function rustup {
                     $global:LASTEXITCODE = 0
                     switch ($args -join ' ') {
-                        'toolchain list' { "stable-host"; "$pin-host" }
+                        'toolchain list' {
+                            if ($env:RUSTUP_AUTO_INSTALL -ne '0') { throw 'implicit toolchain install' }
+                            "stable-host"
+                            if ($release -ne $pin) { "$pin-host" }
+                        }
                         'run stable rustc --version' { "rustc $release (build)" }
                         default { throw "Unexpected rustup command: $args" }
                     }
                 }
+                $env:RUSTUP_AUTO_INSTALL = '1'
                 $release = $pin
                 if ((& ./rust-toolchain.ps1) -cne 'stable') { throw 'split compiler identities' }
+                if ($env:RUSTUP_AUTO_INSTALL -ne '1') { throw 'leaked rustup policy' }
                 $release = "${pin}0"
                 if ((& ./rust-toolchain.ps1) -cne $pin) { throw 'unlocked compiler' }
             "#])
