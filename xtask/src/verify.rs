@@ -152,8 +152,12 @@ fn has_cargo_nextest(workspace: &Path) -> bool {
         .is_ok_and(|status| status.success())
 }
 
+pub(crate) fn reports(workspace: &Path) -> PathBuf {
+    workspace.join("target/reports")
+}
+
 pub(crate) fn suite(workspace: &Path, suite: Suite, verbose: bool) -> Result<(), String> {
-    let reports = workspace.join("reports");
+    let reports = reports(workspace);
     fs::create_dir_all(&reports).map_err(|err| err.to_string())?;
     let mut test = forge::command(workspace, "test")?;
     if verbose {

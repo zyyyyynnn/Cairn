@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: Apache-2.0
-param([string]$Reports = (Join-Path (Split-Path -Parent $PSScriptRoot) 'reports'))
+param([string]$Reports = (Join-Path (Split-Path -Parent $PSScriptRoot) 'target/reports'))
 $ErrorActionPreference = 'Stop'
 foreach ($suite in 'engine', 'desktop') {
     $reference = Get-Content -Raw -LiteralPath (Join-Path $Reports "$suite.json") | ConvertFrom-Json -AsHashtable

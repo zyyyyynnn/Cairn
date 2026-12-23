@@ -31,7 +31,7 @@ cache = [
 ]
 bench = ["dep:cairn-core", "dep:cairn-ntfs", "dep:cairn-service", "dep:tempfile"]
 desktop-tests = ["dep:cairn-core", "dep:cairn-protocol", "dep:tokio"]
-package = ["dep:cairn-setup", "dep:semver", "dep:sha2"]
+package = ["dep:tempfile", "dep:cairn-setup", "dep:semver", "dep:sha2"]
 
 [dependencies]
 clap.workspace = true

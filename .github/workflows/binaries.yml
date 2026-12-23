@@ -6,6 +6,9 @@ on:
       ref:
         type: string
         required: true
+    outputs:
+      docs_only:
+        value: ${{ jobs.build.outputs.docs_only }}
     secrets:
       FORGE_STORE_S3_BUCKET:
         required: false
@@ -27,6 +30,8 @@ jobs:
     runs-on: windows-latest
     environment: ${{ (github.ref == 'refs/heads/main' || github.ref_type == 'tag') && 'forge-publish' || 'forge-read' }}
     timeout-minutes: 7
+    outputs:
+      docs_only: ${{ steps.binaries.outputs.docs_only }}
     strategy:
       fail-fast: false
       matrix:
@@ -55,9 +60,7 @@ jobs:
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         with:
           name: release-${{ matrix.group }}
-          path: |
-            ${{ steps.binaries.outputs.directory }}/*.exe
-            !${{ steps.binaries.outputs.directory }}/CairnXtask.exe
+          path: ${{ steps.binaries.outputs.directory }}/*.exe
           compression-level: 1
           retention-days: 1
           if-no-files-found: error

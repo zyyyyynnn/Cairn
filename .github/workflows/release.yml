@@ -134,16 +134,11 @@ jobs:
           cache-save: "false"
       - name: Build and verify release
         shell: pwsh
+        timeout-minutes: 2
         env:
-          FORGE_STORE_S3_BUCKET: ${{ secrets.FORGE_STORE_S3_BUCKET }}
-          FORGE_STORE_S3_ENDPOINT: ${{ secrets.FORGE_STORE_S3_ENDPOINT }}
-          FORGE_STORE_S3_ACCESS_KEY_ID: ${{ secrets.FORGE_STORE_S3_ACCESS_KEY_ID }}
-          FORGE_STORE_S3_SECRET_ACCESS_KEY: ${{ secrets.FORGE_STORE_S3_SECRET_ACCESS_KEY }}
-          FORGE_STORE_S3_SESSION_TOKEN: ${{ secrets.FORGE_STORE_S3_SESSION_TOKEN }}
-          FORGE_STORE_S3_READ_ONLY: "false"
           GITHUB_REF_TYPE: tag
           GITHUB_REF_NAME: ${{ needs.tag.outputs.tag }}
-        run: ./scripts/xtask.ps1 ci-release --smoke --bin-dir target/package-input
+        run: ./target/package-input/CairnXtask.exe ci-release --smoke --bin-dir target/package-input
       - name: Prepare NSH update keys
         shell: pwsh
         env:

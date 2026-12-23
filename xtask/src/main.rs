@@ -76,6 +76,7 @@ enum Commands {
         #[arg(long)]
         benchmark: bool,
     },
+    #[cfg(feature = "package")]
     /// Build and package the release
     CiRelease {
         /// Consume binaries from this run instead of building them locally
@@ -552,9 +553,12 @@ fn main() -> ExitCode {
     let cli = Cli::parse();
     let mode = OutputMode::from_env();
 
-    let root = Path::new(env!("CARGO_MANIFEST_DIR"))
-        .parent()
-        .expect("workspace root");
+    let checkout = std::env::var_os("GITHUB_WORKSPACE").map(PathBuf::from);
+    let root = checkout.as_deref().unwrap_or_else(|| {
+        Path::new(env!("CARGO_MANIFEST_DIR"))
+            .parent()
+            .expect("workspace root")
+    });
     match cli.command {
         Commands::Cache(action) => finish_standalone(mode, "cache", Some(root), action.run(root)),
         Commands::Mutants(args) => finish_standalone(mode, "mutants", Some(root), args.run(root)),
@@ -576,6 +580,7 @@ fn main() -> ExitCode {
             Some(root),
             ci::build(root, Some(group), benchmark),
         ),
+        #[cfg(feature = "package")]
         Commands::CiRelease { smoke, bin_dir } => finish_standalone(
             mode,
             "ci-release",

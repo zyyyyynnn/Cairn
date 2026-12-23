@@ -58,7 +58,7 @@ pub(crate) fn docs_only(workspace: &Path) -> Result<bool, String> {
 }
 
 pub(crate) fn reference(workspace: &Path, suite: Suite) -> Result<(), String> {
-    let reports = workspace.join("reports");
+    let reports = crate::verify::reports(workspace);
     fs::create_dir_all(&reports).map_err(|err| err.to_string())?;
     let name = suite.name();
     let path = reports.join(format!("{name}.json"));
@@ -73,7 +73,22 @@ pub(crate) fn reference(workspace: &Path, suite: Suite) -> Result<(), String> {
         .stdout(output))
 }
 
+fn report_store(workspace: &Path) -> Result<(), String> {
+    if env::var_os("FORGE_STORE_S3_BUCKET").is_some_and(|bucket| !bucket.is_empty()) {
+        forge::Store::Status.run(workspace)?;
+    }
+    Ok(())
+}
+
 pub(crate) fn verify(workspace: &Path, stage: Stage) -> Result<(), String> {
+    verify_stage(workspace, stage)?;
+    if !matches!(stage, Stage::Wrapper) {
+        report_store(workspace)?;
+    }
+    Ok(())
+}
+
+fn verify_stage(workspace: &Path, stage: Stage) -> Result<(), String> {
     let docs = docs_only(workspace)?;
     if docs && !matches!(stage, Stage::Quality | Stage::EngineQuality) {
         return Ok(());
@@ -154,6 +169,7 @@ pub(crate) fn build(
     benchmark: bool,
 ) -> Result<(), String> {
     if docs_only(workspace)? {
+        output("docs_only", "true")?;
         return Ok(());
     }
     let mut cmd = forge::command(workspace, "build")?;
@@ -170,7 +186,7 @@ pub(crate) fn build(
     }
     let check = benchmark && !matches!(group, Some(Binaries::Desktop));
     if check {
-        cmd.args(["-p", "xtask", "--features", "xtask/bench"]);
+        cmd.args(["-p", "xtask", "--features", "xtask/bench,xtask/package"]);
     }
     run(&mut cmd)?;
     let dir = xtask::target_dir(workspace).join("release");
@@ -179,17 +195,23 @@ pub(crate) fn build(
             .current_dir(workspace)
             .args(["bench-query", "--check"]))?;
     }
+    report_store(workspace)?;
+    output("directory", &dir.display().to_string())
+}
+
+fn output(name: &str, value: &str) -> Result<(), String> {
     if let Some(output) = env::var_os("GITHUB_OUTPUT") {
         use std::io::Write;
         let mut file = fs::OpenOptions::new()
             .append(true)
             .open(output)
             .map_err(|e| e.to_string())?;
-        writeln!(file, "directory={}", dir.display()).map_err(|e| e.to_string())?;
+        writeln!(file, "{name}={value}").map_err(|e| e.to_string())?;
     }
     Ok(())
 }
 
+#[cfg(feature = "package")]
 pub(crate) fn release(workspace: &Path, smoke: bool, input: Option<&Path>) -> Result<(), String> {
     if docs_only(workspace)? {
         return Ok(());
@@ -203,25 +225,8 @@ pub(crate) fn release(workspace: &Path, smoke: bool, input: Option<&Path>) -> Re
         build(workspace, None, false)?;
         xtask::target_dir(workspace).join("release")
     };
-    if smoke && env::var("GITHUB_REF_TYPE").as_deref() != Ok("tag") {
-        run(forge::command(workspace, "test")?
-            .env("CAIRN_PACKAGE_TEST_OUTPUT", workspace.join("dist"))
-            .env("CAIRN_BIN_DIR", &bin_dir)
-            .args([
-                "-p",
-                "xtask",
-                "--features",
-                "package",
-                "--lib",
-                "--ignored",
-                "--filter",
-                "package::tests::real_package_builds_msi_and_setup",
-            ]))?;
-    } else {
-        run(forge::command(workspace, "run")?
-            .env("CAIRN_BIN_DIR", &bin_dir)
-            .args(["-p", "xtask", "--features", "package", "--", "package"]))?;
-    }
+    xtask::package::run_package_from(workspace, &workspace.join("dist"), &bin_dir, smoke)
+        .map_err(|err| err.to_string())?;
     if smoke {
         smoke_release(workspace, &bin_dir)?;
     }

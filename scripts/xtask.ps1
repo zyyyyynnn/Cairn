@@ -19,6 +19,7 @@ try {
         'ci-verify' { if ($args[1] -in 'ui','windows') { '--features'; 'desktop-tests' } }
         'test-desktop' { '--features'; 'desktop-tests' }
         'bench-query' { '--features'; 'bench' }
+        'ci-release' { '--features'; 'package' }
         'package' { '--features'; 'package' }
         'cache' { if ($args -contains '--remote') { '--features'; 'cache' } }
     })

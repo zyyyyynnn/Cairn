@@ -62,21 +62,37 @@ pub const LOGO_NAME: &str = "cairn-64.png";
 /// Binaries are read from `CAIRN_BIN_DIR` when set, otherwise from the release directory of the
 /// workspace. The WiX executable is taken from `CAIRN_WIX` when set, otherwise from `PATH`.
 pub fn run_package<P: AsRef<Path>>(out_dir: P) -> Result<(), Box<dyn Error>> {
-    validate_package_version()?;
-    let compression = msi_compression_from_env()?;
-    let workspace_root = workspace_root();
-    let bin_dir = std::env::var_os("CAIRN_BIN_DIR").map_or_else(
-        || crate::target_dir(&workspace_root).join("release"),
-        PathBuf::from,
-    );
+    let root = workspace_root();
+    run_package_from(&root, out_dir.as_ref(), &package_input(&root), false)
+}
 
+fn package_input(workspace: &Path) -> PathBuf {
+    std::env::var_os("CAIRN_BIN_DIR").map_or_else(
+        || crate::target_dir(workspace).join("release"),
+        PathBuf::from,
+    )
+}
+
+/// Package the programs from this build and optionally validate the installer artifacts.
+pub fn run_package_from(
+    workspace: &Path,
+    out_dir: &Path,
+    bin_dir: &Path,
+    verify: bool,
+) -> Result<(), Box<dyn Error>> {
+    validate_package_version()?;
     run_package_with(
-        out_dir.as_ref(),
-        &bin_dir,
+        workspace,
+        out_dir,
+        bin_dir,
         &wix_executable(),
         &mt_executable(),
-        compression,
-    )
+        msi_compression_from_env()?,
+    )?;
+    if verify {
+        verify::check(out_dir, bin_dir);
+    }
+    Ok(())
 }
 
 fn wix_executable() -> PathBuf {
@@ -153,6 +169,7 @@ struct BuildMetrics {
 }
 
 fn run_package_with(
+    workspace: &Path,
     out_dir: &Path,
     bin_dir: &Path,
     wix: &Path,
@@ -183,7 +200,7 @@ fn run_package_with(
     let wix = check_wix(wix)?;
 
     let staging_dir = create_staging_dir(&out_dir)?;
-    let outcome = build_package(&staging_dir, &bin_dir, &wix, mt, msi_compression)
+    let outcome = build_package(workspace, &staging_dir, &bin_dir, &wix, mt, msi_compression)
         .and_then(|metrics| publish_package(&staging_dir, &out_dir).map(|()| metrics));
     let succeeded = outcome.is_ok();
     let backup_remaining = staging_dir
@@ -246,6 +263,7 @@ fn run_package_with(
 }
 
 fn build_package(
+    workspace: &Path,
     staging_dir: &Path,
     bin_dir: &Path,
     wix: &WixToolset<'_>,
@@ -255,19 +273,13 @@ fn build_package(
     let wxs_path = staging_dir.join(WIX_TEMPLATE_NAME);
     generate_wix_template(&wxs_path)?;
 
-    let icon_source = workspace_root()
-        .join("assets")
-        .join("icons")
-        .join(ICON_NAME);
+    let icon_source = workspace.join("assets").join("icons").join(ICON_NAME);
     if !icon_source.is_file() {
         return Err(format!("installer icon not found: {}", icon_source.display()).into());
     }
     fs::copy(&icon_source, staging_dir.join(ICON_NAME))?;
 
-    let logo_source = workspace_root()
-        .join("assets")
-        .join("icons")
-        .join(LOGO_NAME);
+    let logo_source = workspace.join("assets").join("icons").join(LOGO_NAME);
     if !logo_source.is_file() {
         return Err(format!("installer logo not found: {}", logo_source.display()).into());
     }
@@ -275,7 +287,7 @@ fn build_package(
 
     copy_binaries(bin_dir, staging_dir)?;
 
-    let manifest_source = workspace_root()
+    let manifest_source = workspace
         .join("crates")
         .join("cairn-setup-bin")
         .join("installer.manifest");
@@ -968,6 +980,8 @@ fn generate_sha256sums(staging_dir: &Path, sums_path: &Path) -> Result<(), Box<d
     fs::write(sums_path, sums_content)?;
     Ok(())
 }
+
+mod verify;
 
 #[cfg(test)]
 mod tests;

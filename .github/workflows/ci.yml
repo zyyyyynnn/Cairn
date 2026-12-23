@@ -90,7 +90,7 @@ jobs:
         with:
           tool: cargo-deny
       - name: Verify
-        env: &store
+        env:
           FORGE_STORE_S3_BUCKET: ${{ secrets.FORGE_STORE_S3_BUCKET }}
           FORGE_STORE_S3_ENDPOINT: ${{ secrets.FORGE_STORE_S3_ENDPOINT }}
           FORGE_STORE_S3_ACCESS_KEY_ID: ${{ secrets.FORGE_STORE_S3_ACCESS_KEY_ID }}
@@ -103,7 +103,7 @@ jobs:
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         with:
           name: parity-tests-${{ matrix.stage }}
-          path: reports/${{ matrix.stage }}.xml
+          path: target/reports/${{ matrix.stage }}.xml
           if-no-files-found: ignore
 
   tests:
@@ -123,16 +123,15 @@ jobs:
 
   release:
     needs: binaries
+    if: needs.binaries.outputs.docs_only != 'true'
     name: Installer Package
     runs-on: windows-latest
-    environment: ${{ github.ref == 'refs/heads/main' && 'forge-publish' || 'forge-read' }}
     timeout-minutes: 7
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
           persist-credentials: false
           fetch-depth: 2
-      - uses: ./.github/actions/setup-windows-rust # zizmor: ignore[self-repository]
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
         with:
           pattern: release-*
@@ -142,8 +141,8 @@ jobs:
         with:
           cache-save: "true"
       - name: Package and verify the release
-        env: *store
-        run: ./scripts/xtask.ps1 ci-release --smoke --bin-dir target/package-input
+        timeout-minutes: 2
+        run: ./target/package-input/CairnXtask.exe ci-release --smoke --bin-dir target/package-input
 
   parity:
     name: Compare test identities
@@ -159,7 +158,7 @@ jobs:
         with:
           pattern: 'parity-*'
           merge-multiple: true
-          path: reports
+          path: target/reports
       - name: Compare nextest and Forge JUnit
         shell: pwsh
         run: ./scripts/forge-validation.ps1

@@ -44,6 +44,7 @@ const CONDITIONAL_ASSERT_BASELINE: &[(&str, usize)] = &[];
 
 #[derive(Default)]
 struct FileScan {
+    has_tests: bool,
     is_err: usize,
     sleep: usize,
     cond: usize,
@@ -398,6 +399,7 @@ fn run_fn(
     if !is_test {
         return;
     }
+    out.has_tests |= is_test_fn(attrs);
     let mut visitor = FnVisitor {
         tokio_paused: attr_start_paused(attrs),
         ..FnVisitor::default()
@@ -623,6 +625,7 @@ fn check_crate_doctests_and_entrypoints(
     workspace: &Path,
     inventory: &crate::gate_common::WorkspaceInventory,
     prescanned_doctests: &BTreeMap<String, Vec<usize>>,
+    test_files: &BTreeSet<String>,
     failures: &mut Vec<String>,
 ) -> Result<(), String> {
     let manifests = xtask::versioning::workspace_members(workspace)?;
@@ -637,6 +640,27 @@ fn check_crate_doctests_and_entrypoints(
             continue;
         };
         let crate_rel = normalize_rel(workspace, crate_dir);
+
+        let src = crate_dir.join("src");
+        let bins = parsed.get("bin").and_then(toml::Value::as_array);
+        let targets = parsed
+            .get("lib")
+            .into_iter()
+            .chain(bins.into_iter().flatten());
+        let mut targets = targets.peekable();
+        if targets.peek().is_some()
+            && targets
+                .all(|target| target.get("test").and_then(toml::Value::as_bool) == Some(false))
+        {
+            for file in inventory.files_under(&src) {
+                let rel = normalize_rel(workspace, &file);
+                if test_files.contains(&rel) {
+                    failures.push(format!(
+                        "{rel}: test functions are disabled by test = false in {rel_manifest}"
+                    ));
+                }
+            }
+        }
 
         let doctest_disabled = parsed
             .get("lib")
@@ -729,7 +753,11 @@ pub(crate) fn check_tests_with_inventory(
         Ok((rel.clone(), scan))
     })?;
     let mut report = ScanReport::default();
+    let mut test_files = BTreeSet::new();
     for (rel, scan) in scanned_files {
+        if scan.has_tests {
+            test_files.insert(rel.clone());
+        }
         report.scanned += 1;
         merge_count(&mut report.is_err, &rel, scan.is_err);
         merge_count(&mut report.sleep, &rel, scan.sleep);
@@ -742,6 +770,7 @@ pub(crate) fn check_tests_with_inventory(
         workspace,
         inventory,
         &report.doctest_lines,
+        &test_files,
         &mut report.failures,
     )?;
     report.failures.extend(zero_baseline_ratchet(
@@ -962,6 +991,51 @@ mod tests {
     }
 
     #[test]
+    fn disabled_harness_rejects_new_unit_tests_but_keeps_integration_tests() {
+        let temp = tempfile::tempdir().expect("tempdir");
+        let root = temp.path();
+        let demo = root.join("crates/demo");
+        fs::create_dir_all(demo.join("src")).expect("src");
+        fs::create_dir_all(demo.join("tests")).expect("tests");
+        fs::write(
+            root.join("Cargo.toml"),
+            "[workspace]\nmembers = [\"crates/demo\"]",
+        )
+        .expect("workspace");
+        fs::write(
+            demo.join("Cargo.toml"),
+            "[package]\nname = \"demo\"\nversion = \"0.1.0\"\n[lib]\ndoctest = false\ntest = false",
+        )
+        .expect("manifest");
+        fs::write(demo.join("tests/run.rs"), "#[test] fn external() {}").expect("integration");
+        let check = |source: &str| {
+            fs::write(demo.join("src/lib.rs"), source).expect("lib");
+            let inventory =
+                crate::gate_common::WorkspaceInventory::collect(root).expect("inventory");
+            let mut files = BTreeSet::from(["crates/demo/tests/run.rs".to_string()]);
+            let lib = "crates/demo/src/lib.rs";
+            if scan(lib, source).has_tests {
+                files.insert(lib.to_string());
+            }
+            let mut failures = Vec::new();
+            check_crate_doctests_and_entrypoints(
+                root,
+                &inventory,
+                &BTreeMap::new(),
+                &files,
+                &mut failures,
+            )
+            .expect("check");
+            failures
+        };
+        let clean = check("pub fn start() {}");
+        assert!(clean.is_empty(), "{clean:?}");
+        let failures = check("#[cfg(test)] mod tests { #[tokio::test] async fn hidden() {} }");
+        assert_eq!(failures.len(), 1);
+        assert!(failures[0].contains("crates/demo/src/lib.rs: test functions are disabled"));
+    }
+
+    #[test]
     fn disabled_doctest_libs_reject_runnable_fences_and_multiple_integration_targets() {
         let temp = tempfile::tempdir().expect("tempdir");
         fs::write(
@@ -995,6 +1069,7 @@ mod tests {
             temp.path(),
             &inventory,
             &empty_cache,
+            &BTreeSet::new(),
             &mut ok_failures,
         )
         .expect("run check");
@@ -1013,8 +1088,14 @@ mod tests {
         let mut failures = Vec::new();
         let inventory =
             crate::gate_common::WorkspaceInventory::collect(temp.path()).expect("inventory");
-        check_crate_doctests_and_entrypoints(temp.path(), &inventory, &empty_cache, &mut failures)
-            .expect("run check");
+        check_crate_doctests_and_entrypoints(
+            temp.path(),
+            &inventory,
+            &empty_cache,
+            &BTreeSet::new(),
+            &mut failures,
+        )
+        .expect("run check");
         assert!(
             failures.iter().any(|msg| msg.contains("doctest = false")),
             "expected doctest gate failure: {failures:?}"
@@ -1034,6 +1115,7 @@ mod tests {
             &dotted_root,
             &dotted_inventory,
             &empty_cache,
+            &BTreeSet::new(),
             &mut dotted_failures,
         )
         .expect("run dotted check");
