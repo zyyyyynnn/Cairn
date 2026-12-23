@@ -41,10 +41,10 @@ jobs:
           $PSNativeCommandUseErrorActionPreference = $true
           forge store s3 check
           forge build --locked --no-llvm-fallback --lib --no-default-features -p cairn-host -p cairn-native -p cairn-maintenance
-          $report = forge store status
+          $report = @(forge store status)
           $report | Write-Host
           $stats = $report -match '^remote stats'
-          if (!$stats -or $stats[0] -notmatch ', 0 errors? -or $stats[0] -notmatch '\b[1-9]\d* (hit|uploaded)') {
+          if (!$stats -or $stats[0] -notmatch ', 0 errors?$' -or $stats[0] -notmatch '\b[1-9]\d* (hit|uploaded)') {
             throw 'Expected Forge remote hits or uploads without errors'
           }
           $stats | Add-Content -LiteralPath $env:GITHUB_STEP_SUMMARY
