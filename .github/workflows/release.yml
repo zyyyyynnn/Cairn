@@ -98,6 +98,7 @@ jobs:
     needs: tag
     permissions:
       contents: read
+      actions: read
     uses: ./.github/workflows/binaries.yml # zizmor: ignore[self-repository]
     with:
       ref: ${{ needs.tag.outputs.tag }}

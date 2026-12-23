@@ -45,9 +45,9 @@ GitHub Release 上传以上全部产物（`dist/` 另含 `cairn.ico`、`cairn-64
 | [mutants.yml](../../.github/workflows/mutants.yml) | `workflow_dispatch` | 按需变异测试。 |
 | [forge.yml](../../.github/workflows/forge.yml) | 由 PR 工作流调用 | 验证开发命令及[测试清单一致性](testing.md)。 |
 
-[CI](../../.github/workflows/ci.yml) 和标签发布共享[二进制构建](../../.github/workflows/binaries.yml)。引擎与桌面程序并行生成。引擎构建同时产出查询基准和打包工具。安装包作业使用同次运行的工具与程序，验证 WiX 数据库、安装载荷和权限。本地 `ci-release --smoke` 可一次构建和验证 7 个程序，检查版本资源、CLI、Worker 提取和 MSI 内容。
+[CI](../../.github/workflows/ci.yml) 和标签发布共享[二进制构建](../../.github/workflows/binaries.yml)。引擎、桌面程序和界面字节码并行生成。桌面编译与静态检查只消费同次运行发布的字节码，绑定检查复用生成字节码的工作目录。引擎构建同时产出查询基准和打包工具。安装包作业使用同次运行的工具与程序，验证 WiX 数据库、安装载荷和权限。本地 `ci-release --smoke` 可一次构建和验证 7 个程序，检查版本资源、CLI、Worker 提取和 MSI 内容。
 
-本地和 CI 通过 `./scripts/xtask.ps1` 引导 Forge 构建。引导只使用 Forge 本地 store，业务构建通过 `FORGE_STORE_S3_*` 接入 R2。PR 只读。PR 与目标分支的 Rust 或 Forge 锁定文件不同时，构建使用本地 store，独立探针仍验证远端读取。main 和发布标签使用受保护环境的读写凭据。用 `cache configure` 检查远端访问，`cache status` 查看本地用量。
+本地和 CI 通过 `./scripts/xtask.ps1` 引导 Forge 构建。引导只使用 Forge 本地 store，业务构建通过 `FORGE_STORE_S3_*` 接入 R2。PR 只读。Forge 依据编译单元内容选择可复用的产物。main 和发布标签使用受保护环境的读写凭据。用 `cache configure` 检查远端访问，`cache status` 查看本地用量。
 
 每日维护任务负责删除。全桶达到 8 GB 时，按最后修改时间从早到晚回收 `forge/` 对象，目标为 7.5 GB。用 `cache gc --remote --dry-run` 预览回收范围。
 

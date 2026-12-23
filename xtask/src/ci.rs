@@ -2,8 +2,9 @@
 // Copyright (c) 2026 Cairn Contributors
 // SPDX-License-Identifier: Apache-2.0
 
+pub(crate) mod bundles;
 #[path = "../../crates/cairn-shared/nsh_bundle.rs"]
-mod nsh_bundle;
+pub(crate) mod nsh_bundle;
 
 use crate::{forge, run, test_groups::Suite};
 use clap::ValueEnum;
@@ -14,6 +15,9 @@ use std::{env, fs};
 #[derive(Clone, Copy, Debug, ValueEnum)]
 pub(crate) enum Stage {
     Quality,
+    Automation,
+    Repository,
+    Docs,
     EngineQuality,
     DesktopQuality,
     Engine,
@@ -24,40 +28,12 @@ pub(crate) enum Stage {
     Wrapper,
 }
 
-pub(crate) fn classify(paths: &[String]) -> bool {
-    !paths.is_empty()
-        && paths.iter().all(|path| {
-            path.ends_with(".md")
-                || [
-                    "docs/",
-                    ".agents/",
-                    ".codegraph/",
-                    ".github/ISSUE_TEMPLATE/",
-                ]
-                .iter()
-                .any(|prefix| path.starts_with(prefix))
-                || path == "skills-lock.json"
-        })
-}
-
-pub(crate) fn docs_only(workspace: &Path) -> Result<bool, String> {
-    if env::var("GITHUB_EVENT_NAME").as_deref() != Ok("pull_request") {
-        return Ok(false);
-    }
-    let output = Command::new("git")
-        .current_dir(workspace)
-        .args(["diff", "--name-only", "-z", "HEAD^1", "HEAD", "--"])
-        .output()
-        .map_err(|err| err.to_string())?;
-    if !output.status.success() {
-        return Err(String::from_utf8_lossy(&output.stderr).into_owned());
-    }
-    Ok(classify(
-        &String::from_utf8_lossy(&output.stdout)
-            .split_terminator('\0')
-            .map(String::from)
-            .collect::<Vec<_>>(),
-    ))
+pub(crate) fn classify(workspace: &Path) -> Result<(), String> {
+    run(Command::new("pwsh").current_dir(workspace).args([
+        "-NoProfile",
+        "-File",
+        "xtask/changes.ps1",
+    ]))
 }
 
 pub(crate) fn reference(workspace: &Path, suite: Suite) -> Result<(), String> {
@@ -65,9 +41,6 @@ pub(crate) fn reference(workspace: &Path, suite: Suite) -> Result<(), String> {
     fs::create_dir_all(&reports).map_err(|err| err.to_string())?;
     let name = suite.name();
     let path = reports.join(format!("{name}.json"));
-    if docs_only(workspace)? {
-        return fs::write(path, r#"{"docs_only":true}"#).map_err(|err| err.to_string());
-    }
     let output = fs::File::create(path).map_err(|err| err.to_string())?;
     run(Command::new("cargo")
         .current_dir(workspace)
@@ -92,12 +65,13 @@ pub(crate) fn verify(workspace: &Path, stage: Stage) -> Result<(), String> {
 }
 
 fn verify_stage(workspace: &Path, stage: Stage) -> Result<(), String> {
-    let docs = docs_only(workspace)?;
-    if docs && !matches!(stage, Stage::Quality | Stage::EngineQuality) {
-        return Ok(());
-    }
     match stage {
-        Stage::Quality | Stage::EngineQuality => {
+        Stage::Docs | Stage::Repository => {
+            crate::run_check(workspace, matches!(stage, Stage::Docs), false)
+                .then_some(())
+                .ok_or_else(|| "repository gates failed".to_owned())
+        }
+        Stage::Quality | Stage::EngineQuality | Stage::Automation => {
             run(Command::new("actionlint").current_dir(workspace))?;
             run(Command::new("zizmor").current_dir(workspace).args([
                 "-q",
@@ -106,10 +80,10 @@ fn verify_stage(workspace: &Path, stage: Stage) -> Result<(), String> {
                 ".github/workflows",
                 ".github/actions",
             ]))?;
-            if docs {
-                return crate::run_check(workspace, true, false)
+            if matches!(stage, Stage::Automation) {
+                return crate::run_check(workspace, false, false)
                     .then_some(())
-                    .ok_or_else(|| "documentation gates failed".to_string());
+                    .ok_or_else(|| "repository gates failed".to_string());
             }
             let suite = matches!(stage, Stage::EngineQuality).then_some(Suite::Engine);
             crate::verify::checks(workspace, suite)?;
@@ -171,10 +145,6 @@ pub(crate) fn build(
     group: Option<Binaries>,
     benchmark: bool,
 ) -> Result<(), String> {
-    if docs_only(workspace)? {
-        output("docs_only", "true")?;
-        return Ok(());
-    }
     let mut cmd = forge::command(workspace, "build")?;
     cmd.env("FORGE_LAZY_LIBS", "1")
         .args(["--release", "--bins"]);
@@ -193,7 +163,9 @@ pub(crate) fn build(
     }
     match group {
         Some(Binaries::Engine) => run(&mut cmd)?,
-        Some(Binaries::Desktop) | None => build_with_bundles(workspace, &mut cmd)?,
+        Some(Binaries::Desktop) | None => {
+            bundles::with_bundles(workspace, |dir| run(cmd.env(nsh_bundle::DIRECTORY, dir)))?
+        }
     }
     let dir = xtask::target_dir(workspace).join("release");
     if check {
@@ -203,31 +175,6 @@ pub(crate) fn build(
     }
     report_store(workspace)?;
     output("directory", &dir.display().to_string())
-}
-
-fn build_with_bundles(workspace: &Path, cmd: &mut Command) -> Result<(), String> {
-    let staging = tempfile::tempdir().map_err(|err| err.to_string())?;
-    let dir = staging.path();
-    let lock = fs::File::create(dir.join(nsh_bundle::LOCK)).map_err(|err| err.to_string())?;
-    lock.lock().map_err(|err| err.to_string())?;
-    cmd.env(nsh_bundle::DIRECTORY, dir);
-    std::thread::scope(|scope| {
-        let bundles = scope.spawn(move || {
-            let started = std::time::Instant::now();
-            let result = nsh_bundle::compile(&workspace.join("desktop"), dir, &["App", "Setup"]);
-            drop(lock);
-            eprintln!(
-                "NSH bundle compilation took {:.2}s",
-                started.elapsed().as_secs_f64()
-            );
-            result
-        });
-        let binaries = run(cmd);
-        bundles
-            .join()
-            .map_err(|_| "NSH compiler thread panicked")??;
-        binaries
-    })
 }
 
 fn output(name: &str, value: &str) -> Result<(), String> {
@@ -244,9 +191,6 @@ fn output(name: &str, value: &str) -> Result<(), String> {
 
 #[cfg(feature = "package")]
 pub(crate) fn release(workspace: &Path, smoke: bool, input: Option<&Path>) -> Result<(), String> {
-    if docs_only(workspace)? {
-        return Ok(());
-    }
     if !crate::run_check(workspace, false, false) {
         return Err("release gates failed".into());
     }
@@ -330,19 +274,34 @@ impl Mutants {
 
 #[cfg(test)]
 mod tests {
-    use super::classify;
+    use std::process::Command;
+
     #[test]
     fn a_mixed_change_always_verifies_code() {
-        assert!(classify(&["docs/guide.md".into(), "README.md".into()]));
-        for path in [
-            "Cargo.lock",
-            "forge-toolchain.toml",
-            ".github/workflows/ci.yml",
-            "desktop/App.tsx",
-            "xtask/src/main.rs",
-        ] {
-            assert!(!classify(&["README.md".into(), path.into()]));
-        }
-        assert!(!classify(&[]));
+        let output = Command::new("pwsh")
+            .current_dir(env!("CARGO_MANIFEST_DIR"))
+            .args(["-NoProfile", "-Command", r#"
+                $ErrorActionPreference = 'Stop'
+                function Assert-Plan([string[]]$files, [string]$expected) {
+                    $plan = & ./changes.ps1 -Paths $files
+                    $stages = ($plan[1].Substring(7) | ConvertFrom-Json).stage -join ','
+                    if ($stages -cne $expected) { throw "$files produced $stages" }
+                }
+                $full = 'engine-quality,desktop-quality,ui'
+                Assert-Plan @() $full
+                Assert-Plan @('docs/a.md', 'README.md') 'docs'
+                Assert-Plan @('.github/workflows/forge-warmup.yml') 'automation'
+                Assert-Plan @('desktop/tests/a.test.tsx') 'repository,ui,bindings'
+                Assert-Plan @('crates/cairn-worker/src/lib.rs') 'engine-quality,desktop-quality'
+                foreach ($path in 'Cargo.lock', 'forge-toolchain.toml', '.github/workflows/ci.yml', 'desktop/App.tsx', 'xtask/src/main.rs', 'unclassified') {
+                    Assert-Plan @('README.md', $path) $full
+                }
+            "#])
+            .output().expect("launch plan checks");
+        assert!(
+            output.status.success(),
+            "{}",
+            String::from_utf8_lossy(&output.stderr)
+        );
     }
 }

@@ -234,30 +234,33 @@ fn clippy_args(packages: &[String], use_forge: bool) -> Vec<String> {
 pub(crate) fn checks(workspace: &Path, suite: Option<Suite>) -> Result<(), String> {
     let packages = suite.map(Suite::packages).unwrap_or_default();
     let doc_packages = package_target_args(&packages);
-    if suite == Some(Suite::Desktop) {
-        let home = forge::discover_forge_home(workspace, None).ok_or("Forge unavailable")?;
-        run_forge(
-            workspace,
-            &home,
-            OutputMode::from_env(),
-            &clippy_args(&packages, true),
-        )?;
-    } else {
-        run(Options {
-            packages,
-            workspace: workspace.to_owned(),
-            skip_tests: true,
-            ..Options::default()
-        })
-        .then_some(())
-        .ok_or_else(|| "Rust checks failed".to_string())?;
-    }
     let mut doc = forge::command(workspace, "doc")?;
-    doc.args(doc_packages);
-    execute(
-        doc.args(["--all-features", "--no-deps"])
-            .env("RUSTDOCFLAGS", "-D warnings"),
-    )
+    doc.args(doc_packages)
+        .args(["--all-features", "--no-deps"])
+        .env("RUSTDOCFLAGS", "-D warnings");
+    if suite == Some(Suite::Desktop) {
+        return crate::ci::bundles::with_bundles(workspace, |dir| {
+            let home = forge::discover_forge_home(workspace, None).ok_or("Forge unavailable")?;
+            let mut clippy = forge::base_command(workspace, &home, None)?;
+            clippy.env(crate::ci::nsh_bundle::DIRECTORY, dir);
+            run_tool(
+                clippy,
+                OutputMode::from_env(),
+                "forge",
+                &clippy_args(&packages, true),
+            )?;
+            execute(doc.env(crate::ci::nsh_bundle::DIRECTORY, dir))
+        });
+    }
+    run(Options {
+        packages,
+        workspace: workspace.to_owned(),
+        skip_tests: true,
+        ..Options::default()
+    })
+    .then_some(())
+    .ok_or_else(|| "Rust checks failed".to_string())?;
+    execute(&mut doc)
 }
 
 pub(crate) fn run(options: Options) -> bool {

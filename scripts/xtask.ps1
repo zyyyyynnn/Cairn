@@ -1,6 +1,10 @@
 # SPDX-License-Identifier: Apache-2.0
 $ErrorActionPreference = 'Stop'
 $root = Split-Path -Parent $PSScriptRoot
+if ($args[0] -eq 'classify-changes') {
+    & (Join-Path $root 'xtask/changes.ps1')
+    exit 0
+}
 if (!$env:FORGE_HOME) {
     $pin = Get-Content -Raw (Join-Path $root 'forge-toolchain.toml')
     if ($pin -notmatch '(?m)^version = "([^"]+)"') { throw 'Missing pinned Forge version' }
@@ -16,6 +20,9 @@ if (!$env:CARGO_TARGET_DIR) { $env:CARGO_TARGET_DIR = Join-Path $root 'target/fo
 function Invoke-CairnTool([string]$exe, [string[]]$arguments, [bool]$localStore) {
     $start = [Diagnostics.ProcessStartInfo]::new($exe)
     $start.WorkingDirectory = $root
+    if ($exe -eq (Join-Path $env:FORGE_HOME 'bin/forge.exe')) {
+        [void]$start.Environment.Remove('GH_TOKEN')
+    }
     if ($localStore) {
         foreach ($name in @($start.Environment.Keys) -like 'FORGE_STORE_S3_*') {
             [void]$start.Environment.Remove($name)
@@ -41,18 +48,8 @@ try {
     $build = @('build', '--profile', $profile, '--no-llvm-fallback', '--locked', '-p', 'xtask', '--bin', 'CairnXtask') + $features
     Invoke-CairnTool (Join-Path $env:FORGE_HOME 'bin/forge.exe') $build $true
 
-    $localStore = $false
-    if ($env:GITHUB_EVENT_NAME -eq 'pull_request' -and $env:FORGE_STORE_S3_BUCKET -and
-        ($args[0] -eq 'ci-build' -or ($args[0] -eq 'ci-verify' -and $args[1] -ne 'wrapper'))) {
-        $changed = git diff --name-only --no-renames 'HEAD^1' HEAD -- forge-toolchain.toml rust-toolchain.toml
-        if ($LASTEXITCODE) { throw 'Unable to compare the trusted base toolchain' }
-        if ($changed) {
-            $localStore = $true
-            Write-Host "Forge store: local only. PR toolchain differs from the trusted base ($($changed -join ', '))."
-        }
-    }
     $dir = if ($profile -eq 'dev') { 'debug' } else { 'release' }
-    Invoke-CairnTool (Join-Path $env:CARGO_TARGET_DIR "$dir/CairnXtask.exe") $args $localStore
+    Invoke-CairnTool (Join-Path $env:CARGO_TARGET_DIR "$dir/CairnXtask.exe") $args $false
     exit 0
 } finally {
     Pop-Location

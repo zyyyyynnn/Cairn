@@ -16,6 +16,7 @@ on:
 
 permissions:
   contents: read
+  actions: read
 
 concurrency:
   group: ${{ github.workflow }}-${{ github.event_name == 'pull_request' && format('pr-{0}', github.event.pull_request.number) || format('{0}-{1}', github.event_name, github.sha) }}
@@ -25,8 +26,25 @@ env:
   CARGO_TERM_COLOR: always
 
 jobs:
+  changes:
+    name: Plan verification
+    runs-on: ubuntu-latest
+    timeout-minutes: 1
+    outputs:
+      rust: ${{ steps.plan.outputs.rust }}
+      verify: ${{ steps.plan.outputs.verify }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+          fetch-depth: 2
+      - id: plan
+        shell: pwsh
+        run: ./scripts/xtask.ps1 classify-changes | Add-Content -LiteralPath $env:GITHUB_OUTPUT
+
   reference:
-    if: github.event_name == 'pull_request'
+    needs: changes
+    if: github.event_name == 'pull_request' && needs.changes.outputs.rust == 'true'
     uses: ./.github/workflows/forge.yml # zizmor: ignore[self-repository]
     secrets: &store-secrets
       FORGE_STORE_S3_BUCKET: ${{ secrets.FORGE_STORE_S3_BUCKET }}
@@ -36,25 +54,20 @@ jobs:
       FORGE_STORE_S3_SESSION_TOKEN: ${{ secrets.FORGE_STORE_S3_SESSION_TOKEN }}
 
   binaries:
+    needs: changes
+    if: needs.changes.outputs.rust == 'true'
     uses: ./.github/workflows/binaries.yml # zizmor: ignore[self-repository]
     with:
       ref: ${{ github.sha }}
     secrets: *store-secrets
 
   verify:
+    needs: changes
     name: ${{ matrix.name }}
     strategy:
       fail-fast: false
       matrix:
-        include:
-          - stage: engine-quality
-            name: Quality / Engine & Tooling
-          - stage: desktop-quality
-            name: Quality / Desktop
-          - stage: bindings
-            name: Desktop Bindings
-          - stage: ui
-            name: Desktop UI / Headless & Win32
+        include: ${{ fromJSON(needs.changes.outputs.verify) }}
     runs-on: windows-latest
     environment: ${{ github.ref == 'refs/heads/main' && 'forge-publish' || 'forge-read' }}
     timeout-minutes: 7
@@ -65,9 +78,9 @@ jobs:
           fetch-depth: 2
       - uses: ./.github/actions/setup-windows-rust # zizmor: ignore[self-repository]
         with:
-          install-nsh: ${{ matrix.stage != 'engine' && matrix.stage != 'engine-quality' }}
+          install-nsh: ${{ matrix.stage == 'ui' || matrix.stage == 'bindings' }}
       - name: Install actionlint
-        if: matrix.stage == 'engine-quality'
+        if: matrix.stage == 'engine-quality' || matrix.stage == 'automation'
         shell: pwsh
         run: |
           $archive = Join-Path $env:RUNNER_TEMP 'actionlint.zip'
@@ -78,7 +91,7 @@ jobs:
           Expand-Archive -LiteralPath $archive -DestinationPath "$env:RUNNER_TEMP/actionlint"
           "$env:RUNNER_TEMP/actionlint" | Add-Content -LiteralPath $env:GITHUB_PATH
       - name: Install zizmor
-        if: matrix.stage == 'engine-quality'
+        if: matrix.stage == 'engine-quality' || matrix.stage == 'automation'
         uses: taiki-e/install-action@796b71f44efba433c90f3fb578eeb2fc2e0c364c # v2
         with:
           tool: zizmor@1.33.1
@@ -89,6 +102,8 @@ jobs:
           tool: cargo-deny
       - name: Verify
         env:
+          CAIRN_BUNDLE_ARTIFACT: ${{ matrix.stage == 'desktop-quality' && 'desktop-bytecode' || '' }}
+          GH_TOKEN: ${{ matrix.stage == 'desktop-quality' && github.token || '' }}
           FORGE_STORE_S3_BUCKET: ${{ secrets.FORGE_STORE_S3_BUCKET }}
           FORGE_STORE_S3_ENDPOINT: ${{ secrets.FORGE_STORE_S3_ENDPOINT }}
           FORGE_STORE_S3_ACCESS_KEY_ID: ${{ secrets.FORGE_STORE_S3_ACCESS_KEY_ID }}
@@ -105,6 +120,8 @@ jobs:
           if-no-files-found: ignore
 
   tests:
+    needs: changes
+    if: needs.changes.outputs.rust == 'true'
     name: ${{ matrix.name }}
     strategy:
       fail-fast: false
@@ -121,7 +138,6 @@ jobs:
 
   release:
     needs: binaries
-    if: needs.binaries.outputs.docs_only != 'true'
     name: Installer Package
     runs-on: windows-latest
     timeout-minutes: 7

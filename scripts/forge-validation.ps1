@@ -3,7 +3,6 @@ param([string]$Reports = (Join-Path (Split-Path -Parent $PSScriptRoot) 'target/r
 $ErrorActionPreference = 'Stop'
 foreach ($suite in 'engine', 'desktop') {
     $reference = Get-Content -Raw -LiteralPath (Join-Path $Reports "$suite.json") | ConvertFrom-Json -AsHashtable
-    if ($reference.docs_only -eq $true) { continue }
     $expected = @(foreach ($binary in $reference['rust-suites'].Values) {
         foreach ($name in $binary.testcases.Keys) { "$($binary['binary-id']) $name" }
     })

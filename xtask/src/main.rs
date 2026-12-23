@@ -66,10 +66,12 @@ enum Commands {
     Cache(forge::Store),
     /// Exercise mutations with the Forge compiler
     Mutants(ci::Mutants),
-    /// Resolve documentation-only PR changes from the checked-out merge
+    /// Plan verification from the checked-out merge
     ClassifyChanges,
     /// Run a verification stage locally or on a Windows runner
     CiVerify { stage: ci::Stage },
+    /// Compile desktop bytecode for the current build
+    CiBundles,
     /// Build a group of optimized binaries for packaging
     CiBuild {
         group: ci::Binaries,
@@ -565,14 +567,14 @@ fn main() -> ExitCode {
         Commands::CiReference { suite } => {
             finish_standalone(mode, "ci-reference", Some(root), ci::reference(root, suite))
         }
-        Commands::ClassifyChanges => finish_standalone(
-            mode,
-            "classify-changes",
-            Some(root),
-            ci::docs_only(root).map(|docs| println!("docs_only={docs}")),
-        ),
+        Commands::ClassifyChanges => {
+            finish_standalone(mode, "classify-changes", Some(root), ci::classify(root))
+        }
         Commands::CiVerify { stage } => {
             finish_standalone(mode, "ci-verify", Some(root), ci::verify(root, stage))
+        }
+        Commands::CiBundles => {
+            finish_standalone(mode, "ci-bundles", Some(root), ci::bundles::publish(root))
         }
         Commands::CiBuild { group, benchmark } => finish_standalone(
             mode,
