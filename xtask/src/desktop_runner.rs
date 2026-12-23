@@ -16,9 +16,7 @@ pub(crate) fn build_host(host: std::ffi::OsString) -> std::process::ExitCode {
     let args: Vec<_> = std::env::args_os().skip(1).collect();
     let mut forge = Command::new("forge");
     forge.env_remove(NSH_HOST).env("CARGO", "forge").args(&args);
-    if let Some(prefix) = descriptor_prefix(&args) {
-        let mut package = std::ffi::OsString::from(prefix);
-        package.push(host);
+    for package in companions(&args, &host) {
         forge.arg("-p").arg(package);
     }
     match forge.status() {
@@ -32,14 +30,28 @@ pub(crate) fn build_host(host: std::ffi::OsString) -> std::process::ExitCode {
 }
 
 #[cfg(any(windows, test))]
-fn descriptor_prefix(args: &[std::ffi::OsString]) -> Option<&str> {
-    if args.first()? != "build" {
-        return None;
+fn companions(args: &[std::ffi::OsString], host: &std::ffi::OsStr) -> Vec<String> {
+    let package = args
+        .windows(2)
+        .find(|pair| pair[0] == "-p")
+        .and_then(|pair| pair[1].to_str());
+    let Some(name) = package.filter(|name| args[0] == "build" && name.starts_with("nsh-app-"))
+    else {
+        return Vec::new();
+    };
+    let targets = ["describe", "test", "windows-host"];
+    for target in targets {
+        if let Some(prefix) = name.strip_suffix(&format!("-{target}")) {
+            return targets
+                .into_iter()
+                .filter(|other| {
+                    *other != target && (host == "all" || (target == "describe" && host == *other))
+                })
+                .map(|other| format!("{prefix}-{other}"))
+                .collect();
+        }
     }
-    let name = args.windows(2).find(|pair| pair[0] == "-p")?[1].to_str()?;
-    name.starts_with("nsh-app-")
-        .then_some(name)?
-        .strip_suffix("describe")
+    Vec::new()
 }
 
 #[derive(Debug, Args, Default)]
@@ -96,7 +108,7 @@ impl DesktopTestArgs {
     pub(crate) fn run_ci(workspace: &Path, windows: bool) -> Result<(), String> {
         Self {
             windows_smoke: windows,
-            headless: !windows,
+            all: !windows,
             ..Self::default()
         }
         .run(workspace)
@@ -139,11 +151,6 @@ mod windows_runner {
     pub(super) fn run(args: DesktopTestArgs, workspace: &Path) -> Result<(), String> {
         let desktop = workspace.join("desktop");
         let tests = desktop.join("tests");
-        let runner = NshRunner {
-            nsh: args.nsh.as_deref().unwrap_or(Path::new("nsh")),
-            desktop: &desktop,
-            filter: args.filter.as_deref(),
-        };
         let mut headless = Vec::new();
         let fixtures = args.all || (!args.integration && !args.windows_smoke);
         if fixtures {
@@ -176,7 +183,18 @@ mod windows_runner {
                 return Err("desktop shard has no files".into());
             }
         }
-        runner.run(&headless, &windows)
+        let hosts = match (headless.is_empty(), windows.is_empty()) {
+            (false, false) => "all",
+            (true, _) => "windows-host",
+            _ => "test",
+        };
+        NshRunner {
+            nsh: args.nsh.as_deref().unwrap_or(Path::new("nsh")),
+            desktop: &desktop,
+            filter: args.filter.as_deref(),
+            hosts,
+        }
+        .run(&headless, &windows)
     }
 
     fn collect_test_files(dir: &Path, suite: Suite) -> Result<Vec<TestFile>, String> {
@@ -206,6 +224,7 @@ mod windows_runner {
         nsh: &'a Path,
         desktop: &'a Path,
         filter: Option<&'a str>,
+        hosts: &'static str,
     }
 
     impl NshRunner<'_> {
@@ -261,13 +280,9 @@ mod windows_runner {
                 .stdout(Stdio::inherit())
                 .stderr(Stdio::inherit());
             let xtask = std::env::current_exe().map_err(|err| err.to_string())?;
-            let host = match test.suite {
-                Suite::Windows => "windows-host",
-                Suite::Integration | Suite::Fixture => "test",
-            };
             command
                 .env("CARGO", xtask)
-                .env(super::NSH_HOST, host)
+                .env(super::NSH_HOST, self.hosts)
                 .env_remove("CARGO_TARGET_DIR");
             if matches!(test.suite, Suite::Windows) {
                 command.args(["--target", "windows"]);
@@ -299,22 +314,39 @@ mod synthetic_pipe;
 mod tests {
     use super::Shard;
     #[test]
-    fn only_nsh_descriptor_builds_request_a_companion() {
-        let select = |command: &str| {
+    fn shared_hosts_keep_one_feature_graph_for_every_nsh_request() {
+        let select = |command: &str, host: &str| {
             let args: Vec<_> = command.split_whitespace().map(Into::into).collect();
-            super::descriptor_prefix(&args).map(str::to_owned)
+            super::companions(&args, std::ffi::OsStr::new(host))
         };
+        for target in ["test", "describe", "windows-host"] {
+            let package = format!("nsh-app-x-abc-{target}");
+            let mut packages = select(
+                &format!("build --manifest-path Cargo.toml -p {package}"),
+                "all",
+            );
+            packages.push(package);
+            packages.sort();
+            assert_eq!(
+                packages,
+                [
+                    "nsh-app-x-abc-describe",
+                    "nsh-app-x-abc-test",
+                    "nsh-app-x-abc-windows-host"
+                ]
+            );
+        }
         assert_eq!(
-            select("build --manifest-path Cargo.toml -p nsh-app-x-abc-describe").as_deref(),
-            Some("nsh-app-x-abc-")
+            select("build -p nsh-app-x-describe", "test"),
+            ["nsh-app-x-test"]
         );
+        assert!(select("build -p nsh-app-x-windows-host", "windows-host").is_empty());
         for command in [
             "tree -p nsh-app-x-describe",
             "metadata --format-version 1",
-            "build -p nsh-app-x-windows-host",
             "build -p another-describe",
         ] {
-            assert_eq!(select(command), None);
+            assert!(select(command, "all").is_empty());
         }
     }
     #[test]

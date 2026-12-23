@@ -37,11 +37,10 @@ $env:FORGE_HOME = ./scripts/install-forge.ps1
 ./scripts/xtask.ps1 ci-verify desktop
 ./scripts/xtask.ps1 ci-verify bindings
 ./scripts/xtask.ps1 ci-verify ui
-./scripts/xtask.ps1 ci-verify windows
 ./scripts/xtask.ps1 ci-release --smoke
 ```
 
-[CI](../../.github/workflows/ci.yml) 与本地共享以上命令。工程门禁运行格式、依赖策略、Clippy 和 Rustdoc。引擎阶段包含服务与工具测试。Rust 测试和 NSH 测试宿主优先缩短编译时间。查询基准复用优化构建。桌面原生测试包含安装预览功能，正式安装器单独构建。[清单对拍](../../.github/workflows/forge.yml) 按二进制标识和用例名比较 Forge 实际执行的 JUnit 与 nextest 清单。
+[CI](../../.github/workflows/ci.yml) 与本地共享以上命令。工程门禁运行格式、依赖策略、Clippy 和 Rustdoc。引擎阶段包含服务与工具测试。Rust 测试和 NSH 测试宿主优先缩短编译时间。UI 测试联合构建描述程序、Headless 和 Win32 宿主。两组并行运行，Win32 用例依次独占桌面焦点。查询基准复用优化构建。桌面原生测试包含安装预览功能，正式安装器单独构建。[清单对拍](../../.github/workflows/forge.yml) 按二进制标识和用例名比较 Forge 实际执行的 JUnit 与 nextest 清单。
 
 ## 2. 测试分层与规则
 

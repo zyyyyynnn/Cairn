@@ -54,9 +54,7 @@ jobs:
           - stage: bindings
             name: Desktop Bindings
           - stage: ui
-            name: Desktop UI / Headless
-          - stage: windows
-            name: Desktop UI / Win32
+            name: Desktop UI / Headless & Win32
     runs-on: windows-latest
     environment: ${{ github.ref == 'refs/heads/main' && 'forge-publish' || 'forge-read' }}
     timeout-minutes: 7
