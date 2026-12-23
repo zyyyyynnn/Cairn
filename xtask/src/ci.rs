@@ -2,6 +2,9 @@
 // Copyright (c) 2026 Cairn Contributors
 // SPDX-License-Identifier: Apache-2.0
 
+#[path = "../../crates/cairn-shared/nsh_bundle.rs"]
+mod nsh_bundle;
+
 use crate::{forge, run, test_groups::Suite};
 use clap::ValueEnum;
 use std::path::Path;
@@ -188,7 +191,10 @@ pub(crate) fn build(
     if check {
         cmd.args(["-p", "xtask", "--features", "xtask/bench,xtask/package"]);
     }
-    run(&mut cmd)?;
+    match group {
+        Some(Binaries::Engine) => run(&mut cmd)?,
+        Some(Binaries::Desktop) | None => build_with_bundles(workspace, &mut cmd)?,
+    }
     let dir = xtask::target_dir(workspace).join("release");
     if check {
         run(Command::new(dir.join("CairnXtask.exe"))
@@ -197,6 +203,31 @@ pub(crate) fn build(
     }
     report_store(workspace)?;
     output("directory", &dir.display().to_string())
+}
+
+fn build_with_bundles(workspace: &Path, cmd: &mut Command) -> Result<(), String> {
+    let staging = tempfile::tempdir().map_err(|err| err.to_string())?;
+    let dir = staging.path();
+    let lock = fs::File::create(dir.join(nsh_bundle::LOCK)).map_err(|err| err.to_string())?;
+    lock.lock().map_err(|err| err.to_string())?;
+    cmd.env(nsh_bundle::DIRECTORY, dir);
+    std::thread::scope(|scope| {
+        let bundles = scope.spawn(move || {
+            let started = std::time::Instant::now();
+            let result = nsh_bundle::compile(&workspace.join("desktop"), dir, &["App", "Setup"]);
+            drop(lock);
+            eprintln!(
+                "NSH bundle compilation took {:.2}s",
+                started.elapsed().as_secs_f64()
+            );
+            result
+        });
+        let binaries = run(cmd);
+        bundles
+            .join()
+            .map_err(|_| "NSH compiler thread panicked")??;
+        binaries
+    })
 }
 
 fn output(name: &str, value: &str) -> Result<(), String> {

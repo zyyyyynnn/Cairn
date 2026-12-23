@@ -6,7 +6,8 @@ include!("../../crates/cairn-shared/identity.rs");
 
 use std::env;
 use std::path::{Path, PathBuf};
-use std::process::Command;
+#[path = "../cairn-shared/nsh_bundle.rs"]
+mod nsh_bundle;
 
 const ENTRIES: &[&str] = &[
     #[cfg(feature = "app")]
@@ -24,6 +25,7 @@ fn main() {
         "src",
         "components",
         "lib",
+        "locales",
         "ext",
         "theme.json",
         "nsh.json",
@@ -78,35 +80,29 @@ fn main() {
     )
     .expect("write nsh-updater.json");
 
-    let cli = Command::new("nsh")
-        .arg("--version")
-        .output()
-        .expect("install NSH 0.10.1 and add nsh to PATH");
-    assert_eq!(
-        String::from_utf8_lossy(&cli.stdout)
-            .split_whitespace()
-            .nth(1),
-        Some("0.10.1"),
-        "the NSH compiler and embedded QuickJS runtime must match"
-    );
+    println!("cargo:rerun-if-changed=../cairn-shared/nsh_bundle.rs");
     for entry in ENTRIES {
-        let source = format!("{entry}.tsx");
-        println!("cargo:rerun-if-changed={}", desktop.join(&source).display());
-        let status = Command::new("nsh")
-            .env("CARGO", "forge")
-            .env_remove("CARGO_TARGET_DIR")
-            .env_remove("FORGE_LTO")
-            .env_remove("FORGE_LAZY_LIBS")
-            .env_remove("RUSTC_WRAPPER")
-            .env_remove("RUSTC_WORKSPACE_WRAPPER")
-            .current_dir(desktop)
-            .arg("build")
-            .arg(&source)
-            .arg("--release")
-            .arg("--out")
-            .arg(out.join(entry))
-            .status()
-            .expect("run nsh build");
-        assert!(status.success(), "NSH failed to build {entry}.tsx");
+        println!(
+            "cargo:rerun-if-changed={}",
+            desktop.join(format!("{entry}.tsx")).display()
+        );
+    }
+    match env::var_os(nsh_bundle::DIRECTORY) {
+        Some(dir) => embed_bundles(&PathBuf::from(dir), &out),
+        None => nsh_bundle::compile(desktop, &out, ENTRIES).expect("build NSH bundles"),
+    }
+}
+
+fn embed_bundles(dir: &Path, out: &Path) {
+    let lock = std::fs::File::open(dir.join(nsh_bundle::LOCK)).expect("open NSH build lock");
+    lock.lock_shared().expect("wait for NSH compilation");
+    for entry in ENTRIES {
+        let target = out.join(entry);
+        std::fs::create_dir_all(&target).expect("create bundle directory");
+        std::fs::copy(
+            dir.join(entry).join("bundle.nshc"),
+            target.join("bundle.nshc"),
+        )
+        .unwrap_or_else(|err| panic!("embed {entry} bytecode: {err}"));
     }
 }
