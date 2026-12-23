@@ -21,7 +21,7 @@ function Invoke-CairnTool([string]$exe, [string[]]$arguments, [bool]$localStore)
     $start = [Diagnostics.ProcessStartInfo]::new($exe)
     $start.WorkingDirectory = $root
     if ($exe -eq (Join-Path $env:FORGE_HOME 'bin/forge.exe')) {
-        [void]$start.Environment.Remove('GH_TOKEN')
+        [void]$start.Environment.Remove('CAIRN_BUNDLE_TOKEN')
     }
     if ($localStore) {
         foreach ($name in @($start.Environment.Keys) -like 'FORGE_STORE_S3_*') {

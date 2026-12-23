@@ -24,9 +24,19 @@ pub(crate) fn publish(workspace: &Path) -> Result<(), String> {
 fn receive(dir: &Path, name: &str, cancelled: Receiver<()>) -> Result<(), String> {
     let repo = env::var("GITHUB_REPOSITORY").map_err(|e| e.to_string())?;
     let id = env::var("GITHUB_RUN_ID").map_err(|e| e.to_string())?;
+    let token = env::var_os("CAIRN_BUNDLE_TOKEN")
+        .filter(|value| !value.is_empty())
+        .ok_or("missing bytecode download token")?;
+    let gh = || {
+        let mut command = Command::new("gh");
+        command
+            .env("GH_TOKEN", &token)
+            .env_remove("CAIRN_BUNDLE_TOKEN");
+        command
+    };
     let endpoint = format!("repos/{repo}/actions/runs/{id}/artifacts?name={name}");
     loop {
-        let query = Command::new("gh")
+        let query = gh()
             .args(["api", &endpoint, "--jq", ".total_count"])
             .output()
             .map_err(|e| format!("query {name}: {e}"))?;
@@ -35,7 +45,7 @@ fn receive(dir: &Path, name: &str, cancelled: Receiver<()>) -> Result<(), String
         }
         match String::from_utf8_lossy(&query.stdout).trim() {
             "1" => {
-                return run(Command::new("gh")
+                return run(gh()
                     .args([
                         "run", "download", &id, "--repo", &repo, "--name", name, "--dir",
                     ])

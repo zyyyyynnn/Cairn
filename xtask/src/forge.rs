@@ -280,7 +280,7 @@ fn configured_command(
         .env("CARGO_TARGET_DIR", target)
         .env("FORGE_STORE", store);
     for key in [
-        "GH_TOKEN",
+        "CAIRN_BUNDLE_TOKEN",
         "RUSTC_WRAPPER",
         "RUSTC_WORKSPACE_WRAPPER",
         "CARGO_BUILD_RUSTC_WRAPPER",
