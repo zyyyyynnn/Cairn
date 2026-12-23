@@ -2,6 +2,18 @@ name: Warm Forge store
 
 on:
   workflow_dispatch:
+    inputs:
+      workload:
+        description: Compile one trusted workload
+        type: choice
+        required: true
+        default: libraries
+        options:
+          - libraries
+          - bytecode
+          - desktop-ui
+          - release-engine
+          - release-desktop
 
 permissions:
   contents: read
@@ -12,6 +24,7 @@ concurrency:
 
 jobs:
   warm:
+    name: Warm / ${{ inputs.workload }}
     if: github.ref == 'refs/heads/main'
     runs-on: windows-latest
     environment: forge-publish
@@ -24,9 +37,12 @@ jobs:
       - uses: ./.github/actions/setup-windows-rust # zizmor: ignore[self-repository]
         with:
           install-forge: "true"
-      - name: Populate the native store from locked libraries
+          install-nsh: ${{ inputs.workload == 'desktop-ui' || inputs.workload == 'bytecode' }}
+      - name: Populate the native store
         shell: pwsh
         env:
+          WORKLOAD: ${{ inputs.workload }}
+          RUSTUP_TOOLCHAIN: stable
           FORGE_STORE_S3_BUCKET: ${{ secrets.FORGE_STORE_S3_BUCKET }}
           FORGE_STORE_S3_ENDPOINT: ${{ secrets.FORGE_STORE_S3_ENDPOINT }}
           FORGE_STORE_S3_ACCESS_KEY_ID: ${{ secrets.FORGE_STORE_S3_ACCESS_KEY_ID }}
@@ -39,8 +55,46 @@ jobs:
         run: |
           $ErrorActionPreference = 'Stop'
           $PSNativeCommandUseErrorActionPreference = $true
+          $pin = (Select-String -Path rust-toolchain.toml -Pattern '^channel').Line.Split('"')[1]
+          if ((rustc --version).Split(' ')[1] -ne $pin) {
+            throw "Expected stable Rust $pin on this runner"
+          }
           forge store s3 check
-          forge build --locked --no-llvm-fallback --lib --no-default-features -p cairn-host -p cairn-native -p cairn-maintenance
+          $build = @('build', '--locked', '--no-llvm-fallback')
+          $libraries = @('--lib', '--no-default-features', '-p', 'cairn-host', '-p', 'cairn-native', '-p', 'cairn-maintenance')
+          switch ($env:WORKLOAD) {
+            'libraries' { forge @build @libraries }
+            { $_ -in 'bytecode', 'desktop-ui' } {
+              $env:CARGO = 'forge'
+              Remove-Item Env:CARGO_TARGET_DIR
+              Push-Location desktop
+              if ($_ -eq 'bytecode') {
+                nsh build App.tsx --release --out .nsh/out
+              } else {
+                New-Item -ItemType Directory -Path .cargo -Force | Out-Null
+                Copy-Item ../.github/nsh-fixture-cargo.toml .cargo/config.toml
+                '[profile.dev]', 'debug = 0' | Add-Content .cargo/config.toml
+                nsh test tests/model/result-selection.test.tsx --target windows
+              }
+              Pop-Location
+            }
+            { $_ -in 'release-engine', 'release-desktop' } {
+              $env:FORGE_LAZY_LIBS = '1'
+              $release = @(
+                '--release'
+                '--config', 'profile.release.opt-level=2'
+                '--config', 'profile.release.codegen-units=16'
+                '--config', 'profile.release.debug="line-tables-only"'
+                '--config', 'profile.release.package."*".debug=0'
+              )
+              if ($_ -eq 'release-engine') {
+                forge @build @release --bins -p cairn-service -p cairn-worker -p cairn-cli -p xtask --features 'xtask/bench,xtask/package'
+              } else {
+                forge @build @release @libraries --features cairn-native/application
+              }
+            }
+            default { throw "Unknown workload $env:WORKLOAD" }
+          }
           $report = @(forge store status)
           $report | Write-Host
           $stats = $report -match '^remote stats'
