@@ -17,16 +17,19 @@ $env:FORGE_STORE_S3_PREFIX = 'forge'
 $env:FORGE_STORE_S3_REGION = 'auto'
 if (!$env:FORGE_STORE) { $env:FORGE_STORE = Join-Path $root 'target/forge/store' }
 if (!$env:CARGO_TARGET_DIR) { $env:CARGO_TARGET_DIR = Join-Path $root 'target/forge/target' }
-function Invoke-CairnTool([string]$exe, [string[]]$arguments, [bool]$localStore) {
+$forge = Join-Path $env:FORGE_HOME 'bin/forge.exe'
+$cacheCommand = $args[0] -eq 'cache'
+
+function Invoke-CairnTool([string]$exe, [string[]]$arguments) {
     $start = [Diagnostics.ProcessStartInfo]::new($exe)
     $start.WorkingDirectory = $root
     $start.Environment['RUSTUP_TOOLCHAIN'] = $toolchain
-    if ($exe -eq (Join-Path $env:FORGE_HOME 'bin/forge.exe')) {
+    if ($exe -eq $forge) {
         [void]$start.Environment.Remove('CAIRN_BUNDLE_TOKEN')
-    }
-    if ($localStore) {
-        foreach ($name in @($start.Environment.Keys) -like 'FORGE_STORE_S3_*') {
-            [void]$start.Environment.Remove($name)
+        if ($cacheCommand) {
+            foreach ($name in @($start.Environment.Keys) -like 'FORGE_STORE_S3_*') {
+                [void]$start.Environment.Remove($name)
+            }
         }
     }
     foreach ($argument in $arguments) { $start.ArgumentList.Add($argument) }
@@ -49,10 +52,13 @@ try {
     })
     $profile = if ($args[0] -eq 'bench-query') { 'release' } else { 'dev' }
     $build = @('build', '--profile', $profile, '--no-llvm-fallback', '--locked', '-p', 'xtask', '--bin', 'CairnXtask') + $features
-    Invoke-CairnTool (Join-Path $env:FORGE_HOME 'bin/forge.exe') $build $true
+    Invoke-CairnTool $forge $build
+    if ($env:GITHUB_ACTIONS -and $env:FORGE_STORE_S3_BUCKET -and !$cacheCommand) {
+        Invoke-CairnTool $forge @('store', 'status')
+    }
 
     $dir = if ($profile -eq 'dev') { 'debug' } else { 'release' }
-    Invoke-CairnTool (Join-Path $env:CARGO_TARGET_DIR "$dir/CairnXtask.exe") $args $false
+    Invoke-CairnTool (Join-Path $env:CARGO_TARGET_DIR "$dir/CairnXtask.exe") $args
     exit 0
 } finally {
     Pop-Location
