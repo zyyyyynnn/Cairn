@@ -37,7 +37,7 @@ jobs:
       - uses: ./.github/actions/setup-windows-rust # zizmor: ignore[self-repository]
         with:
           install-forge: "true"
-          install-nsh: ${{ startsWith(inputs.workload, 'nsh-') }}
+          install-nsh: ${{ startsWith(inputs.workload, 'nsh-') || inputs.workload == 'release-desktop' }}
       - name: Build trusted warm-up command
         shell: pwsh
         env:

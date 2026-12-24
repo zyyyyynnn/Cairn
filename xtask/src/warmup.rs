@@ -2,6 +2,9 @@
 // Copyright (c) 2026 Cairn Contributors
 // SPDX-License-Identifier: Apache-2.0
 
+#[path = "../../crates/cairn-shared/nsh_bundle.rs"]
+mod nsh_bundle;
+
 use crate::nsh_hosts;
 use clap::ValueEnum;
 use std::path::Path;
@@ -28,6 +31,27 @@ fn run(cmd: &mut Command) -> Result<(), String> {
     ))
 }
 
+fn desktop_release(workspace: &Path, cmd: &mut Command) -> Result<(), String> {
+    let desktop = workspace.join("desktop");
+    nsh_hosts::prepare(&desktop, "rust-describe")?;
+    let staging = tempfile::tempdir().map_err(|err| err.to_string())?;
+    let dir = staging.path();
+    let lock = fs::File::create(dir.join(nsh_bundle::LOCK)).map_err(|err| err.to_string())?;
+    lock.lock().map_err(|err| err.to_string())?;
+    std::thread::scope(|scope| {
+        let producer = scope.spawn(move || {
+            let result = nsh_bundle::compile(&desktop, dir, &["App", "Setup"], "forge".as_ref());
+            drop(lock);
+            result
+        });
+        let result = run(cmd.env(nsh_bundle::DIRECTORY, dir));
+        producer
+            .join()
+            .map_err(|_| "NSH bundle producer panicked")??;
+        result
+    })
+}
+
 impl Workload {
     pub(crate) fn run(self, workspace: &Path) -> Result<(), String> {
         let forge = || {
@@ -37,41 +61,69 @@ impl Workload {
         };
         run(forge().args(["store", "s3", "check"]))?;
         match self {
-            Self::NshUi | Self::NshBytecode => {
+            Self::NshUi => {
                 let desktop = workspace.join("desktop");
+                nsh_hosts::prepare(&desktop, "rust")?;
                 let mut cmd = Command::new("nsh");
-                cmd.current_dir(&desktop);
-                if matches!(self, Self::NshUi) {
-                    nsh_hosts::prepare(&desktop, "rust")?;
-                    nsh_hosts::configure(&mut cmd, "all")?;
-                    cmd.args(["test", "tests/model/result-selection.test.tsx"]);
-                } else {
-                    nsh_hosts::prepare(&desktop, "rust-describe")?;
-                    cmd.env("CARGO", "forge")
-                        .env_remove("CARGO_TARGET_DIR")
-                        .args(["build", "App.tsx", "--release", "--out", ".nsh/out"]);
-                }
-                run(&mut cmd)?;
+                nsh_hosts::configure(&mut cmd, "all")?;
+                run(cmd
+                    .current_dir(&desktop)
+                    .args(["test", "tests/model/result-selection.test.tsx"]))?;
             }
-            Self::Libraries | Self::ReleaseDesktop | Self::ReleaseEngine => {
+            Self::NshBytecode => {
+                let desktop = workspace.join("desktop");
+                nsh_hosts::prepare(&desktop, "rust-describe")?;
+                nsh_bundle::compile(
+                    &desktop,
+                    &desktop.join(".nsh/out"),
+                    &["App", "Setup"],
+                    "forge".as_ref(),
+                )?;
+            }
+            Self::Libraries => run(forge().args([
+                "build",
+                "--locked",
+                "--no-llvm-fallback",
+                "--lib",
+                "--no-default-features",
+                "-p",
+                "cairn-host",
+                "-p",
+                "cairn-native",
+                "-p",
+                "cairn-maintenance",
+            ]))?,
+            Self::ReleaseDesktop | Self::ReleaseEngine => {
                 let mut cmd = forge();
-                cmd.args(["build", "--locked", "--no-llvm-fallback"]);
-                if !matches!(self, Self::Libraries) {
-                    cmd.env("FORGE_LAZY_LIBS", "1").arg("--release");
-                    cmd.args([
-                        "--config",
-                        "profile.release.opt-level=2",
-                        "--config",
-                        "profile.release.codegen-units=16",
-                        "--config",
-                        r#"profile.release.debug="line-tables-only""#,
-                        "--config",
-                        r#"profile.release.package."*".debug=0"#,
-                    ]);
-                }
-                if matches!(self, Self::ReleaseEngine) {
-                    cmd.args([
-                        "--bins",
+                cmd.env("FORGE_LAZY_LIBS", "1").args([
+                    "build",
+                    "--locked",
+                    "--no-llvm-fallback",
+                    "--release",
+                    "--bins",
+                    "--config",
+                    "profile.release.opt-level=2",
+                    "--config",
+                    "profile.release.codegen-units=16",
+                    "--config",
+                    r#"profile.release.debug="line-tables-only""#,
+                    "--config",
+                    r#"profile.release.package."*".debug=0"#,
+                ]);
+                if matches!(self, Self::ReleaseDesktop) {
+                    desktop_release(
+                        workspace,
+                        cmd.args([
+                            "-p",
+                            "cairn-app",
+                            "-p",
+                            "cairn-setup-bin",
+                            "-p",
+                            "cairn-install-guard",
+                        ]),
+                    )?;
+                } else {
+                    run(cmd.args([
                         "-p",
                         "cairn-service",
                         "-p",
@@ -82,23 +134,8 @@ impl Workload {
                         "xtask",
                         "--features",
                         "xtask/bench,xtask/package",
-                    ]);
-                } else {
-                    cmd.args([
-                        "--lib",
-                        "--no-default-features",
-                        "-p",
-                        "cairn-host",
-                        "-p",
-                        "cairn-native",
-                        "-p",
-                        "cairn-maintenance",
-                    ]);
-                    if matches!(self, Self::ReleaseDesktop) {
-                        cmd.args(["--features", "cairn-native/application"]);
-                    }
+                    ]))?;
                 }
-                run(&mut cmd)?;
             }
         }
         let output = forge()
