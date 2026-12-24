@@ -44,8 +44,9 @@ test("a result count change preserves a partially scrolled row on Windows", asyn
   const anchor = "id:result-row-7";
   await app.waitFor(anchor);
   const start = app.layout(anchor)!.y;
-  await app.scroll("id:results-table", 61);
-  await app.waitUntil(() => app.layout(anchor)!.y < start);
+  const distance = 61;
+  await app.scroll("id:results-table", distance);
+  await app.waitUntil(() => Math.abs(start - app.layout(anchor)!.y - distance) < 1);
   const y = app.layout(anchor)!.y;
   for (const count of [300, 330]) {
     await app.host.send("rowCount", count);
