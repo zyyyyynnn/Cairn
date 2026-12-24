@@ -38,6 +38,16 @@ $stages = @(
     } else {
         @{ stage = 'docs'; name = 'Documentation Gates' }
     }
+)
+
+$tests = @(
+    if ($rust) {
+        @{ stage = 'engine'; name = 'Engine & Tooling' }
+        @{ stage = 'desktop'; name = 'Desktop & Setup' }
+    }
+)
+
+$desktop = @(
     if ($ui) {
         @{ stage = 'ui'; name = 'Desktop UI / Headless & Win32' }
         if (!$rust) { @{ stage = 'bindings'; name = 'Desktop Bindings' } }
@@ -45,3 +55,5 @@ $stages = @(
 )
 "rust=$($rust.ToString().ToLowerInvariant())"
 "verify=$(ConvertTo-Json -InputObject $stages -Compress)"
+"tests=$(ConvertTo-Json -InputObject $tests -Compress)"
+"desktop=$(ConvertTo-Json -InputObject $desktop -Compress)"

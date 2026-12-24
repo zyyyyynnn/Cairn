@@ -19,6 +19,7 @@ pub(crate) enum Stage {
     Repository,
     Docs,
     EngineQuality,
+    DependencyPolicy,
     DesktopQuality,
     Engine,
     Desktop,
@@ -64,6 +65,12 @@ pub(crate) fn verify(workspace: &Path, stage: Stage) -> Result<(), String> {
     Ok(())
 }
 
+fn dependency_policy(workspace: &Path) -> Result<(), String> {
+    run(Command::new("cargo")
+        .current_dir(workspace)
+        .args(["deny", "check"]))
+}
+
 fn verify_stage(workspace: &Path, stage: Stage) -> Result<(), String> {
     match stage {
         Stage::Docs | Stage::Repository => {
@@ -87,10 +94,12 @@ fn verify_stage(workspace: &Path, stage: Stage) -> Result<(), String> {
             }
             let suite = matches!(stage, Stage::EngineQuality).then_some(Suite::Engine);
             crate::verify::checks(workspace, suite)?;
-            run(Command::new("cargo")
-                .current_dir(workspace)
-                .args(["deny", "check"]))
+            if matches!(stage, Stage::Quality) {
+                dependency_policy(workspace)?;
+            }
+            Ok(())
         }
+        Stage::DependencyPolicy => dependency_policy(workspace),
         Stage::DesktopQuality => crate::verify::checks(workspace, Some(Suite::Desktop)),
         Stage::Bindings => crate::verify::bindings(workspace),
         Stage::Engine => crate::verify::suite(workspace, Suite::Engine, false),
@@ -295,15 +304,20 @@ mod tests {
                 $ErrorActionPreference = 'Stop'
                 function Assert-Plan([string[]]$files, [string]$expected) {
                     $plan = & ./changes.ps1 -Paths $files
-                    $stages = ($plan[1].Substring(7) | ConvertFrom-Json).stage -join ','
+                    $quality = @($plan[1].Substring(7) | ConvertFrom-Json)
+                    $tests = @($plan[2].Substring(6) | ConvertFrom-Json)
+                    $desktop = @($plan[3].Substring(8) | ConvertFrom-Json)
+                    $stages = ($quality + $tests + $desktop).stage -join ','
+                    if (($tests.Count -gt 0) -ne ($plan[0] -eq 'rust=true')) { throw "Rust plan mismatch" }
+                    if ($tests.stage -contains 'ui') { throw "UI blocks Rust inventory comparison" }
                     if ($stages -cne $expected) { throw "$files produced $stages" }
                 }
-                $full = 'engine-quality,desktop-quality,ui'
+                $full = 'engine-quality,desktop-quality,engine,desktop,ui'
                 Assert-Plan @() $full
                 Assert-Plan @('docs/a.md', 'README.md') 'docs'
                 Assert-Plan @('.github/workflows/forge-warmup.yml') 'automation'
                 Assert-Plan @('desktop/tests/a.test.tsx') 'repository,ui,bindings'
-                Assert-Plan @('crates/cairn-worker/src/lib.rs') 'engine-quality,desktop-quality'
+                Assert-Plan @('crates/cairn-worker/src/lib.rs') 'engine-quality,desktop-quality,engine,desktop'
                 foreach ($path in 'Cargo.lock', 'forge-toolchain.toml', '.github/workflows/ci.yml', 'desktop/App.tsx', 'xtask/src/main.rs', 'unclassified') {
                     Assert-Plan @('README.md', $path) $full
                 }

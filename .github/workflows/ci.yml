@@ -32,6 +32,8 @@ jobs:
     outputs:
       rust: ${{ steps.plan.outputs.rust }}
       verify: ${{ steps.plan.outputs.verify }}
+      tests: ${{ steps.plan.outputs.tests }}
+      desktop: ${{ steps.plan.outputs.desktop }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
@@ -100,11 +102,6 @@ jobs:
         uses: taiki-e/install-action@796b71f44efba433c90f3fb578eeb2fc2e0c364c # v2
         with:
           tool: zizmor@1.33.1
-      - name: Install cargo-deny
-        if: matrix.stage == 'engine-quality'
-        uses: taiki-e/install-action@796b71f44efba433c90f3fb578eeb2fc2e0c364c # v2
-        with:
-          tool: cargo-deny
       - name: Verify
         env:
           CAIRN_BUNDLE_ARTIFACT: ${{ matrix.stage == 'desktop-quality' && 'desktop-bytecode' || '' }}
@@ -124,6 +121,33 @@ jobs:
           path: target/reports/${{ matrix.stage }}.xml
           if-no-files-found: ignore
 
+  quality:
+    name: Code Quality & Static Analysis
+    needs: [changes, verify]
+    if: ${{ !cancelled() }}
+    runs-on: ubuntu-latest
+    permissions: {}
+    timeout-minutes: 1
+    steps:
+      - name: Require all planned quality checks
+        run: test "${{ needs.changes.result }}" = success && test "${{ needs.verify.result }}" = success
+
+  policy:
+    name: Dependency Policy
+    needs: changes
+    if: needs.changes.outputs.rust == 'true'
+    runs-on: windows-latest
+    timeout-minutes: 7
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+      - uses: ./.github/actions/setup-windows-rust # zizmor: ignore[self-repository]
+      - uses: taiki-e/install-action@796b71f44efba433c90f3fb578eeb2fc2e0c364c # v2
+        with:
+          tool: cargo-deny
+      - run: ./scripts/xtask.ps1 ci-verify dependency-policy
+
   tests:
     needs: changes
     if: needs.changes.outputs.rust == 'true'
@@ -131,11 +155,20 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        include:
-          - stage: engine
-            name: Domain & System Test Suite
-          - stage: desktop
-            name: Desktop & Setup
+        include: ${{ fromJSON(needs.changes.outputs.tests) }}
+    runs-on: windows-latest
+    environment: ${{ github.ref == 'refs/heads/main' && 'forge-publish' || 'forge-read' }}
+    timeout-minutes: 7
+    steps: *verify-steps
+
+  desktop:
+    needs: changes
+    if: needs.changes.outputs.desktop != '[]'
+    name: ${{ matrix.name }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include: ${{ fromJSON(needs.changes.outputs.desktop) }}
     runs-on: windows-latest
     environment: ${{ github.ref == 'refs/heads/main' && 'forge-publish' || 'forge-read' }}
     timeout-minutes: 7
@@ -162,6 +195,31 @@ jobs:
       - name: Package and verify the release
         timeout-minutes: 2
         run: ./target/package-input/CairnXtask.exe ci-release --smoke --bin-dir target/package-input
+
+  system:
+    name: Domain & System Test Suite
+    needs: [changes, tests, desktop, binaries, parity]
+    if: ${{ !cancelled() }}
+    runs-on: ubuntu-latest
+    permissions: {}
+    timeout-minutes: 1
+    steps:
+      - name: Require all planned suites, benchmarks and inventory checks
+        env:
+          DESKTOP: ${{ needs.changes.outputs.desktop != '[]' }}
+          RUST: ${{ needs.changes.outputs.rust }}
+        run: |
+          test "${{ needs.changes.result }}" = success
+          if [[ "$DESKTOP" == true ]]; then
+            test "${{ needs.desktop.result }}" = success
+          fi
+          if [[ "$RUST" == true ]]; then
+            test "${{ needs.tests.result }}" = success
+            test "${{ needs.binaries.result }}" = success
+            if [[ "$GITHUB_EVENT_NAME" == pull_request ]]; then
+              test "${{ needs.parity.result }}" = success
+            fi
+          fi
 
   parity:
     name: Compare test identities
