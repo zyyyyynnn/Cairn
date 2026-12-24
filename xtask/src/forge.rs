@@ -51,8 +51,11 @@ enum Action {
 pub(crate) enum Store {
     /// Validate the configured native S3 store and bucket access
     Configure,
-    /// Populate the native store with shared desktop dependencies
-    Warm,
+    /// Populate the native store with a trusted build workload
+    Warm {
+        #[arg(value_enum, default_value = "libraries")]
+        workload: crate::warmup::Workload,
+    },
     /// Report Forge store usage
     Status,
     /// Prune unused entries or enforce the R2 storage budget
@@ -75,7 +78,7 @@ impl Store {
     pub(crate) fn run(self, workspace: &Path) -> Result<(), String> {
         let args: &[&str] = match self {
             Self::Configure => &["s3", "check"],
-            Self::Warm => return warm_store(workspace),
+            Self::Warm { workload } => return workload.run(workspace),
             Self::Status => &["status"],
             Self::Gc { remote: false, .. } => &["gc"],
             Self::Purge { remote: false, .. } => &["gc", "--all"],
@@ -106,67 +109,6 @@ impl Store {
                 .args(args),
         )
     }
-}
-
-fn warm_store(workspace: &Path) -> Result<(), String> {
-    Store::Configure.run(workspace)?;
-    crate::run(command(workspace, "build")?.args([
-        "--lib",
-        "--no-default-features",
-        "-p",
-        "cairn-host",
-        "-p",
-        "cairn-native",
-        "-p",
-        "cairn-maintenance",
-    ]))?;
-    let home = discover_forge_home(workspace, None).ok_or("Forge unavailable")?;
-    let output = base_command(workspace, &home, None)?
-        .args(["store", "status"])
-        .stderr(std::process::Stdio::inherit())
-        .output()
-        .map_err(|err| err.to_string())?;
-    if !output.status.success() {
-        return Err(format!("forge store status exited with {}", output.status));
-    }
-    let report = String::from_utf8_lossy(&output.stdout);
-    print!("{report}");
-    let stats = warm_stats(&report)?;
-    if let Some(path) = env::var_os("GITHUB_STEP_SUMMARY") {
-        use std::io::Write;
-        let mut summary = fs::OpenOptions::new()
-            .create(true)
-            .append(true)
-            .open(path)
-            .map_err(|err| err.to_string())?;
-        writeln!(summary, "{stats}").map_err(|err| err.to_string())?;
-    }
-    Ok(())
-}
-
-fn warm_stats(report: &str) -> Result<&str, String> {
-    let line = report
-        .lines()
-        .find(|line| line.starts_with("remote stats"))
-        .ok_or("Forge did not report remote store activity")?;
-    let fields = line
-        .trim_start_matches("remote stats")
-        .split(',')
-        .map(str::trim);
-    let reused_or_written = fields.into_iter().any(|field| {
-        let mut parts = field.split_whitespace();
-        parts
-            .next()
-            .and_then(|n| n.parse::<u64>().ok())
-            .is_some_and(|n| n > 0)
-            && matches!(parts.next(), Some("hit" | "hits" | "uploaded"))
-    });
-    if !reused_or_written || !line.ends_with(", 0 errors") {
-        return Err(format!(
-            "Expected remote hits or uploads without errors: {line}"
-        ));
-    }
-    Ok(line)
 }
 
 fn parse_package(value: &str) -> Result<String, String> {
@@ -478,26 +420,6 @@ mod tests {
             "{}",
             String::from_utf8_lossy(&output.stderr)
         );
-    }
-
-    #[test]
-    fn warmup_requires_remote_reuse_or_publication_without_errors() {
-        for (counts, accepted) in [
-            (
-                "0 hits (0 B), 346 misses, 344 uploaded (396.7 MB), 0 errors",
-                true,
-            ),
-            ("1 hit (7.8 kB), 0 misses, 0 uploaded (0 B), 0 errors", true),
-            (
-                "0 hits (0 B), 257 misses, 0 uploaded (0 B), 0 errors",
-                false,
-            ),
-            ("2 hits (1 MB), 1 miss, 0 uploaded (0 B), 1 error", false),
-        ] {
-            let report = format!("remote stats     {counts}\n");
-            assert_eq!(super::warm_stats(&report).is_ok(), accepted, "{counts}");
-        }
-        assert!(super::warm_stats("local store only").is_err());
     }
 
     fn invocation(root: &Path, args: &[&str]) -> Result<Command, String> {

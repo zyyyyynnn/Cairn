@@ -132,6 +132,15 @@ pub(crate) enum Binaries {
 }
 
 impl Binaries {
+    pub(crate) fn select(self, cmd: &mut Command, benchmark: bool) {
+        for package in self.packages() {
+            cmd.args(["-p", package]);
+        }
+        if benchmark && matches!(self, Self::Engine) {
+            cmd.args(["-p", "xtask", "--features", "xtask/bench,xtask/package"]);
+        }
+    }
+
     fn packages(self) -> &'static [&'static str] {
         match self {
             Self::Engine => &["cairn-service", "cairn-worker", "cairn-cli"],
@@ -153,14 +162,9 @@ pub(crate) fn build(
         None => &[Binaries::Engine, Binaries::Desktop],
     };
     for set in groups {
-        for package in set.packages() {
-            cmd.args(["-p", package]);
-        }
+        set.select(&mut cmd, benchmark);
     }
     let check = benchmark && !matches!(group, Some(Binaries::Desktop));
-    if check {
-        cmd.args(["-p", "xtask", "--features", "xtask/bench,xtask/package"]);
-    }
     match group {
         Some(Binaries::Engine) => run(&mut cmd)?,
         Some(Binaries::Desktop) | None => {

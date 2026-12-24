@@ -21,12 +21,14 @@ mod forge;
 mod gate_common;
 mod hygiene_check;
 mod i18n_check;
+mod nsh_hosts;
 mod size_check;
 mod test_groups;
 mod tests_gate;
 mod verify;
 mod version_check;
 mod visibility;
+mod warmup;
 
 use clap::{Parser, Subcommand};
 use std::path::{Path, PathBuf};
@@ -548,9 +550,8 @@ fn run(command: &mut Command) -> Result<(), String> {
 }
 
 fn main() -> ExitCode {
-    #[cfg(all(windows, feature = "desktop-tests"))]
-    if let Some(host) = std::env::var_os(desktop_runner::NSH_HOST) {
-        return desktop_runner::build_host(host);
+    if let Some(host) = nsh_hosts::request() {
+        return nsh_hosts::build_host(host);
     }
     let cli = Cli::parse();
     let mode = OutputMode::from_env();

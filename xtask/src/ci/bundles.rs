@@ -11,6 +11,7 @@ use std::time::{Duration, Instant};
 use std::{env, fs};
 
 fn compile(workspace: &Path, dir: &Path) -> Result<(), String> {
+    crate::nsh_hosts::prepare(&workspace.join("desktop"), "rust-describe")?;
     nsh_bundle::compile(&workspace.join("desktop"), dir, &["App", "Setup"])
 }
 

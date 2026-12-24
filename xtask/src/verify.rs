@@ -171,6 +171,7 @@ pub(crate) fn suite(workspace: &Path, suite: Suite, verbose: bool) -> Result<(),
 }
 
 pub(crate) fn bindings(workspace: &Path) -> Result<(), String> {
+    crate::nsh_hosts::prepare(&workspace.join("desktop"), "rust-describe")?;
     execute(
         Command::new("nsh")
             .current_dir(workspace.join("desktop"))

@@ -7,53 +7,6 @@
 use clap::Args;
 use std::path::{Path, PathBuf};
 
-#[cfg(windows)]
-pub(crate) const NSH_HOST: &str = "CAIRN_NSH_HOST";
-
-#[cfg(windows)]
-pub(crate) fn build_host(host: std::ffi::OsString) -> std::process::ExitCode {
-    use std::process::{Command, ExitCode};
-    let args: Vec<_> = std::env::args_os().skip(1).collect();
-    let mut forge = Command::new("forge");
-    forge.env_remove(NSH_HOST).env("CARGO", "forge").args(&args);
-    for package in companions(&args, &host) {
-        forge.arg("-p").arg(package);
-    }
-    match forge.status() {
-        Ok(status) if status.success() => ExitCode::SUCCESS,
-        Ok(_) => ExitCode::FAILURE,
-        Err(err) => {
-            eprintln!("launch Forge for NSH: {err}");
-            ExitCode::FAILURE
-        }
-    }
-}
-
-#[cfg(any(windows, test))]
-fn companions(args: &[std::ffi::OsString], host: &std::ffi::OsStr) -> Vec<String> {
-    let package = args
-        .windows(2)
-        .find(|pair| pair[0] == "-p")
-        .and_then(|pair| pair[1].to_str());
-    let Some(name) = package.filter(|name| args[0] == "build" && name.starts_with("nsh-app-"))
-    else {
-        return Vec::new();
-    };
-    let targets = ["describe", "test", "windows-host"];
-    for target in targets {
-        if let Some(prefix) = name.strip_suffix(&format!("-{target}")) {
-            return targets
-                .into_iter()
-                .filter(|other| {
-                    *other != target && (host == "all" || (target == "describe" && host == *other))
-                })
-                .map(|other| format!("{prefix}-{other}"))
-                .collect();
-        }
-    }
-    Vec::new()
-}
-
 #[derive(Debug, Args, Default)]
 pub(crate) struct DesktopTestArgs {
     /// Run model tests, fixtures and synthetic integrations without opening windows
@@ -150,6 +103,7 @@ mod windows_runner {
 
     pub(super) fn run(args: DesktopTestArgs, workspace: &Path) -> Result<(), String> {
         let desktop = workspace.join("desktop");
+        crate::nsh_hosts::prepare(&desktop, "rust")?;
         let tests = desktop.join("tests");
         let mut headless = Vec::new();
         let fixtures = args.all || (!args.integration && !args.windows_smoke);
@@ -280,11 +234,7 @@ mod windows_runner {
                 .stdin(Stdio::null())
                 .stdout(Stdio::inherit())
                 .stderr(Stdio::inherit());
-            let xtask = std::env::current_exe().map_err(|err| err.to_string())?;
-            command
-                .env("CARGO", xtask)
-                .env(super::NSH_HOST, self.hosts)
-                .env_remove("CARGO_TARGET_DIR");
+            crate::nsh_hosts::configure(&mut command, self.hosts)?;
             if matches!(test.suite, Suite::Windows) {
                 command.args(["--target", "windows"]);
             }
@@ -314,42 +264,6 @@ mod synthetic_pipe;
 #[cfg(test)]
 mod tests {
     use super::Shard;
-    #[test]
-    fn shared_hosts_keep_one_feature_graph_for_every_nsh_request() {
-        let select = |command: &str, host: &str| {
-            let args: Vec<_> = command.split_whitespace().map(Into::into).collect();
-            super::companions(&args, std::ffi::OsStr::new(host))
-        };
-        for target in ["test", "describe", "windows-host"] {
-            let package = format!("nsh-app-x-abc-{target}");
-            let mut packages = select(
-                &format!("build --manifest-path Cargo.toml -p {package}"),
-                "all",
-            );
-            packages.push(package);
-            packages.sort();
-            assert_eq!(
-                packages,
-                [
-                    "nsh-app-x-abc-describe",
-                    "nsh-app-x-abc-test",
-                    "nsh-app-x-abc-windows-host"
-                ]
-            );
-        }
-        assert_eq!(
-            select("build -p nsh-app-x-describe", "test"),
-            ["nsh-app-x-test"]
-        );
-        assert!(select("build -p nsh-app-x-windows-host", "windows-host").is_empty());
-        for command in [
-            "tree -p nsh-app-x-describe",
-            "metadata --format-version 1",
-            "build -p another-describe",
-        ] {
-            assert!(select(command, "all").is_empty());
-        }
-    }
     #[test]
     fn shards_cover_each_file_once() {
         for n in 1..=11 {
