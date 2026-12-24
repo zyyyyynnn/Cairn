@@ -32,6 +32,11 @@ function Invoke-CairnTool([string]$exe, [string[]]$arguments) {
             }
         }
     }
+    # Overlap S3 requests without changing Forge's four-core frontend policy.
+    if ($start.Environment['FORGE_STORE_S3_BUCKET'] -and !$env:FORGE_JOBS -and !$env:CARGO_BUILD_JOBS -and
+        [Environment]::ProcessorCount -eq 4) {
+        $start.Environment['FORGE_JOBS'] = '12'
+    }
     foreach ($argument in $arguments) { $start.ArgumentList.Add($argument) }
     $measure = ($env:GITHUB_ACTIONS -or $env:CAIRN_TIMINGS) -and
         !$env:FORGE_TIMINGS_LOG -and !$cacheCommand -and $arguments[0] -ne 'store'
