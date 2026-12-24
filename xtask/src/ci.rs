@@ -43,8 +43,11 @@ pub(crate) fn reference(workspace: &Path, suite: Suite) -> Result<(), String> {
     let name = suite.name();
     let path = reports.join(format!("{name}.json"));
     let output = fs::File::create(path).map_err(|err| err.to_string())?;
-    run(Command::new("cargo")
+    let home = forge::discover_forge_home(workspace, None).ok_or("Forge unavailable")?;
+    run(Command::new("cargo-nextest")
         .current_dir(workspace)
+        .env("CARGO", home.join("bin/forge.exe"))
+        .env("CARGO_TARGET_DIR", xtask::target_dir(workspace))
         .args(["nextest", "list", "--locked", "--message-format", "json"])
         .args(suite.args())
         .stdout(output))
@@ -101,7 +104,7 @@ fn verify_stage(workspace: &Path, stage: Stage) -> Result<(), String> {
         }
         Stage::DependencyPolicy => dependency_policy(workspace),
         Stage::DesktopQuality => crate::verify::checks(workspace, Some(Suite::Desktop)),
-        Stage::Bindings => crate::verify::bindings(workspace),
+        Stage::Bindings => crate::nsh_hosts::check(workspace),
         Stage::Engine => crate::verify::suite(workspace, Suite::Engine, false),
         Stage::Desktop => crate::verify::suite(workspace, Suite::Desktop, false),
         Stage::Wrapper => {

@@ -2,8 +2,6 @@
 // Copyright (c) 2026 Cairn Contributors
 // SPDX-License-Identifier: Apache-2.0
 
-//! Forge toolchain discovery and build policy.
-
 use clap::{Args, Subcommand};
 use std::env;
 use std::fs;
@@ -53,7 +51,7 @@ pub(crate) enum Store {
     Configure,
     /// Populate the native store with a trusted build workload
     Warm {
-        #[arg(value_enum, default_value = "libraries")]
+        #[arg(value_enum, default_value = "desktop-tests")]
         workload: crate::warmup::Workload,
     },
     /// Report Forge store usage
@@ -235,9 +233,6 @@ pub(crate) fn command(workspace: &Path, action: &str) -> Result<Command, String>
         env::var_os("FORGE_STORE").map(PathBuf::from),
     )?;
     cmd.arg(action);
-    if action == "test" {
-        cmd.args(TEST);
-    }
     cmd.args(POLICY);
     Ok(cmd)
 }

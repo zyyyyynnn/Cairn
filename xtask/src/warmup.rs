@@ -3,7 +3,7 @@
 // SPDX-License-Identifier: Apache-2.0
 
 use crate::ci::{self, Binaries};
-use crate::{nsh_hosts, run};
+use crate::{nsh_hosts, run, test_groups::Suite};
 use clap::ValueEnum;
 use std::path::Path;
 use std::process::Command;
@@ -11,7 +11,9 @@ use std::{env, fs};
 
 #[derive(Clone, Copy, Debug, ValueEnum)]
 pub(crate) enum Workload {
-    Libraries,
+    DesktopTests,
+    EngineTests,
+    NshBindings,
     NshBytecode,
     NshUi,
     ReleaseEngine,
@@ -20,12 +22,8 @@ pub(crate) enum Workload {
 
 impl Workload {
     pub(crate) fn run(self, workspace: &Path) -> Result<(), String> {
-        let forge = || {
-            let mut cmd = Command::new("forge");
-            cmd.current_dir(workspace);
-            cmd
-        };
-        run(forge().args(["store", "s3", "check"]))?;
+        crate::forge::Store::Configure.run(workspace)?;
+        let before = remote_activity(workspace)?;
         match self {
             Self::NshUi => {
                 let desktop = workspace.join("desktop");
@@ -39,33 +37,15 @@ impl Workload {
             Self::NshBytecode => {
                 ci::bundles::compile(workspace, &workspace.join("desktop/.nsh/out"))?
             }
-            Self::Libraries => run(forge().args([
-                "build",
-                "--locked",
-                "--no-llvm-fallback",
-                "--lib",
-                "--no-default-features",
-                "-p",
-                "cairn-host",
-                "-p",
-                "cairn-native",
-                "-p",
-                "cairn-maintenance",
-            ]))?,
+            Self::DesktopTests => crate::verify::compile_suite(workspace, Suite::Desktop)?,
+            Self::EngineTests => crate::verify::compile_suite(workspace, Suite::Engine)?,
+            Self::NshBindings => nsh_hosts::check(workspace)?,
             Self::ReleaseEngine => ci::compile_binaries(workspace, Some(Binaries::Engine), true)?,
             Self::ReleaseDesktop => ci::compile_binaries(workspace, Some(Binaries::Desktop), true)?,
         }
-        let output = forge()
-            .args(["store", "status"])
-            .stderr(std::process::Stdio::inherit())
-            .output()
-            .map_err(|err| err.to_string())?;
-        if !output.status.success() {
-            return Err(format!("forge store status exited with {}", output.status));
-        }
-        let report = String::from_utf8_lossy(&output.stdout);
-        print!("{report}");
-        let stats = warm_stats(&report)?;
+        let after = remote_activity(workspace)?;
+        let stats = after.since(&before)?;
+        println!("{stats}");
         if let Some(path) = env::var_os("GITHUB_STEP_SUMMARY") {
             use std::io::Write;
             let mut summary = fs::OpenOptions::new()
@@ -79,29 +59,67 @@ impl Workload {
     }
 }
 
-fn warm_stats(report: &str) -> Result<&str, String> {
-    let line = report
-        .lines()
-        .find(|line| line.starts_with("remote stats"))
-        .ok_or("Forge did not report remote store activity")?;
-    let fields = line
-        .trim_start_matches("remote stats")
-        .split(',')
-        .map(str::trim);
-    let reused_or_written = fields.into_iter().any(|field| {
-        let mut parts = field.split_whitespace();
-        parts
-            .next()
-            .and_then(|n| n.parse::<u64>().ok())
-            .is_some_and(|n| n > 0)
-            && matches!(parts.next(), Some("hit" | "hits" | "uploaded"))
-    });
-    if !reused_or_written || !line.ends_with(", 0 errors") {
-        return Err(format!(
-            "Expected remote hits or uploads without errors: {line}"
-        ));
+fn remote_activity(workspace: &Path) -> Result<Activity, String> {
+    let output = Command::new("forge")
+        .current_dir(workspace)
+        .args(["store", "status"])
+        .stderr(std::process::Stdio::inherit())
+        .output()
+        .map_err(|err| err.to_string())?;
+    if !output.status.success() {
+        return Err(format!("forge store status exited with {}", output.status));
     }
-    Ok(line)
+    let report = String::from_utf8_lossy(&output.stdout);
+    print!("{report}");
+    Activity::parse(&report)
+}
+
+#[derive(Default)]
+struct Activity {
+    hits: u64,
+    uploads: u64,
+}
+
+impl Activity {
+    fn parse(report: &str) -> Result<Self, String> {
+        let Some(line) = report
+            .lines()
+            .find_map(|line| line.strip_prefix("remote stats"))
+        else {
+            return Ok(Self::default());
+        };
+        let count = |label: &str| {
+            line.split(',')
+                .find_map(|field| {
+                    let mut words = field.split_whitespace();
+                    let n = words.next()?.parse::<u64>().ok()?;
+                    (words.next()?.trim_end_matches('s') == label).then_some(n)
+                })
+                .ok_or_else(|| format!("missing {label} count in Forge stats: {line}"))
+        };
+        if count("error")? != 0 {
+            return Err(format!("Forge store errors: {line}"));
+        }
+        Ok(Self {
+            hits: count("hit")?,
+            uploads: count("uploaded")?,
+        })
+    }
+
+    fn since(&self, before: &Self) -> Result<String, String> {
+        let hits = self
+            .hits
+            .checked_sub(before.hits)
+            .ok_or("Forge hit counter reset")?;
+        let uploads = self
+            .uploads
+            .checked_sub(before.uploads)
+            .ok_or("Forge upload counter reset")?;
+        if hits == 0 && uploads == 0 {
+            return Err("Workload had no Forge remote hits or uploads".into());
+        }
+        Ok(format!("Forge workload: {hits} hits, {uploads} uploaded"))
+    }
 }
 
 #[cfg(test)]
@@ -121,8 +139,29 @@ mod tests {
             ("2 hits (1 MB), 1 miss, 0 uploaded (0 B), 1 error", false),
         ] {
             let report = format!("remote stats     {counts}\n");
-            assert_eq!(super::warm_stats(&report).is_ok(), accepted, "{counts}");
+            assert_eq!(
+                super::Activity::parse(&report)
+                    .and_then(|end| end.since(&super::Activity::default()))
+                    .is_ok(),
+                accepted,
+                "{counts}"
+            );
         }
-        assert!(super::warm_stats("local store only").is_err());
+        let empty = super::Activity::parse("local store only").unwrap();
+        assert!(empty.since(&empty).is_err());
+        let bootstrap = super::Activity::parse(
+            "remote stats 5 hits (3 MB), 0 misses, 1 uploaded (2 kB), 0 errors",
+        )
+        .unwrap();
+        assert!(bootstrap.since(&empty).is_ok());
+        assert!(bootstrap.since(&bootstrap).is_err());
+        let warm = super::Activity::parse(
+            "remote stats 7 hits (4 MB), 1 miss, 1 uploaded (2 kB), 0 errors",
+        )
+        .unwrap();
+        assert_eq!(
+            warm.since(&bootstrap).unwrap(),
+            "Forge workload: 2 hits, 0 uploaded"
+        );
     }
 }

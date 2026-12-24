@@ -7,7 +7,10 @@ on:
   push:
     branches: ["main"]
     paths:
+      - "**/Cargo.toml"
       - "Cargo.lock"
+      - "desktop/.cargo/config.toml"
+      - "xtask/nsh.lock"
       - "forge-toolchain.toml"
       - "rust-toolchain.toml"
       - ".cargo/config.toml"
@@ -93,6 +96,7 @@ jobs:
           fetch-depth: 2
       - uses: ./.github/actions/setup-windows-rust # zizmor: ignore[self-repository]
         with:
+          install-nextest: ${{ github.event_name == 'pull_request' && (matrix.stage == 'engine' || matrix.stage == 'desktop') }}
           install-nsh: ${{ matrix.stage == 'ui' || matrix.stage == 'bindings' }}
       - name: Install actionlint
         if: matrix.stage == 'engine-quality' || matrix.stage == 'automation'
@@ -121,12 +125,15 @@ jobs:
           FORGE_STORE_S3_SESSION_TOKEN: ${{ secrets.FORGE_STORE_S3_SESSION_TOKEN }}
           FORGE_STORE_S3_READ_ONLY: ${{ github.ref != 'refs/heads/main' }}
         run: ./scripts/xtask.ps1 ci-verify ${{ matrix.stage }}
+      - name: Enumerate linked test programs with Nextest
+        if: github.event_name == 'pull_request' && (matrix.stage == 'engine' || matrix.stage == 'desktop')
+        run: ./scripts/xtask.ps1 ci-reference ${{ matrix.stage }}
       - name: Upload test reports
         if: always() && (matrix.stage == 'desktop' || matrix.stage == 'engine')
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         with:
           name: parity-tests-${{ matrix.stage }}
-          path: target/reports/${{ matrix.stage }}.xml
+          path: target/reports/${{ matrix.stage }}.*
           if-no-files-found: ignore
 
   quality:

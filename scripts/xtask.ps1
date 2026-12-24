@@ -18,7 +18,8 @@ $env:FORGE_STORE_S3_REGION = 'auto'
 if (!$env:FORGE_STORE) { $env:FORGE_STORE = Join-Path $root 'target/forge/store' }
 if (!$env:CARGO_TARGET_DIR) { $env:CARGO_TARGET_DIR = Join-Path $root 'target/forge/target' }
 $forge = Join-Path $env:FORGE_HOME 'bin/forge.exe'
-$cacheCommand = $args[0] -eq 'cache'
+$warming = $args[0] -eq 'cache' -and $args[1] -eq 'warm'
+$cacheCommand = $args[0] -eq 'cache' -and !$warming
 
 function Invoke-CairnTool([string]$exe, [string[]]$arguments) {
     $start = [Diagnostics.ProcessStartInfo]::new($exe)
@@ -35,6 +36,7 @@ function Invoke-CairnTool([string]$exe, [string[]]$arguments) {
     # Forge's adaptive frontend still sees four cores while remote reads overlap.
     $buildOrTest = switch ($arguments[0]) {
         'ci-verify' { $arguments[1] -in 'engine', 'desktop', 'ui', 'windows', 'bindings' }
+        'cache' { $warming }
         'forge' { $arguments[1] -in 'build', 'test' }
         default { $arguments[0] -in 'ci-build', 'ci-bundles', 'test-desktop', 'bench-query' }
     }
@@ -71,12 +73,15 @@ try {
         'bench-query' { '--features'; 'bench' }
         'ci-release' { '--features'; 'package' }
         'package' { '--features'; 'package' }
-        'cache' { if ($args -contains '--remote') { '--features'; 'cache' } }
+        'cache' {
+            if ($args -contains '--remote') { '--features'; 'cache' }
+            if ($warming -and $args[2] -eq 'nsh-ui') { '--features'; 'desktop-tests' }
+        }
     })
     $profile = if ($args[0] -eq 'bench-query') { 'release' } else { 'dev' }
     $build = @('build', '--profile', $profile, '--no-llvm-fallback', '--locked', '-p', 'xtask', '--bin', 'CairnXtask') + $features
     Invoke-CairnTool $forge $build
-    if ($env:GITHUB_ACTIONS -and $env:FORGE_STORE_S3_BUCKET -and !$cacheCommand) {
+    if ($env:GITHUB_ACTIONS -and $env:FORGE_STORE_S3_BUCKET -and $args[0] -ne 'cache') {
         Invoke-CairnTool $forge @('store', 'status')
     }
 

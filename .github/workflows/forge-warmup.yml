@@ -7,9 +7,11 @@ on:
         description: Compile one trusted workload
         type: choice
         required: true
-        default: libraries
+        default: desktop-tests
         options:
-          - libraries
+          - desktop-tests
+          - engine-tests
+          - nsh-bindings
           - nsh-bytecode
           - nsh-ui
           - release-engine
@@ -19,7 +21,7 @@ permissions:
   contents: read
 
 concurrency:
-  group: forge-store-warmup
+  group: forge-store-warmup-${{ inputs.workload }}
   cancel-in-progress: false
 
 jobs:
@@ -36,7 +38,7 @@ jobs:
           persist-credentials: false
       - uses: ./.github/actions/setup-windows-rust # zizmor: ignore[self-repository]
         with:
-          install-nsh: ${{ startsWith(inputs.workload, 'nsh-') || inputs.workload == 'release-desktop' }}
+          install-nsh: ${{ inputs.workload != 'engine-tests' && inputs.workload != 'release-engine' }}
       - name: Populate the native store
         shell: pwsh
         env:

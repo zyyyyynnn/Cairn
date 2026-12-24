@@ -49,7 +49,7 @@ GitHub Release 上传以上全部产物（`dist/` 另含 `cairn.ico`、`cairn-64
 
 本地、CI 和预热共用 `./scripts/xtask.ps1`。Forge 将编译器绝对路径计入缓存键。预装 stable 与 `rust-toolchain.toml` 锁定版本一致时统一使用 stable 目录，其余情况使用锁定版本目录。
 
-引导只使用 Forge 本地 store，业务构建通过 `FORGE_STORE_S3_*` 接入 R2。PR 只读，main 和发布标签使用受保护环境的读写凭据。手动预热由 main 执行 `cache warm`。用 `cache configure` 检查远端访问，`cache status` 查看用量。
+构建和测试的 xtask 引导与业务编译共享 Forge store，通过 `FORGE_STORE_S3_*` 接入 R2。PR 只读，main 和发布标签使用受保护环境的读写凭据。手动预热由 main 执行 `cache warm`，按引导完成后的远端命中与写入增量验收。用 `cache configure` 检查远端访问，`cache status` 查看用量。
 
 每日维护任务负责删除。全桶达到 8 GB 时，按最后修改时间从早到晚回收 `forge/` 对象，目标为 7.5 GB。用 `cache gc --remote --dry-run` 预览回收范围。
 

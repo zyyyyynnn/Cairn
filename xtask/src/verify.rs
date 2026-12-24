@@ -156,28 +156,27 @@ pub(crate) fn reports(workspace: &Path) -> PathBuf {
     workspace.join("target/reports")
 }
 
+fn test_programs(workspace: &Path, suite: Suite) -> Result<Command, String> {
+    let mut test = forge::command(workspace, "test")?;
+    test.args(suite.args());
+    Ok(test)
+}
+
+pub(crate) fn compile_suite(workspace: &Path, suite: Suite) -> Result<(), String> {
+    execute(test_programs(workspace, suite)?.arg("--no-run"))
+}
+
 pub(crate) fn suite(workspace: &Path, suite: Suite, verbose: bool) -> Result<(), String> {
     let reports = reports(workspace);
     fs::create_dir_all(&reports).map_err(|err| err.to_string())?;
-    let mut test = forge::command(workspace, "test")?;
+    let mut test = test_programs(workspace, suite)?;
+    test.args(forge::TEST);
     if verbose {
         test.arg("--no-capture");
     }
     execute(
         test.arg("--junit")
-            .arg(reports.join(format!("{}.xml", suite.name())))
-            .args(suite.args()),
-    )
-}
-
-pub(crate) fn bindings(workspace: &Path) -> Result<(), String> {
-    crate::nsh_hosts::prepare(&workspace.join("desktop"), "rust-describe")?;
-    execute(
-        Command::new("nsh")
-            .current_dir(workspace.join("desktop"))
-            .env("CARGO", "forge")
-            .env_remove("CARGO_TARGET_DIR")
-            .arg("check"),
+            .arg(reports.join(format!("{}.xml", suite.name()))),
     )
 }
 
@@ -393,7 +392,10 @@ pub(crate) fn run(options: Options) -> bool {
             }
         }
         for (name, task) in [
-            ("bindings", bindings as fn(&Path) -> Result<(), String>),
+            (
+                "bindings",
+                crate::nsh_hosts::check as fn(&Path) -> Result<(), String>,
+            ),
             ("benchmark", benchmark),
         ] {
             let result = runner.run_step(
