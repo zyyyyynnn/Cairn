@@ -33,9 +33,22 @@ function Invoke-CairnTool([string]$exe, [string[]]$arguments) {
         }
     }
     foreach ($argument in $arguments) { $start.ArgumentList.Add($argument) }
-    $process = [Diagnostics.Process]::Start($start)
-    $process.WaitForExit()
-    if ($process.ExitCode) { exit $process.ExitCode }
+    $measure = ($env:GITHUB_ACTIONS -or $env:CAIRN_TIMINGS) -and
+        !$env:FORGE_TIMINGS_LOG -and !$cacheCommand -and $arguments[0] -ne 'store'
+    if ($measure) {
+        $log = [IO.Path]::GetTempFileName()
+        $start.Environment['FORGE_TIMINGS_LOG'] = $log
+    }
+    try {
+        $process = [Diagnostics.Process]::Start($start)
+        $process.WaitForExit()
+        if ($measure -and (Get-Item $log).Length) {
+            & $forge timings --from-log $log --top 8
+        }
+        if ($process.ExitCode) { exit $process.ExitCode }
+    } finally {
+        if ($measure) { Remove-Item -LiteralPath $log }
+    }
 }
 
 Push-Location $root
