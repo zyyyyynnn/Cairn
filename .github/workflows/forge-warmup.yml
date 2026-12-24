@@ -2,6 +2,18 @@ name: Warm Forge store
 
 on:
   workflow_dispatch:
+    inputs:
+      workload:
+        description: Compile one trusted workload
+        type: choice
+        required: true
+        default: libraries
+        options:
+          - libraries
+          - nsh-bytecode
+          - nsh-ui
+          - release-engine
+          - release-desktop
 
 permissions:
   contents: read
@@ -12,6 +24,7 @@ concurrency:
 
 jobs:
   warm:
+    name: Warm / ${{ inputs.workload }}
     if: github.ref == 'refs/heads/main'
     runs-on: windows-latest
     environment: forge-publish
@@ -24,9 +37,21 @@ jobs:
       - uses: ./.github/actions/setup-windows-rust # zizmor: ignore[self-repository]
         with:
           install-forge: "true"
-      - name: Populate the native store from locked libraries
+          install-nsh: ${{ startsWith(inputs.workload, 'nsh-') || inputs.workload == 'release-desktop' }}
+      - name: Build trusted warm-up command
         shell: pwsh
         env:
+          RUSTUP_TOOLCHAIN: stable
+          CARGO_TARGET_DIR: ${{ github.workspace }}\target\forge\target
+        run: |
+          $pin = (Select-String -Path rust-toolchain.toml -Pattern '^channel').Line.Split('"')[1]
+          if ((rustc --version).Split(' ')[1] -ne $pin) { throw "Expected stable Rust $pin" }
+          forge build --locked --no-llvm-fallback -p xtask --bin CairnXtask
+      - name: Populate the native store
+        shell: pwsh
+        env:
+          WORKLOAD: ${{ inputs.workload }}
+          RUSTUP_TOOLCHAIN: stable
           FORGE_STORE_S3_BUCKET: ${{ secrets.FORGE_STORE_S3_BUCKET }}
           FORGE_STORE_S3_ENDPOINT: ${{ secrets.FORGE_STORE_S3_ENDPOINT }}
           FORGE_STORE_S3_ACCESS_KEY_ID: ${{ secrets.FORGE_STORE_S3_ACCESS_KEY_ID }}
@@ -36,15 +61,4 @@ jobs:
           FORGE_STORE_S3_PREFIX: forge
           FORGE_STORE_S3_REGION: auto
           CARGO_TARGET_DIR: ${{ github.workspace }}\target\forge\target
-        run: |
-          $ErrorActionPreference = 'Stop'
-          $PSNativeCommandUseErrorActionPreference = $true
-          forge store s3 check
-          forge build --locked --no-llvm-fallback --lib --no-default-features -p cairn-host -p cairn-native -p cairn-maintenance
-          $report = @(forge store status)
-          $report | Write-Host
-          $stats = $report -match '^remote stats'
-          if (!$stats -or $stats[0] -notmatch ', 0 errors?$' -or $stats[0] -notmatch '\b[1-9]\d* (hit|uploaded)') {
-            throw 'Expected Forge remote hits or uploads without errors'
-          }
-          $stats | Add-Content -LiteralPath $env:GITHUB_STEP_SUMMARY
+        run: ./target/forge/target/debug/CairnXtask.exe warm $env:WORKLOAD

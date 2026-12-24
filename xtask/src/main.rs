@@ -20,10 +20,12 @@ mod forge;
 mod gate_common;
 mod hygiene_check;
 mod i18n_check;
+mod nsh_hosts;
 mod size_check;
 mod tests_gate;
 mod version_check;
 mod visibility;
+mod warmup;
 
 use clap::{Parser, Subcommand};
 use std::env;
@@ -61,6 +63,11 @@ fn parse_property_ratio(value: &str) -> Result<f64, String> {
 
 #[derive(Subcommand)]
 enum Commands {
+    /// Publish a trusted Forge build workload
+    Warm {
+        #[arg(value_enum)]
+        workload: warmup::Workload,
+    },
     /// Run all fast repository gates (check-i18n, check-size, check-tests, check-comments, check-docs, check-hygiene, version governance, check-changelog)
     Check {
         /// The workspace root to check.
@@ -831,6 +838,9 @@ fn finish_standalone(
 }
 
 fn main() -> ExitCode {
+    if let Some(host) = nsh_hosts::request() {
+        return nsh_hosts::build_host(host);
+    }
     let cli = Cli::parse();
     let mode = OutputMode::from_env();
 
@@ -883,6 +893,12 @@ fn main() -> ExitCode {
         }
         Commands::CheckComments { workspace } => {
             run_gate_command(&workspace, mode, "check-comments", &[&GATE_COMMENTS])
+        }
+        Commands::Warm { workload } => {
+            let root = Path::new(env!("CARGO_MANIFEST_DIR"))
+                .parent()
+                .expect("workspace root");
+            finish_standalone(mode, "warm", Some(root), workload.run(root))
         }
         Commands::Forge(args) => finish_standalone(mode, "forge", None, args.run()),
         #[cfg(feature = "cache")]
