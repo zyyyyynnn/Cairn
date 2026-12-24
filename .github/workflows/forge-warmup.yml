@@ -36,7 +36,7 @@ jobs:
           persist-credentials: false
       - uses: ./.github/actions/setup-windows-rust # zizmor: ignore[self-repository]
         with:
-          install-nsh: ${{ startsWith(inputs.workload, 'nsh-') }}
+          install-nsh: ${{ startsWith(inputs.workload, 'nsh-') || inputs.workload == 'release-desktop' }}
       - name: Populate the native store
         shell: pwsh
         env:

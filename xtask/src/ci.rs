@@ -132,7 +132,7 @@ pub(crate) enum Binaries {
 }
 
 impl Binaries {
-    pub(crate) fn select(self, cmd: &mut Command, benchmark: bool) {
+    fn select(self, cmd: &mut Command, benchmark: bool) {
         for package in self.packages() {
             cmd.args(["-p", package]);
         }
@@ -149,7 +149,7 @@ impl Binaries {
     }
 }
 
-pub(crate) fn build(
+pub(crate) fn compile_binaries(
     workspace: &Path,
     group: Option<Binaries>,
     benchmark: bool,
@@ -164,15 +164,22 @@ pub(crate) fn build(
     for set in groups {
         set.select(&mut cmd, benchmark);
     }
-    let check = benchmark && !matches!(group, Some(Binaries::Desktop));
     match group {
-        Some(Binaries::Engine) => run(&mut cmd)?,
+        Some(Binaries::Engine) => run(&mut cmd),
         Some(Binaries::Desktop) | None => {
-            bundles::with_bundles(workspace, |dir| run(cmd.env(nsh_bundle::DIRECTORY, dir)))?
+            bundles::with_bundles(workspace, |dir| run(cmd.env(nsh_bundle::DIRECTORY, dir)))
         }
     }
+}
+
+pub(crate) fn build(
+    workspace: &Path,
+    group: Option<Binaries>,
+    benchmark: bool,
+) -> Result<(), String> {
+    compile_binaries(workspace, group, benchmark)?;
     let dir = xtask::target_dir(workspace).join("release");
-    if check {
+    if benchmark && !matches!(group, Some(Binaries::Desktop)) {
         run(Command::new(dir.join("CairnXtask.exe"))
             .current_dir(workspace)
             .args(["bench-query", "--check"]))?;

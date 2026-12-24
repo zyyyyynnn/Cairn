@@ -2,7 +2,8 @@
 // Copyright (c) 2026 Cairn Contributors
 // SPDX-License-Identifier: Apache-2.0
 
-use crate::nsh_hosts;
+use crate::ci::{self, Binaries};
+use crate::{nsh_hosts, run};
 use clap::ValueEnum;
 use std::path::Path;
 use std::process::Command;
@@ -17,8 +18,6 @@ pub(crate) enum Workload {
     ReleaseDesktop,
 }
 
-use crate::run;
-
 impl Workload {
     pub(crate) fn run(self, workspace: &Path) -> Result<(), String> {
         let forge = || {
@@ -28,48 +27,33 @@ impl Workload {
         };
         run(forge().args(["store", "s3", "check"]))?;
         match self {
-            Self::NshUi | Self::NshBytecode => {
+            Self::NshUi => {
                 let desktop = workspace.join("desktop");
+                nsh_hosts::prepare(&desktop, "rust")?;
                 let mut cmd = Command::new("nsh");
-                cmd.current_dir(&desktop);
-                if matches!(self, Self::NshUi) {
-                    nsh_hosts::prepare(&desktop, "rust")?;
-                    nsh_hosts::configure(&mut cmd, "all")?;
-                    cmd.args(["test", "tests/model/result-selection.test.tsx"]);
-                } else {
-                    nsh_hosts::prepare(&desktop, "rust-describe")?;
-                    cmd.env("CARGO", "forge")
-                        .env_remove("CARGO_TARGET_DIR")
-                        .args(["build", "App.tsx", "--release", "--out", ".nsh/out"]);
-                }
-                run(&mut cmd)?;
+                nsh_hosts::configure(&mut cmd, "all")?;
+                run(cmd
+                    .current_dir(&desktop)
+                    .args(["test", "tests/model/result-selection.test.tsx"]))?;
             }
-            Self::Libraries | Self::ReleaseDesktop | Self::ReleaseEngine => {
-                let mut cmd = forge();
-                cmd.args(["build", "--locked", "--no-llvm-fallback"]);
-                if !matches!(self, Self::Libraries) {
-                    cmd.env("FORGE_LAZY_LIBS", "1").arg("--release");
-                }
-                if matches!(self, Self::ReleaseEngine) {
-                    cmd.arg("--bins");
-                    crate::ci::Binaries::Engine.select(&mut cmd, true);
-                } else {
-                    cmd.args([
-                        "--lib",
-                        "--no-default-features",
-                        "-p",
-                        "cairn-host",
-                        "-p",
-                        "cairn-native",
-                        "-p",
-                        "cairn-maintenance",
-                    ]);
-                    if matches!(self, Self::ReleaseDesktop) {
-                        cmd.args(["--features", "cairn-native/application"]);
-                    }
-                }
-                run(&mut cmd)?;
+            Self::NshBytecode => {
+                ci::bundles::compile(workspace, &workspace.join("desktop/.nsh/out"))?
             }
+            Self::Libraries => run(forge().args([
+                "build",
+                "--locked",
+                "--no-llvm-fallback",
+                "--lib",
+                "--no-default-features",
+                "-p",
+                "cairn-host",
+                "-p",
+                "cairn-native",
+                "-p",
+                "cairn-maintenance",
+            ]))?,
+            Self::ReleaseEngine => ci::compile_binaries(workspace, Some(Binaries::Engine), true)?,
+            Self::ReleaseDesktop => ci::compile_binaries(workspace, Some(Binaries::Desktop), true)?,
         }
         let output = forge()
             .args(["store", "status"])
