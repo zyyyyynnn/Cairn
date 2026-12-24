@@ -32,9 +32,14 @@ function Invoke-CairnTool([string]$exe, [string[]]$arguments) {
             }
         }
     }
-    # Overlap S3 requests without changing Forge's four-core frontend policy.
-    if ($start.Environment['FORGE_STORE_S3_BUCKET'] -and !$env:FORGE_JOBS -and !$env:CARGO_BUILD_JOBS -and
-        [Environment]::ProcessorCount -eq 4) {
+    # Forge's adaptive frontend still sees four cores while remote reads overlap.
+    $buildOrTest = switch ($arguments[0]) {
+        'ci-verify' { $arguments[1] -in 'engine', 'desktop', 'ui', 'windows', 'bindings' }
+        'forge' { $arguments[1] -in 'build', 'test' }
+        default { $arguments[0] -in 'ci-build', 'ci-bundles', 'test-desktop', 'bench-query' }
+    }
+    if ($buildOrTest -and $start.Environment['FORGE_STORE_S3_BUCKET'] -and
+        !$env:FORGE_JOBS -and !$env:CARGO_BUILD_JOBS -and [Environment]::ProcessorCount -eq 4) {
         $start.Environment['FORGE_JOBS'] = '12'
     }
     foreach ($argument in $arguments) { $start.ArgumentList.Add($argument) }
