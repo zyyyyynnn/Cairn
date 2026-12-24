@@ -31,7 +31,7 @@ impl Workload {
                 let desktop = workspace.join("desktop");
                 nsh_hosts::prepare(&desktop, "rust")?;
                 let mut cmd = Command::new("nsh");
-                nsh_hosts::configure(&mut cmd, "all")?;
+                nsh_hosts::configure(&mut cmd)?;
                 run(cmd
                     .current_dir(&desktop)
                     .args(["test", "tests/model/result-selection.test.tsx"]))?;

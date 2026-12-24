@@ -550,8 +550,8 @@ fn run(command: &mut Command) -> Result<(), String> {
 }
 
 fn main() -> ExitCode {
-    if let Some(host) = nsh_hosts::request() {
-        return nsh_hosts::build_host(host);
+    if let Some(status) = nsh_hosts::run_cargo_request() {
+        return status;
     }
     let cli = Cli::parse();
     let mode = OutputMode::from_env();

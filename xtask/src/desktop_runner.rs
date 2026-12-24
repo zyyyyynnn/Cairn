@@ -137,16 +137,10 @@ mod windows_runner {
                 return Err("desktop shard has no files".into());
             }
         }
-        let hosts = match (headless.is_empty(), windows.is_empty()) {
-            (false, false) => "all",
-            (true, _) => "windows-host",
-            _ => "test",
-        };
         NshRunner {
             nsh: args.nsh.as_deref().unwrap_or(Path::new("nsh")),
             desktop: &desktop,
             filter: args.filter.as_deref(),
-            hosts,
         }
         .run(&headless, &windows)
     }
@@ -178,7 +172,6 @@ mod windows_runner {
         nsh: &'a Path,
         desktop: &'a Path,
         filter: Option<&'a str>,
-        hosts: &'static str,
     }
 
     impl NshRunner<'_> {
@@ -234,7 +227,7 @@ mod windows_runner {
                 .stdin(Stdio::null())
                 .stdout(Stdio::inherit())
                 .stderr(Stdio::inherit());
-            crate::nsh_hosts::configure(&mut command, self.hosts)?;
+            crate::nsh_hosts::configure(&mut command)?;
             if matches!(test.suite, Suite::Windows) {
                 command.args(["--target", "windows"]);
             }
