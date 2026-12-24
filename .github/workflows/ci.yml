@@ -54,6 +54,14 @@ jobs:
       FORGE_STORE_S3_SECRET_ACCESS_KEY: ${{ secrets.FORGE_STORE_S3_SECRET_ACCESS_KEY }}
       FORGE_STORE_S3_SESSION_TOKEN: ${{ secrets.FORGE_STORE_S3_SESSION_TOKEN }}
 
+  bytecode:
+    needs: changes
+    if: needs.changes.outputs.rust == 'true'
+    uses: ./.github/workflows/bytecode.yml # zizmor: ignore[self-repository]
+    with:
+      ref: ${{ github.sha }}
+    secrets: *store-secrets
+
   binaries:
     permissions:
       contents: read
@@ -198,7 +206,7 @@ jobs:
 
   system:
     name: Domain & System Test Suite
-    needs: [changes, tests, desktop, binaries, parity]
+    needs: [changes, tests, desktop, bytecode, binaries, parity]
     if: ${{ !cancelled() }}
     runs-on: ubuntu-latest
     permissions: {}
@@ -215,6 +223,7 @@ jobs:
           fi
           if [[ "$RUST" == true ]]; then
             test "${{ needs.tests.result }}" = success
+            test "${{ needs.bytecode.result }}" = success
             test "${{ needs.binaries.result }}" = success
             if [[ "$GITHUB_EVENT_NAME" == pull_request ]]; then
               test "${{ needs.parity.result }}" = success

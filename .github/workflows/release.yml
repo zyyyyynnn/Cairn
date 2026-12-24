@@ -94,6 +94,20 @@ jobs:
               fh.write(f"{delimiter}\n")
           PY
 
+  bytecode:
+    needs: tag
+    permissions:
+      contents: read
+    uses: ./.github/workflows/bytecode.yml # zizmor: ignore[self-repository]
+    with:
+      ref: ${{ needs.tag.outputs.tag }}
+    secrets: &store-secrets
+      FORGE_STORE_S3_BUCKET: ${{ secrets.FORGE_STORE_S3_BUCKET }}
+      FORGE_STORE_S3_ENDPOINT: ${{ secrets.FORGE_STORE_S3_ENDPOINT }}
+      FORGE_STORE_S3_ACCESS_KEY_ID: ${{ secrets.FORGE_STORE_S3_ACCESS_KEY_ID }}
+      FORGE_STORE_S3_SECRET_ACCESS_KEY: ${{ secrets.FORGE_STORE_S3_SECRET_ACCESS_KEY }}
+      FORGE_STORE_S3_SESSION_TOKEN: ${{ secrets.FORGE_STORE_S3_SESSION_TOKEN }}
+
   binaries:
     needs: tag
     permissions:
@@ -102,16 +116,11 @@ jobs:
     uses: ./.github/workflows/binaries.yml # zizmor: ignore[self-repository]
     with:
       ref: ${{ needs.tag.outputs.tag }}
-    secrets:
-      FORGE_STORE_S3_BUCKET: ${{ secrets.FORGE_STORE_S3_BUCKET }}
-      FORGE_STORE_S3_ENDPOINT: ${{ secrets.FORGE_STORE_S3_ENDPOINT }}
-      FORGE_STORE_S3_ACCESS_KEY_ID: ${{ secrets.FORGE_STORE_S3_ACCESS_KEY_ID }}
-      FORGE_STORE_S3_SECRET_ACCESS_KEY: ${{ secrets.FORGE_STORE_S3_SECRET_ACCESS_KEY }}
-      FORGE_STORE_S3_SESSION_TOKEN: ${{ secrets.FORGE_STORE_S3_SESSION_TOKEN }}
+    secrets: *store-secrets
 
   package-and-publish:
     name: Package and Publish Release
-    needs: [tag, binaries]
+    needs: [tag, bytecode, binaries]
     runs-on: windows-latest
     environment: forge-publish
     timeout-minutes: 7
