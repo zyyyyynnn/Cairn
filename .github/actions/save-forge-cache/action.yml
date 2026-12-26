@@ -3,42 +3,28 @@ name: Save Forge L1 Cache
 description: Prune the local Forge store to its lineage budget and save the L1 store and Cargo registry cache on main.
 
 inputs:
-  cache-prefix:
-    description: Publication prefix from setup-windows-rust
-    required: true
-  restored-inventory:
-    description: Inventory before compilation, empty on a cold or partial restore
-    required: false
-  max-size:
-    description: Maximum local Forge store size before saving (passed to forge store gc --max-size)
+  snapshot:
+    description: Publication plan from setup-windows-rust
     required: true
 
 runs:
   using: "composite"
   steps:
-    - name: Prune changed Forge L1 store
+    - name: Prepare Forge snapshot
       id: prune
       if: github.ref == 'refs/heads/main'
       shell: pwsh
       env:
-        RESTORED: ${{ inputs.restored-inventory }}
-        MAX_SIZE: ${{ inputs.max-size }}
+        SNAPSHOT: ${{ inputs.snapshot }}
       run: |
-        $ErrorActionPreference = 'Stop'
-        if ($env:RESTORED -and $env:RESTORED -eq (& "$env:GITHUB_ACTION_PATH/inventory.ps1")) {
-          Write-Host "Reusing snapshot with $env:RESTORED"
-          return
-        }
-        $forge = Join-Path $env:FORGE_HOME 'bin/forge.exe'
-        & $forge store gc --max-size $env:MAX_SIZE --lock-timeout 15
-        if ($LASTEXITCODE) { exit $LASTEXITCODE }
-        "publish=true" >> $env:GITHUB_OUTPUT
+        $prefix = & "$env:GITHUB_ACTION_PATH/snapshot.ps1" -Snapshot $env:SNAPSHOT
+        if ($prefix) { "prefix=$prefix" >> $env:GITHUB_OUTPUT }
     - name: Save Forge L1 store and Cargo registry
-      if: github.ref == 'refs/heads/main' && steps.prune.outputs.publish == 'true'
+      if: github.ref == 'refs/heads/main' && steps.prune.outputs.prefix != ''
       uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9
       with:
         path: |
           ${{ runner.temp }}/forge-store
           ${{ runner.temp }}/cargo/registry/cache
           ${{ runner.temp }}/cargo/registry/index
-        key: ${{ inputs.cache-prefix }}${{ github.run_id }}-${{ github.run_attempt }}
+        key: ${{ steps.prune.outputs.prefix }}${{ github.run_id }}-${{ github.run_attempt }}

@@ -62,6 +62,4 @@ jobs:
         if: success() && github.ref == 'refs/heads/main'
         uses: ./.github/actions/save-forge-cache # zizmor: ignore[self-repository]
         with:
-          cache-prefix: ${{ steps.rust.outputs.cache-prefix }}
-          restored-inventory: ${{ steps.rust.outputs.restored-inventory }}
-          max-size: ${{ steps.rust.outputs.max-size }}
+          snapshot: ${{ steps.rust.outputs.snapshot }}
