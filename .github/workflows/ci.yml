@@ -38,6 +38,7 @@ jobs:
     name: Plan verification
     permissions:
       contents: read
+      actions: read
     runs-on: ubuntu-slim
     timeout-minutes: 1
     outputs:
@@ -46,12 +47,15 @@ jobs:
       tests: ${{ steps.plan.outputs.tests }}
       desktop: ${{ steps.plan.outputs.desktop }}
       native: ${{ steps.plan.outputs.native }}
+      started: ${{ steps.plan.outputs.started }}
+      budget: ${{ steps.plan.outputs.budget }}
     steps:
       - name: Check out the workflow commit and its parents
         run: git clone --quiet --depth=2 --revision="$GITHUB_SHA" "$GITHUB_SERVER_URL/$GITHUB_REPOSITORY.git" .
       - id: plan
         env:
           CAIRN_COLD_RUN: ${{ inputs.cold }}
+          GH_TOKEN: ${{ github.token }}
         shell: pwsh
         run: ./scripts/xtask.ps1 classify-changes >> $env:GITHUB_OUTPUT
 
@@ -229,9 +233,7 @@ jobs:
     needs: [changes, tests, desktop, bytecode, binaries, verify, policy]
     if: ${{ !cancelled() }}
     runs-on: ubuntu-slim
-    permissions:
-      contents: read
-      actions: read
+    permissions: {}
     timeout-minutes: 1
     steps:
       - name: Require all planned suites, benchmarks and inventory checks
@@ -251,8 +253,9 @@ jobs:
       - name: Check elapsed time
         if: ${{ !cancelled() && needs.changes.result == 'success' }}
         env:
-          GH_TOKEN: ${{ github.token }}
-          CACHE: ${{ inputs.cold && 'cold' || 'warm' }}
+          STARTED: ${{ needs.changes.outputs.started }}
+          BUDGET: ${{ needs.changes.outputs.budget }}
         run: |
-          git clone --quiet --depth=1 --revision="$GITHUB_SHA" "$GITHUB_SERVER_URL/$GITHUB_REPOSITORY.git" .
-          pwsh -NoProfile -File ./scripts/xtask.ps1 ci-timing "$GITHUB_RUN_ID" "$CACHE"
+          elapsed=$((EPOCHSECONDS - STARTED))
+          echo "CI elapsed time $elapsed/$BUDGET s" | tee -a "$GITHUB_STEP_SUMMARY"
+          test "$elapsed" -le "$BUDGET"
