@@ -298,10 +298,7 @@ fn configured_command(
 }
 
 impl ForgeArgs {
-    pub(crate) fn run(self) -> Result<(), String> {
-        let workspace = Path::new(env!("CARGO_MANIFEST_DIR"))
-            .parent()
-            .expect("xtask workspace");
+    pub(crate) fn run(self, workspace: &Path) -> Result<(), String> {
         if matches!(self.action, Action::Diagnose) {
             let home =
                 discover_forge_home(workspace, self.forge_home).ok_or("Forge unavailable")?;

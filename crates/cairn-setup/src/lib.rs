@@ -128,5 +128,5 @@ pub const PRODUCT_FILES: [&str; 6] = [
     PRODUCT_UNINSTALLER,
 ];
 
-#[cfg(feature = "gui")]
-pub(crate) const PRODUCT_VERSION: &str = env!("CARGO_PKG_VERSION");
+/// Version used by setup and the MSI packaging tool.
+pub const PRODUCT_VERSION: &str = env!("CARGO_PKG_VERSION");

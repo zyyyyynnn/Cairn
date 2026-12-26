@@ -446,7 +446,7 @@ dependencies = [
 
 [[package]]
 name = "cairn-client"
-version = "0.1.4"
+version = "0.0.0"
 dependencies = [
  "cairn-protocol",
  "thiserror",
@@ -456,7 +456,7 @@ dependencies = [
 
 [[package]]
 name = "cairn-content"
-version = "0.1.4"
+version = "0.0.0"
 dependencies = [
  "cairn-core",
  "tantivy",
@@ -466,7 +466,7 @@ dependencies = [
 
 [[package]]
 name = "cairn-core"
-version = "0.1.4"
+version = "0.0.0"
 dependencies = [
  "memchr",
  "proptest",
@@ -513,7 +513,7 @@ dependencies = [
 
 [[package]]
 name = "cairn-i18n"
-version = "0.1.4"
+version = "0.0.0"
 dependencies = [
  "fluent-bundle",
  "tracing",
@@ -554,7 +554,7 @@ dependencies = [
 
 [[package]]
 name = "cairn-ntfs"
-version = "0.1.4"
+version = "0.0.0"
 dependencies = [
  "cairn-core",
  "rayon",
@@ -565,7 +565,7 @@ dependencies = [
 
 [[package]]
 name = "cairn-protocol"
-version = "0.1.4"
+version = "0.0.0"
 dependencies = [
  "cairn-core",
  "postcard",
@@ -5057,7 +5057,7 @@ checksum = "ec7a2a501ed189703dba8b08142f057e887dfc4b2cc4db2d343ac6376ba3e0b9"
 
 [[package]]
 name = "xtask"
-version = "0.1.4"
+version = "0.0.0"
 dependencies = [
  "base64 0.22.1",
  "cairn-core",

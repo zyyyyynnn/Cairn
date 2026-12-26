@@ -17,7 +17,7 @@ use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
-pub const CAIRN_VERSION: &str = env!("CARGO_PKG_VERSION");
+pub use cairn_setup::PRODUCT_VERSION as CAIRN_VERSION;
 
 fn validate_package_version() -> Result<(), Box<dyn Error>> {
     crate::versioning::msi_version(CAIRN_VERSION)
@@ -62,7 +62,7 @@ pub const LOGO_NAME: &str = "cairn-64.png";
 /// Binaries are read from `CAIRN_BIN_DIR` when set, otherwise from the release directory of the
 /// workspace. The WiX executable is taken from `CAIRN_WIX` when set, otherwise from `PATH`.
 pub fn run_package<P: AsRef<Path>>(out_dir: P) -> Result<(), Box<dyn Error>> {
-    let root = workspace_root();
+    let root = crate::workspace_root()?;
     run_package_from(&root, out_dir.as_ref(), &package_input(&root), false)
 }
 
@@ -503,11 +503,9 @@ fn restore_previous(backup_dir: &Path, out_dir: &Path, names: &[&str]) {
     }
 }
 
+#[cfg(test)]
 fn workspace_root() -> PathBuf {
-    PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-        .parent()
-        .expect("xtask must live inside the workspace")
-        .to_path_buf()
+    crate::workspace_root().expect("test workspace")
 }
 
 fn absolute_path(path: &Path) -> Result<PathBuf, Box<dyn Error>> {

@@ -2,12 +2,6 @@
 // Copyright (c) 2026 Cairn Contributors
 // SPDX-License-Identifier: Apache-2.0
 
-//! Version governance gate: keeps the product version in one place, requires every workspace
-//! member to inherit it, rejects the current product version outside the declared manifests,
-//! lockfile, changelog, and signed update fixture, validates updater identity parity, MSI
-//! numeric fields and registered release sources, and leaves release-tag equality to the
-//! packaging path that sees the tag environment.
-
 use std::fs;
 use std::path::{Component, Path};
 
@@ -148,17 +142,17 @@ fn check_member_manifests(workspace: &Path, violations: &mut Vec<String>) -> Res
             continue;
         }
         let doc = read_toml(manifest)?;
-        let inherited = doc
-            .get("package")
-            .and_then(|package| package.get("version"))
-            .and_then(Value::as_table)
-            .and_then(|version| version.get("workspace"))
-            .and_then(Value::as_bool)
-            == Some(true);
-        if !inherited {
-            violations.push(format!(
-                "{rel}: [package].version must be `version.workspace = true`"
-            ));
+        match xtask::versioning::product_member(&doc) {
+            Err(err) => violations.push(format!("{rel}: {err}")),
+            Ok(None)
+                if rel.starts_with("desktop/ext/")
+                    || manifest.with_file_name("build.rs").is_file() =>
+            {
+                violations.push(format!(
+                    "{rel}: NSH extensions and Windows product builds require the workspace version"
+                ));
+            }
+            _ => {}
         }
     }
     Ok(manifests.len())
@@ -611,6 +605,22 @@ mod tests {
         )
         .expect("identity");
         temp
+    }
+
+    #[test]
+    fn private_library_can_omit_its_version_but_an_nsh_extension_cannot() {
+        let temp = workspace("1.2.3");
+        let root = temp.path();
+        let private = "[package]\nname = \"helper\"\npublish.workspace = true\n";
+        fs::write(root.join("crates/demo/Cargo.toml"), private).unwrap();
+        check_versions_summary(root).unwrap();
+        let manifest = root.join("Cargo.toml");
+        let text = fs::read_to_string(&manifest).unwrap();
+        fs::write(manifest, text.replace("crates/demo", "desktop/ext/demo")).unwrap();
+        fs::create_dir_all(root.join("desktop/ext/demo")).unwrap();
+        fs::write(root.join("desktop/ext/demo/Cargo.toml"), private).unwrap();
+        let err = check_versions_summary(root).unwrap_err();
+        assert!(err.contains("desktop/ext/demo/Cargo.toml"), "{err}");
     }
 
     #[test]

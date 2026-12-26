@@ -122,7 +122,7 @@ mod windows_runner {
 
     pub(super) fn run(args: DesktopTestArgs, workspace: &Path) -> Result<(), String> {
         let desktop = workspace.join("desktop");
-        crate::nsh_hosts::prepare(&desktop, "rust")?;
+        crate::nsh_hosts::prepare(workspace, "rust")?;
         let tests = desktop.join("tests");
         let mut headless = Vec::new();
         let fixtures = args.all || (!args.integration && !args.windows_smoke);

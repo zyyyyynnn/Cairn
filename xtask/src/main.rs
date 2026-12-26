@@ -605,12 +605,11 @@ fn main() -> ExitCode {
     let cli = Cli::parse();
     let mode = OutputMode::from_env();
 
-    let checkout = std::env::var_os("GITHUB_WORKSPACE").map(PathBuf::from);
-    let root = checkout.as_deref().unwrap_or_else(|| {
-        Path::new(env!("CARGO_MANIFEST_DIR"))
-            .parent()
-            .expect("workspace root")
-    });
+    let checkout = match xtask::workspace_root() {
+        Ok(path) => path,
+        Err(err) => return finish_standalone(mode, "workspace", None, Err(err)),
+    };
+    let root = checkout.as_path();
     match cli.command {
         Commands::Cache(action) => finish_standalone(mode, "cache", Some(root), action.run(root)),
         Commands::Mutants(args) => finish_standalone(mode, "mutants", Some(root), args.run(root)),
@@ -702,7 +701,7 @@ fn main() -> ExitCode {
         Commands::CheckComments { workspace } => {
             run_gate_command(&workspace, mode, "check-comments", &[&GATE_COMMENTS])
         }
-        Commands::Forge(args) => finish_standalone(mode, "forge", None, args.run()),
+        Commands::Forge(args) => finish_standalone(mode, "forge", Some(root), args.run(root)),
         #[cfg(feature = "cache")]
         Commands::Restore => cache::run_restore(),
         #[cfg(feature = "cache")]
@@ -713,10 +712,7 @@ fn main() -> ExitCode {
         Commands::Stats => cache::run_stats(),
         #[cfg(feature = "desktop-tests")]
         Commands::TestDesktop(args) => {
-            let workspace = Path::new(env!("CARGO_MANIFEST_DIR"))
-                .parent()
-                .expect("xtask workspace");
-            finish_standalone(mode, "test-desktop", Some(workspace), args.run(workspace))
+            finish_standalone(mode, "test-desktop", Some(root), args.run(root))
         }
         #[cfg(feature = "package")]
         Commands::Package { out_dir } => finish_standalone(

@@ -8,7 +8,7 @@ use std::time::Instant;
 use std::{env, fs};
 
 pub(crate) fn compile(workspace: &Path, dir: &Path) -> Result<(), String> {
-    crate::nsh_hosts::prepare(&workspace.join("desktop"), "rust-describe")?;
+    crate::nsh_hosts::prepare(workspace, "rust-describe")?;
     nsh_bundle::compile(&workspace.join("desktop"), dir, &["App", "Setup"])
 }
 
