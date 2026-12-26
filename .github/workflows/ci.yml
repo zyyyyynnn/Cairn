@@ -97,14 +97,14 @@ jobs:
           fetch-depth: 2
       - name: Restore native NSH hosts
         id: host
-        if: github.ref != 'refs/pull/167/merge'
+        if: matrix.lineage == 'dev-ui'
         uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9
         with:
           path: &host-paths |
             desktop/.nsh/rust/.built
             desktop/target/debug/nsh-app-*-describe.exe
             desktop/target/debug/nsh-app-*-${{ matrix.stage == 'windows' && 'windows-host' || 'test' }}.exe
-          key: &host-key nsh-host-${{ matrix.stage }}-${{ hashFiles('rust-toolchain.toml', 'forge-toolchain.toml', '.cargo/config.toml', 'desktop/.cargo/config.toml', 'Cargo.toml', 'Cargo.lock', 'xtask/nsh.lock', 'xtask/src/nsh_hosts.rs', 'crates/**', 'desktop/ext/**', 'desktop/nsh.json') }}
+          key: nsh-host-${{ matrix.stage }}-${{ hashFiles('rust-toolchain.toml', 'forge-toolchain.toml', '.cargo/config.toml', 'desktop/.cargo/config.toml', 'Cargo.toml', 'Cargo.lock', 'xtask/nsh.lock', 'xtask/src/nsh_hosts.rs', 'crates/**', 'desktop/ext/**', 'desktop/nsh.json') }}
       - id: rust
         uses: ./.github/actions/setup-windows-rust # zizmor: ignore[self-repository]
         with:
@@ -116,6 +116,11 @@ jobs:
         env:
           CAIRN_BUNDLE_ARTIFACT: ${{ matrix.stage == 'desktop-quality' && 'desktop-bytecode' || '' }}
           CAIRN_ARTIFACT_TOKEN: ${{ matrix.stage == 'desktop-quality' && github.token || '' }}
+          FORGE_STORE_S3_BUCKET: ${{ secrets.FORGE_STORE_S3_BUCKET }}
+          FORGE_STORE_S3_ENDPOINT: ${{ secrets.FORGE_STORE_S3_ENDPOINT }}
+          FORGE_STORE_S3_ACCESS_KEY_ID: ${{ secrets.FORGE_STORE_S3_ACCESS_KEY_ID }}
+          FORGE_STORE_S3_SECRET_ACCESS_KEY: ${{ secrets.FORGE_STORE_S3_SECRET_ACCESS_KEY }}
+          FORGE_STORE_S3_SESSION_TOKEN: ${{ secrets.FORGE_STORE_S3_SESSION_TOKEN }}
           FORGE_STORE_S3_READ_ONLY: ${{ github.ref != 'refs/heads/main' }}
         run: ./scripts/xtask.ps1 ci-verify ${{ matrix.stage }} ${{ matrix.inventory && '--compare-inventory' || '' }}
       - name: Upload test reports
@@ -126,11 +131,11 @@ jobs:
           path: target/reports/${{ matrix.stage }}.*
           if-no-files-found: ignore
       - name: Publish rebuilt NSH hosts
-        if: (github.ref == 'refs/heads/main' || (github.event_name == 'pull_request' && github.repository == 'zyyyyynnn/Cairn' && github.ref == 'refs/pull/167/merge')) && matrix.lineage == 'dev-ui' && steps.host.outputs.cache-hit != 'true'
+        if: github.ref == 'refs/heads/main' && matrix.lineage == 'dev-ui' && steps.host.outputs.cache-hit != 'true'
         uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9
         with:
           path: *host-paths
-          key: *host-key
+          key: ${{ steps.host.outputs.cache-primary-key }}
       - name: Publish Forge compiler identity
         if: github.ref == 'refs/heads/main' && matrix.stage == 'engine' && steps.rust.outputs.compiler-key != ''
         uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9

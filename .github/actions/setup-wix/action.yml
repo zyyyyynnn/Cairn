@@ -21,7 +21,7 @@ runs:
   using: "composite"
   steps:
     - name: Cache WiX Toolset
-      if: github.ref != 'refs/pull/167/merge'
+      if: inputs.cache-save == 'true'
       id: wix-cache
       uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9
       with:
@@ -30,7 +30,7 @@ runs:
           ~/.wix
         key: wix-${{ inputs.wix-version }}-win-x64
     - name: Restore WiX Toolset cache
-      if: github.ref != 'refs/pull/167/merge'
+      if: inputs.cache-save != 'true'
       id: wix-cache-restore
       uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9
       with:
