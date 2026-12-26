@@ -116,6 +116,15 @@ jobs:
         uses: taiki-e/install-action@796b71f44efba433c90f3fb578eeb2fc2e0c364c # v2
         with:
           tool: zizmor@1.33.1
+      - name: Restore native NSH hosts
+        if: matrix.lineage == 'dev-ui'
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9
+        with:
+          path: |
+            desktop/.nsh/rust/.built
+            desktop/target/debug/nsh-app-*-describe.exe
+            desktop/target/debug/nsh-app-*-${{ matrix.stage == 'windows' && 'windows-host' || 'test' }}.exe
+          key: nsh-host-${{ matrix.stage }}-${{ hashFiles('rust-toolchain.toml', 'forge-toolchain.toml', 'desktop/.cargo/config.toml', 'Cargo.lock', 'xtask/nsh.lock') }}
       - name: Verify
         env:
           CAIRN_BUNDLE_ARTIFACT: ${{ matrix.stage == 'desktop-quality' && 'desktop-bytecode' || '' }}
@@ -137,15 +146,6 @@ jobs:
           name: parity-tests-${{ matrix.stage }}
           path: target/reports/${{ matrix.stage }}.*
           if-no-files-found: ignore
-      - name: Measure NSH host reuse
-        if: github.ref == 'refs/pull/167/merge' && matrix.lineage == 'dev-ui'
-        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9
-        with:
-          path: |
-            desktop/.nsh/rust/.built
-            desktop/target/debug/nsh-app-*-describe.exe
-            desktop/target/debug/nsh-app-*-${{ matrix.stage == 'windows' && 'windows-host' || 'test' }}.exe
-          key: nsh-host-${{ matrix.stage }}-${{ hashFiles('rust-toolchain.toml', 'forge-toolchain.toml', 'desktop/.cargo/config.toml', 'Cargo.lock', 'xtask/nsh.lock') }}
       - name: Publish Forge compiler identity
         if: github.ref == 'refs/heads/main' && matrix.stage == 'engine' && steps.rust.outputs.compiler-key != ''
         uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9
