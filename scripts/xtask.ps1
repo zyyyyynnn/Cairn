@@ -21,6 +21,11 @@ $env:FORGE_STORE_S3_PREFIX = 'forge'
 $env:FORGE_STORE_S3_REGION = 'auto'
 if (!$env:FORGE_STORE) { $env:FORGE_STORE = Join-Path $root 'target/forge/store' }
 if (!$env:CARGO_TARGET_DIR) { $env:CARGO_TARGET_DIR = Join-Path $root 'target/forge/target' }
+if ($IsWindows -and !$env:CFLAGS_x86_64_pc_windows_msvc -and !$env:CC -and !$env:CC_x86_64_pc_windows_msvc) {
+    $target = [IO.Path]::GetFullPath($env:CARGO_TARGET_DIR, $root)
+    $env:CC_SHELL_ESCAPED_FLAGS = '1'
+    $env:CFLAGS_x86_64_pc_windows_msvc = "/experimental:deterministic `"/pathmap:$target=target`" `"/pathmap:$root=cairn`""
+}
 $forge = Join-Path $env:FORGE_HOME 'bin/forge.exe'
 $warming = $args[0] -eq 'cache' -and $args[1] -eq 'warm'
 $cacheCommand = $args[0] -eq 'cache' -and !$warming
@@ -56,12 +61,25 @@ function Invoke-CairnTool([string]$exe, [string[]]$arguments, [string]$targetOve
         $log = [IO.Path]::GetTempFileName()
         $start.Environment['FORGE_TIMINGS_LOG'] = $log
         $start.Environment['FORGE_EXPLAIN_MISSES'] = '1'
+        if ($exe -eq $forge) { $start.Environment['FORGE_TRACE'] = 'front' }
     }
     try {
         $process = [Diagnostics.Process]::Start($start)
         $process.WaitForExit()
         if ($measure -and (Get-Item $log).Length) {
             & $forge timings --from-log $log --top 8
+            if ($exe -ne $forge) {
+                $misses = foreach ($line in [IO.File]::ReadLines($log)) {
+                    $unit = $line.Split("`t")
+                    if ($unit[0] -eq 'unit' -and $unit[6] -eq 'miss') {
+                        [pscustomobject]@{ Crate = $unit[1]; Reason = $unit[8]; Duration = [long]$unit[5] - [long]$unit[4] }
+                    }
+                }
+                $misses | Group-Object Reason | ForEach-Object {
+                    $slowest = $_.Group | Sort-Object Duration -Descending | Select-Object -First 5 -ExpandProperty Crate
+                    Write-Host "Forge misses ($($_.Count)) $($_.Name) — $($slowest -join ', ')"
+                }
+            }
         }
         if ($process.ExitCode) { exit $process.ExitCode }
     } finally {
