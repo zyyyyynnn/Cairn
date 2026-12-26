@@ -1,0 +1,35 @@
+name: Save Forge L1 Cache
+
+description: Prune the local Forge store to its lineage budget and save the L1 store and Cargo registry cache on main.
+
+inputs:
+  cache-lineage:
+    description: Cache lineage identifier (e.g., dev-nsh, release-desktop)
+    required: true
+  max-size:
+    description: Maximum local Forge store size before saving (passed to forge store gc --max-size)
+    required: false
+    default: "1200M"
+
+runs:
+  using: "composite"
+  steps:
+    - name: Prune Forge L1 store
+      if: github.ref == 'refs/heads/main'
+      shell: pwsh
+      env:
+        MAX_SIZE: ${{ inputs.max-size }}
+      run: |
+        $ErrorActionPreference = 'Stop'
+        $forge = Join-Path $env:FORGE_HOME 'bin/forge.exe'
+        & $forge store gc --max-size $env:MAX_SIZE --lock-timeout 15
+        if ($LASTEXITCODE) { exit $LASTEXITCODE }
+    - name: Save Forge L1 store and Cargo registry
+      if: github.ref == 'refs/heads/main'
+      uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9
+      with:
+        path: |
+          ${{ runner.temp }}/forge-store
+          ${{ runner.temp }}/cargo/registry/cache
+          ${{ runner.temp }}/cargo/registry/index
+        key: forge-l1-${{ inputs.cache-lineage }}-win-x64-${{ hashFiles('rust-toolchain.toml', 'forge-toolchain.toml', '.cargo/config.toml', 'desktop/.cargo/config.toml') }}-${{ hashFiles('Cargo.lock', 'xtask/nsh.lock') }}-${{ github.run_id }}-${{ github.run_attempt }}

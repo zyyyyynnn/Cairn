@@ -36,6 +36,7 @@ jobs:
       - uses: ./.github/actions/setup-windows-rust # zizmor: ignore[self-repository]
         with:
           install-nsh: "true"
+          cache-lineage: dev-nsh
       - name: Compile NSH bytecode
         id: bytecode
         env: &store

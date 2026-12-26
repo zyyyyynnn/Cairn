@@ -437,8 +437,6 @@ pub(crate) const INCLUDE_SITES: &[(&str, &str)] = &[
         "crates/cairn-worker/src/lib.rs",
         "../../cairn-shared/win32_wide.rs",
     ),
-    ("xtask/build.rs", "../crates/cairn-shared/build_winres.rs"),
-    ("xtask/build.rs", "../crates/cairn-shared/identity.rs"),
     (
         "xtask/src/output/mod.rs",
         "../../../crates/cairn-shared/format_count.rs",

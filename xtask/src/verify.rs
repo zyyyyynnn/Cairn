@@ -2,16 +2,24 @@
 // Copyright (c) 2026 Cairn Contributors
 // SPDX-License-Identifier: Apache-2.0
 
-use crate::{forge, gates, gates_table, run as execute, test_groups::Suite};
+use crate::{forge, run as execute, test_groups::Suite};
+#[cfg(feature = "gates")]
+use crate::{gates, gates_table};
+#[cfg(feature = "gates")]
 use std::env;
+#[cfg(feature = "gates")]
 use std::ffi::OsString;
 use std::fs;
 use std::io::{self, Write};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
+#[cfg(feature = "gates")]
 use std::time::Instant;
-use xtask::output::{OutputMode, StepRunner, plural, print_title};
+use xtask::output::OutputMode;
+#[cfg(feature = "gates")]
+use xtask::output::{StepRunner, plural, print_title};
 
+#[cfg(feature = "gates")]
 fn run_cargo_captured(
     workspace: &Path,
     mode: OutputMode,
@@ -86,6 +94,7 @@ fn run_tool(
     }
 }
 
+#[cfg(feature = "gates")]
 fn run_cargo(workspace: &Path, mode: OutputMode, args: &[String]) -> Result<(), String> {
     let cargo = env::var_os("CARGO").unwrap_or_else(|| OsString::from("cargo"));
     let mut command = Command::new(cargo);
@@ -93,6 +102,7 @@ fn run_cargo(workspace: &Path, mode: OutputMode, args: &[String]) -> Result<(), 
     run_tool(command, mode, "cargo", args)
 }
 
+#[cfg(feature = "gates")]
 fn run_forge(
     workspace: &Path,
     home: &Path,
@@ -103,6 +113,7 @@ fn run_forge(
     run_tool(command, mode, "forge", args)
 }
 
+#[cfg(feature = "gates")]
 fn verify_forge_test_args(packages: &[String], verbose: bool) -> Vec<String> {
     let mut args: Vec<_> = ["test"]
         .iter()
@@ -118,6 +129,7 @@ fn verify_forge_test_args(packages: &[String], verbose: bool) -> Vec<String> {
     args
 }
 
+#[cfg(feature = "gates")]
 fn verify_test_args(packages: &[String], use_nextest: bool, verbose: bool) -> Vec<String> {
     let mut args = if use_nextest {
         let mut nextest = vec!["nextest".to_string(), "run".to_string()];
@@ -136,10 +148,12 @@ fn verify_test_args(packages: &[String], use_nextest: bool, verbose: bool) -> Ve
     args
 }
 
+#[cfg(feature = "gates")]
 fn service_tests_selected(packages: &[String]) -> bool {
     packages.is_empty() || packages.iter().any(|package| package == "cairn-service")
 }
 
+#[cfg(feature = "gates")]
 fn has_cargo_nextest(workspace: &Path) -> bool {
     let cargo = env::var_os("CARGO").unwrap_or_else(|| OsString::from("cargo"));
     Command::new(cargo)
@@ -180,6 +194,7 @@ pub(crate) fn suite(workspace: &Path, suite: Suite, verbose: bool) -> Result<(),
     )
 }
 
+#[cfg(feature = "gates")]
 pub(crate) fn benchmark(workspace: &Path) -> Result<(), String> {
     execute(forge::command(workspace, "run")?.args([
         "--release",
@@ -193,6 +208,7 @@ pub(crate) fn benchmark(workspace: &Path) -> Result<(), String> {
     ]))
 }
 
+#[cfg(feature = "gates")]
 #[derive(clap::Args, Default)]
 pub(crate) struct Options {
     /// The workspace root to verify.
@@ -252,17 +268,26 @@ pub(crate) fn checks(workspace: &Path, suite: Option<Suite>) -> Result<(), Strin
             execute(doc.env(crate::ci::nsh_bundle::DIRECTORY, dir))
         });
     }
-    run(Options {
-        packages,
-        workspace: workspace.to_owned(),
-        skip_tests: true,
-        ..Options::default()
-    })
-    .then_some(())
-    .ok_or_else(|| "Rust checks failed".to_string())?;
-    execute(&mut doc)
+    #[cfg(feature = "gates")]
+    {
+        run(Options {
+            packages,
+            workspace: workspace.to_owned(),
+            skip_tests: true,
+            ..Options::default()
+        })
+        .then_some(())
+        .ok_or_else(|| "Rust checks failed".to_string())?;
+        execute(&mut doc)
+    }
+    #[cfg(not(feature = "gates"))]
+    {
+        let _ = doc;
+        Err("engine quality checks require the gates feature".into())
+    }
 }
 
+#[cfg(feature = "gates")]
 pub(crate) fn run(options: Options) -> bool {
     let Options {
         workspace,
@@ -474,7 +499,7 @@ pub(crate) fn run(options: Options) -> bool {
     runner.finish()
 }
 
-#[cfg(test)]
+#[cfg(all(test, feature = "gates"))]
 mod tests {
     use super::{service_tests_selected, verify_forge_test_args, verify_test_args};
 

@@ -98,6 +98,7 @@ jobs:
         with:
           install-nextest: ${{ github.event_name == 'pull_request' && (matrix.stage == 'engine' || matrix.stage == 'desktop') }}
           install-nsh: ${{ matrix.stage == 'ui' || matrix.stage == 'bindings' }}
+          cache-lineage: ${{ matrix.lineage }}
       - name: Install actionlint
         if: matrix.stage == 'engine-quality' || matrix.stage == 'automation'
         shell: pwsh
@@ -135,6 +136,12 @@ jobs:
           name: parity-tests-${{ matrix.stage }}
           path: target/reports/${{ matrix.stage }}.*
           if-no-files-found: ignore
+      - name: Save Forge L1 cache
+        if: success() && github.ref == 'refs/heads/main' && matrix.save == true
+        uses: ./.github/actions/save-forge-cache # zizmor: ignore[self-repository]
+        with:
+          cache-lineage: ${{ matrix.lineage }}
+          max-size: ${{ matrix.max_size }}
 
   quality:
     name: Code Quality & Static Analysis
@@ -158,6 +165,8 @@ jobs:
         with:
           persist-credentials: false
       - uses: ./.github/actions/setup-windows-rust # zizmor: ignore[self-repository]
+        with:
+          cache-lineage: dev-engine
       - uses: taiki-e/install-action@796b71f44efba433c90f3fb578eeb2fc2e0c364c # v2
         with:
           tool: cargo-deny

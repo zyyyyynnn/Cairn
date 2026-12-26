@@ -34,44 +34,10 @@ pub(crate) fn check(workspace: &Path) -> Result<(), String> {
     let desktop = workspace.join("desktop");
     prepare(&desktop, "rust-describe")?;
     let targets = xtask::target_dir(workspace).join("bindings");
-    let manifest = std::fs::read(desktop.join("nsh.json")).map_err(|e| e.to_string())?;
-    let app: serde_json::Value = serde_json::from_slice(&manifest).map_err(|e| e.to_string())?;
     let mut check = Command::new("nsh");
     route(&mut check, targets.as_os_str())?;
     check.current_dir(&desktop).arg("check");
-    std::thread::scope(|scope| {
-        let mut workers = Vec::new();
-        for dep in app["dependencies"]
-            .as_object()
-            .into_iter()
-            .flat_map(|deps| deps.values())
-        {
-            let Some(path) = dep["path"].as_str() else {
-                continue;
-            };
-            let dir = desktop.join(path);
-            if !dir.join("Cargo.toml").is_file() || dir.join("assets").is_dir() {
-                continue;
-            }
-            let mut command = Command::new("forge");
-            command
-                .current_dir(&dir)
-                .env("CARGO", "forge")
-                .env("CARGO_TARGET_DIR", check_target(&targets, &dir)?)
-                .args(["check", "--manifest-path"])
-                .arg(dir.join("Cargo.toml"))
-                .args(["--all-targets", "--locked"]);
-            workers.push(scope.spawn(move || crate::run(&mut command)));
-        }
-        for worker in workers {
-            worker.join().map_err(|_| "extension check panicked")??;
-        }
-        crate::run(&mut check)
-    })
-}
-
-fn check_target(targets: &Path, dir: &Path) -> Result<std::path::PathBuf, String> {
-    Ok(targets.join(dir.file_name().ok_or("missing extension directory name")?))
+    crate::run(&mut check)
 }
 
 pub(crate) fn run_cargo_request() -> Option<std::process::ExitCode> {
@@ -89,12 +55,18 @@ pub(crate) fn run_cargo_request() -> Option<std::process::ExitCode> {
 fn dispatch(role: &std::ffi::OsStr) -> Result<(), String> {
     let args: Vec<_> = std::env::args_os().skip(1).collect();
     let mut forge = Command::new("forge");
-    forge.env_remove(REQUEST).env("CARGO", "forge").args(&args);
+    forge
+        .env_remove(REQUEST)
+        .env("CARGO", "forge")
+        .env("FORGE_LTO", "0")
+        .env_remove("FORGE_LAZY_LIBS")
+        .args(&args);
     match args.first().and_then(|arg| arg.to_str()) {
         Some("check") if Path::new(role).is_absolute() => {
             let dir = std::env::current_dir().map_err(|e| e.to_string())?;
+            let name = dir.file_name().ok_or("missing extension directory name")?;
             forge
-                .env("CARGO_TARGET_DIR", check_target(Path::new(role), &dir)?)
+                .env("CARGO_TARGET_DIR", Path::new(role).join(name))
                 .arg("--locked");
         }
         Some("build") => {

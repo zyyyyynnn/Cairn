@@ -89,16 +89,47 @@ mod windows_runner {
     use std::sync::atomic::{AtomicUsize, Ordering};
     use std::thread;
 
-    #[derive(Clone, Copy)]
-    enum Suite {
+    #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+    pub(super) enum Suite {
         Fixture,
         Integration,
         Windows,
     }
 
-    struct TestFile {
-        path: PathBuf,
-        suite: Suite,
+    #[derive(Debug)]
+    pub(super) struct TestFile {
+        pub(super) path: PathBuf,
+        pub(super) suite: Suite,
+        pub(super) size: u64,
+    }
+
+    pub(super) fn order_headless(mut files: Vec<TestFile>) -> Vec<TestFile> {
+        let bootstrap_idx = files
+            .iter()
+            .enumerate()
+            .filter(|(_, file)| file.suite == Suite::Fixture)
+            .min_by(|(_, left), (_, right)| {
+                left.size
+                    .cmp(&right.size)
+                    .then_with(|| left.path.cmp(&right.path))
+            })
+            .map(|(idx, _)| idx);
+        let bootstrap = bootstrap_idx.map(|idx| files.remove(idx));
+        files.sort_by(|left, right| {
+            let rank = |suite| match suite {
+                Suite::Integration => 0u8,
+                Suite::Fixture => 1u8,
+                Suite::Windows => 2u8,
+            };
+            rank(left.suite)
+                .cmp(&rank(right.suite))
+                .then_with(|| right.size.cmp(&left.size))
+                .then_with(|| left.path.cmp(&right.path))
+        });
+        if let Some(first) = bootstrap {
+            files.insert(0, first);
+        }
+        files
     }
 
     pub(super) fn run(args: DesktopTestArgs, workspace: &Path) -> Result<(), String> {
@@ -119,8 +150,16 @@ mod windows_runner {
         if fixtures {
             headless.extend(collect_test_files(&tests, Suite::Fixture)?);
         }
+        let mut headless = order_headless(headless);
         let mut windows = if args.all || args.windows_smoke {
-            collect_test_files(&tests.join("windows"), Suite::Windows)?
+            let mut items = collect_test_files(&tests.join("windows"), Suite::Windows)?;
+            items.sort_by(|left, right| {
+                right
+                    .size
+                    .cmp(&left.size)
+                    .then_with(|| left.path.cmp(&right.path))
+            });
+            items
         } else {
             Vec::new()
         };
@@ -155,17 +194,18 @@ mod windows_runner {
             }
             let name = entry.file_name().to_string_lossy().into_owned();
             if name.ends_with(".test.ts") || name.ends_with(".test.tsx") {
-                files.push(path);
+                let size = entry
+                    .metadata()
+                    .map_err(|err| format!("{}: {err}", path.display()))?
+                    .len();
+                files.push(TestFile { path, suite, size });
             }
         }
-        files.sort();
+        files.sort_by(|left, right| left.path.cmp(&right.path));
         if files.is_empty() {
             return Err(format!("no test files found under {}", dir.display()));
         }
-        Ok(files
-            .into_iter()
-            .map(|path| TestFile { path, suite })
-            .collect())
+        Ok(files)
     }
 
     struct NshRunner<'a> {
@@ -270,5 +310,53 @@ mod tests {
         for invalid in ["0/2", "1/0", "3/2", "2", "2/3/4"] {
             assert!(invalid.parse::<Shard>().is_err());
         }
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn headless_scheduling_bootstraps_smallest_fixture_then_runs_longest_integrations_first() {
+        use super::windows_runner::{Suite, TestFile, order_headless};
+        use std::path::PathBuf;
+        let ordered = order_headless(vec![
+            TestFile {
+                path: PathBuf::from("tests/model/big.test.tsx"),
+                suite: Suite::Fixture,
+                size: 20_000,
+            },
+            TestFile {
+                path: PathBuf::from("tests/model/tiny.test.tsx"),
+                suite: Suite::Fixture,
+                size: 400,
+            },
+            TestFile {
+                path: PathBuf::from("tests/integration/short.test.tsx"),
+                suite: Suite::Integration,
+                size: 4_000,
+            },
+            TestFile {
+                path: PathBuf::from("tests/integration/long.test.tsx"),
+                suite: Suite::Integration,
+                size: 9_000,
+            },
+            TestFile {
+                path: PathBuf::from("tests/about.test.tsx"),
+                suite: Suite::Fixture,
+                size: 15_000,
+            },
+        ]);
+        let names: Vec<_> = ordered
+            .iter()
+            .map(|file| file.path.to_string_lossy().into_owned())
+            .collect();
+        assert_eq!(
+            names,
+            vec![
+                "tests/model/tiny.test.tsx",
+                "tests/integration/long.test.tsx",
+                "tests/integration/short.test.tsx",
+                "tests/model/big.test.tsx",
+                "tests/about.test.tsx",
+            ]
+        );
     }
 }

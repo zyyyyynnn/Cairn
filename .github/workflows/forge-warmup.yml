@@ -11,6 +11,8 @@ on:
         options:
           - desktop-tests
           - engine-tests
+          - quality-desktop
+          - quality-engine
           - nsh-bindings
           - nsh-bytecode
           - nsh-ui
@@ -36,9 +38,28 @@ jobs:
         with:
           ref: ${{ github.sha }}
           persist-credentials: false
+      - name: Resolve cache lineage
+        id: cache
+        shell: pwsh
+        env:
+          WORKLOAD: ${{ inputs.workload }}
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $config = switch ($env:WORKLOAD) {
+            'engine-tests' { @{ lineage = 'dev-engine'; max_size = '900M'; nsh = 'false' } }
+            'quality-engine' { @{ lineage = 'quality-engine'; max_size = '900M'; nsh = 'false' } }
+            'quality-desktop' { @{ lineage = 'quality-desktop'; max_size = '1200M'; nsh = 'true' } }
+            'release-engine' { @{ lineage = 'release-engine'; max_size = '900M'; nsh = 'false' } }
+            'release-desktop' { @{ lineage = 'release-desktop'; max_size = '1700M'; nsh = 'true' } }
+            default { @{ lineage = 'dev-nsh'; max_size = '2200M'; nsh = 'true' } }
+          }
+          "lineage=$($config.lineage)" | Add-Content -LiteralPath $env:GITHUB_OUTPUT
+          "max_size=$($config.max_size)" | Add-Content -LiteralPath $env:GITHUB_OUTPUT
+          "install_nsh=$($config.nsh)" | Add-Content -LiteralPath $env:GITHUB_OUTPUT
       - uses: ./.github/actions/setup-windows-rust # zizmor: ignore[self-repository]
         with:
-          install-nsh: ${{ inputs.workload != 'engine-tests' && inputs.workload != 'release-engine' }}
+          install-nsh: ${{ steps.cache.outputs.install_nsh }}
+          cache-lineage: ${{ steps.cache.outputs.lineage }}
       - name: Populate the native store
         shell: pwsh
         env:
@@ -50,3 +71,9 @@ jobs:
           FORGE_STORE_S3_SESSION_TOKEN: ${{ secrets.FORGE_STORE_S3_SESSION_TOKEN }}
           FORGE_STORE_S3_READ_ONLY: "false"
         run: ./scripts/xtask.ps1 cache warm $env:WORKLOAD
+      - name: Save Forge L1 cache
+        if: success() && github.ref == 'refs/heads/main'
+        uses: ./.github/actions/save-forge-cache # zizmor: ignore[self-repository]
+        with:
+          cache-lineage: ${{ steps.cache.outputs.lineage }}
+          max-size: ${{ steps.cache.outputs.max_size }}

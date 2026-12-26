@@ -13,6 +13,8 @@ use std::{env, fs};
 pub(crate) enum Workload {
     DesktopTests,
     EngineTests,
+    QualityDesktop,
+    QualityEngine,
     NshBindings,
     NshBytecode,
     NshUi,
@@ -32,13 +34,15 @@ impl Workload {
                 nsh_hosts::configure(&mut cmd)?;
                 run(cmd
                     .current_dir(&desktop)
-                    .args(["test", "tests/model/result-selection.test.tsx"]))?;
+                    .args(["test", "tests/model/surfaces.test.tsx"]))?;
             }
             Self::NshBytecode => {
                 ci::bundles::compile(workspace, &workspace.join("desktop/.nsh/out"))?
             }
             Self::DesktopTests => crate::verify::compile_suite(workspace, Suite::Desktop)?,
             Self::EngineTests => crate::verify::compile_suite(workspace, Suite::Engine)?,
+            Self::QualityDesktop => crate::verify::checks(workspace, Some(Suite::Desktop))?,
+            Self::QualityEngine => crate::verify::checks(workspace, Some(Suite::Engine))?,
             Self::NshBindings => nsh_hosts::check(workspace)?,
             Self::ReleaseEngine => ci::compile_binaries(workspace, Some(Binaries::Engine), true)?,
             Self::ReleaseDesktop => ci::compile_binaries(workspace, Some(Binaries::Desktop), true)?,

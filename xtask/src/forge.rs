@@ -278,10 +278,12 @@ fn configured_command(
         .env("FORGE_HOME", &home)
         .env("FORGE_NO_LLVM_FALLBACK", "1")
         .env("FORGE_EXPERIMENTAL_WINDOWS", "1")
+        .env("FORGE_LTO", "0")
         .env("CARGO_TARGET_DIR", target)
         .env("FORGE_STORE", store);
     for key in [
         "CAIRN_BUNDLE_TOKEN",
+        "FORGE_LAZY_LIBS",
         "RUSTC_WRAPPER",
         "RUSTC_WORKSPACE_WRAPPER",
         "CARGO_BUILD_RUSTC_WRAPPER",
@@ -389,6 +391,7 @@ mod tests {
             .current_dir(env!("CARGO_MANIFEST_DIR"))
             .args(["-NoProfile", "-Command", r#"
                 $ErrorActionPreference = 'Stop'
+                $env:RUSTUP_HOME = [IO.Path]::Combine([IO.Path]::GetTempPath(), "cairn-rustup-$([guid]::NewGuid())")
                 $pin = ((Select-String -Path ../rust-toolchain.toml -Pattern '^channel').Line -split '"')[1]
                 function rustup {
                     $global:LASTEXITCODE = 0
@@ -470,7 +473,8 @@ mod tests {
             Some(root.join("target/forge/store").as_path())
         );
         assert_eq!(env("FORGE_EXPERIMENTAL_WINDOWS"), Some(OsStr::new("1")));
-        assert!(!cmd.get_envs().any(|(key, _)| key == "FORGE_LTO"));
+        assert_eq!(env("FORGE_LTO"), Some(OsStr::new("0")));
+        assert_eq!(env("FORGE_LAZY_LIBS"), None);
         assert_eq!(env("RUSTC_WRAPPER"), None);
         assert_eq!(env("CARGO_BUILD_RUSTC_WORKSPACE_WRAPPER"), None);
     }

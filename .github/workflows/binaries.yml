@@ -41,6 +41,8 @@ jobs:
           persist-credentials: false
           fetch-depth: 2
       - uses: ./.github/actions/setup-windows-rust # zizmor: ignore[self-repository]
+        with:
+          cache-lineage: release-${{ matrix.group }}
       - name: Build optimized programs
         id: binaries
         env:
@@ -61,3 +63,9 @@ jobs:
           compression-level: 1
           retention-days: 1
           if-no-files-found: error
+      - name: Save Forge L1 cache
+        if: success() && github.ref == 'refs/heads/main'
+        uses: ./.github/actions/save-forge-cache # zizmor: ignore[self-repository]
+        with:
+          cache-lineage: release-${{ matrix.group }}
+          max-size: ${{ matrix.group == 'desktop' && '1700M' || '900M' }}

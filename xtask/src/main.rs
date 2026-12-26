@@ -10,35 +10,48 @@
 mod bench;
 #[cfg(feature = "cache")]
 mod cache;
+#[cfg(any(feature = "cache", feature = "gates"))]
 mod cache_slots;
+#[cfg(feature = "gates")]
 mod changelog_check;
 mod ci;
+#[cfg(feature = "gates")]
 mod comment_check;
 #[cfg(feature = "desktop-tests")]
 mod desktop_runner;
+#[cfg(feature = "gates")]
 mod docs_check;
 mod forge;
+#[cfg(feature = "gates")]
 mod gate_common;
+#[cfg(feature = "gates")]
 mod hygiene_check;
+#[cfg(feature = "gates")]
 mod i18n_check;
 mod nsh_hosts;
+#[cfg(feature = "gates")]
 mod size_check;
 mod test_groups;
+#[cfg(feature = "gates")]
 mod tests_gate;
 mod verify;
+#[cfg(feature = "gates")]
 mod version_check;
+#[cfg(feature = "gates")]
 mod visibility;
 mod warmup;
 
 use clap::{Parser, Subcommand};
 use std::path::{Path, PathBuf};
 use std::process::{Command, ExitCode};
+#[cfg(feature = "gates")]
 use std::time::Instant;
+#[cfg(feature = "gates")]
 use xtask::output::{
-    Cell, OutputMode, StepRecord, StepStatus, Table, TableFooter, finish_check_report,
-    format_duration, plural, print_command_failure, print_gate_pass, strip_workspace_prefix,
-    summarize_error_for_table,
+    Cell, StepRecord, StepStatus, Table, TableFooter, finish_check_report, format_duration, plural,
+    print_gate_pass, summarize_error_for_table,
 };
+use xtask::output::{OutputMode, print_command_failure, strip_workspace_prefix};
 #[cfg(feature = "package")]
 use xtask::package;
 
@@ -94,6 +107,7 @@ enum Commands {
     /// Export the nextest reference for comparison with Forge JUnit
     CiReference { suite: test_groups::Suite },
     /// Run all fast repository gates (check-i18n, check-size, check-tests, check-comments, check-docs, check-hygiene, version governance, check-changelog)
+    #[cfg(feature = "gates")]
     Check {
         /// The workspace root to check.
         #[arg(default_value = ".")]
@@ -106,44 +120,52 @@ enum Commands {
         fail_fast: bool,
     },
     /// Run the local pre-commit verification sequence.
+    #[cfg(feature = "gates")]
     Verify(verify::Options),
     /// Check that every locale pair is aligned, and that the code reading them agrees
+    #[cfg(feature = "gates")]
     CheckI18n {
         /// The workspace root that holds the crates.
         #[arg(default_value = ".")]
         workspace: PathBuf,
     },
     /// Check required documentation pages and Markdown relative links
+    #[cfg(feature = "gates")]
     CheckDocs {
         /// The workspace root that holds the documented crates.
         #[arg(default_value = ".")]
         workspace: PathBuf,
     },
     /// Check the 2000-line file limit and the 1000-line production limit with ratchets
+    #[cfg(feature = "gates")]
     CheckSize {
         /// The workspace root that holds the crates.
         #[arg(default_value = ".")]
         workspace: PathBuf,
     },
     /// Check for silent skips, bare is_err assertions, real sleeps and conditional assertions
+    #[cfg(feature = "gates")]
     CheckTests {
         /// The workspace root that holds the crates.
         #[arg(default_value = ".")]
         workspace: PathBuf,
     },
     /// Check that every Rust file carries the license header and every comment is crate/module documentation, library-public/Clap/unsafe rustdoc, a SAFETY directive adjacent to an unsafe operation, or a validated decision link
+    #[cfg(feature = "gates")]
     CheckComments {
         /// The workspace root to inspect.
         #[arg(default_value = ".")]
         workspace: PathBuf,
     },
     /// Check workspace lint inheritance, ignored-test registry parity, copy symbols, and version identities
+    #[cfg(feature = "gates")]
     CheckHygiene {
         /// The workspace root to inspect.
         #[arg(default_value = ".")]
         workspace: PathBuf,
     },
     /// Check CHANGELOG.md structure, category ordering, MSI versions, and reference hygiene
+    #[cfg(feature = "gates")]
     CheckChangelog {
         /// The workspace root to inspect.
         #[arg(default_value = ".")]
@@ -207,6 +229,7 @@ enum Commands {
     },
 }
 
+#[cfg(feature = "gates")]
 #[derive(Clone, Copy)]
 struct Gate {
     name: &'static str,
@@ -216,6 +239,7 @@ struct Gate {
     run: fn(&Path, &gate_common::WorkspaceInventory) -> Result<String, String>,
 }
 
+#[cfg(feature = "gates")]
 fn docs_gate(
     workspace: &Path,
     _inventory: &gate_common::WorkspaceInventory,
@@ -223,6 +247,7 @@ fn docs_gate(
     docs_check::check_docs_summary(workspace)
 }
 
+#[cfg(feature = "gates")]
 fn version_gate(
     workspace: &Path,
     _inventory: &gate_common::WorkspaceInventory,
@@ -230,6 +255,7 @@ fn version_gate(
     version_check::check_versions_summary(workspace)
 }
 
+#[cfg(feature = "gates")]
 fn changelog_gate(
     workspace: &Path,
     _inventory: &gate_common::WorkspaceInventory,
@@ -237,6 +263,7 @@ fn changelog_gate(
     changelog_check::check_changelog_summary(workspace)
 }
 
+#[cfg(feature = "gates")]
 const GATE_I18N: Gate = Gate {
     name: "i18n",
     docs_only: false,
@@ -244,6 +271,7 @@ const GATE_I18N: Gate = Gate {
     repro: "cargo xtask check-i18n",
     run: i18n_check::check_i18n_with_inventory,
 };
+#[cfg(feature = "gates")]
 const GATE_SIZE: Gate = Gate {
     name: "size",
     docs_only: false,
@@ -251,6 +279,7 @@ const GATE_SIZE: Gate = Gate {
     repro: "cargo xtask check-size",
     run: size_check::check_size_with_inventory,
 };
+#[cfg(feature = "gates")]
 const GATE_TESTS: Gate = Gate {
     name: "tests",
     docs_only: false,
@@ -258,6 +287,7 @@ const GATE_TESTS: Gate = Gate {
     repro: "cargo xtask check-tests",
     run: tests_gate::check_tests_with_inventory,
 };
+#[cfg(feature = "gates")]
 const GATE_COMMENTS: Gate = Gate {
     name: "comments",
     docs_only: false,
@@ -265,6 +295,7 @@ const GATE_COMMENTS: Gate = Gate {
     repro: "cargo xtask check-comments",
     run: comment_check::check_comments_with_inventory,
 };
+#[cfg(feature = "gates")]
 const GATE_DOCS: Gate = Gate {
     name: "docs",
     docs_only: true,
@@ -272,6 +303,7 @@ const GATE_DOCS: Gate = Gate {
     repro: "cargo xtask check-docs",
     run: docs_gate,
 };
+#[cfg(feature = "gates")]
 const GATE_HYGIENE: Gate = Gate {
     name: "hygiene",
     docs_only: true,
@@ -279,6 +311,7 @@ const GATE_HYGIENE: Gate = Gate {
     repro: "cargo xtask check-hygiene",
     run: hygiene_check::check_hygiene_with_inventory,
 };
+#[cfg(feature = "gates")]
 const GATE_VERSION: Gate = Gate {
     name: "version",
     docs_only: true,
@@ -286,6 +319,7 @@ const GATE_VERSION: Gate = Gate {
     repro: "cargo xtask check-hygiene",
     run: version_gate,
 };
+#[cfg(feature = "gates")]
 const GATE_CHANGELOG: Gate = Gate {
     name: "changelog",
     docs_only: true,
@@ -294,6 +328,7 @@ const GATE_CHANGELOG: Gate = Gate {
     run: changelog_gate,
 };
 
+#[cfg(feature = "gates")]
 const GATES: &[Gate] = &[
     GATE_I18N,
     GATE_SIZE,
@@ -305,10 +340,12 @@ const GATES: &[Gate] = &[
     GATE_CHANGELOG,
 ];
 
+#[cfg(feature = "gates")]
 fn gates() -> Vec<Gate> {
     GATES.to_vec()
 }
 
+#[cfg(feature = "gates")]
 fn run_gates_parallel(
     workspace: &Path,
     selected: &[Gate],
@@ -363,6 +400,7 @@ fn run_gates_parallel(
     })
 }
 
+#[cfg(feature = "gates")]
 fn gate_record(
     workspace: &Path,
     gate: Gate,
@@ -393,6 +431,7 @@ fn gate_record(
     }
 }
 
+#[cfg(feature = "gates")]
 fn run_check(workspace: &Path, docs_only: bool, fail_fast: bool) -> bool {
     let mode = OutputMode::from_env();
     let started = Instant::now();
@@ -445,6 +484,7 @@ fn run_check(workspace: &Path, docs_only: bool, fail_fast: bool) -> bool {
     finish_check_report(mode, &records, started.elapsed(), !fail_fast)
 }
 
+#[cfg(feature = "gates")]
 fn gates_table(workspace: &Path, mode: OutputMode) -> Result<String, String> {
     let all = gates();
     let started = Instant::now();
@@ -487,6 +527,7 @@ fn gates_table(workspace: &Path, mode: OutputMode) -> Result<String, String> {
         .trim_end_matches('\n')
         .to_string())
 }
+#[cfg(feature = "gates")]
 fn run_gate_command(
     workspace: &Path,
     mode: OutputMode,
@@ -596,6 +637,7 @@ fn main() -> ExitCode {
             Some(root),
             ci::smoke_release(root, &xtask::target_dir(root).join("release")),
         ),
+        #[cfg(feature = "gates")]
         Commands::Check {
             workspace,
             docs_only,
@@ -607,6 +649,7 @@ fn main() -> ExitCode {
                 ExitCode::FAILURE
             }
         }
+        #[cfg(feature = "gates")]
         Commands::Verify(options) => {
             if verify::run(options) {
                 ExitCode::SUCCESS
@@ -614,27 +657,34 @@ fn main() -> ExitCode {
                 ExitCode::FAILURE
             }
         }
+        #[cfg(feature = "gates")]
         Commands::CheckI18n { workspace } => {
             run_gate_command(&workspace, mode, "check-i18n", &[&GATE_I18N])
         }
+        #[cfg(feature = "gates")]
         Commands::CheckDocs { workspace } => {
             run_gate_command(&workspace, mode, "check-docs", &[&GATE_DOCS])
         }
+        #[cfg(feature = "gates")]
         Commands::CheckSize { workspace } => {
             run_gate_command(&workspace, mode, "check-size", &[&GATE_SIZE])
         }
+        #[cfg(feature = "gates")]
         Commands::CheckTests { workspace } => {
             run_gate_command(&workspace, mode, "check-tests", &[&GATE_TESTS])
         }
+        #[cfg(feature = "gates")]
         Commands::CheckHygiene { workspace } => run_gate_command(
             &workspace,
             mode,
             "check-hygiene",
             &[&GATE_HYGIENE, &GATE_VERSION],
         ),
+        #[cfg(feature = "gates")]
         Commands::CheckChangelog { workspace } => {
             run_gate_command(&workspace, mode, "check-changelog", &[&GATE_CHANGELOG])
         }
+        #[cfg(feature = "gates")]
         Commands::CheckComments { workspace } => {
             run_gate_command(&workspace, mode, "check-comments", &[&GATE_COMMENTS])
         }

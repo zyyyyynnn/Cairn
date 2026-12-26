@@ -77,9 +77,12 @@ fn dependency_policy(workspace: &Path) -> Result<(), String> {
 fn verify_stage(workspace: &Path, stage: Stage) -> Result<(), String> {
     match stage {
         Stage::Docs | Stage::Repository => {
-            crate::run_check(workspace, matches!(stage, Stage::Docs), false)
+            #[cfg(feature = "gates")]
+            return crate::run_check(workspace, matches!(stage, Stage::Docs), false)
                 .then_some(())
-                .ok_or_else(|| "repository gates failed".to_owned())
+                .ok_or_else(|| "repository gates failed".to_owned());
+            #[cfg(not(feature = "gates"))]
+            Err("repository gates require the gates feature".into())
         }
         Stage::Quality | Stage::EngineQuality | Stage::Automation => {
             run(Command::new("actionlint").current_dir(workspace))?;
@@ -91,9 +94,12 @@ fn verify_stage(workspace: &Path, stage: Stage) -> Result<(), String> {
                 ".github/actions",
             ]))?;
             if matches!(stage, Stage::Automation) {
+                #[cfg(feature = "gates")]
                 return crate::run_check(workspace, false, false)
                     .then_some(())
                     .ok_or_else(|| "repository gates failed".to_string());
+                #[cfg(not(feature = "gates"))]
+                return Err("repository gates require the gates feature".into());
             }
             let suite = matches!(stage, Stage::EngineQuality).then_some(Suite::Engine);
             crate::verify::checks(workspace, suite)?;
@@ -167,8 +173,7 @@ pub(crate) fn compile_binaries(
     benchmark: bool,
 ) -> Result<(), String> {
     let mut cmd = forge::command(workspace, "build")?;
-    cmd.env("FORGE_LAZY_LIBS", "1")
-        .args(["--release", "--bins"]);
+    cmd.args(["--release", "--bins"]);
     let groups: &[Binaries] = match &group {
         Some(set) => std::slice::from_ref(set),
         None => &[Binaries::Engine, Binaries::Desktop],

@@ -30,6 +30,8 @@ jobs:
           fetch-depth: 2
       - name: Setup Windows Rust environment
         uses: ./.github/actions/setup-windows-rust # zizmor: ignore[self-repository]
+        with:
+          cache-lineage: dev-engine
       - name: Validate Forge wrapper
         env:
           FORGE_STORE_S3_BUCKET: ${{ secrets.FORGE_STORE_S3_BUCKET }}
