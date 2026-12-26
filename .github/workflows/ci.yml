@@ -100,7 +100,7 @@ jobs:
         run: git clone --quiet --depth=1 --revision="$env:GITHUB_SHA" "$env:GITHUB_SERVER_URL/$env:GITHUB_REPOSITORY.git" .
       - name: Restore native NSH hosts
         id: host
-        if: matrix.host != ''
+        if: matrix.host != '' && github.event_name != 'pull_request'
         uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9
         with:
           path: &host-paths |
@@ -157,6 +157,9 @@ jobs:
         uses: ./.github/actions/save-forge-cache # zizmor: ignore[self-repository]
         with:
           snapshot: ${{ steps.rust.outputs.snapshot }}
+      - name: Measure cold snapshot compression
+        if: matrix.host != ''
+        run: ./xtask/measure-archive.ps1
 
   quality:
     name: Code Quality & Static Analysis
