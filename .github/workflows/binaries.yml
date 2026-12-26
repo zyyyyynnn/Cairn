@@ -63,7 +63,7 @@ jobs:
           FORGE_STORE_S3_SECRET_ACCESS_KEY: ${{ secrets.FORGE_STORE_S3_SECRET_ACCESS_KEY }}
           FORGE_STORE_S3_SESSION_TOKEN: ${{ secrets.FORGE_STORE_S3_SESSION_TOKEN }}
           FORGE_STORE_S3_READ_ONLY: ${{ github.ref != 'refs/heads/main' && github.ref_type != 'tag' }}
-        run: ./scripts/xtask.ps1 ci-build ${{ matrix.group }} --benchmark
+        run: ./scripts/xtask.ps1 ci-build ${{ matrix.group }}
       - name: Upload programs
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         with:
@@ -72,6 +72,11 @@ jobs:
           compression-level: 1
           retention-days: 1
           if-no-files-found: error
+      - name: Check query budgets
+        if: matrix.group == 'engine'
+        env:
+          BIN_DIR: ${{ steps.binaries.outputs.directory }}
+        run: '& "$env:BIN_DIR/CairnXtask.exe" bench-query --check'
       - name: Package and verify the release
         id: package
         if: inputs.smoke && matrix.group == 'desktop'

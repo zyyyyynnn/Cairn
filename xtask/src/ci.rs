@@ -287,15 +287,6 @@ pub(crate) enum Binaries {
 }
 
 impl Binaries {
-    fn select(self, cmd: &mut Command, benchmark: bool) {
-        for package in self.packages() {
-            cmd.args(["-p", package]);
-        }
-        if benchmark && matches!(self, Self::Engine) {
-            cmd.args(["-p", "xtask", "--features", "xtask/bench,xtask/package"]);
-        }
-    }
-
     fn packages(self) -> &'static [&'static str] {
         match self {
             Self::Engine => &["cairn-service", "cairn-worker", "cairn-cli"],
@@ -304,11 +295,7 @@ impl Binaries {
     }
 }
 
-pub(crate) fn compile_binaries(
-    workspace: &Path,
-    group: Option<Binaries>,
-    benchmark: bool,
-) -> Result<(), String> {
+pub(crate) fn compile_binaries(workspace: &Path, group: Option<Binaries>) -> Result<(), String> {
     let mut cmd = forge::command(workspace, "build")?;
     cmd.args(["--release", "--bins"]);
     forge::clear_dev_env(&mut cmd);
@@ -317,24 +304,24 @@ pub(crate) fn compile_binaries(
         None => &[Binaries::Engine, Binaries::Desktop],
     };
     for set in groups {
-        set.select(&mut cmd, benchmark);
+        for package in set.packages() {
+            cmd.args(["-p", package]);
+        }
     }
     match group {
-        Some(Binaries::Engine) => run(&mut cmd),
+        Some(Binaries::Engine) => {
+            run(cmd.args(["-p", "xtask", "--features", "xtask/bench,xtask/package"]))
+        }
         Some(Binaries::Desktop) | None => {
             bundles::with_bundles(workspace, |dir| run(cmd.env(nsh_bundle::DIRECTORY, dir)))
         }
     }
 }
 
-pub(crate) fn build(
-    workspace: &Path,
-    group: Option<Binaries>,
-    benchmark: bool,
-) -> Result<(), String> {
+pub(crate) fn build(workspace: &Path, group: Option<Binaries>) -> Result<(), String> {
     let target = xtask::target_dir(workspace);
     let dir = target.join("release");
-    let compile = || compile_binaries(workspace, group, benchmark);
+    let compile = || compile_binaries(workspace, group);
     if let (Some(Binaries::Desktop), Some(name)) = (
         group,
         env::var("CAIRN_ENGINE_ARTIFACT")
@@ -354,11 +341,6 @@ pub(crate) fn build(
         output("package-input", &input.display().to_string())?;
     } else {
         compile()?;
-    }
-    if benchmark && !matches!(group, Some(Binaries::Desktop)) {
-        run(Command::new(dir.join("CairnXtask.exe"))
-            .current_dir(workspace)
-            .args(["bench-query", "--check"]))?;
     }
     report_store(workspace)?;
     output("directory", &dir.display().to_string())
@@ -405,7 +387,7 @@ pub(crate) fn release(workspace: &Path, smoke: bool, input: Option<&Path>) -> Re
     let bin_dir = if let Some(path) = input {
         workspace.join(path)
     } else {
-        build(workspace, None, false)?;
+        build(workspace, None)?;
         xtask::target_dir(workspace).join("release")
     };
     xtask::package::run_package_from(workspace, &workspace.join("dist"), &bin_dir, smoke)

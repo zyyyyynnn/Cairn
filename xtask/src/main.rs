@@ -93,11 +93,7 @@ enum Commands {
     /// Compile desktop bytecode for the current build
     CiBundles,
     /// Build a group of optimized binaries for packaging
-    CiBuild {
-        group: ci::Binaries,
-        #[arg(long)]
-        benchmark: bool,
-    },
+    CiBuild { group: ci::Binaries },
     #[cfg(feature = "package")]
     /// Build and package the release
     CiRelease {
@@ -618,12 +614,9 @@ fn main() -> ExitCode {
         Commands::CiBundles => {
             finish_standalone(mode, "ci-bundles", Some(root), ci::bundles::publish(root))
         }
-        Commands::CiBuild { group, benchmark } => finish_standalone(
-            mode,
-            "ci-build",
-            Some(root),
-            ci::build(root, Some(group), benchmark),
-        ),
+        Commands::CiBuild { group } => {
+            finish_standalone(mode, "ci-build", Some(root), ci::build(root, Some(group)))
+        }
         #[cfg(feature = "package")]
         Commands::CiRelease { smoke, bin_dir } => finish_standalone(
             mode,

@@ -46,7 +46,7 @@
 
 ### 构建与缓存
 
-[CI](../../.github/workflows/ci.yml) 和标签发布共用[二进制构建](../../.github/workflows/binaries.yml)。引擎、桌面程序与字节码并行构建，打包仅使用同次运行的程序与工具。桌面编译和静态检查共享字节码，绑定检查复用对应工作目录。本地冒烟检查覆盖七个程序的版本资源、CLI 启动、Worker 提取与 MSI 内容。
+[CI](../../.github/workflows/ci.yml) 和标签发布共用[二进制构建](../../.github/workflows/binaries.yml)。引擎、桌面程序与字节码并行构建。引擎程序上传后，查询基准和安装包验证可并行运行，两项检查均须通过。打包仅使用同次运行的程序与工具。桌面编译和静态检查共享字节码，绑定检查复用对应工作目录。本地冒烟检查覆盖七个程序的版本资源、CLI 启动、Worker 提取与 MSI 内容。
 
 [统一入口](../../scripts/xtask.ps1) 为 xtask 分配独立目标目录，与业务构建共享 Forge store。Forge 的缓存键包含编译器绝对路径，预装 stable 与锁定版本一致时，构建和预热均使用 stable 目录。
 
