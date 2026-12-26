@@ -142,7 +142,7 @@ jobs:
           path: ${{ env.FORGE_HOME }}/cache/toolchain-*
           key: ${{ steps.rust.outputs.compiler-key }}
       - name: Save Forge L1 cache
-        if: success() && github.ref == 'refs/heads/main' && matrix.save == true
+        if: success() && (github.ref == 'refs/heads/main' || (github.event_name == 'pull_request' && github.repository == 'zyyyyynnn/Cairn' && github.ref == 'refs/pull/167/merge')) && matrix.save == true
         uses: ./.github/actions/save-forge-cache # zizmor: ignore[self-repository]
         with:
           cache-prefix: ${{ steps.rust.outputs.cache-prefix }}
