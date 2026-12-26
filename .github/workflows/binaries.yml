@@ -3,7 +3,7 @@ name: Release binaries
 on:
   workflow_call:
     inputs:
-      ref:
+      revision:
         type: string
         required: true
       smoke:
@@ -43,10 +43,10 @@ jobs:
       matrix:
         group: [engine, desktop]
     steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
-        with:
-          ref: ${{ inputs.ref }}
-          persist-credentials: false
+      - name: Check out the selected commit
+        env:
+          REVISION: ${{ inputs.revision }}
+        run: git clone --quiet --depth=1 --revision="$env:REVISION" "$env:GITHUB_SERVER_URL/$env:GITHUB_REPOSITORY.git" .
       - id: rust
         uses: ./.github/actions/setup-windows-rust # zizmor: ignore[self-repository]
         with:
@@ -89,6 +89,4 @@ jobs:
         if: success() && github.ref == 'refs/heads/main'
         uses: ./.github/actions/save-forge-cache # zizmor: ignore[self-repository]
         with:
-          cache-prefix: ${{ steps.rust.outputs.cache-prefix }}
-          restored-inventory: ${{ steps.rust.outputs.restored-inventory }}
-          max-size: ${{ steps.rust.outputs.max-size }}
+          snapshot: ${{ steps.rust.outputs.snapshot }}

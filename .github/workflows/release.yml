@@ -29,10 +29,12 @@ jobs:
       contents: read
     outputs:
       tag: ${{ steps.resolve.outputs.tag }}
+      revision: ${{ steps.source.outputs.commit }}
       version: ${{ steps.resolve.outputs.version }}
       release_notes: ${{ steps.resolve.outputs.release_notes }}
     steps:
       - name: Checkout target tag
+        id: source
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
           ref: ${{ github.event_name == 'push' && github.ref_name || inputs.tag }}
@@ -100,7 +102,7 @@ jobs:
       contents: read
     uses: ./.github/workflows/bytecode.yml # zizmor: ignore[self-repository]
     with:
-      ref: ${{ needs.tag.outputs.tag }}
+      revision: ${{ needs.tag.outputs.revision }}
     secrets: &store-secrets
       FORGE_STORE_S3_BUCKET: ${{ secrets.FORGE_STORE_S3_BUCKET }}
       FORGE_STORE_S3_ENDPOINT: ${{ secrets.FORGE_STORE_S3_ENDPOINT }}
@@ -115,7 +117,7 @@ jobs:
       actions: read
     uses: ./.github/workflows/binaries.yml # zizmor: ignore[self-repository]
     with:
-      ref: ${{ needs.tag.outputs.tag }}
+      revision: ${{ needs.tag.outputs.revision }}
     secrets: *store-secrets
 
   package-and-publish:
@@ -129,7 +131,7 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
-          ref: ${{ needs.tag.outputs.tag }}
+          ref: ${{ needs.tag.outputs.revision }}
           persist-credentials: false
       - uses: ./.github/actions/setup-windows-rust # zizmor: ignore[self-repository]
         with:

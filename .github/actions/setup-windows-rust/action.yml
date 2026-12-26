@@ -28,15 +28,9 @@ outputs:
   compiler-key:
     description: Forge toolchain identity missing from this runner image
     value: ${{ steps.compiler.outputs.cache-hit != 'true' && steps.compiler.outputs.cache-primary-key || '' }}
-  cache-prefix:
-    description: Publication prefix for this toolchain, workload and dependency graph
-    value: ${{ steps.snapshot.outputs.prefix }}
-  max-size:
-    description: Store size limit for the selected cache lineage
-    value: ${{ steps.snapshot.outputs.max-size }}
-  restored-inventory:
-    description: Forge units and crate archives restored for the exact graph on main
-    value: ${{ steps.snapshot.outputs.inventory }}
+  snapshot:
+    description: Publication plan for the restored Forge store on main
+    value: ${{ steps.snapshot.outputs.plan }}
 
 runs:
   using: "composite"
@@ -133,12 +127,5 @@ runs:
         PRIMARY: ${{ steps.restore.outputs.cache-primary-key }}
         MATCHED: ${{ steps.restore.outputs.cache-matched-key }}
       run: |
-        $budgets = Get-Content -Raw xtask/forge-cache-budgets.json | ConvertFrom-Json -AsHashtable
-        if (!$budgets.Contains($env:LINEAGE)) { throw "Unknown Forge cache lineage $env:LINEAGE" }
-        "max-size=$($budgets[$env:LINEAGE])" >> $env:GITHUB_OUTPUT
-        $prefix = $env:PRIMARY -replace '-main$', '-'
-        "prefix=$prefix" >> $env:GITHUB_OUTPUT
-        if ($env:MATCHED -and $env:MATCHED.StartsWith($prefix)) {
-          $inventory = & ./.github/actions/save-forge-cache/inventory.ps1
-          "inventory=$inventory" >> $env:GITHUB_OUTPUT
-        }
+        $plan = & ./.github/actions/save-forge-cache/snapshot.ps1 -Lineage $env:LINEAGE -Primary $env:PRIMARY -Matched $env:MATCHED
+        "plan=$plan" >> $env:GITHUB_OUTPUT
