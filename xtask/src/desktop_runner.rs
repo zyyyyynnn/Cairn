@@ -243,7 +243,6 @@ mod windows_runner {
                 .map_err(|err| format!("determine desktop test parallelism: {err}"))?
                 .get()
                 .saturating_mul(2)
-                .min(6)
                 .min(pending.len() + usize::from(!windows.is_empty()));
             let next = AtomicUsize::new(0);
             let drain = || -> Result<(), String> {
