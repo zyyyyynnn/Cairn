@@ -61,6 +61,10 @@ function Invoke-CairnTool([string]$exe, [string[]]$arguments, [string]$targetOve
         $log = [IO.Path]::GetTempFileName()
         $start.Environment['FORGE_TIMINGS_LOG'] = $log
         $start.Environment['FORGE_EXPLAIN_MISSES'] = '1'
+        if ($exe -ne $forge -and $arguments[0] -eq 'ci-verify' -and $arguments[1] -in 'ui','desktop','engine') {
+            $trace = [IO.Directory]::CreateTempSubdirectory().FullName
+            $start.Environment['FORGE_KEY_TRACE'] = $trace
+        }
         if ($exe -eq $forge) { $start.Environment['FORGE_TRACE'] = 'front' }
     }
     try {
@@ -69,6 +73,30 @@ function Invoke-CairnTool([string]$exe, [string[]]$arguments, [string]$targetOve
         if ($measure -and (Get-Item $log).Length) {
             & $forge timings --from-log $log --top 8
             if ($exe -ne $forge) {
+                if ($trace) {
+                    $baseDir = if ($arguments[1] -eq 'ui') { Join-Path $root 'desktop/target' } else { $env:CARGO_TARGET_DIR }
+                    & "$PSScriptRoot/native-inputs.ps1" $trace $log $baseDir
+                    if ($arguments[1] -in 'desktop','engine') {
+                        $sample = [IO.Directory]::CreateTempSubdirectory().FullName
+                        $env:FORGE_KEY_TRACE = $sample
+                        $env:FORGE_TIMINGS_LOG = Join-Path $sample 'units.tsv'
+                        $env:RUSTUP_TOOLCHAIN = $toolchain
+                        $env:CARGO_TARGET_X86_64_PC_WINDOWS_MSVC_RUSTFLAGS = $devRustflags
+                        $env:FORGE_CODEGEN_THREADS = '1'
+                        if ($arguments[1] -eq 'desktop') {
+                            Remove-Item Env:AR_x86_64_pc_windows_msvc -ErrorAction SilentlyContinue
+                            $env:ARFLAGS_x86_64_pc_windows_msvc = '/Brepro'
+                            $dir = Join-Path $sample 'target'
+                        } else {
+                            $dir = Join-Path $env:USERPROFILE 'native-probe'
+                        }
+                        $env:CARGO_TARGET_DIR = $dir
+                        $env:CFLAGS_x86_64_pc_windows_msvc = "/experimental:deterministic `"/pathmap:$dir=target`""
+                        & $forge build -p zstd-safe --locked --no-llvm-fallback --quiet
+                        if ($LASTEXITCODE) { throw 'Native probe failed' }
+                        & "$PSScriptRoot/native-inputs.ps1" $sample $env:FORGE_TIMINGS_LOG $dir
+                    }
+                }
                 $misses = foreach ($line in [IO.File]::ReadLines($log)) {
                     $unit = $line.Split("`t")
                     if ($unit[0] -eq 'unit' -and $unit[6] -eq 'miss') {
