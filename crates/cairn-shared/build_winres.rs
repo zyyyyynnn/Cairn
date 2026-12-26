@@ -30,7 +30,13 @@ pub fn icon_path(root: &Path) -> PathBuf {
     root.join("assets").join("icons").join("cairn.ico")
 }
 
-pub fn emit_rerun_directives(icon: &Path, helper: &Path) {
+pub fn configure_program(icon: &Path, helper: &Path) {
+    if std::env::var("PROFILE").as_deref() == Ok("release")
+        && std::env::var("CARGO_CFG_TARGET_ENV").as_deref() == Ok("msvc")
+    {
+        println!("cargo::rustc-link-arg-bins=/DEBUG:FULL");
+        println!("cargo::rustc-link-arg-bins=/PDBALTPATH:%_PDB%");
+    }
     println!("cargo:rerun-if-changed={}", icon.display());
     println!("cargo:rerun-if-changed=build.rs");
     println!("cargo:rerun-if-changed={}", helper.display());

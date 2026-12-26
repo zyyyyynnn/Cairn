@@ -8,7 +8,7 @@ include!("../../crates/cairn-shared/identity.rs");
 fn main() {
     let root = workspace_root();
     let icon = icon_path(&root);
-    emit_rerun_directives(&icon, &root.join("crates/cairn-shared/build_winres.rs"));
+    configure_program(&icon, &root.join("crates/cairn-shared/build_winres.rs"));
     println!(
         "cargo:rerun-if-changed={}",
         root.join("crates/cairn-shared/identity.rs").display()

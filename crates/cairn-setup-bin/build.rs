@@ -7,7 +7,7 @@ include!("../../crates/cairn-shared/build_winres.rs");
 fn main() {
     let root = workspace_root();
     let icon = icon_path(&root);
-    emit_rerun_directives(&icon, &root.join("crates/cairn-shared/build_winres.rs"));
+    configure_program(&icon, &root.join("crates/cairn-shared/build_winres.rs"));
 
     #[cfg(windows)]
     if should_embed_winres()

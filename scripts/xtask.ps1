@@ -29,22 +29,18 @@ if ($IsWindows -and !$env:CFLAGS_x86_64_pc_windows_msvc -and !$env:CC -and !$env
 $forge = Join-Path $env:FORGE_HOME 'bin/forge.exe'
 $warming = $args[0] -eq 'cache' -and $args[1] -eq 'warm'
 $cacheCommand = $args[0] -eq 'cache' -and !$warming
-$devRustflagsEnv = 'CARGO_TARGET_X86_64_PC_WINDOWS_MSVC_RUSTFLAGS'
-$devRustflags = '-Clink-arg=/Brepro -Clink-arg=/DEBUG:NONE'
 
-function Invoke-CairnTool([string]$exe, [string[]]$arguments, [string]$targetOverride = '', [string]$rustflagsOverride = '') {
+function Invoke-CairnTool([string]$exe, [string[]]$arguments, [string]$targetOverride = '', [switch]$Development) {
     $start = [Diagnostics.ProcessStartInfo]::new($exe)
     $start.WorkingDirectory = $root
     $start.Environment['RUSTUP_TOOLCHAIN'] = $toolchain
     if ($targetOverride) {
         $start.Environment['CARGO_TARGET_DIR'] = $targetOverride
     }
-    if ($rustflagsOverride -eq 'remove') {
-        [void]$start.Environment.Remove($devRustflagsEnv)
-        [void]$start.Environment.Remove('FORGE_CODEGEN_THREADS')
-    } elseif ($rustflagsOverride) {
-        $start.Environment[$devRustflagsEnv] = $rustflagsOverride
+    if ($Development) {
         $start.Environment['FORGE_CODEGEN_THREADS'] = '1'
+    } else {
+        [void]$start.Environment.Remove('FORGE_CODEGEN_THREADS')
     }
     if ($exe -eq $forge) {
         [void]$start.Environment.Remove('CAIRN_ARTIFACT_TOKEN')
@@ -123,12 +119,11 @@ try {
     } else {
         $env:CARGO_TARGET_DIR
     }
-    $bootstrapFlags = if ($profile -eq 'dev') { $devRustflags } else { 'remove' }
     $build = @('build', '--profile', $profile, '--no-llvm-fallback', '--locked', '-p', 'xtask', '--bin', 'CairnXtask') + $features
-    Invoke-CairnTool $forge $build $xtaskTarget $bootstrapFlags
+    Invoke-CairnTool $forge $build $xtaskTarget -Development:($profile -eq 'dev')
 
     $dir = if ($profile -eq 'dev') { 'debug' } else { 'release' }
-    Invoke-CairnTool (Join-Path $xtaskTarget "$dir/CairnXtask.exe") $args '' 'remove'
+    Invoke-CairnTool (Join-Path $xtaskTarget "$dir/CairnXtask.exe") $args
     exit 0
 } finally {
     Pop-Location

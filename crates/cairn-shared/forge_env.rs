@@ -5,15 +5,11 @@
 use std::env;
 use std::process::Command;
 
-pub(crate) const DEV_RUSTFLAGS_ENV: &str = "CARGO_TARGET_X86_64_PC_WINDOWS_MSVC_RUSTFLAGS";
-pub(crate) const DEV_RUSTFLAGS: &str = "-Clink-arg=/Brepro -Clink-arg=/DEBUG:NONE";
 pub(crate) const DEV_CODEGEN_THREADS_ENV: &str = "FORGE_CODEGEN_THREADS";
 
 pub(crate) fn configure_dev(command: &mut Command) -> Result<(), String> {
     configure(command)?;
-    command
-        .env(DEV_RUSTFLAGS_ENV, DEV_RUSTFLAGS)
-        .env(DEV_CODEGEN_THREADS_ENV, "1");
+    command.env(DEV_CODEGEN_THREADS_ENV, "1");
     Ok(())
 }
 

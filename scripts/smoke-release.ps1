@@ -13,13 +13,16 @@ foreach ($name in $names) {
         $info.FileVersionRaw -ne $numeric -or $info.ProductVersionRaw -ne $numeric) {
         throw "Unexpected $name versions: file $($info.FileVersion) / $($info.FileVersionRaw), product $($info.ProductVersion) / $($info.ProductVersionRaw), expected $version"
     }
-    $reader = [IO.BinaryReader]::new($file.OpenRead())
+    $reader = [System.Reflection.PortableExecutable.PEReader]::new($file.OpenRead())
     try {
-        if ($reader.ReadUInt16() -ne 0x5A4D) { throw "$name has no DOS header" }
-        $reader.BaseStream.Position = 60
-        $reader.BaseStream.Position = $reader.ReadUInt32()
-        if ($reader.ReadUInt32() -ne 0x4550 -or $reader.ReadUInt16() -ne 0x8664) { throw "$name is not x64 PE" }
-    } finally { $reader.Dispose() }
+        if ($reader.PEHeaders.CoffHeader.Machine -ne 'Amd64') { throw "$name is not x64 PE" }
+        $symbols = @($reader.ReadDebugDirectory() | Where-Object Type -eq CodeView)
+        if ($symbols.Count -ne 1 -or $reader.ReadCodeViewDebugDirectoryData($symbols[0]).Path -cne "$name.pdb") {
+            throw "Expected a portable reference to $name.pdb"
+        }
+    } finally {
+        $reader.Dispose()
+    }
 }
 & (Join-Path $BinDir 'CairnCli.exe') --help | Out-Null
 $staging = New-TemporaryFile
