@@ -56,12 +56,6 @@ jobs:
     needs: changes
     if: github.event_name == 'pull_request' && needs.changes.outputs.rust == 'true'
     uses: ./.github/workflows/forge.yml # zizmor: ignore[self-repository]
-    secrets: &store-secrets
-      FORGE_STORE_S3_BUCKET: ${{ secrets.FORGE_STORE_S3_BUCKET }}
-      FORGE_STORE_S3_ENDPOINT: ${{ secrets.FORGE_STORE_S3_ENDPOINT }}
-      FORGE_STORE_S3_ACCESS_KEY_ID: ${{ secrets.FORGE_STORE_S3_ACCESS_KEY_ID }}
-      FORGE_STORE_S3_SECRET_ACCESS_KEY: ${{ secrets.FORGE_STORE_S3_SECRET_ACCESS_KEY }}
-      FORGE_STORE_S3_SESSION_TOKEN: ${{ secrets.FORGE_STORE_S3_SESSION_TOKEN }}
 
   bytecode:
     needs: changes
@@ -69,7 +63,6 @@ jobs:
     uses: ./.github/workflows/bytecode.yml # zizmor: ignore[self-repository]
     with:
       ref: ${{ github.sha }}
-    secrets: *store-secrets
 
   binaries:
     permissions:
@@ -81,7 +74,6 @@ jobs:
     with:
       ref: ${{ github.sha }}
       smoke: true
-    secrets: *store-secrets
 
   verify:
     permissions:
@@ -102,7 +94,7 @@ jobs:
           persist-credentials: false
       - name: Restore native NSH hosts
         id: host
-        if: matrix.host != ''
+        if: matrix.host != '' && github.event_name != 'pull_request'
         uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9
         with:
           path: &host-paths |
@@ -121,11 +113,6 @@ jobs:
         env:
           CAIRN_BUNDLE_ARTIFACT: ${{ matrix.stage == 'desktop-quality' && 'desktop-bytecode' || '' }}
           CAIRN_ARTIFACT_TOKEN: ${{ matrix.stage == 'desktop-quality' && github.token || '' }}
-          FORGE_STORE_S3_BUCKET: ${{ secrets.FORGE_STORE_S3_BUCKET }}
-          FORGE_STORE_S3_ENDPOINT: ${{ secrets.FORGE_STORE_S3_ENDPOINT }}
-          FORGE_STORE_S3_ACCESS_KEY_ID: ${{ secrets.FORGE_STORE_S3_ACCESS_KEY_ID }}
-          FORGE_STORE_S3_SECRET_ACCESS_KEY: ${{ secrets.FORGE_STORE_S3_SECRET_ACCESS_KEY }}
-          FORGE_STORE_S3_SESSION_TOKEN: ${{ secrets.FORGE_STORE_S3_SESSION_TOKEN }}
           FORGE_STORE_S3_READ_ONLY: ${{ github.ref != 'refs/heads/main' }}
           SHARD: ${{ matrix.shard }}
           COMPARE_INVENTORY: ${{ matrix.inventory == true }}

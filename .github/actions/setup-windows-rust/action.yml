@@ -102,7 +102,7 @@ runs:
         $cargoBin | Out-File -FilePath $env:GITHUB_PATH -Encoding utf8 -Append
     - name: Restore Forge L1 store and Cargo registry
       id: restore
-      if: inputs.cache-lineage != ''
+      if: inputs.cache-lineage != '' && github.event_name != 'pull_request'
       uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9
       with:
         path: |
@@ -126,6 +126,7 @@ runs:
         $tools.Bin | Add-Content -LiteralPath $env:GITHUB_PATH
     - name: Restore Forge compiler identity
       id: compiler
+      if: github.event_name != 'pull_request'
       uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9
       with:
         path: ${{ env.FORGE_HOME }}/cache/toolchain-*
