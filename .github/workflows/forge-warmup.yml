@@ -19,12 +19,10 @@ on:
         options:
           - desktop-tests
           - engine-tests
-          - quality-desktop
-          - quality-engine
+          - quality-workspace
           - nsh-bindings
           - nsh-bytecode
-          - nsh-headless
-          - nsh-windows
+          - nsh-ui
           - release-engine
           - release-desktop
 

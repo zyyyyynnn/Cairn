@@ -10,7 +10,7 @@ mod ci_scan;
 mod ignored_registry;
 #[cfg(test)]
 use ci_scan::{
-    CI_WORKFLOW_DOC, FORGE_WORKFLOW_DOC, cache_action_pairing_violations, ci_substring_filters,
+    CI_WORKFLOW_DOC, FORGE_VALIDATION, cache_action_pairing_violations, ci_substring_filters,
     keep_alive_slot_violations,
 };
 #[cfg(test)]
@@ -643,11 +643,7 @@ mod tests {
         fs::create_dir_all(root.join(".github/workflows")).expect("ci dir");
         fs::create_dir_all(root.join("scripts")).expect("scripts dir");
         fs::write(root.join(".github/workflows/ci.yml"), "name: CI\n").expect("ci");
-        fs::write(
-            root.join(".github/workflows/forge.yml"),
-            "name: Forge Validation\n",
-        )
-        .expect("forge");
+        fs::write(root.join(FORGE_VALIDATION), "param([string[]]$Suites)\n").expect("forge");
     }
 
     #[test]
@@ -1168,7 +1164,10 @@ if ($tests -match 'hardware_round_trip') { Write-Host $tests }
         forge_keep.insert("windows-forge-wrapper".to_string());
         assert!(
             keep_alive_slot_violations(
-                &[(CI_WORKFLOW_DOC, ci), (FORGE_WORKFLOW_DOC, forge)],
+                &[
+                    (CI_WORKFLOW_DOC, ci),
+                    (".github/workflows/tests.yml", forge)
+                ],
                 &forge_keep,
             )
             .is_empty()
@@ -1186,7 +1185,10 @@ if ($tests -match 'hardware_round_trip') { Write-Host $tests }
             "          shared-key: ${{ matrix.slot }}\n",
         );
         let split_violations = keep_alive_slot_violations(
-            &[(CI_WORKFLOW_DOC, ci), (FORGE_WORKFLOW_DOC, split_jobs)],
+            &[
+                (CI_WORKFLOW_DOC, ci),
+                (".github/workflows/tests.yml", split_jobs),
+            ],
             &forge_keep,
         );
         assert!(
@@ -1196,7 +1198,10 @@ if ($tests -match 'hardware_round_trip') { Write-Host $tests }
             "{split_violations:?}"
         );
         let forge_missing = keep_alive_slot_violations(
-            &[(CI_WORKFLOW_DOC, ci), (FORGE_WORKFLOW_DOC, forge)],
+            &[
+                (CI_WORKFLOW_DOC, ci),
+                (".github/workflows/tests.yml", forge),
+            ],
             &full,
         );
         assert_eq!(forge_missing.len(), 2, "{forge_missing:?}");
@@ -1620,10 +1625,10 @@ if ($tests -match 'hardware_round_trip') { Write-Host $tests }
     fn missing_gate_inputs_are_all_reported() {
         let temp = tempfile::tempdir().expect("tempdir");
         seed_valid_workspace(temp.path());
-        std::fs::remove_file(temp.path().join(FORGE_WORKFLOW_DOC)).expect("remove forge");
+        std::fs::remove_file(temp.path().join(FORGE_VALIDATION)).expect("remove forge");
         let err = check_hygiene_summary(temp.path()).expect_err("missing forge must fail");
         assert!(
-            err.contains(&format!("{FORGE_WORKFLOW_DOC} is missing")),
+            err.contains(&format!("{FORGE_VALIDATION} is missing")),
             "{err}"
         );
         std::fs::remove_file(temp.path().join(CI_WORKFLOW_DOC)).expect("remove ci");

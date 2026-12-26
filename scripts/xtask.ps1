@@ -1,8 +1,17 @@
 # SPDX-License-Identifier: Apache-2.0
 $ErrorActionPreference = 'Stop'
 $root = Split-Path -Parent $PSScriptRoot
+if ($args[0] -eq 'ci-timing') {
+    if ($args.Count -notin 2, 3) { throw 'Usage: xtask.ps1 ci-timing RUN_ID [warm|cold]' }
+    & (Join-Path $root 'xtask/ci-timing.ps1') $args[1] ($args[2] ?? 'warm')
+    exit $LASTEXITCODE
+}
 if ($args[0] -eq 'classify-changes') {
     & (Join-Path $root 'xtask/changes.ps1')
+    if ($env:GITHUB_RUN_ID) {
+        $cache = if ($env:CAIRN_COLD_RUN -eq 'true') { 'cold' } else { 'warm' }
+        & (Join-Path $root 'xtask/ci-timing.ps1') -RunId $env:GITHUB_RUN_ID -Cache $cache -Plan
+    }
     exit 0
 }
 if (!$env:FORGE_HOME) {
@@ -76,8 +85,8 @@ try {
         'verify' { $true }
         'ci-release' { $true }
         'package' { $true }
-        'ci-verify' { $args[1] -in 'docs', 'repository', 'quality', 'engine-quality', 'automation' }
-        'cache' { $warming -and $args[2] -eq 'quality-engine' }
+        'ci-verify' { $args[1] -in 'docs', 'repository', 'quality', 'rust-quality', 'automation' }
+        'cache' { $warming -and $args[2] -eq 'quality-workspace' }
         default { $args[0] -like 'check-*' }
     }
     $features = @(
@@ -90,7 +99,7 @@ try {
             'package' { '--features'; 'package' }
             'cache' {
                 if ($args -contains '--remote') { '--features'; 'cache' }
-                if ($warming -and $args[2] -in 'nsh-headless', 'nsh-windows') { '--features'; 'desktop-tests' }
+                if ($warming -and $args[2] -eq 'nsh-ui') { '--features'; 'desktop-tests' }
             }
         }
     )

@@ -7,7 +7,7 @@
 use super::MUTANTS_SLOT;
 
 pub(super) const CI_WORKFLOW_DOC: &str = ".github/workflows/ci.yml";
-pub(super) const FORGE_WORKFLOW_DOC: &str = ".github/workflows/forge.yml";
+pub(super) const FORGE_VALIDATION: &str = "scripts/forge-validation.ps1";
 pub(super) const MAINTAIN_SOURCE_DOC: &str = "xtask/src/cache_slots.rs";
 pub(super) const CARGO_CACHE_ACTION: &str = "./.github/actions/cargo-cache";
 pub(super) const CARGO_CACHE_SAVE_ACTION: &str = "./.github/actions/cargo-cache-save";

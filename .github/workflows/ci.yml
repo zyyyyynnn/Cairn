@@ -17,6 +17,11 @@ on:
       - ".cargo/config.toml"
   merge_group:
   workflow_dispatch:
+    inputs:
+      cold:
+        description: Run the full suite with empty stores and no cache publication
+        type: boolean
+        default: false
 
 permissions:
   contents: read
@@ -42,25 +47,17 @@ jobs:
       tests: ${{ steps.plan.outputs.tests }}
       desktop: ${{ steps.plan.outputs.desktop }}
       native: ${{ steps.plan.outputs.native }}
+      started: ${{ steps.plan.outputs.started }}
+      budget: ${{ steps.plan.outputs.budget }}
     steps:
       - name: Check out the workflow commit and its parents
         run: git clone --quiet --depth=2 --revision="$GITHUB_SHA" "$GITHUB_SERVER_URL/$GITHUB_REPOSITORY.git" .
       - id: plan
-        shell: pwsh
         env:
+          CAIRN_COLD_RUN: ${{ inputs.cold }}
           GH_TOKEN: ${{ github.token }}
+        shell: pwsh
         run: ./scripts/xtask.ps1 classify-changes >> $env:GITHUB_OUTPUT
-
-  reference:
-    needs: changes
-    if: github.event_name == 'pull_request' && needs.changes.outputs.rust == 'true'
-    uses: ./.github/workflows/forge.yml # zizmor: ignore[self-repository]
-    secrets: &store-secrets
-      FORGE_STORE_S3_BUCKET: ${{ secrets.FORGE_STORE_S3_BUCKET }}
-      FORGE_STORE_S3_ENDPOINT: ${{ secrets.FORGE_STORE_S3_ENDPOINT }}
-      FORGE_STORE_S3_ACCESS_KEY_ID: ${{ secrets.FORGE_STORE_S3_ACCESS_KEY_ID }}
-      FORGE_STORE_S3_SECRET_ACCESS_KEY: ${{ secrets.FORGE_STORE_S3_SECRET_ACCESS_KEY }}
-      FORGE_STORE_S3_SESSION_TOKEN: ${{ secrets.FORGE_STORE_S3_SESSION_TOKEN }}
 
   bytecode:
     needs: changes
@@ -68,7 +65,12 @@ jobs:
     uses: ./.github/workflows/bytecode.yml # zizmor: ignore[self-repository]
     with:
       revision: ${{ github.sha }}
-    secrets: *store-secrets
+    secrets: &store-secrets
+      FORGE_STORE_S3_BUCKET: ${{ secrets.FORGE_STORE_S3_BUCKET }}
+      FORGE_STORE_S3_ENDPOINT: ${{ secrets.FORGE_STORE_S3_ENDPOINT }}
+      FORGE_STORE_S3_ACCESS_KEY_ID: ${{ secrets.FORGE_STORE_S3_ACCESS_KEY_ID }}
+      FORGE_STORE_S3_SECRET_ACCESS_KEY: ${{ secrets.FORGE_STORE_S3_SECRET_ACCESS_KEY }}
+      FORGE_STORE_S3_SESSION_TOKEN: ${{ secrets.FORGE_STORE_S3_SESSION_TOKEN }}
 
   binaries:
     permissions:
@@ -100,39 +102,42 @@ jobs:
         run: git clone --quiet --depth=1 --revision="$env:GITHUB_SHA" "$env:GITHUB_SERVER_URL/$env:GITHUB_REPOSITORY.git" .
       - name: Restore native NSH hosts
         id: host
-        if: matrix.host != ''
+        if: matrix.stage == 'ui' && !inputs.cold
         uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9
         with:
           path: &host-paths |
             desktop/.nsh/rust/.built
             desktop/target/debug/nsh-app-*-describe.exe
-            desktop/target/debug/nsh-app-*-${{ matrix.host }}.exe
+            desktop/target/debug/nsh-app-*-test.exe
+            desktop/target/debug/nsh-app-*-windows-host.exe
           key: nsh-host-${{ matrix.stage }}-${{ needs.changes.outputs.native }}
       - id: rust
         uses: ./.github/actions/setup-windows-rust # zizmor: ignore[self-repository]
         with:
-          install-workflow-lint: ${{ matrix.stage == 'engine-quality' || matrix.stage == 'automation' }}
+          install-workflow-lint: ${{ matrix.stage == 'rust-quality' || matrix.stage == 'automation' }}
           install-inventory: ${{ matrix.inventory == true }}
-          install-nsh: ${{ matrix.host != '' || matrix.stage == 'bindings' }}
+          install-nsh: ${{ matrix.stage == 'ui' || matrix.stage == 'bindings' }}
           cache-lineage: ${{ steps.host.outputs.cache-hit == 'true' && 'dev-ui-tools' || matrix.lineage }}
       - name: Verify
-        env:
-          CAIRN_BUNDLE_ARTIFACT: ${{ matrix.stage == 'desktop-quality' && 'desktop-bytecode' || '' }}
-          CAIRN_ARTIFACT_TOKEN: ${{ matrix.stage == 'desktop-quality' && github.token || '' }}
-          FORGE_STORE_S3_BUCKET: ${{ secrets.FORGE_STORE_S3_BUCKET }}
+        env: &verification-env
+          CAIRN_BUNDLE_ARTIFACT: ${{ matrix.stage == 'rust-quality' && 'desktop-bytecode' || '' }}
+          CAIRN_ARTIFACT_TOKEN: ${{ matrix.stage == 'rust-quality' && github.token || '' }}
+          FORGE_STORE_S3_BUCKET: ${{ github.event.inputs.cold != 'true' && secrets.FORGE_STORE_S3_BUCKET || '' }}
           FORGE_STORE_S3_ENDPOINT: ${{ secrets.FORGE_STORE_S3_ENDPOINT }}
           FORGE_STORE_S3_ACCESS_KEY_ID: ${{ secrets.FORGE_STORE_S3_ACCESS_KEY_ID }}
           FORGE_STORE_S3_SECRET_ACCESS_KEY: ${{ secrets.FORGE_STORE_S3_SECRET_ACCESS_KEY }}
           FORGE_STORE_S3_SESSION_TOKEN: ${{ secrets.FORGE_STORE_S3_SESSION_TOKEN }}
           FORGE_STORE_S3_READ_ONLY: ${{ github.ref != 'refs/heads/main' }}
-          SHARD: ${{ matrix.shard }}
           COMPARE_INVENTORY: ${{ matrix.inventory == true }}
         run: |
           $options = @(
-            if ($env:SHARD) { '--shard'; $env:SHARD }
             if ($env:COMPARE_INVENTORY -eq 'true') { '--compare-inventory' }
           )
           ./scripts/xtask.ps1 ci-verify ${{ matrix.stage }} @options
+      - name: Validate Forge wrapper
+        if: matrix.wrapper == true
+        env: *verification-env
+        run: ./scripts/xtask.ps1 ci-verify wrapper
       - name: Upload test reports
         if: always() && (matrix.stage == 'desktop' || matrix.stage == 'engine')
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
@@ -141,19 +146,19 @@ jobs:
           path: target/reports/${{ matrix.stage }}.*
           if-no-files-found: ignore
       - name: Publish rebuilt NSH hosts
-        if: github.ref == 'refs/heads/main' && matrix.host != '' && matrix.publish != 'never' && steps.host.outputs.cache-hit != 'true'
+        if: github.ref == 'refs/heads/main' && !inputs.cold && matrix.stage == 'ui' && steps.host.outputs.cache-hit != 'true'
         uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9
         with:
           path: *host-paths
           key: ${{ steps.host.outputs.cache-primary-key }}
       - name: Publish Forge compiler identity
-        if: github.ref == 'refs/heads/main' && matrix.stage == 'engine' && steps.rust.outputs.compiler-key != ''
+        if: github.ref == 'refs/heads/main' && !inputs.cold && matrix.stage == 'engine' && steps.rust.outputs.compiler-key != ''
         uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9
         with:
           path: ${{ env.FORGE_HOME }}/cache/toolchain-*
           key: ${{ steps.rust.outputs.compiler-key }}
       - name: Save Forge L1 cache
-        if: success() && github.ref == 'refs/heads/main' && (matrix.publish == 'always' || (matrix.publish == 'rebuilt' && steps.host.outputs.cache-hit != 'true'))
+        if: success() && github.ref == 'refs/heads/main' && !inputs.cold && needs.changes.outputs.rust == 'true'
         uses: ./.github/actions/save-forge-cache # zizmor: ignore[self-repository]
         with:
           snapshot: ${{ steps.rust.outputs.snapshot }}
@@ -200,7 +205,7 @@ jobs:
   desktop:
     needs: changes
     if: needs.changes.outputs.desktop != '[]'
-    name: ${{ matrix.shard && format('{0} ({1})', matrix.name, matrix.shard) || matrix.name }}
+    name: ${{ matrix.name }}
     strategy:
       fail-fast: false
       matrix:
@@ -225,7 +230,7 @@ jobs:
 
   system:
     name: Domain & System Test Suite
-    needs: [changes, tests, desktop, bytecode, binaries, reference]
+    needs: [changes, tests, desktop, bytecode, binaries, verify, policy]
     if: ${{ !cancelled() }}
     runs-on: ubuntu-slim
     permissions: {}
@@ -244,7 +249,13 @@ jobs:
             test "${{ needs.tests.result }}" = success
             test "${{ needs.bytecode.result }}" = success
             test "${{ needs.binaries.result }}" = success
-            if [[ "$GITHUB_EVENT_NAME" == pull_request ]]; then
-              test "${{ needs.reference.result }}" = success
-            fi
           fi
+      - name: Check elapsed time
+        if: ${{ !cancelled() && needs.changes.result == 'success' }}
+        env:
+          STARTED: ${{ needs.changes.outputs.started }}
+          BUDGET: ${{ needs.changes.outputs.budget }}
+        run: |
+          elapsed=$((EPOCHSECONDS - STARTED))
+          echo "CI elapsed time $elapsed/$BUDGET s" | tee -a "$GITHUB_STEP_SUMMARY"
+          test "$elapsed" -le "$BUDGET"

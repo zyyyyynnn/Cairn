@@ -12,7 +12,7 @@ runs:
   steps:
     - name: Prepare Forge snapshot
       id: prune
-      if: github.ref == 'refs/heads/main'
+      if: github.ref == 'refs/heads/main' && github.event.inputs.cold != 'true'
       shell: pwsh
       env:
         SNAPSHOT: ${{ inputs.snapshot }}

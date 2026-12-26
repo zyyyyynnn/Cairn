@@ -42,7 +42,6 @@
 | [ota.yml](../../.github/workflows/ota.yml) | 为已有稳定版本发布 OTA 包与签名清单。 |
 | [cache-gc.yml](../../.github/workflows/cache-gc.yml) | 按全桶预算回收 Forge 缓存，清理已关闭 PR 的缓存。 |
 | [mutants.yml](../../.github/workflows/mutants.yml) | 运行变异测试。 |
-| [forge.yml](../../.github/workflows/forge.yml) | 验证开发命令和[测试清单一致性](testing.md)。 |
 
 ### 构建与缓存
 

@@ -4,7 +4,9 @@ import { openApp } from "./harness";
 test("long titles keep the close button inset and leave fitting tabs stationary", async () => {
   const app = await openApp();
   await app.keyboard.press("ctrl+t");
-  await app.type("id:search-input", "Cairn 索引测试目录和路径 2026 十月报告.docx");
+  const title = "Cairn 索引测试目录和路径 2026 十月报告.docx";
+  await app.type("id:search-input", title);
+  await app.waitUntil(() => app.accessibility("id:search-tab-2")?.label === title);
   const viewport = app.layout("id:tab-viewport")!;
   expect(app.shows("id:tab-scroll-right")).toBe(false);
   expect(app.layout("id:search-tab-2")!.width).toBe(180);

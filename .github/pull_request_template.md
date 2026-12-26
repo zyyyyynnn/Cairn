@@ -21,6 +21,7 @@ Write PR titles and descriptions in English.
 
 ## Evidence
 
+<!-- For CI scheduling or cache changes, compare runs with the same coverage and cache state using ./scripts/xtask.ps1 ci-timing RUN_ID. Include wall time, total job time and the limiting job. -->
 - **Before:** <!-- Prior behavior: failure output, reproduction log, or screenshot -->
 - **After:** <!-- Updated behavior: passing test output, benchmark result, or screenshot -->
 

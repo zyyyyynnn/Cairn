@@ -10,11 +10,15 @@ use std::env;
 #[cfg(feature = "gates")]
 use std::ffi::OsString;
 use std::fs;
+#[cfg(feature = "gates")]
 use std::io::{self, Write};
 use std::path::{Path, PathBuf};
-use std::process::{Command, Stdio};
+use std::process::Command;
+#[cfg(feature = "gates")]
+use std::process::Stdio;
 #[cfg(feature = "gates")]
 use std::time::Instant;
+#[cfg(feature = "gates")]
 use xtask::output::OutputMode;
 #[cfg(feature = "gates")]
 use xtask::output::{StepRunner, plural, print_title};
@@ -58,6 +62,7 @@ fn run_cargo_captured(
     }
 }
 
+#[cfg(feature = "gates")]
 fn package_target_args(packages: &[String]) -> Vec<String> {
     if packages.is_empty() {
         return vec!["--workspace".to_string()];
@@ -70,6 +75,7 @@ fn package_target_args(packages: &[String]) -> Vec<String> {
     args
 }
 
+#[cfg(feature = "gates")]
 fn run_tool(
     mut command: Command,
     mode: OutputMode,
@@ -197,6 +203,7 @@ pub(crate) struct Options {
     verbose: bool,
 }
 
+#[cfg(feature = "gates")]
 fn clippy_args(packages: &[String]) -> Vec<String> {
     let mut clippy_args = vec!["clippy".to_string()];
     clippy_args.extend(package_target_args(packages));
@@ -211,48 +218,38 @@ fn clippy_args(packages: &[String]) -> Vec<String> {
     clippy_args
 }
 
-pub(crate) fn checks(workspace: &Path, suite: Option<Suite>) -> Result<(), String> {
-    let packages = suite.map(Suite::packages).unwrap_or_default();
-    let doc_packages = package_target_args(&packages);
-    let mut doc = forge::command(workspace, "doc")?;
-    doc.args(doc_packages)
-        .args(["--all-features", "--no-deps"])
-        .env("RUSTDOCFLAGS", "-D warnings");
-    if suite == Some(Suite::Desktop) {
-        return crate::ci::bundles::with_bundles(workspace, |dir| {
-            let home = forge::discover_forge_home(workspace, None).ok_or("Forge unavailable")?;
-            let mut clippy = forge::base_command(workspace, &home, None)?;
-            clippy.env(crate::ci::nsh_bundle::DIRECTORY, dir);
-            run_tool(
-                clippy,
-                OutputMode::from_env(),
-                "forge",
-                &clippy_args(&packages),
-            )?;
-            execute(doc.env(crate::ci::nsh_bundle::DIRECTORY, dir))
-        });
-    }
+pub(crate) fn checks(workspace: &Path) -> Result<(), String> {
     #[cfg(feature = "gates")]
-    {
-        run(Options {
-            packages,
+    return crate::ci::bundles::with_bundles(workspace, |dir| {
+        let options = Options {
             workspace: workspace.to_owned(),
             skip_tests: true,
             ..Options::default()
-        })
-        .then_some(())
-        .ok_or_else(|| "Rust checks failed".to_string())?;
-        execute(&mut doc)
-    }
+        };
+        if !verify(options, Some(dir)) {
+            return Err("Rust checks failed".to_string());
+        }
+        execute(
+            forge::command(workspace, "doc")?
+                .args(["--workspace", "--all-features", "--no-deps"])
+                .env("RUSTDOCFLAGS", "-D warnings")
+                .env(crate::ci::nsh_bundle::DIRECTORY, dir),
+        )
+    });
     #[cfg(not(feature = "gates"))]
     {
-        let _ = doc;
-        Err("engine quality checks require the gates feature".into())
+        let _ = workspace;
+        Err("workspace quality checks require the gates feature".into())
     }
 }
 
 #[cfg(feature = "gates")]
 pub(crate) fn run(options: Options) -> bool {
+    verify(options, None)
+}
+
+#[cfg(feature = "gates")]
+fn verify(options: Options, bundles: Option<&Path>) -> bool {
     let Options {
         workspace,
         packages,
@@ -343,7 +340,13 @@ pub(crate) fn run(options: Options) -> bool {
         "clippy",
         "0 warnings",
         Some(format!("forge {}", clippy_args.join(" "))),
-        || run_forge(&workspace, &home, mode, &clippy_args),
+        || {
+            let mut cmd = forge::base_command(&workspace, &home, None)?;
+            if let Some(dir) = bundles {
+                cmd.env(crate::ci::nsh_bundle::DIRECTORY, dir);
+            }
+            run_tool(cmd, mode, "forge", &clippy_args)
+        },
     );
     if clippy.is_err() && !keep_going {
         return runner.finish();

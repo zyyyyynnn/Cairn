@@ -68,9 +68,8 @@ pub(crate) enum Stage {
     Automation,
     Repository,
     Docs,
-    EngineQuality,
+    RustQuality,
     DependencyPolicy,
-    DesktopQuality,
     Engine(TestOptions),
     Desktop(TestOptions),
     Bindings,
@@ -211,7 +210,7 @@ fn verify_stage(workspace: &Path, stage: Stage) -> Result<(), String> {
             #[cfg(not(feature = "gates"))]
             Err("repository gates require the gates feature".into())
         }
-        Stage::Quality | Stage::EngineQuality | Stage::Automation => {
+        Stage::Quality | Stage::RustQuality | Stage::Automation => {
             if matches!(stage, Stage::Automation) {
                 #[cfg(feature = "gates")]
                 return std::thread::scope(|scope| {
@@ -227,10 +226,9 @@ fn verify_stage(workspace: &Path, stage: Stage) -> Result<(), String> {
                 #[cfg(not(feature = "gates"))]
                 return Err("repository gates require the gates feature".into());
             }
-            let suite = matches!(stage, Stage::EngineQuality).then_some(Suite::Engine);
             std::thread::scope(|scope| {
                 let linters = scope.spawn(|| run_workflow_linters(workspace));
-                let checks_res = crate::verify::checks(workspace, suite);
+                let checks_res = crate::verify::checks(workspace);
                 let linters_res = linters
                     .join()
                     .map_err(|_| "workflow linters thread panicked".to_owned())?;
@@ -243,7 +241,6 @@ fn verify_stage(workspace: &Path, stage: Stage) -> Result<(), String> {
             Ok(())
         }
         Stage::DependencyPolicy => dependency_policy(workspace),
-        Stage::DesktopQuality => crate::verify::checks(workspace, Some(Suite::Desktop)),
         Stage::Bindings => crate::nsh_hosts::check(workspace),
         Stage::Engine(options) => test(workspace, Suite::Engine, options),
         Stage::Desktop(options) => test(workspace, Suite::Desktop, options),
@@ -475,29 +472,37 @@ mod tests {
                     if (($tests.Count -gt 0) -ne ($plan[0] -eq 'rust=true')) { throw "Rust plan mismatch" }
                     if ($tests.stage -match '^(ui|windows|headless)$') { throw "UI blocks Rust inventory comparison" }
                     if ($desktop.Count) {
-                        $hosts = @($desktop | Where-Object host)
-                        if (($hosts.host -join ',') -cne 'test,windows-host') { throw "Missing UI host" }
-                        if (@($hosts | Where-Object publish -eq 'always').Count -ne 1) { throw "Expected one UI tool cache publisher" }
-                        if (@($hosts | Where-Object publish -eq 'rebuilt').Count -ne 1) { throw "Missing cold UI publisher" }
-                        if (($hosts.lineage | Sort-Object -Unique).Count -ne 2) { throw "Host graphs share a cache" }
-                        foreach ($target in $hosts) {
-                            $warm = & ./changes.ps1 -Warmup "nsh-$($target.stage)"
-                            if ($warm -cnotcontains "lineage=$($target.lineage)") { throw "Warmup and CI disagree" }
-                        }
+                        $ui = @($desktop | Where-Object stage -eq 'ui')
+                        if ($ui.Count -ne 1) { throw "Expected one complete desktop suite" }
+                        $warm = & ./changes.ps1 -Warmup 'nsh-ui'
+                        if ($warm -cnotcontains "lineage=$($ui.lineage)") { throw "Warmup and CI disagree" }
                     }
                     if ($stages -cne $expected) { throw "$files produced $stages" }
                 }
-                $full = 'engine-quality,desktop-quality,engine,desktop,headless,windows'
+                $bytecode = & ./changes.ps1 -Warmup 'nsh-bytecode'
+                if ($bytecode -cnotcontains 'lineage=dev-bytecode') { throw 'Missing desktop verification snapshot' }
+                $full = 'rust-quality,engine,desktop,ui'
                 Assert-Plan @() $full
-                $hot = & ./changes.ps1 -Paths @() -HeadlessReady
-                $ui = $hot[3].Substring(8) | ConvertFrom-Json
-                if (($ui.stage -join ',') -cne 'headless,headless,windows') { throw "Unexpected hot stages" }
-                if (($ui.shard -join ',') -cne '1/2,2/2,') { throw "Incomplete partition" }
-                if (($ui.publish -join ',') -cne 'always,never,rebuilt') { throw "Duplicate host publisher" }
+                function Assert-Reference {
+                    $plan = & ./changes.ps1 -Paths @()
+                    $rust = $plan[2].Substring(6) | ConvertFrom-Json
+                    if (($rust.Where({ $_.inventory }).stage -join ',') -cne 'engine,desktop') { throw 'Missing inventory comparison' }
+                    if (($rust.Where({ $_.wrapper }).stage -join ',') -cne 'desktop') { throw 'Expected one Forge wrapper check' }
+                }
+                $env:GITHUB_EVENT_NAME = 'pull_request'
+                $env:CAIRN_COLD_RUN = 'false'
+                Assert-Reference
+                $env:GITHUB_EVENT_NAME = 'workflow_dispatch'
+                $env:CAIRN_COLD_RUN = 'true'
+                Assert-Reference
+                $env:GITHUB_EVENT_NAME = 'push'
+                $env:CAIRN_COLD_RUN = 'false'
+                $plan = & ./changes.ps1 -Paths @()
+                if (($plan[2].Substring(6) | ConvertFrom-Json).Where({ $_.inventory -or $_.wrapper }).Count) { throw 'Unexpected reference workload' }
                 Assert-Plan @('docs/a.md', 'README.md') 'docs'
                 Assert-Plan @('.github/workflows/forge-warmup.yml') 'automation'
-                Assert-Plan @('desktop/tests/a.test.tsx') 'repository,headless,windows,bindings'
-                Assert-Plan @('crates/cairn-worker/src/lib.rs') 'engine-quality,desktop-quality,engine,desktop'
+                Assert-Plan @('desktop/tests/a.test.tsx') 'repository,ui,bindings'
+                Assert-Plan @('crates/cairn-worker/src/lib.rs') 'rust-quality,engine,desktop'
                 foreach ($path in 'Cargo.lock', 'forge-toolchain.toml', '.github/workflows/ci.yml', 'desktop/App.tsx', 'xtask/src/main.rs', 'unclassified') {
                     Assert-Plan @('README.md', $path) $full
                 }

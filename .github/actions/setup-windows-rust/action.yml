@@ -49,11 +49,9 @@ runs:
         $process = Start-Process pwsh -ArgumentList '-NoProfile', '-File', "`"$installer`"" -WindowStyle Hidden -PassThru
         "process=$($process.Id)" >> $env:GITHUB_OUTPUT
         "image=$env:ImageVersion" >> $env:GITHUB_OUTPUT
-        $paths = @($env:GITHUB_WORKSPACE, $env:RUNNER_TEMP, $env:TEMP, $env:RUSTUP_HOME)
-        Add-MpPreference -ExclusionPath ($paths | Where-Object { $_ } | Sort-Object -Unique)
     - name: Restore Forge L1 store and Cargo registry
       id: restore
-      if: inputs.cache-lineage != ''
+      if: github.event.inputs.cold != 'true' && inputs.cache-lineage != ''
       uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9
       with:
         path: |
@@ -71,13 +69,14 @@ runs:
       run: '& "$env:GITHUB_ACTION_PATH/activate.ps1" -Installer $env:INSTALLER'
     - name: Restore Forge compiler identity
       id: compiler
+      if: github.event.inputs.cold != 'true'
       uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9
       with:
         path: ${{ env.FORGE_HOME }}/cache/toolchain-*
         key: forge-toolchain-windows-${{ steps.tools.outputs.image }}-${{ hashFiles('rust-toolchain.toml', 'forge-toolchain.toml') }}
     - name: Record the restored cache on main
       id: snapshot
-      if: github.ref == 'refs/heads/main' && inputs.cache-lineage != ''
+      if: github.ref == 'refs/heads/main' && github.event.inputs.cold != 'true' && inputs.cache-lineage != ''
       shell: pwsh
       env:
         LINEAGE: ${{ inputs.cache-lineage }}
