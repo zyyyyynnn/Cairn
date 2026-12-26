@@ -23,18 +23,11 @@ pub fn compile(desktop: &Path, out: &Path, entries: &[&str]) -> Result<(), Strin
     }
     for entry in entries {
         let source = format!("{entry}.tsx");
-        let status = Command::new("nsh")
+        let mut build = Command::new("nsh");
+        crate::forge_env::configure_dev(&mut build)?;
+        let status = build
             .env("CARGO", "forge")
             .env_remove("CARGO_TARGET_DIR")
-            .env("FORGE_LTO", "0")
-            .env("FORGE_TURBO", "1")
-            .env("FORGE_LINKER", "lld")
-            .env("FORGE_CODEGEN_THREADS", "1")
-            .env(
-                "CARGO_TARGET_X86_64_PC_WINDOWS_MSVC_RUSTFLAGS",
-                "-Clink-arg=/Brepro -Clink-arg=/DEBUG:NONE",
-            )
-            .env_remove("FORGE_LAZY_LIBS")
             .env_remove("RUSTC_WRAPPER")
             .env_remove("RUSTC_WORKSPACE_WRAPPER")
             .current_dir(desktop)

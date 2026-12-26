@@ -6,6 +6,8 @@ include!("../../crates/cairn-shared/identity.rs");
 
 use std::env;
 use std::path::{Path, PathBuf};
+#[path = "../cairn-shared/forge_env.rs"]
+mod forge_env;
 #[path = "../cairn-shared/nsh_bundle.rs"]
 mod nsh_bundle;
 
@@ -80,6 +82,7 @@ fn main() {
     )
     .expect("write nsh-updater.json");
 
+    println!("cargo:rerun-if-changed=../cairn-shared/forge_env.rs");
     println!("cargo:rerun-if-changed=../cairn-shared/nsh_bundle.rs");
     for entry in ENTRIES {
         println!(

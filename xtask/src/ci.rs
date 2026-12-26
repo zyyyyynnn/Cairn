@@ -2,6 +2,7 @@
 // Copyright (c) 2026 Cairn Contributors
 // SPDX-License-Identifier: Apache-2.0
 
+mod artifacts;
 pub(crate) mod bundles;
 #[path = "../../crates/cairn-shared/nsh_bundle.rs"]
 pub(crate) mod nsh_bundle;
@@ -12,7 +13,14 @@ use std::path::Path;
 use std::process::Command;
 use std::{env, fs};
 
-#[derive(Clone, Copy, Debug, ValueEnum)]
+#[derive(Clone, Copy, Debug, clap::Args)]
+pub(crate) struct TestOptions {
+    /// Compare the Forge JUnit report with an independent Nextest inventory
+    #[arg(long)]
+    compare_inventory: bool,
+}
+
+#[derive(Clone, Copy, Debug, clap::Subcommand)]
 pub(crate) enum Stage {
     Quality,
     Automation,
@@ -21,10 +29,11 @@ pub(crate) enum Stage {
     EngineQuality,
     DependencyPolicy,
     DesktopQuality,
-    Engine,
-    Desktop,
+    Engine(TestOptions),
+    Desktop(TestOptions),
     Bindings,
     Ui,
+    Headless,
     Windows,
     Wrapper,
 }
@@ -37,7 +46,7 @@ pub(crate) fn classify(workspace: &Path) -> Result<(), String> {
     ]))
 }
 
-pub(crate) fn reference(workspace: &Path, suite: Suite) -> Result<(), String> {
+fn enumerate(workspace: &Path, suite: Suite) -> Result<(), String> {
     let reports = crate::verify::reports(workspace);
     fs::create_dir_all(&reports).map_err(|err| err.to_string())?;
     let name = suite.name();
@@ -51,8 +60,18 @@ pub(crate) fn reference(workspace: &Path, suite: Suite) -> Result<(), String> {
         .args(["nextest", "list", "--locked", "--message-format", "json"])
         .args(suite.args())
         .stdout(output);
-    forge::configure_dev_env(&mut cmd);
+    crate::forge_env::configure_dev(&mut cmd)?;
     run(&mut cmd)
+}
+
+fn compare(workspace: &Path, suite: Suite) -> Result<(), String> {
+    run(Command::new("pwsh").current_dir(workspace).args([
+        "-NoProfile",
+        "-File",
+        "scripts/forge-validation.ps1",
+        "-Suites",
+        suite.name(),
+    ]))
 }
 
 fn report_store(workspace: &Path) -> Result<(), String> {
@@ -60,6 +79,21 @@ fn report_store(workspace: &Path) -> Result<(), String> {
         forge::Store::Status.run(workspace)?;
     }
     Ok(())
+}
+
+fn test(workspace: &Path, suite: Suite, options: TestOptions) -> Result<(), String> {
+    if !options.compare_inventory {
+        return crate::verify::suite(workspace, suite, false);
+    }
+    std::thread::scope(|scope| {
+        let inventory = scope.spawn(|| enumerate(workspace, suite));
+        let tests = crate::verify::suite(workspace, suite, false);
+        inventory
+            .join()
+            .map_err(|_| "test inventory thread panicked")??;
+        tests
+    })?;
+    compare(workspace, suite)
 }
 
 pub(crate) fn verify(workspace: &Path, stage: Stage) -> Result<(), String> {
@@ -166,8 +200,8 @@ fn verify_stage(workspace: &Path, stage: Stage) -> Result<(), String> {
         Stage::DependencyPolicy => dependency_policy(workspace),
         Stage::DesktopQuality => crate::verify::checks(workspace, Some(Suite::Desktop)),
         Stage::Bindings => crate::nsh_hosts::check(workspace),
-        Stage::Engine => crate::verify::suite(workspace, Suite::Engine, false),
-        Stage::Desktop => crate::verify::suite(workspace, Suite::Desktop, false),
+        Stage::Engine(options) => test(workspace, Suite::Engine, options),
+        Stage::Desktop(options) => test(workspace, Suite::Desktop, options),
         Stage::Wrapper => {
             let exe = env::current_exe().map_err(|err| err.to_string())?;
             if env::var_os("FORGE_STORE_S3_BUCKET").is_some_and(|value| !value.is_empty()) {
@@ -186,13 +220,14 @@ fn verify_stage(workspace: &Path, stage: Stage) -> Result<(), String> {
             }
             Ok(())
         }
-        Stage::Windows | Stage::Ui => {
-            #[cfg(feature = "desktop-tests")]
-            return crate::desktop_runner::DesktopTestArgs::run_ci(
-                workspace,
-                matches!(stage, Stage::Windows),
-            );
-            #[cfg(not(feature = "desktop-tests"))]
+        #[cfg(feature = "desktop-tests")]
+        Stage::Ui => crate::desktop_runner::DesktopTestArgs::all().run(workspace),
+        #[cfg(feature = "desktop-tests")]
+        Stage::Headless => crate::desktop_runner::DesktopTestArgs::headless().run(workspace),
+        #[cfg(feature = "desktop-tests")]
+        Stage::Windows => crate::desktop_runner::DesktopTestArgs::windows().run(workspace),
+        #[cfg(not(feature = "desktop-tests"))]
+        Stage::Windows | Stage::Headless | Stage::Ui => {
             Err("desktop verification requires the desktop-tests feature".into())
         }
     }
@@ -250,8 +285,25 @@ pub(crate) fn build(
     group: Option<Binaries>,
     benchmark: bool,
 ) -> Result<(), String> {
-    compile_binaries(workspace, group, benchmark)?;
-    let dir = xtask::target_dir(workspace).join("release");
+    let target = xtask::target_dir(workspace);
+    let dir = target.join("release");
+    let compile = || compile_binaries(workspace, group, benchmark);
+    if let (Some(Binaries::Desktop), Some(name)) = (
+        group,
+        env::var("CAIRN_ENGINE_ARTIFACT")
+            .ok()
+            .filter(|name| !name.is_empty()),
+    ) {
+        let input = target.join("package-input");
+        artifacts::prepare_while(
+            |cancelled| artifacts::receive(&input, &name, cancelled),
+            compile,
+        )?;
+        artifacts::stage_programs(&dir, &input)?;
+        output("package-input", &input.display().to_string())?;
+    } else {
+        compile()?;
+    }
     if benchmark && !matches!(group, Some(Binaries::Desktop)) {
         run(Command::new(dir.join("CairnXtask.exe"))
             .current_dir(workspace)
@@ -276,7 +328,7 @@ fn output(name: &str, value: &str) -> Result<(), String> {
 #[cfg(feature = "package")]
 pub(crate) fn release(workspace: &Path, smoke: bool, input: Option<&Path>) -> Result<(), String> {
     if !crate::run_check(workspace, false, false) {
-        return Err("release gates failed".into());
+        return Err("release gates failed".to_owned());
     }
     let bin_dir = if let Some(path) = input {
         workspace.join(path)
@@ -321,11 +373,11 @@ impl Mutants {
     pub(crate) fn run(self, workspace: &Path) -> Result<(), String> {
         let home = forge::discover_forge_home(workspace, None).ok_or("Forge unavailable")?;
         let mut command = Command::new("cargo-mutants");
+        crate::forge_env::configure(&mut command)?;
         command
             .current_dir(workspace)
             .env_remove("CARGO_TARGET_DIR")
             .env("CARGO", home.join("bin/forge.exe"))
-            .env("FORGE_NO_LLVM_FALLBACK", "1")
             .args([
                 "mutants",
                 "--cargo-arg=--locked",
@@ -373,14 +425,15 @@ mod tests {
                     $desktop = @($plan[3].Substring(8) | ConvertFrom-Json)
                     $stages = ($quality + $tests + $desktop).stage -join ','
                     if (($tests.Count -gt 0) -ne ($plan[0] -eq 'rust=true')) { throw "Rust plan mismatch" }
-                    if ($tests.stage -contains 'ui') { throw "UI blocks Rust inventory comparison" }
+                    if ($tests.stage -match '^(ui|windows|headless)$') { throw "UI blocks Rust inventory comparison" }
+                    if ($desktop.Count -and @($desktop | Where-Object save).Count -ne 1) { throw "Expected one UI cache publisher" }
                     if ($stages -cne $expected) { throw "$files produced $stages" }
                 }
-                $full = 'engine-quality,desktop-quality,engine,desktop,ui'
+                $full = 'engine-quality,desktop-quality,engine,desktop,headless,windows'
                 Assert-Plan @() $full
                 Assert-Plan @('docs/a.md', 'README.md') 'docs'
                 Assert-Plan @('.github/workflows/forge-warmup.yml') 'automation'
-                Assert-Plan @('desktop/tests/a.test.tsx') 'repository,ui,bindings'
+                Assert-Plan @('desktop/tests/a.test.tsx') 'repository,headless,windows,bindings'
                 Assert-Plan @('crates/cairn-worker/src/lib.rs') 'engine-quality,desktop-quality,engine,desktop'
                 foreach ($path in 'Cargo.lock', 'forge-toolchain.toml', '.github/workflows/ci.yml', 'desktop/App.tsx', 'xtask/src/main.rs', 'unclassified') {
                     Assert-Plan @('README.md', $path) $full

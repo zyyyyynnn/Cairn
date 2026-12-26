@@ -46,21 +46,21 @@ jobs:
         run: |
           $ErrorActionPreference = 'Stop'
           $config = switch ($env:WORKLOAD) {
-            'desktop-tests' { @{ lineage = 'dev-desktop'; max_size = '1800M'; nsh = 'true' } }
-            'engine-tests' { @{ lineage = 'dev-engine'; max_size = '1500M'; nsh = 'false' } }
-            'quality-engine' { @{ lineage = 'quality-engine'; max_size = '1000M'; nsh = 'false' } }
-            'quality-desktop' { @{ lineage = 'quality-desktop'; max_size = '1500M'; nsh = 'true' } }
-            'nsh-bindings' { @{ lineage = 'dev-bytecode'; max_size = '2500M'; nsh = 'true' } }
-            'nsh-bytecode' { @{ lineage = 'dev-bytecode'; max_size = '2500M'; nsh = 'true' } }
-            'nsh-ui' { @{ lineage = 'dev-ui'; max_size = '3000M'; nsh = 'true' } }
-            'release-engine' { @{ lineage = 'release-engine'; max_size = '1100M'; nsh = 'false' } }
-            'release-desktop' { @{ lineage = 'release-desktop'; max_size = '2200M'; nsh = 'true' } }
+            'desktop-tests' { @{ lineage = 'dev-desktop'; nsh = 'true' } }
+            'engine-tests' { @{ lineage = 'dev-engine'; nsh = 'false' } }
+            'quality-engine' { @{ lineage = 'quality-engine'; nsh = 'false' } }
+            'quality-desktop' { @{ lineage = 'quality-desktop'; nsh = 'true' } }
+            'nsh-bindings' { @{ lineage = 'dev-bytecode'; nsh = 'true' } }
+            'nsh-bytecode' { @{ lineage = 'dev-bytecode'; nsh = 'true' } }
+            'nsh-ui' { @{ lineage = 'dev-ui'; nsh = 'true' } }
+            'release-engine' { @{ lineage = 'release-engine'; nsh = 'false' } }
+            'release-desktop' { @{ lineage = 'release-desktop'; nsh = 'true' } }
             default { throw "Unsupported warmup workload: $env:WORKLOAD" }
           }
           "lineage=$($config.lineage)" | Add-Content -LiteralPath $env:GITHUB_OUTPUT
-          "max_size=$($config.max_size)" | Add-Content -LiteralPath $env:GITHUB_OUTPUT
           "install_nsh=$($config.nsh)" | Add-Content -LiteralPath $env:GITHUB_OUTPUT
-      - uses: ./.github/actions/setup-windows-rust # zizmor: ignore[self-repository]
+      - id: rust
+        uses: ./.github/actions/setup-windows-rust # zizmor: ignore[self-repository]
         with:
           install-nsh: ${{ steps.cache.outputs.install_nsh }}
           cache-lineage: ${{ steps.cache.outputs.lineage }}
@@ -79,5 +79,6 @@ jobs:
         if: success() && github.ref == 'refs/heads/main'
         uses: ./.github/actions/save-forge-cache # zizmor: ignore[self-repository]
         with:
-          cache-lineage: ${{ steps.cache.outputs.lineage }}
-          max-size: ${{ steps.cache.outputs.max_size }}
+          cache-prefix: ${{ steps.rust.outputs.cache-prefix }}
+          restored-inventory: ${{ steps.rust.outputs.restored-inventory }}
+          max-size: ${{ steps.rust.outputs.max-size }}

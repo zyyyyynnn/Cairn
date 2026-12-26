@@ -79,6 +79,7 @@ fluent-bundle = "0.16"
 unic-langid = "0.9"
 
 # CLI & Tooling
+find-msvc-tools = "0.1.18"
 clap = { version = "4.6", features = ["derive"] }
 csv = "1.4"
 crc32fast = "1.5"

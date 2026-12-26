@@ -62,6 +62,8 @@ semver = { workspace = true, optional = true }
 tempfile.workspace = true
 tokio = { workspace = true, features = ["rt", "net", "io-util", "macros"], optional = true }
 
+[target.'cfg(windows)'.dependencies]
+find-msvc-tools.workspace = true
 
 [lints]
 workspace = true

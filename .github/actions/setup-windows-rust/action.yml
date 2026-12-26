@@ -3,8 +3,16 @@ name: Setup Windows Rust Environment
 description: Configure Windows Rust paths, Defender exclusions, Forge, optional tools, and read-only Forge L1 cache restoration.
 
 inputs:
-  install-nextest:
-    description: Install cargo-nextest on PATH
+  install-wix:
+    description: Install the pinned installer toolchain
+    required: false
+    default: "false"
+  install-inventory:
+    description: Install the Nextest inventory reader
+    required: false
+    default: "false"
+  install-workflow-lint:
+    description: Install actionlint and zizmor
     required: false
     default: "false"
   install-nsh:
@@ -16,12 +24,30 @@ inputs:
     required: false
     default: ""
 
+outputs:
+  compiler-key:
+    description: Forge toolchain identity missing from this runner image
+    value: ${{ steps.compiler.outputs.cache-hit != 'true' && steps.compiler.outputs.cache-primary-key || '' }}
+  cache-prefix:
+    description: Publication prefix for this toolchain, workload and dependency graph
+    value: ${{ steps.snapshot.outputs.prefix }}
+  max-size:
+    description: Store size limit for the selected cache lineage
+    value: ${{ steps.snapshot.outputs.max-size }}
+  restored-inventory:
+    description: Forge units and crate archives restored for the exact graph on main
+    value: ${{ steps.snapshot.outputs.inventory }}
+
 runs:
   using: "composite"
   steps:
     - name: Setup Windows Rust environment and tools
+      id: tools
       shell: pwsh
       env:
+        INSTALL_WIX: ${{ inputs.install-wix }}
+        INSTALL_INVENTORY: ${{ inputs.install-inventory }}
+        INSTALL_WORKFLOW_LINT: ${{ inputs.install-workflow-lint }}
         INSTALL_NSH: ${{ inputs.install-nsh }}
       # Writes only runner-owned paths and constants (never untrusted event input).
       run: | # zizmor: ignore[github-env]
@@ -36,7 +62,6 @@ runs:
         $rustupHome = if ($env:RUSTUP_HOME) { $env:RUSTUP_HOME } else { Join-Path $env:USERPROFILE '.rustup' }
         $cargoBin = Join-Path $cargoHome 'bin'
         $forgeStore = Join-Path $env:RUNNER_TEMP 'forge-store'
-        $toolsDir = Join-Path $env:RUNNER_TEMP 'forge-tools'
         New-Item -ItemType Directory -Force -Path $cargoBin, (Join-Path $cargoHome 'registry/cache'), (Join-Path $cargoHome 'registry/index'), $forgeStore | Out-Null
 
         $excludePaths = @($env:GITHUB_WORKSPACE, $cargoHome, $rustupHome)
@@ -47,72 +72,47 @@ runs:
           $excludePaths += $env:RUNNER_TEMP
         }
 
-        $defenderPs = [powershell]::Create()
-        [void]$defenderPs.AddScript({
+        $defender = Start-ThreadJob -ArgumentList (,$excludePaths) -ScriptBlock {
           param([string[]]$paths)
           $ErrorActionPreference = 'Stop'
           Add-MpPreference -ExclusionPath $paths
-        }).AddArgument($excludePaths)
-        $defenderHandle = $defenderPs.BeginInvoke()
-
-        $nshPs = $null
-        $nshHandle = $null
-        if ($env:INSTALL_NSH -eq 'true') {
-          $nshPs = [powershell]::Create()
-          [void]$nshPs.AddScript({
-            param([string]$runnerTemp)
-            $ErrorActionPreference = 'Stop'
-            $archive = Join-Path $runnerTemp 'nsh-windows-x86_64.zip'
-            Invoke-WebRequest 'https://github.com/longbridge/nsh/releases/download/v0.10.1/nsh-windows-x86_64.zip' -OutFile $archive
-            if ((Get-FileHash -LiteralPath $archive).Hash -ne '85f8fd4be215834b92863a0fe882bab6fd4a35873017730331e6d3f253d0b896') {
-              throw 'Native Shell archive checksum mismatch'
-            }
-            [System.IO.Compression.ZipFile]::ExtractToDirectory($archive, $runnerTemp)
-            Remove-Item -LiteralPath $archive -Force -ErrorAction SilentlyContinue
-          }).AddArgument($env:RUNNER_TEMP)
-          $nshHandle = $nshPs.BeginInvoke()
         }
-
-        try {
-          $forgeHome = [string](& "$env:GITHUB_WORKSPACE/scripts/install-forge.ps1" -ToolsDir $toolsDir | Select-Object -Last 1)
-          $forgeHome = $forgeHome.Trim()
-          if ([string]::IsNullOrWhiteSpace($forgeHome) -or $forgeHome -match "[\r\n]") {
-            throw 'Forge installer returned an invalid path'
-          }
-          if (-not (Test-Path -LiteralPath (Join-Path $forgeHome 'bin/forge.exe'))) {
-            throw "Forge executable was not installed at $forgeHome"
-          }
-
-          [void]$defenderPs.EndInvoke($defenderHandle)
-          if ($defenderPs.HadErrors) {
-            throw ($defenderPs.Streams.Error | Out-String)
-          }
-          if ($null -ne $nshPs) {
-            [void]$nshPs.EndInvoke($nshHandle)
-            if ($nshPs.HadErrors) {
-              throw ($nshPs.Streams.Error | Out-String)
-            }
-          }
-        } finally {
-          $defenderPs.Dispose()
-          if ($null -ne $nshPs) { $nshPs.Dispose() }
+        $rust = Start-ThreadJob -ArgumentList $env:GITHUB_WORKSPACE -ScriptBlock {
+          param($workspace)
+          $ErrorActionPreference = 'Stop'
+          & "$workspace/xtask/rust-toolchain.ps1"
         }
+        $install = @{
+          ToolsDir = $env:RUNNER_TEMP
+          Nsh = $env:INSTALL_NSH -eq 'true'
+          Wix = $env:INSTALL_WIX -eq 'true'
+          Inventory = $env:INSTALL_INVENTORY -eq 'true'
+          WorkflowLint = $env:INSTALL_WORKFLOW_LINT -eq 'true'
+        }
+        $tools = & "$env:GITHUB_WORKSPACE/scripts/install-windows-tools.ps1" @install
+        $defender | Receive-Job -Wait -AutoRemoveJob -ErrorAction Stop
 
+        $channel = $rust | Receive-Job -Wait -AutoRemoveJob -ErrorAction Stop
+        "CAIRN_RUST_CHANNEL=$channel" >> $env:GITHUB_ENV
+        foreach ($name in 'AR_x86_64_pc_windows_msvc', 'ARFLAGS_x86_64_pc_windows_msvc') {
+          $value = [Environment]::GetEnvironmentVariable($name)
+          if ($value) { "$name=$value" >> $env:GITHUB_ENV }
+        }
+        "image=$env:ImageVersion" >> $env:GITHUB_OUTPUT
         "CARGO_HOME=$cargoHome" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
         "RUSTUP_HOME=$rustupHome" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
-        "FORGE_HOME=$forgeHome" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
+        "FORGE_HOME=$($tools.ForgeHome)" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
         "FORGE_STORE=$forgeStore" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
         $cargoBin | Out-File -FilePath $env:GITHUB_PATH -Encoding utf8 -Append
-        Join-Path $forgeHome 'bin' | Out-File -FilePath $env:GITHUB_PATH -Encoding utf8 -Append
-        if ($env:INSTALL_NSH -eq 'true') {
-          Join-Path $env:RUNNER_TEMP 'nsh/bin' | Add-Content -LiteralPath $env:GITHUB_PATH
-        }
-    - name: Install cargo-nextest
-      if: inputs.install-nextest == 'true'
-      uses: taiki-e/install-action@796b71f44efba433c90f3fb578eeb2fc2e0c364c
+        $tools.Bin | Add-Content -LiteralPath $env:GITHUB_PATH
+    - name: Restore Forge compiler identity
+      id: compiler
+      uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9
       with:
-        tool: cargo-nextest
+        path: ${{ env.FORGE_HOME }}/cache/toolchain-*
+        key: forge-toolchain-windows-${{ steps.tools.outputs.image }}-${{ hashFiles('rust-toolchain.toml', 'forge-toolchain.toml') }}
     - name: Restore Forge L1 store and Cargo registry
+      id: restore
       if: inputs.cache-lineage != ''
       uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9
       with:
@@ -124,3 +124,21 @@ runs:
         restore-keys: |
           forge-l1-${{ inputs.cache-lineage }}-win-x64-${{ hashFiles('rust-toolchain.toml', 'forge-toolchain.toml', '.cargo/config.toml', 'desktop/.cargo/config.toml') }}-${{ hashFiles('Cargo.lock', 'xtask/nsh.lock') }}-
           forge-l1-${{ inputs.cache-lineage }}-win-x64-${{ hashFiles('rust-toolchain.toml', 'forge-toolchain.toml', '.cargo/config.toml', 'desktop/.cargo/config.toml') }}-
+    - name: Record the restored cache on main
+      id: snapshot
+      if: github.ref == 'refs/heads/main' && inputs.cache-lineage != ''
+      shell: pwsh
+      env:
+        LINEAGE: ${{ inputs.cache-lineage }}
+        PRIMARY: ${{ steps.restore.outputs.cache-primary-key }}
+        MATCHED: ${{ steps.restore.outputs.cache-matched-key }}
+      run: |
+        $budgets = Get-Content -Raw xtask/forge-cache-budgets.json | ConvertFrom-Json -AsHashtable
+        if (!$budgets.Contains($env:LINEAGE)) { throw "Unknown Forge cache lineage $env:LINEAGE" }
+        "max-size=$($budgets[$env:LINEAGE])" >> $env:GITHUB_OUTPUT
+        $prefix = $env:PRIMARY -replace '-main$', '-'
+        "prefix=$prefix" >> $env:GITHUB_OUTPUT
+        if ($env:MATCHED -and $env:MATCHED.StartsWith($prefix)) {
+          $inventory = & ./.github/actions/save-forge-cache/inventory.ps1
+          "inventory=$inventory" >> $env:GITHUB_OUTPUT
+        }

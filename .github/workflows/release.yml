@@ -134,14 +134,12 @@ jobs:
       - uses: ./.github/actions/setup-windows-rust # zizmor: ignore[self-repository]
         with:
           install-nsh: "true"
+          install-wix: "true"
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
         with:
           pattern: release-*
           merge-multiple: true
           path: target/package-input
-      - uses: ./.github/actions/setup-wix # zizmor: ignore[self-repository]
-        with:
-          cache-save: "false"
       - name: Build and verify release
         shell: pwsh
         timeout-minutes: 2

@@ -502,6 +502,7 @@ dependencies = [
 name = "cairn-host"
 version = "0.1.4"
 dependencies = [
+ "find-msvc-tools",
  "nsh-base",
  "nsh-core",
  "nsh-engine",
@@ -5066,6 +5067,7 @@ dependencies = [
  "cairn-setup",
  "clap",
  "filetime",
+ "find-msvc-tools",
  "httpdate",
  "md-5",
  "proc-macro2",

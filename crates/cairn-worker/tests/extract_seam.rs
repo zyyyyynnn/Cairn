@@ -6,6 +6,9 @@
 
 // See docs/engineering/testing.md#二进制夹具偏移
 
+#[path = "../../cairn-shared/test_worker.rs"]
+mod test_worker;
+
 use cairn_core::property_store::{RecordPropertyData, SourceId};
 use cairn_protocol::{PropertyExtractResult, PropertyExtractTask, PropertyExtraction};
 use cairn_worker::property_extract::{extract_file_properties, parse_properties_from_bytes};
@@ -289,7 +292,7 @@ fn real_worker_binary_extracts_properties_batch() {
         }
     }
 
-    let status = std::process::Command::new(env!("CARGO_BIN_EXE_CairnWorker"))
+    let status = std::process::Command::new(test_worker::executable())
         .arg("--extract-properties")
         .arg("--batch")
         .arg(&batch_path)

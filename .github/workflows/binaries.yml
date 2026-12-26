@@ -6,6 +6,12 @@ on:
       ref:
         type: string
         required: true
+      smoke:
+        type: boolean
+        default: false
+    outputs:
+      verified:
+        value: ${{ jobs.build.outputs.verified }}
     secrets:
       FORGE_STORE_S3_BUCKET:
         required: false
@@ -23,6 +29,8 @@ permissions:
 
 jobs:
   build:
+    outputs:
+      verified: ${{ steps.package.outputs.verified }}
     permissions:
       contents: read
       actions: read
@@ -39,15 +47,17 @@ jobs:
         with:
           ref: ${{ inputs.ref }}
           persist-credentials: false
-          fetch-depth: 2
-      - uses: ./.github/actions/setup-windows-rust # zizmor: ignore[self-repository]
+      - id: rust
+        uses: ./.github/actions/setup-windows-rust # zizmor: ignore[self-repository]
         with:
+          install-wix: ${{ inputs.smoke && matrix.group == 'desktop' }}
           cache-lineage: release-${{ matrix.group }}
       - name: Build optimized programs
         id: binaries
         env:
+          CAIRN_ENGINE_ARTIFACT: ${{ inputs.smoke && matrix.group == 'desktop' && 'release-engine' || '' }}
           CAIRN_BUNDLE_ARTIFACT: ${{ matrix.group == 'desktop' && 'desktop-bytecode' || '' }}
-          CAIRN_BUNDLE_TOKEN: ${{ matrix.group == 'desktop' && github.token || '' }}
+          CAIRN_ARTIFACT_TOKEN: ${{ matrix.group == 'desktop' && github.token || '' }}
           FORGE_STORE_S3_BUCKET: ${{ secrets.FORGE_STORE_S3_BUCKET }}
           FORGE_STORE_S3_ENDPOINT: ${{ secrets.FORGE_STORE_S3_ENDPOINT }}
           FORGE_STORE_S3_ACCESS_KEY_ID: ${{ secrets.FORGE_STORE_S3_ACCESS_KEY_ID }}
@@ -63,9 +73,22 @@ jobs:
           compression-level: 1
           retention-days: 1
           if-no-files-found: error
+      - name: Package and verify the release
+        id: package
+        if: inputs.smoke && matrix.group == 'desktop'
+        timeout-minutes: 2
+        shell: pwsh
+        env:
+          CAIRN_MSI_COMPRESSION: none
+          BIN_DIR: ${{ steps.binaries.outputs.package-input }}
+        run: |
+          & "$env:BIN_DIR/CairnXtask.exe" ci-release --smoke --bin-dir $env:BIN_DIR
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          "verified=true" >> $env:GITHUB_OUTPUT
       - name: Save Forge L1 cache
         if: success() && github.ref == 'refs/heads/main'
         uses: ./.github/actions/save-forge-cache # zizmor: ignore[self-repository]
         with:
-          cache-lineage: release-${{ matrix.group }}
-          max-size: ${{ matrix.group == 'desktop' && '2200M' || '1100M' }}
+          cache-prefix: ${{ steps.rust.outputs.cache-prefix }}
+          restored-inventory: ${{ steps.rust.outputs.restored-inventory }}
+          max-size: ${{ steps.rust.outputs.max-size }}
