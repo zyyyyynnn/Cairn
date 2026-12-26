@@ -96,20 +96,20 @@ jobs:
           persist-credentials: false
       - name: Restore native NSH hosts
         id: host
-        if: matrix.lineage == 'dev-ui'
+        if: matrix.host != ''
         uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9
         with:
           path: &host-paths |
             desktop/.nsh/rust/.built
             desktop/target/debug/nsh-app-*-describe.exe
-            desktop/target/debug/nsh-app-*-${{ matrix.stage == 'windows' && 'windows-host' || 'test' }}.exe
+            desktop/target/debug/nsh-app-*-${{ matrix.host }}.exe
           key: nsh-host-${{ matrix.stage }}-${{ hashFiles('rust-toolchain.toml', 'forge-toolchain.toml', '.cargo/config.toml', 'desktop/.cargo/config.toml', 'Cargo.toml', 'Cargo.lock', 'xtask/nsh.lock', 'xtask/src/nsh_hosts.rs', 'crates/**', 'desktop/ext/**', 'desktop/nsh.json') }}
       - id: rust
         uses: ./.github/actions/setup-windows-rust # zizmor: ignore[self-repository]
         with:
           install-workflow-lint: ${{ matrix.stage == 'engine-quality' || matrix.stage == 'automation' }}
           install-inventory: ${{ matrix.inventory == true }}
-          install-nsh: ${{ matrix.stage == 'headless' || matrix.stage == 'windows' || matrix.stage == 'bindings' }}
+          install-nsh: ${{ matrix.host != '' || matrix.stage == 'bindings' }}
           cache-lineage: ${{ steps.host.outputs.cache-hit == 'true' && 'dev-ui-tools' || matrix.lineage }}
       - name: Verify
         env:
@@ -130,7 +130,7 @@ jobs:
           path: target/reports/${{ matrix.stage }}.*
           if-no-files-found: ignore
       - name: Publish rebuilt NSH hosts
-        if: github.ref == 'refs/heads/main' && matrix.lineage == 'dev-ui' && steps.host.outputs.cache-hit != 'true'
+        if: github.ref == 'refs/heads/main' && matrix.host != '' && steps.host.outputs.cache-hit != 'true'
         uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9
         with:
           path: *host-paths
@@ -142,7 +142,7 @@ jobs:
           path: ${{ env.FORGE_HOME }}/cache/toolchain-*
           key: ${{ steps.rust.outputs.compiler-key }}
       - name: Save Forge L1 cache
-        if: success() && github.ref == 'refs/heads/main' && matrix.save == true
+        if: success() && github.ref == 'refs/heads/main' && (matrix.publish == 'always' || (matrix.publish == 'rebuilt' && steps.host.outputs.cache-hit != 'true'))
         uses: ./.github/actions/save-forge-cache # zizmor: ignore[self-repository]
         with:
           cache-prefix: ${{ steps.rust.outputs.cache-prefix }}

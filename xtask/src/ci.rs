@@ -295,10 +295,14 @@ pub(crate) fn build(
             .filter(|name| !name.is_empty()),
     ) {
         let input = target.join("package-input");
-        artifacts::prepare_while(
-            |cancelled| artifacts::receive(&input, &name, cancelled),
-            compile,
-        )?;
+        std::thread::scope(|scope| {
+            let wix = scope.spawn(|| install_wix(workspace, &target));
+            artifacts::prepare_while(
+                |cancelled| artifacts::receive(&input, &name, cancelled),
+                compile,
+            )?;
+            wix.join().map_err(|_| "WiX installer thread panicked")?
+        })?;
         artifacts::stage_programs(&dir, &input)?;
         output("package-input", &input.display().to_string())?;
     } else {
@@ -311,6 +315,27 @@ pub(crate) fn build(
     }
     report_store(workspace)?;
     output("directory", &dir.display().to_string())
+}
+
+fn install_wix(workspace: &Path, target: &Path) -> Result<(), String> {
+    let tools = target.join("tools");
+    let mut cmd = Command::new("pwsh");
+    cmd.current_dir(workspace)
+        .args([
+            "-NoProfile",
+            "-File",
+            "scripts/install-wix.ps1",
+            "-ToolsDir",
+        ])
+        .arg(&tools)
+        .env_remove("CAIRN_ARTIFACT_TOKEN");
+    for (key, _) in env::vars_os() {
+        if key.to_string_lossy().starts_with("FORGE_STORE_S3_") {
+            cmd.env_remove(key);
+        }
+    }
+    run(&mut cmd)?;
+    output("wix", &tools.join("wix/wix.exe").display().to_string())
 }
 
 fn output(name: &str, value: &str) -> Result<(), String> {
@@ -426,7 +451,17 @@ mod tests {
                     $stages = ($quality + $tests + $desktop).stage -join ','
                     if (($tests.Count -gt 0) -ne ($plan[0] -eq 'rust=true')) { throw "Rust plan mismatch" }
                     if ($tests.stage -match '^(ui|windows|headless)$') { throw "UI blocks Rust inventory comparison" }
-                    if ($desktop.Count -and @($desktop | Where-Object save).Count -ne 1) { throw "Expected one UI cache publisher" }
+                    if ($desktop.Count) {
+                        $hosts = @($desktop | Where-Object host)
+                        if (($hosts.host -join ',') -cne 'test,windows-host') { throw "Missing UI host" }
+                        if (@($hosts | Where-Object publish -eq 'always').Count -ne 1) { throw "Expected one UI tool cache publisher" }
+                        if (@($hosts | Where-Object publish -eq 'rebuilt').Count -ne 1) { throw "Missing cold UI publisher" }
+                        if (($hosts.lineage | Sort-Object -Unique).Count -ne 2) { throw "Host graphs share a cache" }
+                        foreach ($target in $hosts) {
+                            $warm = & ./changes.ps1 -Warmup "nsh-$($target.stage)"
+                            if ($warm -cnotcontains "lineage=$($target.lineage)") { throw "Warmup and CI disagree" }
+                        }
+                    }
                     if ($stages -cne $expected) { throw "$files produced $stages" }
                 }
                 $full = 'engine-quality,desktop-quality,engine,desktop,headless,windows'

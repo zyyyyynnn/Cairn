@@ -3,7 +3,7 @@
 // SPDX-License-Identifier: Apache-2.0
 
 use crate::ci::{self, Binaries};
-use crate::{nsh_hosts, run, test_groups::Suite};
+use crate::{nsh_hosts, test_groups::Suite};
 use clap::ValueEnum;
 use std::path::Path;
 use std::process::Command;
@@ -17,7 +17,8 @@ pub(crate) enum Workload {
     QualityEngine,
     NshBindings,
     NshBytecode,
-    NshUi,
+    NshHeadless,
+    NshWindows,
     ReleaseEngine,
     ReleaseDesktop,
 }
@@ -27,15 +28,8 @@ impl Workload {
         crate::forge::Store::Configure.run(workspace)?;
         let before = remote_activity(workspace)?;
         match self {
-            Self::NshUi => {
-                let desktop = workspace.join("desktop");
-                nsh_hosts::prepare(&desktop, "rust")?;
-                let mut cmd = Command::new("nsh");
-                nsh_hosts::Hosts::All.configure(&mut cmd)?;
-                run(cmd
-                    .current_dir(&desktop)
-                    .args(["test", "tests/model/surfaces.test.tsx"]))?;
-            }
+            Self::NshHeadless => ci::verify(workspace, ci::Stage::Headless)?,
+            Self::NshWindows => ci::verify(workspace, ci::Stage::Windows)?,
             Self::NshBytecode => {
                 ci::bundles::compile(workspace, &workspace.join("desktop/.nsh/out"))?
             }

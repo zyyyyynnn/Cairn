@@ -50,7 +50,6 @@ jobs:
       - id: rust
         uses: ./.github/actions/setup-windows-rust # zizmor: ignore[self-repository]
         with:
-          install-wix: ${{ inputs.smoke && matrix.group == 'desktop' }}
           cache-lineage: release-${{ matrix.group }}
       - name: Build optimized programs
         id: binaries
@@ -81,6 +80,7 @@ jobs:
         env:
           CAIRN_MSI_COMPRESSION: none
           BIN_DIR: ${{ steps.binaries.outputs.package-input }}
+          CAIRN_WIX: ${{ steps.binaries.outputs.wix }}
         run: |
           & "$env:BIN_DIR/CairnXtask.exe" ci-release --smoke --bin-dir $env:BIN_DIR
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
