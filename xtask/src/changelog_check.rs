@@ -2,10 +2,6 @@
 // Copyright (c) 2026 Cairn Contributors
 // SPDX-License-Identifier: Apache-2.0
 
-//! Changelog governance gate: requires a root `CHANGELOG.md` with `## Unreleased` at the top,
-//! canonical `###` category names in fixed order, no `#<num>` PR/Issue references, and MSI-valid
-//! `## [X.Y.Z] - YYYY-MM-DD` release headers in strictly descending order.
-
 use std::fs;
 use std::path::Path;
 

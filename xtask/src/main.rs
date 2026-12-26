@@ -32,8 +32,6 @@ mod hygiene_check;
 mod i18n_check;
 mod nsh_hosts;
 #[cfg(feature = "gates")]
-mod release_version;
-#[cfg(feature = "gates")]
 mod size_check;
 mod test_groups;
 #[cfg(feature = "gates")]
@@ -95,11 +93,7 @@ enum Commands {
     /// Compile desktop bytecode for the current build
     CiBundles,
     /// Build a group of optimized binaries for packaging
-    CiBuild {
-        group: ci::Binaries,
-        #[arg(long)]
-        benchmark: bool,
-    },
+    CiBuild { group: ci::Binaries },
     #[cfg(feature = "package")]
     /// Build and package the release
     CiRelease {
@@ -111,13 +105,13 @@ enum Commands {
     },
     /// Inspect the packaged release and exercise the installed programs
     SmokeRelease,
-    /// Run all fast repository gates (check-i18n, check-size, check-tests, check-comments, check-docs, check-hygiene, version governance, check-changelog)
+    /// Run the fast repository checks.
     #[cfg(feature = "gates")]
     Check {
         /// The workspace root to check.
         #[arg(default_value = ".")]
         workspace: PathBuf,
-        /// Only run documentation links, repository hygiene, and version gates (for docs-only changes).
+        /// Run the checks required for documentation-only changes.
         #[arg(long, default_value_t = false)]
         docs_only: bool,
         /// Stop after the first failed gate.
@@ -169,9 +163,6 @@ enum Commands {
         #[arg(default_value = ".")]
         workspace: PathBuf,
     },
-    /// Align the workspace and NSH package versions and validate the release notes
-    #[cfg(feature = "gates")]
-    PrepareReleaseVersion { version: String },
     /// Check CHANGELOG.md structure, category ordering, MSI versions, and reference hygiene
     #[cfg(feature = "gates")]
     CheckChangelog {
@@ -243,7 +234,7 @@ struct Gate {
     name: &'static str,
     docs_only: bool,
     needs_inventory: bool,
-    repro: &'static str,
+    command: &'static str,
     run: fn(&Path, &gate_common::WorkspaceInventory) -> Result<String, String>,
 }
 
@@ -276,7 +267,7 @@ const GATE_I18N: Gate = Gate {
     name: "i18n",
     docs_only: false,
     needs_inventory: true,
-    repro: "cargo xtask check-i18n",
+    command: "check-i18n",
     run: i18n_check::check_i18n_with_inventory,
 };
 #[cfg(feature = "gates")]
@@ -284,7 +275,7 @@ const GATE_SIZE: Gate = Gate {
     name: "size",
     docs_only: false,
     needs_inventory: true,
-    repro: "cargo xtask check-size",
+    command: "check-size",
     run: size_check::check_size_with_inventory,
 };
 #[cfg(feature = "gates")]
@@ -292,7 +283,7 @@ const GATE_TESTS: Gate = Gate {
     name: "tests",
     docs_only: false,
     needs_inventory: true,
-    repro: "cargo xtask check-tests",
+    command: "check-tests",
     run: tests_gate::check_tests_with_inventory,
 };
 #[cfg(feature = "gates")]
@@ -300,7 +291,7 @@ const GATE_COMMENTS: Gate = Gate {
     name: "comments",
     docs_only: false,
     needs_inventory: true,
-    repro: "cargo xtask check-comments",
+    command: "check-comments",
     run: comment_check::check_comments_with_inventory,
 };
 #[cfg(feature = "gates")]
@@ -308,7 +299,7 @@ const GATE_DOCS: Gate = Gate {
     name: "docs",
     docs_only: true,
     needs_inventory: false,
-    repro: "cargo xtask check-docs",
+    command: "check-docs",
     run: docs_gate,
 };
 #[cfg(feature = "gates")]
@@ -316,7 +307,7 @@ const GATE_HYGIENE: Gate = Gate {
     name: "hygiene",
     docs_only: true,
     needs_inventory: true,
-    repro: "cargo xtask check-hygiene",
+    command: "check-hygiene",
     run: hygiene_check::check_hygiene_with_inventory,
 };
 #[cfg(feature = "gates")]
@@ -324,7 +315,7 @@ const GATE_VERSION: Gate = Gate {
     name: "version",
     docs_only: true,
     needs_inventory: false,
-    repro: "cargo xtask check-hygiene",
+    command: "check-hygiene",
     run: version_gate,
 };
 #[cfg(feature = "gates")]
@@ -332,7 +323,7 @@ const GATE_CHANGELOG: Gate = Gate {
     name: "changelog",
     docs_only: true,
     needs_inventory: false,
-    repro: "cargo xtask check-changelog",
+    command: "check-changelog",
     run: changelog_gate,
 };
 
@@ -415,13 +406,14 @@ fn gate_record(
     elapsed: std::time::Duration,
     outcome: Result<String, String>,
 ) -> StepRecord {
+    let repro = Some(format!("./scripts/xtask.ps1 {}", gate.command));
     match outcome {
         Ok(summary) => StepRecord {
             name: gate.name.to_string(),
             status: StepStatus::Pass,
             elapsed,
             summary,
-            repro: Some(gate.repro.to_string()),
+            repro,
             error: None,
         },
         Err(raw_error) => {
@@ -432,7 +424,7 @@ fn gate_record(
                 status: StepStatus::Fail,
                 elapsed,
                 summary,
-                repro: Some(gate.repro.to_string()),
+                repro,
                 error: Some(error),
             }
         }
@@ -536,12 +528,7 @@ fn gates_table(workspace: &Path, mode: OutputMode) -> Result<String, String> {
         .to_string())
 }
 #[cfg(feature = "gates")]
-fn run_gate_command(
-    workspace: &Path,
-    mode: OutputMode,
-    command: &str,
-    selected: &[&Gate],
-) -> ExitCode {
+fn run_gate_command(workspace: &Path, mode: OutputMode, selected: &[&Gate]) -> ExitCode {
     let (inventory, collect_error) = if selected.iter().any(|gate| gate.needs_inventory) {
         match gate_common::WorkspaceInventory::collect(workspace) {
             Ok(inventory) => (inventory, None),
@@ -568,7 +555,12 @@ fn run_gate_command(
     if failures.is_empty() {
         ExitCode::SUCCESS
     } else {
-        finish_standalone(mode, command, Some(workspace), Err(failures.join("\n\n")))
+        finish_standalone(
+            mode,
+            selected[0].command,
+            Some(workspace),
+            Err(failures.join("\n\n")),
+        )
     }
 }
 
@@ -622,12 +614,9 @@ fn main() -> ExitCode {
         Commands::CiBundles => {
             finish_standalone(mode, "ci-bundles", Some(root), ci::bundles::publish(root))
         }
-        Commands::CiBuild { group, benchmark } => finish_standalone(
-            mode,
-            "ci-build",
-            Some(root),
-            ci::build(root, Some(group), benchmark),
-        ),
+        Commands::CiBuild { group } => {
+            finish_standalone(mode, "ci-build", Some(root), ci::build(root, Some(group)))
+        }
         #[cfg(feature = "package")]
         Commands::CiRelease { smoke, bin_dir } => finish_standalone(
             mode,
@@ -641,15 +630,6 @@ fn main() -> ExitCode {
             Some(root),
             ci::smoke_release(root, &xtask::target_dir(root).join("release")),
         ),
-        #[cfg(feature = "gates")]
-        Commands::PrepareReleaseVersion { version } => {
-            let result = release_version::sync(root, &version).and_then(|()| {
-                run_check(root, true, false)
-                    .then_some(())
-                    .ok_or_else(|| "release documentation gates failed".to_owned())
-            });
-            finish_standalone(mode, "prepare-release-version", Some(root), result)
-        }
         #[cfg(feature = "gates")]
         Commands::Check {
             workspace,
@@ -671,35 +651,24 @@ fn main() -> ExitCode {
             }
         }
         #[cfg(feature = "gates")]
-        Commands::CheckI18n { workspace } => {
-            run_gate_command(&workspace, mode, "check-i18n", &[&GATE_I18N])
-        }
+        Commands::CheckI18n { workspace } => run_gate_command(&workspace, mode, &[&GATE_I18N]),
         #[cfg(feature = "gates")]
-        Commands::CheckDocs { workspace } => {
-            run_gate_command(&workspace, mode, "check-docs", &[&GATE_DOCS])
-        }
+        Commands::CheckDocs { workspace } => run_gate_command(&workspace, mode, &[&GATE_DOCS]),
         #[cfg(feature = "gates")]
-        Commands::CheckSize { workspace } => {
-            run_gate_command(&workspace, mode, "check-size", &[&GATE_SIZE])
-        }
+        Commands::CheckSize { workspace } => run_gate_command(&workspace, mode, &[&GATE_SIZE]),
         #[cfg(feature = "gates")]
-        Commands::CheckTests { workspace } => {
-            run_gate_command(&workspace, mode, "check-tests", &[&GATE_TESTS])
-        }
+        Commands::CheckTests { workspace } => run_gate_command(&workspace, mode, &[&GATE_TESTS]),
         #[cfg(feature = "gates")]
-        Commands::CheckHygiene { workspace } => run_gate_command(
-            &workspace,
-            mode,
-            "check-hygiene",
-            &[&GATE_HYGIENE, &GATE_VERSION],
-        ),
+        Commands::CheckHygiene { workspace } => {
+            run_gate_command(&workspace, mode, &[&GATE_HYGIENE, &GATE_VERSION])
+        }
         #[cfg(feature = "gates")]
         Commands::CheckChangelog { workspace } => {
-            run_gate_command(&workspace, mode, "check-changelog", &[&GATE_CHANGELOG])
+            run_gate_command(&workspace, mode, &[&GATE_CHANGELOG])
         }
         #[cfg(feature = "gates")]
         Commands::CheckComments { workspace } => {
-            run_gate_command(&workspace, mode, "check-comments", &[&GATE_COMMENTS])
+            run_gate_command(&workspace, mode, &[&GATE_COMMENTS])
         }
         Commands::Forge(args) => finish_standalone(mode, "forge", Some(root), args.run(root)),
         #[cfg(feature = "cache")]

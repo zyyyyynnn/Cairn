@@ -79,8 +79,8 @@ impl Workload {
             Self::QualityDesktop => crate::verify::checks(workspace, Some(Suite::Desktop))?,
             Self::QualityEngine => crate::verify::checks(workspace, Some(Suite::Engine))?,
             Self::NshBindings => nsh_hosts::check(workspace)?,
-            Self::ReleaseEngine => ci::compile_binaries(workspace, Some(Binaries::Engine), true)?,
-            Self::ReleaseDesktop => ci::compile_binaries(workspace, Some(Binaries::Desktop), true)?,
+            Self::ReleaseEngine => ci::compile_binaries(workspace, Some(Binaries::Engine))?,
+            Self::ReleaseDesktop => ci::compile_binaries(workspace, Some(Binaries::Desktop))?,
         }
         let after = store_status(workspace)?;
         let stats = target.summary(&before, &after)?;

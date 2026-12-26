@@ -1,6 +1,5 @@
 [package]
 name = "cairn-setup"
-version.workspace = true
 edition.workspace = true
 authors.workspace = true
 license.workspace = true
@@ -12,6 +11,7 @@ path = "src/lib.rs"
 doctest = false
 
 [features]
+packaged = ["cairn-product/embedded"]
 default = []
 setup-preview = ["gui"]
 gui = [
@@ -22,6 +22,7 @@ gui = [
 ]
 
 [dependencies]
+cairn-product.workspace = true
 cairn-i18n = { workspace = true, optional = true }
 fluent-bundle = { workspace = true, optional = true }
 tracing = { workspace = true, optional = true }

@@ -46,14 +46,6 @@ fn main() {
         APP_ID,
         "desktop/nsh.json and crates/cairn-shared/identity.rs must name the same application"
     );
-    let version = env::var("CARGO_PKG_VERSION").expect("package version");
-    assert_eq!(
-        manifest["version"]
-            .as_str()
-            .expect("desktop application version"),
-        version,
-        "desktop/nsh.json version must match the workspace version"
-    );
     assert!(
         manifest["build"].is_number(),
         "desktop/nsh.json must declare the shipped build number"

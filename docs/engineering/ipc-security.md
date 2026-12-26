@@ -17,7 +17,7 @@ Worker 令牌从服务令牌派生并剥离除遍历通知外的全部特权（�
 
 ## 3. 授权与协议
 
-- **令牌鉴权**：身份严格由管道客户端 OS access token 推导（`CheckTokenMembership` 计入禁用与 deny-only 组）；`pid` 仅用于日志，`client_protocol_version` 仅用于协商。Windows 上无法识别身份的连接直接断开；`ImpersonateNamedPipeClient` 到 `RevertToSelf` 之间无 `.await`，防止跨线程泄漏模拟态。
+- **令牌鉴权**：服务根据管道客户端的访问令牌鉴权，以 `CheckTokenMembership` 返回的成员标志判定特权身份。组数与 `pid` 仅用于诊断，`client_protocol_version` 用于协商。Windows 上无法识别身份的连接直接断开；`ImpersonateNamedPipeClient` 到 `RevertToSelf` 之间无 `.await`，防止跨线程泄漏模拟态。
 - **策略生效与限流**：`Hello` 与 `Cancel` 始终允许；`admin_only_query` 仅管理员可改，既有连接的每次请求均重新鉴权。连接数与重请求并发由信号量限制，查询采用游标分页并在释放卷读锁后读取状态摘要。
 - **协议版本**：帧头与 `Hello` 携带独立于产品版本的 `PROTOCOL_VERSION`，帧头版本在反序列化前校验；未握手、版本不匹配与未授权返回专用错误码。
 - **配置乐观并发**：`GetConfig` 返回进程内递增 revision（不落盘，重启归零）；`SetConfig` 须回送 `expected_revision`，在 `config_apply_lock` 内固定按**授权检查 → revision 比对（不符回 412 且不变更）→ 无变更判定**顺序执行：revision 相符且内容无变更为空操作（仅启动配置不可信且要求持久化时落盘，应用后钩子照常执行），实际变更才推进 revision、校验并原子落盘。

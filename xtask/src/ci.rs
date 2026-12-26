@@ -44,8 +44,21 @@ impl std::str::FromStr for Shard {
 
 #[cfg(feature = "desktop-tests")]
 impl Shard {
-    pub(crate) fn contains(self, offset: usize) -> bool {
-        offset % self.total == self.index - 1
+    pub(crate) fn select<T>(self, ordered: Vec<T>, weight: impl Fn(&T) -> u64) -> Vec<T> {
+        let mut loads = vec![0u64; self.total.min(ordered.len())];
+        ordered
+            .into_iter()
+            .filter(|file| {
+                let slot = loads
+                    .iter()
+                    .enumerate()
+                    .min_by_key(|(_, load)| **load)
+                    .unwrap()
+                    .0;
+                loads[slot] += weight(file);
+                slot + 1 == self.index
+            })
+            .collect()
     }
 }
 
@@ -274,15 +287,6 @@ pub(crate) enum Binaries {
 }
 
 impl Binaries {
-    fn select(self, cmd: &mut Command, benchmark: bool) {
-        for package in self.packages() {
-            cmd.args(["-p", package]);
-        }
-        if benchmark && matches!(self, Self::Engine) {
-            cmd.args(["-p", "xtask", "--features", "xtask/bench,xtask/package"]);
-        }
-    }
-
     fn packages(self) -> &'static [&'static str] {
         match self {
             Self::Engine => &["cairn-service", "cairn-worker", "cairn-cli"],
@@ -291,11 +295,7 @@ impl Binaries {
     }
 }
 
-pub(crate) fn compile_binaries(
-    workspace: &Path,
-    group: Option<Binaries>,
-    benchmark: bool,
-) -> Result<(), String> {
+pub(crate) fn compile_binaries(workspace: &Path, group: Option<Binaries>) -> Result<(), String> {
     let mut cmd = forge::command(workspace, "build")?;
     cmd.args(["--release", "--bins"]);
     forge::clear_dev_env(&mut cmd);
@@ -304,72 +304,33 @@ pub(crate) fn compile_binaries(
         None => &[Binaries::Engine, Binaries::Desktop],
     };
     for set in groups {
-        set.select(&mut cmd, benchmark);
+        for package in set.packages() {
+            cmd.args(["-p", package]);
+        }
     }
     match group {
-        Some(Binaries::Engine) => run(&mut cmd),
+        Some(Binaries::Engine) => {
+            run(cmd.args(["-p", "xtask", "--features", "xtask/bench,xtask/package"]))
+        }
         Some(Binaries::Desktop) | None => {
             bundles::with_bundles(workspace, |dir| run(cmd.env(nsh_bundle::DIRECTORY, dir)))
         }
     }
 }
 
-pub(crate) fn build(
-    workspace: &Path,
-    group: Option<Binaries>,
-    benchmark: bool,
-) -> Result<(), String> {
-    let target = xtask::target_dir(workspace);
-    let dir = target.join("release");
-    let compile = || compile_binaries(workspace, group, benchmark);
-    if let (Some(Binaries::Desktop), Some(name)) = (
-        group,
-        env::var("CAIRN_ENGINE_ARTIFACT")
-            .ok()
-            .filter(|name| !name.is_empty()),
-    ) {
-        let input = target.join("package-input");
-        std::thread::scope(|scope| {
-            let wix = scope.spawn(|| install_wix(workspace, &target));
-            artifacts::prepare_while(
-                |cancelled| artifacts::receive(&input, &name, cancelled),
-                compile,
-            )?;
-            wix.join().map_err(|_| "WiX installer thread panicked")?
-        })?;
-        artifacts::stage_programs(&dir, &input)?;
-        output("package-input", &input.display().to_string())?;
+pub(crate) fn build(workspace: &Path, group: Option<Binaries>) -> Result<(), String> {
+    let dir = xtask::target_dir(workspace).join("release");
+    let compile = || compile_binaries(workspace, group);
+    let engine = env::var("CAIRN_ENGINE_ARTIFACT")
+        .ok()
+        .filter(|name| !name.is_empty());
+    if let (Some(Binaries::Desktop), Some(name)) = (group, engine) {
+        artifacts::prepare_installer(workspace, &dir, &name, compile)?;
     } else {
         compile()?;
     }
-    if benchmark && !matches!(group, Some(Binaries::Desktop)) {
-        run(Command::new(dir.join("CairnXtask.exe"))
-            .current_dir(workspace)
-            .args(["bench-query", "--check"]))?;
-    }
     report_store(workspace)?;
     output("directory", &dir.display().to_string())
-}
-
-fn install_wix(workspace: &Path, target: &Path) -> Result<(), String> {
-    let tools = target.join("tools");
-    let mut cmd = Command::new("pwsh");
-    cmd.current_dir(workspace)
-        .args([
-            "-NoProfile",
-            "-File",
-            "scripts/install-wix.ps1",
-            "-ToolsDir",
-        ])
-        .arg(&tools)
-        .env_remove("CAIRN_ARTIFACT_TOKEN");
-    for (key, _) in env::vars_os() {
-        if key.to_string_lossy().starts_with("FORGE_STORE_S3_") {
-            cmd.env_remove(key);
-        }
-    }
-    run(&mut cmd)?;
-    output("wix", &tools.join("wix/wix.exe").display().to_string())
 }
 
 fn output(name: &str, value: &str) -> Result<(), String> {
@@ -392,7 +353,7 @@ pub(crate) fn release(workspace: &Path, smoke: bool, input: Option<&Path>) -> Re
     let bin_dir = if let Some(path) = input {
         workspace.join(path)
     } else {
-        build(workspace, None, false)?;
+        build(workspace, None)?;
         xtask::target_dir(workspace).join("release")
     };
     xtask::package::run_package_from(workspace, &workspace.join("dist"), &bin_dir, smoke)
@@ -470,6 +431,34 @@ impl Mutants {
 #[cfg(test)]
 mod tests {
     use std::process::Command;
+
+    #[test]
+    fn native_host_identity_tracks_dependencies_but_not_product_metadata() {
+        let dir = tempfile::tempdir().unwrap();
+        let output = Command::new("pwsh")
+            .current_dir(env!("CARGO_MANIFEST_DIR"))
+            .env("TEST_MANIFEST", dir.path().join("app.json"))
+            .args(["-NoProfile", "-Command", r#"
+                $ErrorActionPreference = 'Stop'
+                $app = Get-Content -Raw ../desktop/nsh.json | ConvertFrom-Json -AsHashtable
+                function Get-TestKey {
+                    ConvertTo-Json $app -Depth 100 | Set-Content -LiteralPath $env:TEST_MANIFEST
+                    & ./native-input.ps1 -AppManifest $env:TEST_MANIFEST
+                }
+                $initial = & ./native-input.ps1
+                $app.version = '8.7.6'
+                $app.build += 1
+                if ((Get-TestKey) -cne $initial) { throw 'Product metadata invalidated the host' }
+                $app.dependencies.Remove('cairn-native')
+                if ((Get-TestKey) -ceq $initial) { throw 'Changed native dependency reused the host' }
+            "#])
+            .output().expect("launch native input probe");
+        assert!(
+            output.status.success(),
+            "{}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+    }
 
     #[test]
     fn a_mixed_change_always_verifies_code() {

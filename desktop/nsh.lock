@@ -3,19 +3,19 @@
   "packages": [
     {
       "name": "cairn-maintenance",
-      "version": "0.1.4",
+      "version": "0.0.0",
       "path": "ext/cairn-maintenance",
       "module": "cairn-maintenance"
     },
     {
       "name": "cairn-native",
-      "version": "0.1.4",
+      "version": "0.0.0",
       "path": "ext/cairn-native",
       "module": "cairn-native"
     },
     {
       "name": "nsh-icon",
-      "version": "0.1.4",
+      "version": "0.0.0",
       "path": "ext/nsh-icon",
       "module": "nsh-icon"
     }

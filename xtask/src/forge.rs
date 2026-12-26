@@ -228,9 +228,7 @@ pub(crate) const TEST: &[&str] = &[
 ];
 
 pub(crate) fn clear_dev_env(command: &mut Command) {
-    command
-        .env_remove(crate::forge_env::DEV_RUSTFLAGS_ENV)
-        .env_remove(crate::forge_env::DEV_CODEGEN_THREADS_ENV);
+    command.env_remove(crate::forge_env::DEV_CODEGEN_THREADS_ENV);
 }
 
 pub(crate) fn command(workspace: &Path, action: &str) -> Result<Command, String> {
@@ -502,7 +500,10 @@ mod tests {
         assert_eq!(env("FORGE_LTO"), Some(OsStr::new("0")));
         assert_eq!(env("FORGE_TURBO"), Some(OsStr::new("1")));
         assert_eq!(env("FORGE_LINKER"), Some(OsStr::new("lld")));
-        assert_eq!(env(crate::forge_env::DEV_RUSTFLAGS_ENV), None);
+        assert!(
+            !cmd.get_envs()
+                .any(|(key, _)| key.to_string_lossy().ends_with("RUSTFLAGS"))
+        );
         assert_eq!(env(crate::forge_env::DEV_CODEGEN_THREADS_ENV), None);
         assert_eq!(env("FORGE_LAZY_LIBS"), None);
         assert_eq!(env("RUSTC_WRAPPER"), None);
@@ -550,9 +551,9 @@ mod tests {
         fn env<'a>(c: &'a Command, name: &str) -> Option<&'a OsStr> {
             c.get_envs().find(|(k, _)| *k == name).and_then(|(_, v)| v)
         }
-        assert_eq!(
-            env(&cmd, crate::forge_env::DEV_RUSTFLAGS_ENV),
-            Some(OsStr::new(crate::forge_env::DEV_RUSTFLAGS))
+        assert!(
+            !cmd.get_envs()
+                .any(|(key, _)| key.to_string_lossy().ends_with("RUSTFLAGS"))
         );
         assert_eq!(
             env(&cmd, crate::forge_env::DEV_CODEGEN_THREADS_ENV),
@@ -560,7 +561,6 @@ mod tests {
         );
         let optimized = run(&["test", "--release", "-p", "cairn-core"]).unwrap();
         assert!(optimized.get_args().any(|arg| arg == "--release"));
-        assert_eq!(env(&optimized, crate::forge_env::DEV_RUSTFLAGS_ENV), None);
         assert_eq!(
             env(&optimized, crate::forge_env::DEV_CODEGEN_THREADS_ENV),
             None

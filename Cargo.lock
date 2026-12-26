@@ -420,21 +420,23 @@ checksum = "776dfebd015e2d8732c684a2c71003674ccb49457b539b9e82151ba38e96dd7c"
 
 [[package]]
 name = "cairn-app"
-version = "0.1.4"
+version = "0.0.0"
 dependencies = [
  "cairn-desktop",
  "cairn-host",
  "cairn-native",
+ "cairn-product",
  "winresource",
 ]
 
 [[package]]
 name = "cairn-cli"
-version = "0.1.4"
+version = "0.0.0"
 dependencies = [
  "cairn-client",
  "cairn-core",
  "cairn-ntfs",
+ "cairn-product",
  "cairn-protocol",
  "clap",
  "csv",
@@ -480,10 +482,11 @@ dependencies = [
 
 [[package]]
 name = "cairn-desktop"
-version = "0.1.4"
+version = "0.0.0"
 dependencies = [
  "cairn-client",
  "cairn-core",
+ "cairn-product",
  "cairn-protocol",
  "nsh-updater",
  "semver",
@@ -500,7 +503,7 @@ dependencies = [
 
 [[package]]
 name = "cairn-host"
-version = "0.1.4"
+version = "0.0.0"
 dependencies = [
  "find-msvc-tools",
  "nsh-base",
@@ -523,15 +526,16 @@ dependencies = [
 
 [[package]]
 name = "cairn-install-guard"
-version = "0.1.4"
+version = "0.0.0"
 dependencies = [
+ "cairn-product",
  "cairn-setup",
  "winresource",
 ]
 
 [[package]]
 name = "cairn-maintenance"
-version = "0.1.4"
+version = "0.0.0"
 dependencies = [
  "cairn-setup",
  "nsh-core",
@@ -540,7 +544,7 @@ dependencies = [
 
 [[package]]
 name = "cairn-native"
-version = "0.1.4"
+version = "0.0.0"
 dependencies = [
  "cairn-client",
  "cairn-core",
@@ -564,6 +568,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "cairn-product"
+version = "0.0.0"
+dependencies = [
+ "serde_json",
+]
+
+[[package]]
 name = "cairn-protocol"
 version = "0.0.0"
 dependencies = [
@@ -577,11 +588,12 @@ dependencies = [
 
 [[package]]
 name = "cairn-service"
-version = "0.1.4"
+version = "0.0.0"
 dependencies = [
  "cairn-content",
  "cairn-core",
  "cairn-ntfs",
+ "cairn-product",
  "cairn-protocol",
  "clap",
  "crc32fast",
@@ -603,9 +615,10 @@ dependencies = [
 
 [[package]]
 name = "cairn-setup"
-version = "0.1.4"
+version = "0.0.0"
 dependencies = [
  "cairn-i18n",
+ "cairn-product",
  "crc32fast",
  "fluent-bundle",
  "sha2",
@@ -617,20 +630,22 @@ dependencies = [
 
 [[package]]
 name = "cairn-setup-bin"
-version = "0.1.4"
+version = "0.0.0"
 dependencies = [
  "cairn-host",
  "cairn-maintenance",
+ "cairn-product",
  "cairn-setup",
  "winresource",
 ]
 
 [[package]]
 name = "cairn-worker"
-version = "0.1.4"
+version = "0.0.0"
 dependencies = [
  "cairn-content",
  "cairn-core",
+ "cairn-product",
  "cairn-protocol",
  "chardetng",
  "clap",
@@ -2396,7 +2411,7 @@ checksum = "07faaa64dc50485fdee70a188b47499547191e13f98e140e8d4571a0c40f5840"
 
 [[package]]
 name = "nsh-icon"
-version = "0.1.4"
+version = "0.0.0"
 dependencies = [
  "nsh-core",
 ]

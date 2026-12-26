@@ -331,7 +331,7 @@ pub(crate) fn run(options: Options) -> bool {
             "{gate_count}/{gate_count} {} passed",
             plural(gate_count, "gate", "gates")
         ),
-        Some("cargo xtask check".to_string()),
+        Some("./scripts/xtask.ps1 check".to_string()),
         &gates_result,
     );
     if gates_result.is_err() && !keep_going {

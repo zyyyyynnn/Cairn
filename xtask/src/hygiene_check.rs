@@ -2,10 +2,6 @@
 // Copyright (c) 2026 Cairn Contributors
 // SPDX-License-Identifier: Apache-2.0
 
-//! Repository hygiene gate: enforces workspace lint inheritance, formatting settings,
-//! `#[ignore]` registry parity with `docs/engineering/testing.md`, and UI/product copy symbol
-//! restrictions across `.ftl` and product specifications.
-
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::fs;
 use std::path::Path;

@@ -10,22 +10,6 @@ use std::path::{Component, Path, PathBuf};
 
 use toml::Value;
 
-/// Only product packages inherit the release version. Private implementation
-/// crates omit it so Cargo preserves their identity across releases.
-pub fn product_member(manifest: &toml::Table) -> Result<Option<&str>, &'static str> {
-    let package = manifest.get("package").ok_or("missing package")?;
-    let name = package
-        .get("name")
-        .and_then(Value::as_str)
-        .ok_or("missing package name")?;
-    let inherited = |field: &Value| field.get("workspace").and_then(Value::as_bool) == Some(true);
-    match package.get("version") {
-        Some(version) if inherited(version) => Ok(Some(name)),
-        None if package.get("publish").is_some_and(inherited) => Ok(None),
-        _ => Err("inherit the workspace product version or omit it for a private package"),
-    }
-}
-
 pub fn normalize_path(path: &Path) -> PathBuf {
     let mut normalized = PathBuf::new();
     for component in path.components() {
@@ -202,12 +186,12 @@ pub fn read_toml(path: &Path) -> Result<toml::Table, String> {
         .map_err(|err| format!("{}: invalid TOML: {err}", path.display()))
 }
 
-/// Validates the workspace version accepted by MSI `ProductVersion`.
+/// Validates the product version accepted by MSI `ProductVersion`.
 pub fn msi_version(version: &str) -> Result<&str, String> {
     let parts: Vec<&str> = version.split('.').collect();
     if parts.len() != 3 {
         return Err(format!(
-            "workspace version `{version}` must be MAJOR.MINOR.PATCH numeric for MSI ProductVersion"
+            "product version `{version}` must be MAJOR.MINOR.PATCH numeric for MSI ProductVersion"
         ));
     }
     let mut values = [0u32; 3];
@@ -217,16 +201,16 @@ pub fn msi_version(version: &str) -> Result<&str, String> {
             || (part.len() > 1 && part.starts_with('0'))
         {
             return Err(format!(
-                "workspace version `{version}` must be MAJOR.MINOR.PATCH numeric without leading zeros"
+                "product version `{version}` must be MAJOR.MINOR.PATCH numeric without leading zeros"
             ));
         }
         values[index] = part
             .parse()
-            .map_err(|_| format!("workspace version `{version}` has an invalid component"))?;
+            .map_err(|_| format!("product version `{version}` has an invalid component"))?;
     }
     if values[0] > 255 || values[1] > 255 || values[2] > 65535 {
         return Err(format!(
-            "workspace version `{version}` exceeds MSI limits (major/minor <= 255, build <= 65535)"
+            "product version `{version}` exceeds MSI limits (major/minor <= 255, build <= 65535)"
         ));
     }
     Ok(version)
@@ -248,7 +232,7 @@ pub fn validate_release_tag(tag: Option<&str>, version: &str) -> Result<(), Stri
         let expected = format!("v{version}");
         if tag != expected {
             return Err(format!(
-                "release tag `{tag}` does not match workspace version `{version}` (expected `{expected}`)"
+                "release tag `{tag}` does not match product version `{version}` (expected `{expected}`)"
             ));
         }
     }
@@ -284,7 +268,7 @@ mod tests {
     }
 
     #[test]
-    fn release_tags_match_the_workspace_version() {
+    fn release_tags_match_the_product_version() {
         let version = text_version(&[1, 2, 3]);
         validate_release_tag(None, &version).expect("no tag");
         validate_release_tag(Some(&format!("v{version}")), &version).expect("matching tag");

@@ -69,33 +69,8 @@ $tests = @(
     }
 )
 
-function Get-NativeInputKey {
-    $root = Split-Path -Parent $PSScriptRoot
-    $hash = [Security.Cryptography.IncrementalHash]::CreateHash('SHA256')
-    function Add-NativeInput([string]$path) {
-        if ([IO.File]::GetAttributes($path) -band [IO.FileAttributes]::ReparsePoint) { throw "Unexpected native input link: $path" }
-        if ([IO.Directory]::Exists($path)) {
-            $entries = [IO.Directory]::GetFileSystemEntries($path)
-            # Match hashFiles on the Windows runners that publish these hosts.
-            [array]::Sort($entries, [StringComparer]::OrdinalIgnoreCase)
-            foreach ($entry in $entries) { Add-NativeInput $entry }
-        } else {
-            $hash.AppendData([Security.Cryptography.SHA256]::HashData([IO.File]::ReadAllBytes($path)))
-        }
-    }
-    try {
-        foreach ($item in 'rust-toolchain.toml','forge-toolchain.toml','.cargo/config.toml','desktop/.cargo/config.toml',
-                'Cargo.toml','Cargo.lock','xtask/nsh.lock','xtask/src/nsh_hosts.rs','crates','desktop/ext','desktop/nsh.json') {
-            Add-NativeInput (Join-Path $root $item)
-        }
-        [Convert]::ToHexString($hash.GetHashAndReset()).ToLowerInvariant()
-    } finally {
-        $hash.Dispose()
-    }
-}
-
 if ($ui -and $env:GITHUB_ACTIONS -and !$PSBoundParameters.ContainsKey('Paths')) {
-    $native = Get-NativeInputKey
+    $native = & "$PSScriptRoot/native-input.ps1"
     "native=$native"
     $key = "nsh-host-headless-$native"
     $uri = "$env:GITHUB_API_URL/repos/$env:GITHUB_REPOSITORY/actions/caches?key=$key&per_page=100"

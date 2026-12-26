@@ -18,4 +18,3 @@
 
 - **标题栏**（搜索与安装维护窗口）：`cairn-mark.svg` 矢量渲染，着色取主题前景色，与 Cormorant SemiBold 字标并列。
 - **关于面板**：`cairn-icon.svg` 矢量渲染。
-- **PE / 安装包**：`cairn.ico`。

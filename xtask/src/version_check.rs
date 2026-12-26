@@ -5,14 +5,10 @@
 use std::fs;
 use std::path::{Component, Path};
 
-use toml::{Table, Value};
-
 use crate::gate_common::normalize_rel;
 use xtask::versioning::{msi_version, read_toml};
 
 const PRODUCT_VERSION_ALLOWED_PATHS: &[&str] = &[
-    "Cargo.toml",
-    "Cargo.lock",
     "CHANGELOG.md",
     "desktop/nsh.json",
     "crates/cairn-desktop/tests/fixtures/signed-latest.json",
@@ -98,14 +94,29 @@ pub(crate) fn check_versions_summary(workspace: &Path) -> Result<String, String>
 }
 
 fn check_versions_inner(workspace: &Path) -> Result<(usize, String), String> {
-    let root = read_toml(&workspace.join("Cargo.toml"))?;
-    let version = workspace_version(&root)?;
-    msi_version(&version)?;
+    let path = workspace.join("desktop/nsh.json");
+    let bytes = fs::read(&path)
+        .map_err(|err| format!("desktop/nsh.json: cannot read updater manifest: {err}"))?;
+    let manifest: serde_json::Value =
+        serde_json::from_slice(&bytes).map_err(|err| format!("{}: {err}", path.display()))?;
+    let version = manifest["version"]
+        .as_str()
+        .ok_or("desktop/nsh.json: missing product version")?;
+    msi_version(version)?;
     let mut violations = Vec::new();
+    let root = read_toml(&workspace.join("Cargo.toml"))?;
+    if root
+        .get("workspace")
+        .and_then(|table| table.get("package"))
+        .and_then(|package| package.get("version"))
+        .is_some()
+    {
+        violations.push("Cargo.toml: keep the product version in desktop/nsh.json".into());
+    }
     let members = check_member_manifests(workspace, &mut violations)?;
-    let scanned = scan_version_literals(workspace, &version, &mut violations)?;
+    let scanned = scan_version_literals(workspace, version, &mut violations)?;
     check_registry(workspace, &mut violations)?;
-    check_updater_identity(workspace, &version, &mut violations)?;
+    check_updater_identity(workspace, &manifest, &mut violations)?;
 
     if !violations.is_empty() {
         return Err(format!(
@@ -123,16 +134,6 @@ fn check_versions_inner(workspace: &Path) -> Result<(usize, String), String> {
     ))
 }
 
-fn workspace_version(root: &Table) -> Result<String, String> {
-    root.get("workspace")
-        .and_then(|workspace| workspace.get("package"))
-        .and_then(|package| package.get("version"))
-        .and_then(Value::as_str)
-        .filter(|version| !version.trim().is_empty())
-        .map(str::to_string)
-        .ok_or_else(|| "Cargo.toml: missing `[workspace.package].version`".to_string())
-}
-
 fn check_member_manifests(workspace: &Path, violations: &mut Vec<String>) -> Result<usize, String> {
     let manifests = xtask::versioning::workspace_members(workspace)?;
     for manifest in &manifests {
@@ -142,17 +143,28 @@ fn check_member_manifests(workspace: &Path, violations: &mut Vec<String>) -> Res
             continue;
         }
         let doc = read_toml(manifest)?;
-        match xtask::versioning::product_member(&doc) {
-            Err(err) => violations.push(format!("{rel}: {err}")),
-            Ok(None)
-                if rel.starts_with("desktop/ext/")
-                    || manifest.with_file_name("build.rs").is_file() =>
-            {
+        let package = doc
+            .get("package")
+            .ok_or_else(|| format!("{rel}: missing package"))?;
+        let version = package.get("version");
+        if rel.starts_with("desktop/ext/") {
+            if version.and_then(toml::Value::as_str) != Some("0.0.0") {
                 violations.push(format!(
-                    "{rel}: NSH extensions and Windows product builds require the workspace version"
+                    "{rel}: NSH needs an explicit private package version of 0.0.0"
                 ));
             }
-            _ => {}
+        } else if version.is_some() {
+            violations.push(format!("{rel}: omit the private package version"));
+        }
+        if package
+            .get("publish")
+            .and_then(|field| field.get("workspace"))
+            .and_then(toml::Value::as_bool)
+            != Some(true)
+        {
+            violations.push(format!(
+                "{rel}: inherit the private workspace publish policy"
+            ));
         }
     }
     Ok(manifests.len())
@@ -225,7 +237,7 @@ fn scan_path(
     };
     if has_product_version(&text, version) {
         violations.push(format!(
-            "{rel}: product version `{version}` must live only in Cargo.toml, Cargo.lock, CHANGELOG.md, desktop/nsh.json, or the signed update fixture"
+            "{rel}: use desktop/nsh.json for product version `{version}`"
         ));
     }
     Ok(1usize)
@@ -364,23 +376,14 @@ fn parse_updater_identity(text: &str) -> Result<UpdaterIdentity, String> {
 
 fn check_updater_identity(
     workspace: &Path,
-    version: &str,
+    manifest: &serde_json::Value,
     violations: &mut Vec<String>,
 ) -> Result<(), String> {
-    let manifest_path = workspace.join("desktop/nsh.json");
     let identity_path = workspace.join("crates/cairn-shared/identity.rs");
-    if !manifest_path.is_file() {
-        violations.push("desktop/nsh.json: updater manifest is missing".to_string());
-        return Ok(());
-    }
     if !identity_path.is_file() {
         violations.push("crates/cairn-shared/identity.rs: updater identity is missing".to_string());
         return Ok(());
     }
-    let manifest_text = fs::read_to_string(&manifest_path)
-        .map_err(|err| format!("{}: {err}", manifest_path.display()))?;
-    let manifest: serde_json::Value = serde_json::from_str(&manifest_text)
-        .map_err(|err| format!("{}: {err}", manifest_path.display()))?;
     let identity_text = fs::read_to_string(&identity_path)
         .map_err(|err| format!("{}: {err}", identity_path.display()))?;
     let identity = match parse_updater_identity(&identity_text) {
@@ -392,11 +395,6 @@ fn check_updater_identity(
     };
     let rel = "desktop/nsh.json";
     let strings = |pointer: &str| manifest.pointer(pointer).and_then(|value| value.as_str());
-    if strings("/version") != Some(version) {
-        violations.push(format!(
-            "{rel}: updater version must match the workspace version `{version}`"
-        ));
-    }
     if manifest
         .pointer("/build")
         .and_then(serde_json::Value::as_u64)
@@ -581,15 +579,13 @@ mod tests {
         let temp = tempfile::tempdir().expect("tempdir");
         fs::write(
             temp.path().join("Cargo.toml"),
-            format!(
-                "[workspace]\nmembers = [\"crates/demo\"]\n[workspace.package]\nversion = \"{version}\"\n"
-            ),
+            "[workspace]\nmembers = [\"crates/demo\"]\n[workspace.package]\npublish = false\n",
         )
         .expect("root manifest");
         fs::create_dir_all(temp.path().join("crates/demo/src")).expect("crate dir");
         fs::write(
             temp.path().join("crates/demo/Cargo.toml"),
-            "[package]\nname = \"demo\"\nversion.workspace = true\n",
+            "[package]\nname = \"demo\"\npublish.workspace = true\n",
         )
         .expect("member manifest");
         fs::create_dir_all(temp.path().join("desktop")).expect("desktop dir");
@@ -624,7 +620,29 @@ mod tests {
     }
 
     #[test]
-    fn inherited_versions_and_allowed_literals_pass() {
+    fn only_the_application_manifest_defines_the_product_version() {
+        let temp = workspace("1.2.3");
+        let root = temp.path();
+        for version in ["1.2.3", "1.2.4"] {
+            fs::write(
+                root.join("desktop/nsh.json"),
+                updater_manifest(version, TEST_PUBLIC_KEY),
+            )
+            .unwrap();
+            assert!(check_versions_summary(root).unwrap().contains(version));
+        }
+        let path = root.join("Cargo.toml");
+        let manifest = fs::read_to_string(&path).unwrap();
+        fs::write(path, format!("{manifest}version = \"1.2.3\"\n")).unwrap();
+        assert!(
+            check_versions_summary(root)
+                .unwrap_err()
+                .contains("Cargo.toml")
+        );
+    }
+
+    #[test]
+    fn the_product_manifest_and_changelog_can_name_the_version() {
         let temp = workspace("1.2.3");
         fs::write(temp.path().join("CHANGELOG.md"), "1.2.3\n").expect("changelog");
         check_versions_summary(temp.path()).expect("passes");
@@ -829,11 +847,11 @@ mod tests {
 
         fs::write(
             temp.path().join("desktop/nsh.json"),
-            updater_manifest("9.9.9", TEST_PUBLIC_KEY),
+            updater_manifest("1.2.invalid", TEST_PUBLIC_KEY),
         )
         .expect("nsh manifest");
-        let err = check_versions_summary(temp.path()).expect_err("version drift fails");
-        assert!(err.contains("updater version"), "{err}");
+        let err = check_versions_summary(temp.path()).expect_err("invalid product version fails");
+        assert!(err.contains("MAJOR.MINOR.PATCH"), "{err}");
 
         fs::write(
             temp.path().join("desktop/nsh.json"),
@@ -863,7 +881,7 @@ mod tests {
         .expect("identity");
         fs::remove_file(temp.path().join("desktop/nsh.json")).expect("remove manifest");
         let err = check_versions_summary(temp.path()).expect_err("missing manifest fails");
-        assert!(err.contains("updater manifest is missing"), "{err}");
+        assert!(err.contains("cannot read updater manifest"), "{err}");
 
         fs::write(
             temp.path().join("desktop/nsh.json"),

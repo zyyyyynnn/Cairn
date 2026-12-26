@@ -2,8 +2,7 @@
 // Copyright (c) 2026 Cairn Contributors
 // SPDX-License-Identifier: Apache-2.0
 
-//! Source-size gate: the whole file stays under 2000 lines and production code (test modules
-//! stripped) stays under 1000 lines.
+//! The production line budget excludes test modules.
 
 #[cfg(test)]
 use std::fs;

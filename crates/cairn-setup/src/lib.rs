@@ -128,5 +128,4 @@ pub const PRODUCT_FILES: [&str; 6] = [
     PRODUCT_UNINSTALLER,
 ];
 
-/// Version used by setup and the MSI packaging tool.
-pub const PRODUCT_VERSION: &str = env!("CARGO_PKG_VERSION");
+pub use cairn_product::version as product_version;

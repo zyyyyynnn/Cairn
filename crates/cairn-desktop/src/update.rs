@@ -18,7 +18,6 @@ use cairn_protocol::product;
 use semver::Version;
 
 pub const REPOSITORY_URL: &str = "https://github.com/zyyyyynnn/Cairn";
-const CURRENT_VERSION: &str = env!("CARGO_PKG_VERSION");
 
 pub fn current_version() -> String {
     #[cfg(debug_assertions)]
@@ -28,7 +27,7 @@ pub fn current_version() -> String {
             return version.to_string();
         }
     }
-    CURRENT_VERSION.to_string()
+    cairn_product::version().to_owned()
 }
 
 const CHECK_TIMEOUT: Duration = Duration::from_secs(20);

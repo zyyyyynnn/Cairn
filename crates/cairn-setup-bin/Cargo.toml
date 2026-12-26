@@ -1,6 +1,5 @@
 [package]
 name = "cairn-setup-bin"
-version.workspace = true
 edition.workspace = true
 authors.workspace = true
 license.workspace = true
@@ -19,9 +18,10 @@ test = false
 [dependencies]
 cairn-host = { workspace = true, features = ["setup"] }
 cairn-maintenance.workspace = true
-cairn-setup = { workspace = true, features = ["gui"] }
+cairn-setup = { workspace = true, features = ["gui", "packaged"] }
 
 [target.'cfg(windows)'.build-dependencies]
+cairn-product = { workspace = true, features = ["embedded"] }
 winresource.workspace = true
 
 [lints]

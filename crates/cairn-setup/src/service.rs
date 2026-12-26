@@ -2,11 +2,8 @@
 // Copyright (c) 2026 Cairn Contributors
 // SPDX-License-Identifier: Apache-2.0
 
-//! Stopping and deleting the installed service through SCM.
-//!
-//! ## Design notes
-//! - `remove_service` drives SCM directly instead of parsing localized `sc.exe` text; stop and delete outcomes come from status codes.
-//! - `stop_request` and `deletion_result` are the whole decision seam: a service that is already stopped or already gone is a successful removal, while "marked for delete" is reported as pending a restart.
+//! SCM may mark a service for deletion while handles are open. Report a pending restart
+//! separately from a service that has already gone.
 
 use crate::platform::handles::OwnedScHandle;
 use windows_sys::Win32::Foundation::GetLastError;

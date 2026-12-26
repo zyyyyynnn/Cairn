@@ -1,6 +1,5 @@
 [package]
 name = "cairn-app"
-version.workspace = true
 edition.workspace = true
 authors.workspace = true
 license.workspace = true
@@ -14,9 +13,10 @@ test = false
 [dependencies]
 cairn-host = { workspace = true, features = ["app"] }
 cairn-native = { workspace = true, features = ["application"] }
-cairn-desktop.workspace = true
+cairn-desktop = { workspace = true, features = ["packaged"] }
 
 [target.'cfg(windows)'.build-dependencies]
+cairn-product = { workspace = true, features = ["embedded"] }
 winresource.workspace = true
 
 [lints]

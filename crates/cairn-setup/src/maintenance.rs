@@ -174,7 +174,7 @@ impl Session {
             Screen::Location => Step::Location,
             Screen::Uninstall => Step::Uninstall,
             Screen::Maintenance => Step::Installed {
-                version: crate::PRODUCT_VERSION.into(),
+                version: crate::product_version().into(),
                 newer: false,
             },
             Screen::Installing | Screen::Uninstalling => Step::PreviewProgress(Progress {

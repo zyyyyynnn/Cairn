@@ -7,8 +7,8 @@
 use std::cmp::Ordering;
 use std::path::PathBuf;
 
-use crate::PRODUCT_VERSION;
 pub use crate::install_path::{PathProblem, validate_install_path_under};
+use crate::product_version;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Launch {
@@ -81,11 +81,11 @@ pub struct InstalledProduct {
 
 impl InstalledProduct {
     pub fn is_newer_than_package(&self) -> bool {
-        compare_versions(&self.version, PRODUCT_VERSION) == Ordering::Greater
+        compare_versions(&self.version, product_version()) == Ordering::Greater
     }
 
     pub fn is_same_as_package(&self) -> bool {
-        compare_versions(&self.version, PRODUCT_VERSION) == Ordering::Equal
+        compare_versions(&self.version, product_version()) == Ordering::Equal
     }
 
     pub fn is_same_build(&self, package_product_code: Option<&str>) -> bool {
@@ -206,7 +206,7 @@ mod tests {
     #[test]
     fn a_same_version_build_is_only_up_to_date_with_the_same_product_code() {
         let installed = InstalledProduct {
-            version: super::PRODUCT_VERSION.to_string(),
+            version: super::product_version().to_string(),
             install_dir: PathBuf::from(r"C:\Program Files\Cairn"),
             product_code: Some("{AAAA}".to_string()),
         };
@@ -232,9 +232,9 @@ mod tests {
 
     #[test]
     fn initial_screen_routes_install_upgrade_maintenance_and_uninstall() {
-        let mut no_code = product(env!("CARGO_PKG_VERSION"));
+        let mut no_code = product(crate::product_version());
         no_code.product_code = None;
-        let current = product(env!("CARGO_PKG_VERSION"));
+        let current = product(crate::product_version());
         let newer = product(&v(&[99, 0, 0]));
         let older = product(&v(&[0, 0, 1]));
         let burn = product(&v(&[0, 0, 2]));

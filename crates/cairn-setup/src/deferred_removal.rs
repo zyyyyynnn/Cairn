@@ -2,19 +2,9 @@
 // Copyright (c) 2026 Cairn Contributors
 // SPDX-License-Identifier: Apache-2.0
 
-//! Removing what the uninstaller still holds while it runs, after it exits.
-//!
-//! The uninstaller cannot delete its own image or the log it is still writing, and cannot wait
-//! for its own exit, so those paths are removed in two steps: everything that can be deleted now
-//! is deleted and verified now, and one hidden worker retries the rest after this process exits.
-//!
-//! ## Design notes
-//! - `remove_install_dir` returns `DeferredCleanup`: `residual_files` lists product files that survived the synchronous pass and are not this process's own image, `folder_remaining` records a folder that non-product content keeps alive, and `result_path` is where the worker records its final outcome.
-//! - `remove_after_exit` hands the worker the entries a removal pass reported as still held; that pass has already removed every other entry and every reparse point it found.
-//! - The pending manifest is written to `result_path` before the worker starts, so an interrupted worker still leaves the residual state on disk.
-//! - The worker records `complete` or `pending=<paths>`; a deletion it cannot perform is never reported as complete.
-//! - The worker removes only the exact paths it is given, each folder last and only when empty, because they lie in directories a standard user can change.
-//! - Paths reach the worker as lines of one environment value: no path separator can be mistaken for part of a name, and non-ASCII names keep their characters.
+//! The running uninstaller holds its executable and log open. Record pending paths before
+//! starting the worker. After exit it may remove only those paths and empty directories,
+//! since users can add files while cleanup is pending.
 
 use std::path::{Path, PathBuf};
 use std::process::Command;

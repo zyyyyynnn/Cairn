@@ -1,6 +1,5 @@
 [package]
 name = "cairn-cli"
-version.workspace = true
 edition.workspace = true
 authors.workspace = true
 license.workspace = true
@@ -21,6 +20,7 @@ csv.workspace = true
 tokio = { workspace = true, features = ["net"] }
 
 [target.'cfg(windows)'.build-dependencies]
+cairn-product = { workspace = true, features = ["embedded"] }
 winresource.workspace = true
 
 [dev-dependencies]

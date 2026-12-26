@@ -406,10 +406,11 @@ dependencies = [
 
 [[package]]
 name = "cairn-desktop"
-version = "0.1.4"
+version = "0.0.0"
 dependencies = [
  "cairn-client",
  "cairn-core",
+ "cairn-product",
  "cairn-protocol",
  "nsh-updater",
  "semver",
@@ -435,7 +436,7 @@ dependencies = [
 
 [[package]]
 name = "cairn-maintenance"
-version = "0.1.4"
+version = "0.0.0"
 dependencies = [
  "cairn-setup",
  "nsh-core",
@@ -444,7 +445,7 @@ dependencies = [
 
 [[package]]
 name = "cairn-native"
-version = "0.1.4"
+version = "0.0.0"
 dependencies = [
  "cairn-client",
  "cairn-core",
@@ -454,6 +455,13 @@ dependencies = [
  "fluent-bundle",
  "nsh-core",
  "tokio",
+]
+
+[[package]]
+name = "cairn-product"
+version = "0.0.0"
+dependencies = [
+ "serde_json",
 ]
 
 [[package]]
@@ -469,9 +477,10 @@ dependencies = [
 
 [[package]]
 name = "cairn-setup"
-version = "0.1.4"
+version = "0.0.0"
 dependencies = [
  "cairn-i18n",
+ "cairn-product",
  "crc32fast",
  "fluent-bundle",
  "sha2",
@@ -3039,7 +3048,7 @@ checksum = "07faaa64dc50485fdee70a188b47499547191e13f98e140e8d4571a0c40f5840"
 
 [[package]]
 name = "nsh-icon"
-version = "0.1.4"
+version = "0.0.0"
 dependencies = [
  "nsh-core",
 ]

@@ -88,7 +88,7 @@ mod tests {
         assert_eq!(text, "42%");
 
         let zh = I18n::new("zh-CN");
-        let version = env!("CARGO_PKG_VERSION");
+        let version = crate::product_version();
         let text = zh.format("maintenance_installed", &[("version", version)]);
         assert!(text.contains(version));
         assert!(!text.contains("$version"));

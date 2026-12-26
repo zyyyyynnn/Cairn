@@ -2,19 +2,9 @@
 // Copyright (c) 2026 Cairn Contributors
 // SPDX-License-Identifier: Apache-2.0
 
-//! Windows boundaries the flow needs: one setup instance, the folder picker, the unelevated
-//! launch of the installed app, and cleanup of data the MSI does not own.
-//!
-//! ## Design notes
-//! - `MsiExecutionLock` waits on Windows Installer's global `\_MSIExecute` mutex, which the setup's own mutex does not cover; registration-only cleanup rechecks the product list before deleting anything.
-//! - `InstanceLock::Unavailable` (the check itself failed) lets setup proceed and rely on the MSI's transaction mutex instead of failing closed for a user who cannot open another account's named object. `InstanceLock::Acquired` holds the owned mutex handle until the lock drops.
-//! - `browse_for_folder` returns `None` for a cancelled picker, which is not an error the window reports.
-//! - `launch_installed_app` launches through the shell (`explorer.exe`) so the app inherits the signed-in user's token instead of the elevated installer's.
-//! - `explorer_executable` resolves `explorer.exe` by absolute path because a bare name would resolve against the setup's own user-writable directory first.
-//! - `create_payload_dir` creates the private staging directory for the extracted MSI; it is removed when the install session ends.
-//! - `remove_product_data` removes every profile's data, the machine data and the autostart values of loaded hives; directories are retried because the service may release its index handles just after the MSI reports success. The maintenance window's own data is emptied the same way, and what this process still holds in it goes to `deferred_removal`.
-//! - `remove_orphan_registration` treats the ARP key as critical because it owns the visible entry; it stops and deletes the service through `service::remove_service`, hands the install folder to `deferred_removal::remove_install_dir`, and writes every remaining leftover as a warning to the uninstall log.
-//! - `remove_retired_data` deletes the preferences and logs of the version before the Native Shell window after a successful install; the in-app updater's download directory under the same product folder stays.
+//! The setup mutex covers one UI instance. Registration cleanup must recheck installed products
+//! while holding the global Windows Installer execution mutex. Launch the app through the system
+//! shell so it inherits the signed-in user's token.
 
 use std::ffi::OsStr;
 use std::path::{Path, PathBuf};
