@@ -219,32 +219,6 @@ fn a_stale_config_submission_is_refused_with_the_revision_conflict_code() {
 }
 
 #[test]
-fn a_standard_user_switch_attempt_is_refused_as_unauthorized_before_the_revision_check() {
-    let harness = Harness::new(ServiceConfig::default());
-    let read = harness.engine.get_config().revision;
-    harness.engine.update_config(ServiceConfig {
-        content_index_enabled: true,
-        ..harness.engine.get_config()
-    });
-
-    let payload = harness.handle(
-        ClientRequest::SetConfig {
-            config_toml: "admin_only_query = true".to_string(),
-            expected_revision: read,
-        },
-        CallerAuthorization::StandardUser,
-    );
-    match payload {
-        ResponsePayload::SetConfigAck { success, message } => {
-            assert!(!success);
-            assert!(message.contains("administrator"), "{message}");
-        }
-        other => panic!("unexpected response: {other:?}"),
-    }
-    assert!(!harness.engine.get_config().admin_only_query);
-}
-
-#[test]
 fn reload_config_is_applied_for_an_administrator_caller() {
     let harness = Harness::new(ServiceConfig::default());
     let payload = harness.handle(

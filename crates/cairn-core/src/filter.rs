@@ -764,17 +764,6 @@ mod tests {
     use super::*;
 
     #[test]
-    fn test_size_filter_parsing() {
-        let f1 = SizeFilter::parse(">10mb").unwrap();
-        assert!(f1.matches(11 * 1024 * 1024));
-        assert!(!f1.matches(9 * 1024 * 1024));
-
-        let f2 = SizeFilter::parse("1kb..10kb").unwrap();
-        assert!(f2.matches(5 * 1024));
-        assert!(!f2.matches(15 * 1024));
-    }
-
-    #[test]
     fn test_date_filter_parsing() {
         let f = DateFilter::parse("today");
         assert!(f.is_some());

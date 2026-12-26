@@ -77,3 +77,121 @@ test("content preview follows hover, pin, Escape and the selected row", async ()
   await app.press(outside);
   await app.waitFor("id:content-preview", { state: "gone" });
 });
+
+test("toast limits keep one notice per operation and leave results available", async () => {
+  const app = await open("./result-name-hints.tsx", { platform: "windows", width: 1280, height: 800,
+    host: { params: { many: true } } });
+  await app.press("id:result-row-0");
+  await app.keyboard.press("ctrl+a");
+  await app.waitFor("已达到选择上限");
+  await app.keyboard.press("ctrl+a");
+  expect(app.count("id:toast-selection-limit")).toBe(1);
+  expect(app.accessibility("id:toast-selection-limit")?.role).toBe("status");
+  await app.keyboard.press("ctrl+enter");
+  await app.waitFor("未打开文件夹");
+  expect(app.shows("id:toast-selection-limit")).toBe(true);
+  expect(app.shows("id:result-row-0")).toBe(true);
+  expect(app.shows("applied=0")).toBe(true);
+});
+
+test("toast for a degraded query keeps the listing and clears on recovery", async () => {
+  const app = await open("./result-name-hints.tsx", { platform: "windows", width: 1280, height: 800,
+    host: { params: { degraded: true } } });
+  await app.waitFor("开启属性索引后才能按属性搜索");
+  expect(app.shows("id:result-row-0")).toBe(true);
+  await app.press("id:reload");
+  await app.waitFor("id:results-reveal", { state: "gone" });
+  expect(app.count("id:toast-property-index")).toBe(1);
+  await app.press("id:reload");
+  await app.waitFor("id:toast-property-index", { state: "gone" });
+  expect(app.shows("id:result-row-0")).toBe(true);
+});
+
+for (const [category, query, message] of [
+  ["all", "", "The index is empty. Check whether the scan has finished"],
+  ["bin", "   ", "The Recycle Bin is empty"],
+  ["bin", "report", "No matches. Clear the search to see all items"],
+]) test("empty results distinguish " + message, async () => {
+  const app = await open("./result-name-hints.tsx", { platform: "windows", width: 1280, height: 800,
+    host: { params: { empty: true, category, query } } });
+  await app.waitFor(message);
+  expect(app.accessibility("id:empty-results")!.name).toBe(message);
+  expect(app.layout("id:result-row-0")).toBeNull();
+});
+
+test("result notice replaces stale rows and recovers through the inline action", async () => {
+  const app = await open("./result-name-hints.tsx", { platform: "windows", width: 1280, height: 800, clock: {},
+    host: { params: { recovery: true, content: true } } });
+  await app.waitFor("无法连接后台服务");
+  expect(app.layout("id:result-row-0")).toBeNull();
+  const body = app.layout("id:empty-results")!;
+  const art = app.layout("id:empty-illustration")!;
+  const checkLayout = () => {
+    const message = app.layout("id:empty-message")!;
+    const action = app.layout("id:result-retry")!;
+    expect(Math.abs((art.y + action.y + action.height) / 2 - body.y - body.height / 2)).toBeLessThan(1);
+    expect(Math.abs((message.x + action.x + action.width) / 2 - body.x - body.width / 2)).toBeLessThan(1);
+    expect(action.x).toBeGreaterThan(message.x + message.width);
+    expect(Math.abs(message.y + message.height / 2 - action.y - action.height / 2)).toBeLessThan(1);
+  };
+  checkLayout();
+  expect(app.accessibility("id:result-retry")!.name).toBe("重新连接");
+  await app.hover("id:result-retry");
+  await app.clock!.runFor(600);
+  await app.waitFor("text:重新连接");
+  await app.press("id:result-retry");
+  await app.waitFor("无法读取内容搜索状态");
+  checkLayout();
+  expect(app.accessibility("id:result-retry")!.name).toBe("刷新");
+  await app.press("id:result-retry");
+  await app.waitFor("id:result-row-0");
+  expect(app.layout("id:empty-results")).toBeNull();
+});
+
+const results = (category: "all" | "bin", filename = "fictional-report.txt") => open("./result-name-hints.tsx", {
+  platform: "windows", width: 1280, height: 800, host: { params: { category, filename } },
+});
+
+test("F2 selects the stem and a rejected name stays editable", async () => {
+  const app = await results("all", "𐐀.归档.txt");
+  await app.press("id:result-row-0");
+  await app.keyboard.press("F2");
+  await app.waitFor("id:rename-result");
+  await app.type("id:rename-result", "CON");
+  expect(app.value("id:rename-result")).toBe("CON.txt");
+  await app.keyboard.press("Enter");
+  await app.waitFor("Windows reserves this name. Choose a different name.");
+  expect(app.shows("id:toast-rename-1")).toBe(true);
+  expect(app.accessibility("id:toast-rename-1")?.role).toBe("alert");
+  expect(app.shows("id:toast-action-rename-1")).toBe(false);
+  expect(app.enabled("id:rename-result")).toBe(true);
+  expect(app.value("id:rename-result")).toBe("CON.txt");
+  await app.keyboard.press("Escape");
+  await app.waitFor("id:rename-result", { state: "gone" });
+  await app.waitFor("id:toast-rename-1", { state: "gone" });
+});
+
+test("whole bin commands ask about all items and allow cancellation", async () => {
+  const app = await results("bin");
+  for (const [action, description, confirm] of [
+    ["Restore all items", "All items will return to their original locations.", "Restore all"],
+    ["Empty Recycle Bin", "This permanently deletes everything in the Recycle Bin. You can't undo this.", "Empty bin"],
+  ]) {
+    await app.rightClick("id:result-row-0");
+    await app.press("role:menuitem[" + action + "]");
+    await app.waitFor(description);
+    expect(app.texts().includes(confirm)).toBe(true);
+    await app.press("id:confirm-cancel");
+    await app.waitFor("id:confirmation", { state: "gone" });
+    await app.waitFor("applied=0");
+  }
+});
+
+test("row context menu shows the shortcut beside each bound command", async () => {
+  const app = await results("all");
+  await app.rightClick("id:result-row-0");
+  await app.waitFor("text:F2");
+  for (const label of ["Enter", "Del", "Ctrl+Enter", "Alt+Enter", "Ctrl+C", "Ctrl+Shift+N"]) {
+    expect(app.shows("text:" + label)).toBe(true);
+  }
+});

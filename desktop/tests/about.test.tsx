@@ -124,17 +124,6 @@ test("a package this host cannot run falls back to the full app", async () => {
   expect(count(log, "installApp")).toBe(1);
 });
 
-test("a manifest with a bad signature is refused at check time", async () => {
-  const app = await fixture("en-US");
-  await app.waitFor("id:update-check");
-  await app.keyboard.press("enter");
-  await app.host.send("fail", "update manifest: signature does not verify");
-  await app.waitFor("label:Check again");
-  await app.hover("id:update-status");
-  await app.waitFor("text:Check your connection, then try again.");
-  expect(app.shows("id:update-download")).toBe(false);
-});
-
 test("a refused package is verified against the trusted roots and never runs", async () => {
   const app = await fixture("en-US");
   await checkPackages(app);

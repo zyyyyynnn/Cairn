@@ -290,11 +290,9 @@ pub(crate) fn apply_forge_env(command: &mut Command) {
     command
         .env("FORGE_NO_LLVM_FALLBACK", "1")
         .env("FORGE_EXPERIMENTAL_WINDOWS", "1")
-        .env("FORGE_LTO", "local")
+        .env("FORGE_LTO", "0")
         .env("FORGE_TURBO", "1")
-        .env("FORGE_LINKER", "lld")
-        .env("FORGE_STORE_INCREMENTAL", "1")
-        .env("FORGE_STORE_INCR_MAX_SIZE", "192M");
+        .env("FORGE_LINKER", "lld");
     configure_native_archive(command);
 }
 
@@ -546,11 +544,9 @@ mod tests {
             Some(root.join("target/forge/store").as_path())
         );
         assert_eq!(env("FORGE_EXPERIMENTAL_WINDOWS"), Some(OsStr::new("1")));
-        assert_eq!(env("FORGE_LTO"), Some(OsStr::new("local")));
+        assert_eq!(env("FORGE_LTO"), Some(OsStr::new("0")));
         assert_eq!(env("FORGE_TURBO"), Some(OsStr::new("1")));
         assert_eq!(env("FORGE_LINKER"), Some(OsStr::new("lld")));
-        assert_eq!(env("FORGE_STORE_INCREMENTAL"), Some(OsStr::new("1")));
-        assert_eq!(env("FORGE_STORE_INCR_MAX_SIZE"), Some(OsStr::new("192M")));
         assert_eq!(env(super::DEV_RUSTFLAGS_ENV), None);
         assert_eq!(env("FORGE_LAZY_LIBS"), None);
         assert_eq!(env("RUSTC_WRAPPER"), None);

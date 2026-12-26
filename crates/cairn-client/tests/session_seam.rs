@@ -668,7 +668,7 @@ async fn timed_out_primary_evicts_poisoned_connection_body() {
         }
     });
 
-    let session = ServiceSession::for_pipe(pipe).with_io_timeout(Duration::from_secs(1));
+    let session = ServiceSession::for_pipe(pipe).with_io_timeout(Duration::from_millis(100));
     let err = session.get_status().await.expect_err("first must time out");
     assert!(matches!(err, ClientError::Timeout));
 

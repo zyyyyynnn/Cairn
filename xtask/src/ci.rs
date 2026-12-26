@@ -75,6 +75,52 @@ fn dependency_policy(workspace: &Path) -> Result<(), String> {
         .args(["deny", "check"]))
 }
 
+fn run_workflow_linters(workspace: &Path) -> Result<(), String> {
+    let run_quiet = |program: &str, args: &[&str]| -> Result<(), String> {
+        let output = Command::new(program)
+            .current_dir(workspace)
+            .args(args)
+            .output()
+            .map_err(|err| format!("{program}: {err}"))?;
+        if output.status.success() {
+            return Ok(());
+        }
+        let stdout = String::from_utf8_lossy(&output.stdout);
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        let detail = [stdout.trim(), stderr.trim()]
+            .into_iter()
+            .filter(|part| !part.is_empty())
+            .collect::<Vec<_>>()
+            .join("\n");
+        if detail.is_empty() {
+            Err(format!("{program} exited with {}", output.status))
+        } else {
+            Err(format!("{program} failed:\n{detail}"))
+        }
+    };
+    std::thread::scope(|scope| {
+        let actionlint = scope.spawn(|| run_quiet("actionlint", &[]));
+        let zizmor = scope.spawn(|| {
+            run_quiet(
+                "zizmor",
+                &[
+                    "-q",
+                    "--no-progress",
+                    "--offline",
+                    ".github/workflows",
+                    ".github/actions",
+                ],
+            )
+        });
+        actionlint
+            .join()
+            .map_err(|_| "actionlint thread panicked".to_owned())??;
+        zizmor
+            .join()
+            .map_err(|_| "zizmor thread panicked".to_owned())?
+    })
+}
+
 fn verify_stage(workspace: &Path, stage: Stage) -> Result<(), String> {
     match stage {
         Stage::Docs | Stage::Repository => {
@@ -86,24 +132,31 @@ fn verify_stage(workspace: &Path, stage: Stage) -> Result<(), String> {
             Err("repository gates require the gates feature".into())
         }
         Stage::Quality | Stage::EngineQuality | Stage::Automation => {
-            run(Command::new("actionlint").current_dir(workspace))?;
-            run(Command::new("zizmor").current_dir(workspace).args([
-                "-q",
-                "--no-progress",
-                "--offline",
-                ".github/workflows",
-                ".github/actions",
-            ]))?;
             if matches!(stage, Stage::Automation) {
                 #[cfg(feature = "gates")]
-                return crate::run_check(workspace, false, false)
-                    .then_some(())
-                    .ok_or_else(|| "repository gates failed".to_string());
+                return std::thread::scope(|scope| {
+                    let linters = scope.spawn(|| run_workflow_linters(workspace));
+                    let gates_ok = crate::run_check(workspace, false, false);
+                    linters
+                        .join()
+                        .map_err(|_| "workflow linters thread panicked".to_owned())??;
+                    gates_ok
+                        .then_some(())
+                        .ok_or_else(|| "repository gates failed".to_string())
+                });
                 #[cfg(not(feature = "gates"))]
                 return Err("repository gates require the gates feature".into());
             }
             let suite = matches!(stage, Stage::EngineQuality).then_some(Suite::Engine);
-            crate::verify::checks(workspace, suite)?;
+            std::thread::scope(|scope| {
+                let linters = scope.spawn(|| run_workflow_linters(workspace));
+                let checks_res = crate::verify::checks(workspace, suite);
+                let linters_res = linters
+                    .join()
+                    .map_err(|_| "workflow linters thread panicked".to_owned())?;
+                checks_res?;
+                linters_res
+            })?;
             if matches!(stage, Stage::Quality) {
                 dependency_policy(workspace)?;
             }

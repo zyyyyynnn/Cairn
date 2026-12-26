@@ -13,11 +13,9 @@ if (!$env:FORGE_HOME) {
 $env:PATH = "$(Join-Path $env:FORGE_HOME bin);$env:PATH"
 $env:FORGE_EXPERIMENTAL_WINDOWS = '1'
 $env:FORGE_NO_LLVM_FALLBACK = '1'
-$env:FORGE_LTO = 'local'
+$env:FORGE_LTO = '0'
 $env:FORGE_TURBO = '1'
 $env:FORGE_LINKER = 'lld'
-$env:FORGE_STORE_INCREMENTAL = '1'
-$env:FORGE_STORE_INCR_MAX_SIZE = '192M'
 Remove-Item Env:\FORGE_LAZY_LIBS -ErrorAction SilentlyContinue
 $env:FORGE_STORE_S3_PREFIX = 'forge'
 $env:FORGE_STORE_S3_REGION = 'auto'
@@ -148,9 +146,6 @@ try {
     $bootstrapFlags = if ($profile -eq 'dev') { $devRustflags } else { 'remove' }
     $build = @('build', '--profile', $profile, '--no-llvm-fallback', '--locked', '-p', 'xtask', '--bin', 'CairnXtask') + $features
     Invoke-CairnTool $forge $build $xtaskTarget $bootstrapFlags
-    if ($env:GITHUB_ACTIONS -and $env:FORGE_STORE_S3_BUCKET -and $args[0] -ne 'cache') {
-        Invoke-CairnTool $forge @('store', 'status')
-    }
 
     $dir = if ($profile -eq 'dev') { 'debug' } else { 'release' }
     Invoke-CairnTool (Join-Path $xtaskTarget "$dir/CairnXtask.exe") $args '' 'remove'

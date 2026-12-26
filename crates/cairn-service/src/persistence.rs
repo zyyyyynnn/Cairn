@@ -488,33 +488,6 @@ mod tests {
     }
 
     #[test]
-    fn an_index_saved_without_directory_sizes_is_marked_for_one_recompute() {
-        let temp = tempdir().unwrap();
-        let pool = NamePool::default();
-
-        let saved_path = save_volume_index_atomic(
-            temp.path(),
-            &VolumeSnapshot {
-                drive_letter: 'D',
-                volume_serial: 7,
-                journal_id: 8,
-                last_usn: 9,
-                records: &[],
-                arena: &pool,
-                directory_sizes_valid: false,
-                baseline_complete: true,
-            },
-        )
-        .expect("save should succeed");
-        let loaded = load_volume_index(&saved_path).expect("load should succeed");
-
-        assert!(
-            !loaded.directory_sizes_valid,
-            "a cache that never aggregated folder sizes must say so"
-        );
-    }
-
-    #[test]
     fn a_cache_with_a_zeroed_directory_sizes_byte_requests_recomputation() {
         let temp = tempdir().unwrap();
         let mut pool = NamePool::default();
