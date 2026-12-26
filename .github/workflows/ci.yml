@@ -108,25 +108,10 @@ jobs:
       - id: rust
         uses: ./.github/actions/setup-windows-rust # zizmor: ignore[self-repository]
         with:
-          install-nextest: ${{ github.event_name == 'pull_request' && (matrix.stage == 'engine' || matrix.stage == 'desktop') }}
+          install-workflow-lint: ${{ matrix.stage == 'engine-quality' || matrix.stage == 'automation' }}
+          install-inventory: ${{ github.event_name == 'pull_request' && (matrix.stage == 'engine' || matrix.stage == 'desktop') }}
           install-nsh: ${{ matrix.stage == 'headless' || matrix.stage == 'windows' || matrix.stage == 'bindings' }}
           cache-lineage: ${{ steps.host.outputs.cache-hit == 'true' && 'dev-ui-tools' || matrix.lineage }}
-      - name: Install actionlint
-        if: matrix.stage == 'engine-quality' || matrix.stage == 'automation'
-        shell: pwsh
-        run: |
-          $archive = Join-Path $env:RUNNER_TEMP 'actionlint.zip'
-          Invoke-WebRequest 'https://github.com/rhysd/actionlint/releases/download/v1.7.12/actionlint_1.7.12_windows_amd64.zip' -OutFile $archive
-          if ((Get-FileHash -LiteralPath $archive).Hash -ne '6e7241b51e6817ea6a047693d8e6fed13b31819c9a0dd6c5a726e1592d22f6e9') {
-            throw 'actionlint archive checksum mismatch'
-          }
-          Expand-Archive -LiteralPath $archive -DestinationPath "$env:RUNNER_TEMP/actionlint"
-          "$env:RUNNER_TEMP/actionlint" | Add-Content -LiteralPath $env:GITHUB_PATH
-      - name: Install zizmor
-        if: matrix.stage == 'engine-quality' || matrix.stage == 'automation'
-        uses: taiki-e/install-action@796b71f44efba433c90f3fb578eeb2fc2e0c364c # v2
-        with:
-          tool: zizmor@1.33.1
       - name: Verify
         env:
           CAIRN_BUNDLE_ARTIFACT: ${{ matrix.stage == 'desktop-quality' && 'desktop-bytecode' || '' }}
