@@ -4,7 +4,7 @@
 
 If you discover a security issue, please report it privately instead of opening a public issue:
 
-1. **GitHub Security Advisories (recommended)**: Open a private report under [Security Advisories](https://github.com/zyyyyynnn/Cairn/security/advisories/new).
+1. **GitHub Security Advisories (recommended)**: Open a private report under [Security Advisories](https://github.com/yncraft/Cairn/security/advisories/new).
 2. **Email**: Send a report to `1974447317@qq.com` with subject `[Security] Cairn - <short description>`.
 
 ## Helpful Details

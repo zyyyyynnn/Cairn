@@ -26,7 +26,7 @@ pub const SHA256SUMS_NAME: &str = "SHA256SUMS.txt";
 pub const PRODUCT_DIR_NAME: &str = "Cairn";
 pub const APP_ID: &str = "io.github.zyyyyynnn.cairn";
 pub const SETUP_APP_ID: &str = "io.github.zyyyyynnn.cairn.setup";
-pub const UPDATE_GITHUB_REPO: &str = "zyyyyynnn/Cairn";
+pub const UPDATE_GITHUB_REPO: &str = "yncraft/Cairn";
 pub const UPDATE_PUBLIC_KEY: &str = "aWxgJI1IJ8fRE9WlLvvqRnBci+akoyNhUly5q5pBp94=";
 pub const UPDATE_PACKAGE_ROOTS: [&str; 1] = ["iTiKpfosPC6TE7jx6UDMA3qAULkH5Ay7HVeHlxeHcmk="];
 pub const AUTOSTART_FLAG: &str = "--autostart";
