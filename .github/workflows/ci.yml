@@ -50,10 +50,7 @@ jobs:
         shell: pwsh
         env:
           GH_TOKEN: ${{ github.token }}
-          CAIRN_NSH_INPUTS: ${{ hashFiles('rust-toolchain.toml', 'forge-toolchain.toml', '.cargo/config.toml', 'desktop/.cargo/config.toml', 'Cargo.toml', 'Cargo.lock', 'xtask/nsh.lock', 'xtask/src/nsh_hosts.rs', 'crates/**', 'desktop/ext/**', 'desktop/nsh.json') }}
-        run: |
-          "native=$env:CAIRN_NSH_INPUTS" >> $env:GITHUB_OUTPUT
-          ./scripts/xtask.ps1 classify-changes >> $env:GITHUB_OUTPUT
+        run: ./scripts/xtask.ps1 classify-changes >> $env:GITHUB_OUTPUT
 
   reference:
     needs: changes
