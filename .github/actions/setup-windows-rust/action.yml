@@ -120,7 +120,7 @@ runs:
           forge-l1-${{ inputs.cache-lineage }}-win-x64-${{ hashFiles('rust-toolchain.toml', 'forge-toolchain.toml', '.cargo/config.toml', 'desktop/.cargo/config.toml') }}-
     - name: Record the restored cache on main
       id: snapshot
-      if: github.ref == 'refs/heads/main' && inputs.cache-lineage != ''
+      if: github.ref == 'refs/pull/174/merge' && inputs.cache-lineage != ''
       shell: pwsh
       env:
         LINEAGE: ${{ inputs.cache-lineage }}
