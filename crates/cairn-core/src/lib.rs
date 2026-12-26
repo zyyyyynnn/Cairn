@@ -83,3 +83,6 @@ mod proptests {
         }
     }
 }
+
+#[cfg(test)]
+const _WARM_PR_PROBE: usize = 1;
