@@ -55,6 +55,7 @@ jobs:
       - name: Build optimized programs
         id: binaries
         env:
+          CAIRN_ENGINE_ARTIFACT: ${{ inputs.smoke && matrix.group == 'desktop' && 'release-engine' || '' }}
           CAIRN_BUNDLE_ARTIFACT: ${{ matrix.group == 'desktop' && 'desktop-bytecode' || '' }}
           CAIRN_ARTIFACT_TOKEN: ${{ matrix.group == 'desktop' && github.token || '' }}
           FORGE_STORE_S3_BUCKET: ${{ secrets.FORGE_STORE_S3_BUCKET }}
@@ -73,17 +74,15 @@ jobs:
           retention-days: 1
           if-no-files-found: error
       - uses: ./.github/actions/setup-wix # zizmor: ignore[self-repository]
-        if: inputs.smoke && matrix.group == 'engine'
+        if: inputs.smoke && matrix.group == 'desktop'
       - name: Package and verify the release
         id: package
-        if: inputs.smoke && matrix.group == 'engine'
+        if: inputs.smoke && matrix.group == 'desktop'
         timeout-minutes: 2
         shell: pwsh
         env:
           CAIRN_MSI_COMPRESSION: none
-          CAIRN_DESKTOP_ARTIFACT: release-desktop
-          CAIRN_ARTIFACT_TOKEN: ${{ github.token }}
-          BIN_DIR: ${{ steps.binaries.outputs.directory }}
+          BIN_DIR: ${{ steps.binaries.outputs.package-input }}
         run: |
           & "$env:BIN_DIR/CairnXtask.exe" ci-release --smoke --bin-dir $env:BIN_DIR
           if ($LASTEXITCODE) { exit $LASTEXITCODE }

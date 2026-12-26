@@ -285,8 +285,25 @@ pub(crate) fn build(
     group: Option<Binaries>,
     benchmark: bool,
 ) -> Result<(), String> {
-    compile_binaries(workspace, group, benchmark)?;
-    let dir = xtask::target_dir(workspace).join("release");
+    let target = xtask::target_dir(workspace);
+    let dir = target.join("release");
+    let compile = || compile_binaries(workspace, group, benchmark);
+    if let (Some(Binaries::Desktop), Some(name)) = (
+        group,
+        env::var("CAIRN_ENGINE_ARTIFACT")
+            .ok()
+            .filter(|name| !name.is_empty()),
+    ) {
+        let input = target.join("package-input");
+        artifacts::prepare_while(
+            |cancelled| artifacts::receive(&input, &name, cancelled),
+            compile,
+        )?;
+        artifacts::stage_programs(&dir, &input)?;
+        output("package-input", &input.display().to_string())?;
+    } else {
+        compile()?;
+    }
     if benchmark && !matches!(group, Some(Binaries::Desktop)) {
         run(Command::new(dir.join("CairnXtask.exe"))
             .current_dir(workspace)
@@ -310,24 +327,12 @@ fn output(name: &str, value: &str) -> Result<(), String> {
 
 #[cfg(feature = "package")]
 pub(crate) fn release(workspace: &Path, smoke: bool, input: Option<&Path>) -> Result<(), String> {
-    let gates = || {
-        crate::run_check(workspace, false, false)
-            .then_some(())
-            .ok_or_else(|| "release gates failed".to_owned())
-    };
+    if !crate::run_check(workspace, false, false) {
+        return Err("release gates failed".to_owned());
+    }
     let bin_dir = if let Some(path) = input {
-        let dir = workspace.join(path);
-        if let Ok(name) = env::var("CAIRN_DESKTOP_ARTIFACT") {
-            artifacts::prepare_while(
-                |cancelled| artifacts::receive(&dir, &name, cancelled),
-                gates,
-            )?;
-        } else {
-            gates()?;
-        }
-        dir
+        workspace.join(path)
     } else {
-        gates()?;
         build(workspace, None, false)?;
         xtask::target_dir(workspace).join("release")
     };

@@ -3,11 +3,11 @@
 // SPDX-License-Identifier: Apache-2.0
 
 use crate::run;
-use std::env;
 use std::path::Path;
 use std::process::Command;
 use std::sync::mpsc::{self, Receiver, RecvTimeoutError};
 use std::time::Duration;
+use std::{env, fs};
 
 pub(super) fn prepare_while(
     prepare: impl FnOnce(Receiver<()>) -> Result<(), String> + Send,
@@ -67,4 +67,16 @@ pub(super) fn receive(dir: &Path, name: &str, cancelled: Receiver<()>) -> Result
             return Ok(());
         }
     }
+}
+
+pub(super) fn stage_programs(source: &Path, input: &Path) -> Result<(), String> {
+    for entry in fs::read_dir(source).map_err(|err| err.to_string())? {
+        let entry = entry.map_err(|err| err.to_string())?;
+        let program = entry.path();
+        if program.extension().is_some_and(|ext| ext == "exe") {
+            fs::copy(&program, input.join(entry.file_name()))
+                .map_err(|err| format!("stage {}: {err}", program.display()))?;
+        }
+    }
+    Ok(())
 }
