@@ -32,6 +32,19 @@ jobs:
         uses: ./.github/actions/setup-windows-rust # zizmor: ignore[self-repository]
         with:
           cache-lineage: dev-engine
+      - name: Measure Forge session startup without installation fingerprinting
+        id: image
+        shell: pwsh
+        env:
+          FORGE_EXPERIMENTAL_WINDOWS: '1'
+          FORGE_TRACE: front
+          FORGE_TURBO: '1'
+          FORGE_LINKER: lld
+        run: |
+          $env:RUSTUP_TOOLCHAIN = & ./xtask/rust-toolchain.ps1
+          "version=$env:ImageVersion" >> $env:GITHUB_OUTPUT
+          forge build --no-store --no-llvm-fallback --help > $null
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
       - name: Validate Forge wrapper
         env:
           FORGE_STORE_S3_BUCKET: ${{ secrets.FORGE_STORE_S3_BUCKET }}
@@ -41,3 +54,9 @@ jobs:
           FORGE_STORE_S3_SESSION_TOKEN: ${{ secrets.FORGE_STORE_S3_SESSION_TOKEN }}
           FORGE_STORE_S3_READ_ONLY: "true"
         run: ./scripts/xtask.ps1 ci-verify wrapper
+      - name: Measure cross-run reuse of the Forge compiler identity
+        if: github.ref == 'refs/pull/167/merge'
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9
+        with:
+          path: ${{ env.FORGE_HOME }}/cache/toolchain-*
+          key: forge-toolchain-windows-${{ steps.image.outputs.version }}-${{ hashFiles('rust-toolchain.toml', 'forge-toolchain.toml') }}
