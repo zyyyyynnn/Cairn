@@ -49,7 +49,7 @@ GitHub Release 上传以上全部产物（`dist/` 另含 `cairn.ico`、`cairn-64
 
 本地、CI 和预热共用 `./scripts/xtask.ps1`。Forge 将编译器绝对路径计入缓存键。预装 stable 与 `rust-toolchain.toml` 锁定版本一致时统一使用 stable 目录，其余情况使用锁定版本目录。
 
-构建和测试的 xtask 引导使用独立目标目录并与业务编译共享 Forge store，按需裁剪 `xtask` 特性以保持业务目标目录冷启动复用；开发、测试与发布构建统一使用 `FORGE_LTO=0`、`FORGE_TURBO=1`、`FORGE_LINKER=lld` 与确定性 C/PE 链接参数（本地自动启用 Forge 原生便携增量会话缓存）。CI 在 R2 L2（`FORGE_STORE_S3_*`）之前分层叠加由 `main` 经 `forge store gc` 限容写回的 L1 Actions Cache（含 `FORGE_STORE` 与 Cargo registry）；PR 严格只读两层缓存，main 和发布标签使用受保护环境的读写凭据。手动预热由 main 执行 `cache warm` 并刷新对应 L1 谱系，按引导完成后的远端命中与写入增量验收。用 `cache configure` 检查远端访问，`cache status` 查看用量。
+构建和测试的 xtask 引导使用独立目标目录并与业务编译共享 Forge store，按需裁剪 `xtask` 特性以保持业务目标目录冷启动复用；开发、测试与发布构建统一使用 `FORGE_LTO=0`、`FORGE_TURBO=1`、`FORGE_LINKER=lld` 与确定性 C/PE 链接参数（本地自动启用 Forge 原生便携增量会话缓存）。CI 在 R2 L2（`FORGE_STORE_S3_*`）之前分层叠加由 `main` 经 `forge store gc` 限容写回的 L1 Actions Cache（含 `FORGE_STORE` 与 Cargo registry）；PR 严格只读两层缓存，main 和发布标签使用受保护环境的读写凭据。main 手动预热使用 `cache warm <workload> --target snapshot` 刷新 L1，按引导后复用或新增的单元验收，R2 只读。`--target remote` 在干净的 Runner 上跳过 L1 恢复，要求工作负载产生 R2 命中或上传。用 `cache configure` 检查远端访问，`cache status` 查看用量。
 
 每日维护任务负责删除。全桶达到 8 GB 时，按最后修改时间从早到晚回收 `forge/` 对象，目标为 7.5 GB；同时清理已关闭 PR 缓存，并将 `main` 各 L1 谱系收敛保留最近两代。用 `cache gc --remote --dry-run` 预览回收范围。
 

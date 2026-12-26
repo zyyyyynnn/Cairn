@@ -23,10 +23,51 @@ pub(crate) enum Workload {
     ReleaseDesktop,
 }
 
+#[derive(Clone, Copy, Debug, ValueEnum)]
+pub(crate) enum Target {
+    Snapshot,
+    Remote,
+}
+
+impl Target {
+    fn summary(self, before: &str, after: &str) -> Result<String, String> {
+        let start = Activity::parse(before)?;
+        let end = Activity::parse(after)?;
+        match self {
+            Self::Remote => end.since(&start),
+            Self::Snapshot => {
+                let delta = |label: &str| {
+                    let count = |report: &str| {
+                        report
+                            .lines()
+                            .find_map(|line| line.strip_prefix(label))
+                            .and_then(|value| value.split_whitespace().next())
+                            .and_then(|n| n.parse::<u64>().ok())
+                            .ok_or_else(|| format!("missing Forge store counter: {label}"))
+                    };
+                    count(after)?
+                        .checked_sub(count(before)?)
+                        .ok_or_else(|| format!("Forge store counter reset: {label}"))
+                };
+                let reused = delta("reused")?;
+                let added = delta("compiled units")?;
+                if reused == 0 && added == 0 {
+                    return Err("Workload had no Forge unit reuse or growth".into());
+                }
+                Ok(format!(
+                    "Forge snapshot: {reused} units reused, {added} units added"
+                ))
+            }
+        }
+    }
+}
+
 impl Workload {
-    pub(crate) fn run(self, workspace: &Path) -> Result<(), String> {
-        crate::forge::Store::Configure.run(workspace)?;
-        let before = remote_activity(workspace)?;
+    pub(crate) fn run(self, workspace: &Path, target: Target) -> Result<(), String> {
+        if matches!(target, Target::Remote) {
+            crate::forge::Store::Configure.run(workspace)?;
+        }
+        let before = store_status(workspace)?;
         match self {
             Self::NshHeadless => ci::verify(workspace, ci::Stage::Headless { shard: None })?,
             Self::NshWindows => ci::verify(workspace, ci::Stage::Windows)?,
@@ -41,8 +82,8 @@ impl Workload {
             Self::ReleaseEngine => ci::compile_binaries(workspace, Some(Binaries::Engine), true)?,
             Self::ReleaseDesktop => ci::compile_binaries(workspace, Some(Binaries::Desktop), true)?,
         }
-        let after = remote_activity(workspace)?;
-        let stats = after.since(&before)?;
+        let after = store_status(workspace)?;
+        let stats = target.summary(&before, &after)?;
         println!("{stats}");
         if let Some(path) = env::var_os("GITHUB_STEP_SUMMARY") {
             use std::io::Write;
@@ -57,7 +98,7 @@ impl Workload {
     }
 }
 
-fn remote_activity(workspace: &Path) -> Result<Activity, String> {
+fn store_status(workspace: &Path) -> Result<String, String> {
     let output = Command::new("forge")
         .current_dir(workspace)
         .args(["store", "status"])
@@ -69,7 +110,7 @@ fn remote_activity(workspace: &Path) -> Result<Activity, String> {
     }
     let report = String::from_utf8_lossy(&output.stdout);
     print!("{report}");
-    Activity::parse(&report)
+    Ok(report.into_owned())
 }
 
 #[derive(Default)]
@@ -122,6 +163,42 @@ impl Activity {
 
 #[cfg(test)]
 mod tests {
+    use super::Target;
+
+    #[test]
+    fn a_fully_restored_host_refreshes_the_snapshot_without_proving_remote_access() {
+        let before = "compiled units   686 (4.9 MB of manifests)
+reused           1358 times, 1509.6 s of rustc skipped
+remote stats     565 hits (678.6 MB), 42 misses, 10 uploaded (7.5 MB), 0 errors";
+        let after = "compiled units   686 (4.9 MB of manifests)
+reused           1985 times, 2186.4 s of rustc skipped
+remote stats     565 hits (678.6 MB), 48 misses, 10 uploaded (7.5 MB), 0 errors";
+        assert_eq!(
+            Target::Snapshot.summary(before, after).unwrap(),
+            "Forge snapshot: 627 units reused, 0 units added"
+        );
+        assert!(Target::Remote.summary(before, after).is_err());
+        assert!(Target::Snapshot.summary(before, before).is_err());
+        assert!(Target::Snapshot.summary(after, before).is_err());
+        assert!(
+            Target::Snapshot
+                .summary(before, &after.replace("0 errors", "1 error"))
+                .is_err()
+        );
+    }
+
+    #[test]
+    fn a_cold_snapshot_needs_new_units_even_without_a_remote() {
+        let empty = "compiled units   0 (0 B of manifests)\nreused           0 times, 0.0 s of rustc skipped";
+        let built = "compiled units   1 (1 kB of manifests)\nreused           0 times, 0.0 s of rustc skipped";
+        assert_eq!(
+            Target::Snapshot.summary(empty, built).unwrap(),
+            "Forge snapshot: 0 units reused, 1 units added"
+        );
+        assert!(Target::Remote.summary(empty, built).is_err());
+        assert!(Target::Snapshot.summary(empty, "local store only").is_err());
+    }
+
     #[test]
     fn warmup_requires_remote_reuse_or_publication_without_errors() {
         for (counts, accepted) in [
