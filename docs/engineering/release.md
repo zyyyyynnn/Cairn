@@ -59,7 +59,7 @@ GitHub Release 上传以上全部产物（`dist/` 另含 `cairn.ico`、`cairn-64
 
 | 条件 | 动作 |
 | --- | --- |
-| `## Unreleased` 非空 | 递增根 `Cargo.toml` 补丁位、更新 `Cargo.lock`、同步 `desktop/nsh.json` 的版本与 build、切分当日发布节并在 `release/prepare` 分支维护发版 PR。 |
+| `## Unreleased` 非空 | xtask 递增工作区补丁版本，同步 `Cargo.lock` 和 `xtask/nsh.lock` 中的本地成员版本。协调器更新 `desktop/nsh.json` 的版本与 build，切分发布节，在 `release/prepare` 分支维护发版 PR。 |
 | `## Unreleased` 为空且 Tag 不存在 | 校验 `CHANGELOG.md` 存在对应发布节后创建并推送注解 Tag，触发 `release.yml`。 |
 | `## Unreleased` 为空且 Tag 已存在 | 空操作成功退出。 |
 

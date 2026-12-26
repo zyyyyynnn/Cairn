@@ -15,7 +15,7 @@ path = "src/main.rs"
 
 [features]
 default = ["gates"]
-gates = ["dep:syn", "dep:proc-macro2", "dep:serde_json"]
+gates = ["dep:serde", "dep:syn", "dep:proc-macro2", "dep:serde_json"]
 cache = [
     "dep:sha2",
     "dep:serde",
