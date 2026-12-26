@@ -5,7 +5,7 @@ on:
     branches: ["main"]
     paths:
       - "CHANGELOG.md"
-      - "Cargo.toml"
+      - "desktop/nsh.json"
   workflow_dispatch:
 
 permissions: {}
@@ -50,7 +50,6 @@ jobs:
           import re
           import subprocess
           import sys
-          import tomllib
           from pathlib import Path
 
           changelog_path = Path("CHANGELOG.md")
@@ -75,14 +74,14 @@ jobs:
           if stripped is None:
               sys.exit("CHANGELOG.md is missing `## Unreleased`")
 
-          manifest = tomllib.loads(Path("Cargo.toml").read_text(encoding="utf-8"))
-          current = manifest["workspace"]["package"]["version"]
+          manifest = json.loads(Path("desktop/nsh.json").read_text(encoding="utf-8"))
+          current = manifest["version"]
           parts = current.split(".")
           if len(parts) != 3 or not all(p.isdigit() for p in parts):
-              sys.exit(f"Unsupported workspace version format: {current}")
+              sys.exit(f"Unsupported product version format: {current}")
           major, minor, patch = (int(parts[0]), int(parts[1]), int(parts[2]))
           if major > 255 or minor > 255 or patch > 65535:
-              sys.exit(f"Workspace version {current} exceeds MSI limits")
+              sys.exit(f"Product version {current} exceeds MSI limits")
 
           repo = os.environ["GH_REPO"]
           output_path = Path(os.environ["GITHUB_OUTPUT"])
@@ -286,13 +285,11 @@ jobs:
         if: steps.plan.outputs.mode == 'prepare_pr'
         uses: ./.github/actions/setup-ubuntu-rust # zizmor: ignore[self-repository]
 
-      - name: Synchronize release versions and validate the locked graph
+      - name: Validate the prepared manifest and release notes
         if: steps.plan.outputs.mode == 'prepare_pr'
-        env:
-          NEXT_VERSION: ${{ steps.plan.outputs.version }}
         run: |
           set -euo pipefail
-          cargo run --locked -p xtask -- prepare-release-version "$NEXT_VERSION"
+          cargo run --locked -p xtask -- check --docs-only
           cargo metadata --locked --format-version 1 > /dev/null
 
       - name: Create or update release pull request
@@ -301,9 +298,6 @@ jobs:
         with:
           token: ${{ steps.app-token.outputs.token }}
           add-paths: |
-            Cargo.toml
-            Cargo.lock
-            xtask/nsh.lock
             CHANGELOG.md
             desktop/nsh.json
           branch: release/prepare

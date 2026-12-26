@@ -1,4 +1,5 @@
 import { expect, open, test } from "nsh/test";
+import manifest from "../nsh.json";
 
 const aboutWindow = { width: 1280, height: 800, platform: "windows" } as const;
 const offer = { version: [2, 1, 0].join("."), size: "26.0 MB" };
@@ -234,6 +235,7 @@ test("a long release preserves the installed version and exposes the full tag an
   const app = await fixture("en-US");
   await app.waitFor("id:about-version");
   const installed = app.accessibility("id:about-version")!.name;
+  expect(installed).toBe(manifest.version);
   const width = app.layout("id:about-version")!.width;
   const version = [2026, 12, 12].join(".") + "-rc.18+windows.12";
   await app.press("id:update-check");

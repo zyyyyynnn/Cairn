@@ -1,6 +1,5 @@
 [package]
 name = "cairn-worker"
-version.workspace = true
 edition.workspace = true
 authors.workspace = true
 license.workspace = true
@@ -34,6 +33,7 @@ zip.workspace = true
 windows-sys = { workspace = true, features = ["Win32_Storage_FileSystem", "Win32_System_Threading"] }
 
 [target.'cfg(windows)'.build-dependencies]
+cairn-product = { workspace = true, features = ["embedded"] }
 winresource.workspace = true
 
 [dev-dependencies]

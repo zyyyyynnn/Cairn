@@ -91,80 +91,71 @@ mod windows_runner {
     pub(super) struct TestFile {
         pub(super) path: PathBuf,
         pub(super) suite: Suite,
-        pub(super) size: u64,
+        pub(super) cost: u64,
     }
 
-    pub(super) fn order_headless(mut files: Vec<TestFile>) -> Vec<TestFile> {
-        let bootstrap_idx = files
-            .iter()
-            .enumerate()
-            .filter(|(_, file)| matches!(file.suite, Suite::Model | Suite::Fixture))
-            .min_by_key(|(_, file)| (file.suite != Suite::Model, file.size, &file.path))
-            .map(|(idx, _)| idx);
-        let bootstrap = bootstrap_idx.map(|idx| files.remove(idx));
-        files.sort_by(|left, right| {
-            let rank = |suite| match suite {
-                Suite::Integration => 0u8,
-                Suite::Fixture => 1u8,
-                Suite::Model => 2u8,
-                Suite::Windows => 3u8,
-            };
-            rank(left.suite)
-                .cmp(&rank(right.suite))
-                .then_with(|| right.size.cmp(&left.size))
-                .then_with(|| left.path.cmp(&right.path))
-        });
-        if let Some(first) = bootstrap {
-            files.insert(0, first);
+    fn relative_runtime(name: &str, suite: Suite) -> u64 {
+        match (suite, name) {
+            (Suite::Integration, "tab-strip.test.tsx") => 141,
+            (Suite::Integration, "result-navigation.test.tsx") => 130,
+            (Suite::Fixture, "about.test.tsx") => 118,
+            (Suite::Integration, "management-menu.test.tsx") => 117,
+            (Suite::Fixture, "result-name-hints.test.tsx") => 111,
+            (Suite::Integration, "result-columns.test.tsx") => 109,
+            (Suite::Integration, "closed-tabs.test.tsx") => 104,
+            (Suite::Integration, "shortcuts.test.tsx") => 77,
+            (Suite::Fixture, "management-dialogs.test.tsx") => 48,
+            (Suite::Fixture, "index-settings.test.tsx") => 27,
+            (Suite::Fixture, "setup.test.tsx") => 16,
+            (Suite::Model, _) => 1,
+            _ => 100,
         }
-        files
+    }
+
+    pub(super) fn plan(
+        mut files: Vec<TestFile>,
+        shard: Option<super::Shard>,
+    ) -> (Vec<TestFile>, Vec<TestFile>) {
+        use std::cmp::Reverse;
+        files.sort_by_key(|file| (file.suite != Suite::Model, Reverse(file.cost)));
+        if let Some(part) = shard {
+            files = part.select(files, |file| file.cost);
+        }
+        let (mut headless, windows): (Vec<_>, Vec<_>) = files
+            .into_iter()
+            .partition(|file| file.suite != Suite::Windows);
+        if let Some((_, pending)) = headless.split_first_mut() {
+            pending.sort_by_key(|file| Reverse(file.cost));
+        }
+        (headless, windows)
     }
 
     pub(super) fn run(args: DesktopTestArgs, workspace: &Path) -> Result<(), String> {
         let desktop = workspace.join("desktop");
         crate::nsh_hosts::prepare(workspace, "rust")?;
         let tests = desktop.join("tests");
-        let mut headless = Vec::new();
+        let mut files = Vec::new();
         let fixtures = args.all || (!args.integration && !args.windows_smoke);
         if fixtures {
-            headless.extend(collect_test_files(&tests.join("model"), Suite::Model)?);
+            files.extend(collect_test_files(&tests.join("model"), Suite::Model)?);
         }
         if args.all || args.headless || args.integration {
-            headless.extend(collect_test_files(
+            files.extend(collect_test_files(
                 &tests.join("integration"),
                 Suite::Integration,
             )?);
         }
         if fixtures {
-            headless.extend(collect_test_files(&tests, Suite::Fixture)?);
+            files.extend(collect_test_files(&tests, Suite::Fixture)?);
         }
 
-        let mut windows = if args.all || args.windows_smoke {
-            let mut items = collect_test_files(&tests.join("windows"), Suite::Windows)?;
-            items.sort_by(|left, right| {
-                right
-                    .size
-                    .cmp(&left.size)
-                    .then_with(|| left.path.cmp(&right.path))
-            });
-            items
-        } else {
-            Vec::new()
-        };
-        if let Some(shard) = args.shard {
-            let mut offset = 0;
-            let mut select = |_: &TestFile| {
-                let keep = shard.contains(offset);
-                offset += 1;
-                keep
-            };
-            headless.retain(&mut select);
-            windows.retain(select);
-            if headless.is_empty() && windows.is_empty() {
-                return Err("desktop shard has no files".into());
-            }
+        if args.all || args.windows_smoke {
+            files.extend(collect_test_files(&tests.join("windows"), Suite::Windows)?);
         }
-        let headless = order_headless(headless);
+        let (headless, windows) = plan(files, args.shard);
+        if headless.is_empty() && windows.is_empty() {
+            return Err("desktop shard has no files".into());
+        }
         NshRunner {
             hosts: match (headless.is_empty(), windows.is_empty()) {
                 (false, false) => Hosts::All,
@@ -188,11 +179,11 @@ mod windows_runner {
             }
             let name = entry.file_name().to_string_lossy().into_owned();
             if name.ends_with(".test.ts") || name.ends_with(".test.tsx") {
-                let size = entry
-                    .metadata()
-                    .map_err(|err| format!("{}: {err}", path.display()))?
-                    .len();
-                files.push(TestFile { path, suite, size });
+                files.push(TestFile {
+                    path,
+                    suite,
+                    cost: relative_runtime(&name, suite),
+                });
             }
         }
         files.sort_by(|left, right| left.path.cmp(&right.path));
@@ -248,6 +239,7 @@ mod windows_runner {
         }
 
         fn run_test(&self, test: &TestFile) -> Result<(), String> {
+            let started = std::time::Instant::now();
             let path = &test.path;
             let pipe = match test.suite {
                 Suite::Model | Suite::Fixture => None,
@@ -276,6 +268,15 @@ mod windows_runner {
             let status = command.status().map_err(|err| {
                 format!("run {} test {}: {err}", self.nsh.display(), path.display())
             })?;
+            if std::env::var_os("CAIRN_TIMINGS").is_some()
+                || std::env::var_os("GITHUB_ACTIONS").is_some()
+            {
+                eprintln!(
+                    "NSH {} {:.2}s",
+                    path.strip_prefix(self.desktop).unwrap_or(path).display(),
+                    started.elapsed().as_secs_f64()
+                );
+            }
             if status.success() {
                 Ok(())
             } else {
@@ -297,9 +298,13 @@ mod tests {
             let partitions: Vec<Shard> = (1..=n)
                 .map(|i| format!("{i}/{n}").parse().unwrap())
                 .collect();
-            for offset in 0..31 {
-                assert_eq!(partitions.iter().filter(|s| s.contains(offset)).count(), 1);
-            }
+            let files: Vec<_> = (0usize..31).collect();
+            let mut assigned: Vec<_> = partitions
+                .into_iter()
+                .flat_map(|s| s.select(files.clone(), |i| 31 - *i as u64))
+                .collect();
+            assigned.sort_unstable();
+            assert_eq!(assigned, files);
         }
         for invalid in ["0/2", "1/0", "3/2", "2", "2/3/4"] {
             assert!(invalid.parse::<Shard>().is_err());
@@ -308,36 +313,31 @@ mod tests {
 
     #[cfg(windows)]
     #[test]
-    fn headless_bootstraps_a_model_then_prioritizes_window_interactions() {
-        use super::windows_runner::{Suite, TestFile, order_headless};
+    fn headless_bootstraps_a_model_then_runs_the_longest_work_first() {
+        use super::windows_runner::{Suite, TestFile, plan};
         use std::path::PathBuf;
-        let ordered = order_headless(vec![
-            TestFile {
-                path: PathBuf::from("tests/model/big.test.tsx"),
-                suite: Suite::Model,
-                size: 20_000,
-            },
-            TestFile {
-                path: PathBuf::from("tests/model/tiny.test.tsx"),
-                suite: Suite::Model,
-                size: 400,
-            },
-            TestFile {
-                path: PathBuf::from("tests/integration/short.test.tsx"),
-                suite: Suite::Integration,
-                size: 4_000,
-            },
-            TestFile {
-                path: PathBuf::from("tests/integration/long.test.tsx"),
-                suite: Suite::Integration,
-                size: 9_000,
-            },
-            TestFile {
-                path: PathBuf::from("tests/about.test.tsx"),
-                suite: Suite::Fixture,
-                size: 15_000,
-            },
-        ]);
+        let files = [
+            ("tests/model/tiny.test.tsx", Suite::Model, 1),
+            ("tests/model/big.test.tsx", Suite::Model, 1),
+            ("tests/integration/short.test.tsx", Suite::Integration, 4),
+            ("tests/integration/long.test.tsx", Suite::Integration, 9),
+            ("tests/about.test.tsx", Suite::Fixture, 15),
+        ];
+        let schedule = |part| {
+            plan(
+                files
+                    .iter()
+                    .map(|&(name, suite, cost)| TestFile {
+                        path: PathBuf::from(name),
+                        suite,
+                        cost,
+                    })
+                    .collect(),
+                part,
+            )
+            .0
+        };
+        let ordered = schedule(None);
         let names: Vec<_> = ordered
             .iter()
             .map(|file| file.path.to_string_lossy().into_owned())
@@ -346,11 +346,17 @@ mod tests {
             names,
             vec![
                 "tests/model/tiny.test.tsx",
+                "tests/about.test.tsx",
                 "tests/integration/long.test.tsx",
                 "tests/integration/short.test.tsx",
-                "tests/about.test.tsx",
                 "tests/model/big.test.tsx",
             ]
         );
+        let costs = ["1/2", "2/2"].map(|part| {
+            let assigned = schedule(Some(part.parse().unwrap()));
+            assert_eq!(assigned[0].suite, Suite::Model);
+            assigned.iter().map(|file| file.cost).sum::<u64>()
+        });
+        assert_eq!(costs, [16, 14]);
     }
 }

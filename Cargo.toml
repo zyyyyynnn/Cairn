@@ -1,6 +1,7 @@
 [workspace]
 resolver = "3"
 members = [
+    "crates/cairn-product",
     "crates/cairn-core",
     "crates/cairn-protocol",
     "crates/cairn-ntfs",
@@ -23,7 +24,6 @@ members = [
 ]
 
 [workspace.package]
-version = "0.1.4"
 edition = "2024"
 authors = ["Cairn Contributors"]
 license = "Apache-2.0"
@@ -31,6 +31,7 @@ publish = false
 
 [workspace.dependencies]
 # Internal workspace crates
+cairn-product = { path = "crates/cairn-product" }
 cairn-core = { path = "crates/cairn-core" }
 cairn-protocol = { path = "crates/cairn-protocol" }
 cairn-ntfs = { path = "crates/cairn-ntfs" }

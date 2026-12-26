@@ -17,14 +17,14 @@ use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
-pub use cairn_setup::PRODUCT_VERSION as CAIRN_VERSION;
+use cairn_setup::product_version;
 
 fn validate_package_version() -> Result<(), Box<dyn Error>> {
-    crate::versioning::msi_version(CAIRN_VERSION)
+    crate::versioning::msi_version(product_version())
         .map_err(|err| -> Box<dyn Error> { err.into() })?;
     let tag = crate::versioning::release_tag_from_env()
         .map_err(|err| -> Box<dyn Error> { err.into() })?;
-    crate::versioning::validate_release_tag(tag.as_deref(), CAIRN_VERSION)
+    crate::versioning::validate_release_tag(tag.as_deref(), product_version())
         .map_err(|err| -> Box<dyn Error> { err.into() })
 }
 
@@ -182,7 +182,11 @@ fn run_package_with(
     let out_dir = absolute_path(out_dir)?;
     let bin_dir = absolute_path(bin_dir)?;
 
-    print_title(mode, "Cairn Package", Some(&format!("v{CAIRN_VERSION}")));
+    print_title(
+        mode,
+        "Cairn Package",
+        Some(&format!("v{}", product_version())),
+    );
     let mut cfg = KeyValues::new();
     cfg.push("Output", clean_path(&out_dir));
     cfg.push("Binaries", clean_path(&bin_dir));
@@ -812,7 +816,7 @@ fn product_components(service_name: &str) -> Result<(String, String), String> {
 }
 
 fn generate_wix_template(wxs_path: &Path) -> Result<(), Box<dyn Error>> {
-    let product_version = crate::versioning::msi_version(CAIRN_VERSION)
+    let product_version = crate::versioning::msi_version(product_version())
         .map_err(|err| -> Box<dyn Error> { err.into() })?;
     let (product_components, component_refs) = product_components(cairn_setup::SERVICE_NAME)
         .map_err(|err| -> Box<dyn Error> { err.into() })?;

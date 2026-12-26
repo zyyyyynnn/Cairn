@@ -44,8 +44,21 @@ impl std::str::FromStr for Shard {
 
 #[cfg(feature = "desktop-tests")]
 impl Shard {
-    pub(crate) fn contains(self, offset: usize) -> bool {
-        offset % self.total == self.index - 1
+    pub(crate) fn select<T>(self, ordered: Vec<T>, weight: impl Fn(&T) -> u64) -> Vec<T> {
+        let mut loads = vec![0u64; self.total.min(ordered.len())];
+        ordered
+            .into_iter()
+            .filter(|file| {
+                let slot = loads
+                    .iter()
+                    .enumerate()
+                    .min_by_key(|(_, load)| **load)
+                    .unwrap()
+                    .0;
+                loads[slot] += weight(file);
+                slot + 1 == self.index
+            })
+            .collect()
     }
 }
 
@@ -470,6 +483,34 @@ impl Mutants {
 #[cfg(test)]
 mod tests {
     use std::process::Command;
+
+    #[test]
+    fn native_host_identity_tracks_dependencies_but_not_product_metadata() {
+        let dir = tempfile::tempdir().unwrap();
+        let output = Command::new("pwsh")
+            .current_dir(env!("CARGO_MANIFEST_DIR"))
+            .env("TEST_MANIFEST", dir.path().join("app.json"))
+            .args(["-NoProfile", "-Command", r#"
+                $ErrorActionPreference = 'Stop'
+                $app = Get-Content -Raw ../desktop/nsh.json | ConvertFrom-Json -AsHashtable
+                function Get-TestKey {
+                    ConvertTo-Json $app -Depth 100 | Set-Content -LiteralPath $env:TEST_MANIFEST
+                    & ./native-input.ps1 -AppManifest $env:TEST_MANIFEST
+                }
+                $initial = & ./native-input.ps1
+                $app.version = '8.7.6'
+                $app.build += 1
+                if ((Get-TestKey) -cne $initial) { throw 'Product metadata invalidated the host' }
+                $app.dependencies.Remove('cairn-native')
+                if ((Get-TestKey) -ceq $initial) { throw 'Changed native dependency reused the host' }
+            "#])
+            .output().expect("launch native input probe");
+        assert!(
+            output.status.success(),
+            "{}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+    }
 
     #[test]
     fn a_mixed_change_always_verifies_code() {

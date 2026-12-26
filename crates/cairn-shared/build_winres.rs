@@ -57,6 +57,14 @@ pub fn build_resource(
 ) -> winresource::WindowsResource {
     let mut res = winresource::WindowsResource::new();
     assert!(icon.exists(), "missing application icon: {}", icon.display());
+    let version = cairn_product::version();
+    let numeric = version.split('.').fold(0u64, |value, part| {
+        (value << 16) | u64::from(part.parse::<u16>().expect("numeric product version"))
+    }) << 16;
+    res.set("FileVersion", version);
+    res.set("ProductVersion", version);
+    res.set_version_info(winresource::VersionInfo::FILEVERSION, numeric);
+    res.set_version_info(winresource::VersionInfo::PRODUCTVERSION, numeric);
     res.set_icon(icon.to_str().unwrap());
     res.set("FileDescription", file_description);
     res.set("ProductName", "Cairn");

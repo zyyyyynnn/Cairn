@@ -10,6 +10,7 @@ on:
       - "**/Cargo.toml"
       - "Cargo.lock"
       - "desktop/.cargo/config.toml"
+      - "desktop/nsh.json"
       - "xtask/nsh.lock"
       - "forge-toolchain.toml"
       - "rust-toolchain.toml"

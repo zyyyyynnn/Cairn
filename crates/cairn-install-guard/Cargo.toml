@@ -1,6 +1,5 @@
 [package]
 name = "cairn-install-guard"
-version.workspace = true
 edition.workspace = true
 authors.workspace = true
 license.workspace = true
@@ -12,9 +11,10 @@ path = "src/main.rs"
 test = false
 
 [dependencies]
-cairn-setup.workspace = true
+cairn-setup = { workspace = true, features = ["packaged"] }
 
 [target.'cfg(windows)'.build-dependencies]
+cairn-product = { workspace = true, features = ["embedded"] }
 winresource.workspace = true
 
 [lints]

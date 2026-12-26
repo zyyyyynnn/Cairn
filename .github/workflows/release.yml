@@ -49,15 +49,15 @@ jobs:
         run: |
           set -euo pipefail
           python3 - <<'PY'
+          import json
           import os
           import re
           import sys
-          import tomllib
           import uuid
           from pathlib import Path
 
-          manifest = tomllib.loads(Path("Cargo.toml").read_text(encoding="utf-8"))
-          version = manifest["workspace"]["package"]["version"]
+          manifest = json.loads(Path("desktop/nsh.json").read_text(encoding="utf-8"))
+          version = manifest["version"]
           expected_tag = f"v{version}"
 
           event_name = os.environ["EVENT_NAME"]
@@ -65,7 +65,7 @@ jobs:
           if not re.fullmatch(r"v\d+\.\d+\.\d+", actual_tag):
               sys.exit(f"Invalid release tag format `{actual_tag}` (expected `vX.Y.Z`)")
           if actual_tag != expected_tag:
-              sys.exit(f"Target tag `{actual_tag}` does not match Cargo.toml `{expected_tag}`")
+              sys.exit(f"Target tag `{actual_tag}` does not match desktop/nsh.json `{expected_tag}`")
 
           changelog = Path("CHANGELOG.md").read_text(encoding="utf-8")
 

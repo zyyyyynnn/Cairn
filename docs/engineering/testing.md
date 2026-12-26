@@ -21,7 +21,7 @@
 | 4 | `check-comments` | 强制许可证头；注释仅允许模块/公开 API 文档、邻接 `unsafe` 的 `SAFETY:` 与经验证决策链接（见 [comment_check.rs](../../xtask/src/comment_check.rs)）。 |
 | 5 | `check-docs` | 校验必需文档存在、相对链接有效，以及错误码表与 [ipc-security.md](ipc-security.md) 一致。 |
 | 6 | `check-hygiene` | 校验 `[workspace.lints]`、`#![forbid(unsafe_code)]` 清单、解析依赖隔离、反抑制 lint、`#[ignore]` 台账同步与文案符号。 |
-| 7 | `version` | 校验产品版本唯一来源（`Cargo.toml`/`Cargo.lock`/`CHANGELOG.md`/`desktop/nsh.json`，`crates/cairn-desktop/tests/fixtures/signed-latest.json` 除外）、updater 身份一致性、MSI 数字格式与 [release.md](release.md) 路径有效。 |
+| 7 | `version` | 校验产品版本唯一来源 `desktop/nsh.json`、私有包版本、updater 身份一致性、MSI 数字格式与 [release.md](release.md) 路径有效。 |
 | 8 | `check-changelog` | 校验 `CHANGELOG.md` 结构、分类顺序、无 `#<num>` 引用及有效发布版本/日期。 |
 
 ### Forge 构建与验证
@@ -41,7 +41,11 @@ $env:FORGE_HOME = ./scripts/install-forge.ps1
 ./scripts/xtask.ps1 ci-release --smoke
 ```
 
-[CI](../../.github/workflows/ci.yml) 与本地共享以上命令。[变更分类](../../xtask/changes.ps1) 在分配 Windows runner 前选择检查范围。文档和独立工作流只触发对应门禁。界面测试变更保留绑定和完整 UI 测试。共享输入或未知路径执行全量验证。工程门禁运行格式、依赖策略、Clippy 和 Rustdoc。引擎阶段包含服务与工具测试。Rust 测试和 NSH 测试宿主优先缩短编译时间。UI 测试联合构建描述程序、Headless 和 Win32 宿主。两组并行运行，Win32 用例依次独占桌面焦点。查询基准复用优化构建。桌面原生测试包含安装预览功能，正式安装器单独构建。[清单对拍](../../scripts/forge-validation.ps1) 由 Nextest 独立枚举同一批链接产物，按二进制标识与用例名逐项核对 Forge JUnit。
+[CI](../../.github/workflows/ci.yml) 与本地共享以上命令。[变更分类](../../xtask/changes.ps1) 在分配 Windows runner 前选择检查范围。界面测试变更保留绑定和完整 UI 测试，共享输入或未知路径执行全量验证。
+
+本地全量 UI 联合构建描述程序和两个宿主。CI 并行构建各自的宿主，精确命中 Headless 宿主时按实测文件耗时分片。每片先用模型测试启动宿主，再并行执行其余文件。集成测试按文件隔离 IPC，Win32 用例依次独占桌面焦点。
+
+查询基准复用优化构建。桌面原生测试包含安装预览，正式安装器单独构建。[清单对拍](../../scripts/forge-validation.ps1) 由 Nextest 独立枚举同一批链接产物，按二进制标识与用例名逐项核对 Forge JUnit。
 
 ## 2. 测试分层与规则
 

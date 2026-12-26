@@ -56,7 +56,7 @@ cairn-core = { workspace = true, optional = true }
 cairn-protocol = { workspace = true, features = ["framed"], optional = true }
 cairn-ntfs = { workspace = true, optional = true }
 cairn-service = { workspace = true, optional = true }
-cairn-setup = { workspace = true, optional = true }
+cairn-setup = { workspace = true, optional = true, features = ["packaged"] }
 semver = { workspace = true, optional = true }
 tempfile.workspace = true
 tokio = { workspace = true, features = ["rt", "net", "io-util", "macros"], optional = true }

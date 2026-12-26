@@ -2,13 +2,17 @@
 param([Parameter(Mandatory)][string]$BinDir, [string]$Dist = "dist")
 $ErrorActionPreference = 'Stop'
 $PSNativeCommandUseErrorActionPreference = $true
-$manifest = Get-Content -Raw Cargo.toml
-if ($manifest -notmatch '(?m)^version = "(\d+\.\d+\.\d+)"') { throw 'Missing product version' }
-$version = $Matches[1]
+$version = (Get-Content -Raw desktop/nsh.json | ConvertFrom-Json).version
+if ($version -notmatch '^\d+\.\d+\.\d+$') { throw 'Missing product version' }
+$numeric = [version]"$version.0"
 $names = 'Cairn','CairnCli','CairnService','CairnWorker','CairnSetup','CairnInstallGuard','CairnUninstall'
 foreach ($name in $names) {
     $file = Get-Item -LiteralPath (Join-Path $BinDir "$name.exe")
-    if ($file.VersionInfo.FileVersion -ne $version) { throw "Unexpected $name version $($file.VersionInfo.FileVersion)" }
+    $info = $file.VersionInfo
+    if ($info.FileVersion -ne $version -or $info.ProductVersion -ne $version -or
+        $info.FileVersionRaw -ne $numeric -or $info.ProductVersionRaw -ne $numeric) {
+        throw "Unexpected $name versions: file $($info.FileVersion) / $($info.FileVersionRaw), product $($info.ProductVersion) / $($info.ProductVersionRaw), expected $version"
+    }
     $reader = [IO.BinaryReader]::new($file.OpenRead())
     try {
         if ($reader.ReadUInt16() -ne 0x5A4D) { throw "$name has no DOS header" }
@@ -33,6 +37,13 @@ try {
     if (Test-Path -LiteralPath $report) { Remove-Item -LiteralPath $report }
 }
 $msi = (Resolve-Path (Join-Path $Dist 'cairn.msi')).Path
+$installer = New-Object -ComObject WindowsInstaller.Installer
+$database = $installer.OpenDatabase($msi, 0)
+$view = $database.OpenView("SELECT ``Value`` FROM ``Property`` WHERE ``Property``='ProductVersion'")
+$view.Execute()
+$packageVersion = $view.Fetch().StringData(1)
+$view.Close()
+if ($packageVersion -ne $version) { throw "Unexpected MSI version $packageVersion, expected $version" }
 $unpack = [IO.Directory]::CreateTempSubdirectory('cairn-msi-').FullName
 try {
     $install = Start-Process msiexec.exe -WindowStyle Hidden -Wait -PassThru -ArgumentList "/a `"$msi`" /qn TARGETDIR=`"$unpack`""

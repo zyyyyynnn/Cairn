@@ -29,21 +29,21 @@ GitHub Release 上传以上全部产物（`dist/` 另含 `cairn.ico`、`cairn-64
 ### 密钥与 OTA 发布
 
 - `root.secret` 离线保管，永不入库、永不进 CI；`NSH_RELEASE_KEY`、`NSH_RELEASE_CERT`、`NSH_UPDATE_KEY` 仅存 CI secret。当前 release 证书到期日：2027-12-19。
-- OTA 发布走 `ota.yml`：build 须高于 shipped build 与已发布 package build，`requires` 中每个扩展版本须与目标 tag 的 `desktop/nsh.lock` 一致，`minRuntime` 不高于目标 tag 的 `nsh-core` 版本；`crates/` 与 `desktop/ext/` 相对目标 tag 有差异时拒绝。发布后须将 build 提交回默认分支 `desktop/nsh.json`，发版协调器递增 `max(nsh.json build, 已发布 package build) + 1`。
+- OTA 发布走 `ota.yml`：build 须高于 shipped build 与已发布 package build，`requires` 中每个扩展版本须与目标 tag 的 `desktop/nsh.lock` 一致，`minRuntime` 不高于目标 tag 的 `nsh-core` 版本；`crates/` 与 `desktop/ext/` 相对目标 tag 有差异时拒绝。发布后须将 build 提交回默认分支的 `desktop/nsh.json`。
 
 ## 3. 发布门禁与自动化工作流
 
 发布前须全部通过 `./scripts/xtask.ps1 verify`、`./scripts/xtask.ps1 ci-verify quality`、`cargo deny check` 与 `bench-query --check`（见 [testing.md](testing.md)）。
 
-| 工作流 | 触发事件 | 职责 |
-| --- | --- | --- |
-| [ci.yml](../../.github/workflows/ci.yml) | `pull_request`、`merge_group`、`workflow_dispatch`、主线锁文件/工具链 `push` | 门禁、静态检查、测试、基准与安装包预检。 |
-| [release-coordinator.yml](../../.github/workflows/release-coordinator.yml) | 主线触及 `CHANGELOG.md` / `Cargo.toml`、`workflow_dispatch` | 维护发版 PR（分支 `release/prepare`）与注解 Tag 推送。 |
-| [release.yml](../../.github/workflows/release.yml) | `v*.*.*` Tag `push`、`workflow_dispatch` | 校验 Tag 一致性、发布构建并上传 Release 产物（含签名清单与 OTA 包）。 |
-| [ota.yml](../../.github/workflows/ota.yml) | `workflow_dispatch` | 对既有 stable Release 发布 OTA 包与签名清单（门禁见 §2）。 |
-| [cache-gc.yml](../../.github/workflows/cache-gc.yml) | 每日定时、`workflow_dispatch` | 按全桶预算回收 Forge 缓存并清理已关闭 PR 缓存。 |
-| [mutants.yml](../../.github/workflows/mutants.yml) | `workflow_dispatch` | 按需变异测试。 |
-| [forge.yml](../../.github/workflows/forge.yml) | 由 PR 工作流调用 | 验证开发命令及[测试清单一致性](testing.md)。 |
+| 工作流 | 职责 |
+| --- | --- |
+| [ci.yml](../../.github/workflows/ci.yml) | 门禁、静态检查、测试、基准与安装包预检。 |
+| [release-coordinator.yml](../../.github/workflows/release-coordinator.yml) | 维护发版分支 `release/prepare` 和注解标签。 |
+| [release.yml](../../.github/workflows/release.yml) | 校验标签并发布安装程序、签名清单和 OTA 包。 |
+| [ota.yml](../../.github/workflows/ota.yml) | 为已有稳定版本发布 OTA 包与签名清单。 |
+| [cache-gc.yml](../../.github/workflows/cache-gc.yml) | 按全桶预算回收 Forge 缓存，清理已关闭 PR 的缓存。 |
+| [mutants.yml](../../.github/workflows/mutants.yml) | 运行变异测试。 |
+| [forge.yml](../../.github/workflows/forge.yml) | 验证开发命令和[测试清单一致性](testing.md)。 |
 
 [CI](../../.github/workflows/ci.yml) 和标签发布共享[二进制构建](../../.github/workflows/binaries.yml)。引擎、桌面程序和界面字节码并行生成。桌面编译与静态检查只消费同次运行发布的字节码，绑定检查复用生成字节码的工作目录。引擎构建同时产出查询基准和打包工具。安装包作业使用同次运行的工具与程序，验证 WiX 数据库、安装载荷和权限。本地 `ci-release --smoke` 可一次构建和验证 7 个程序，检查版本资源、CLI、Worker 提取和 MSI 内容。
 
@@ -59,13 +59,13 @@ GitHub Release 上传以上全部产物（`dist/` 另含 `cairn.ico`、`cairn-64
 
 | 条件 | 动作 |
 | --- | --- |
-| `## Unreleased` 非空 | xtask 递增工作区补丁版本，同步 `Cargo.lock` 和 `xtask/nsh.lock` 中的本地成员版本。协调器更新 `desktop/nsh.json` 的版本与 build，切分发布节，在 `release/prepare` 分支维护发版 PR。 |
+| `## Unreleased` 非空 | 协调器递增 `desktop/nsh.json` 的补丁版本与 build，切分发布节，在 `release/prepare` 分支维护发版 PR。 |
 | `## Unreleased` 为空且 Tag 不存在 | 校验 `CHANGELOG.md` 存在对应发布节后创建并推送注解 Tag，触发 `release.yml`。 |
 | `## Unreleased` 为空且 Tag 已存在 | 空操作成功退出。 |
 
 ## 4. 版本与兼容性
 
-- 产品版本单调递增；Tag 固定 `vMAJOR.MINOR.PATCH` 且须与根 `Cargo.toml` 一致（`GITHUB_REF_TYPE=tag` 时 `xtask package` 强校验）。
+- 产品版本单调递增。发布标签采用 `vMAJOR.MINOR.PATCH`，打包前校验标签与产品版本一致。
 - MSI `ProductVersion` 仅接受数字三段式（无前导零且符合 `xtask::versioning` 上限）；升级码固定、产品码每构建生成。
 
 ### 4.1 版本登记
@@ -74,7 +74,7 @@ GitHub Release 上传以上全部产物（`dist/` 另含 `cairn.ico`、`cairn-64
 
 | 标识 | 单一来源 | 递增规则与消费方 |
 | --- | --- | --- |
-| 产品版本 | 根 `Cargo.toml` 的 `[workspace.package].version`（发布程序、使用产品版本的库及 NSH 扩展继承，其他内部包省略版本） | 发版递增；须与 `vMAJOR.MINOR.PATCH` Tag 及 MSI 规则一致，二进制经 `CARGO_PKG_VERSION` 读取。`desktop/nsh.json` 的 `version` 由发版协调器同步且受 `xtask check` 校验。 |
+| 产品版本 | `desktop/nsh.json` 的 `version` | Windows 资源、安装包、更新器与发布标签使用同一产品版本。发布程序在构建时嵌入版本，NSH 开发宿主从当前工作区读取。私有包的 Cargo 身份独立于产品版本。 |
 | NSH build 计数器 | `desktop/nsh.json` 的 `build` | 完整包与 OTA 包共用、只增；发版协调器取 `max(当前值, 已发布 package build) + 1`，OTA 发布后提交回默认值。 |
 | 更新签名公钥与包 roots | `crates/cairn-shared/identity.rs` | 与 `desktop/nsh.json` 的 `updater` 块一致（`xtask check` parity 门禁）。 |
 | `PROTOCOL_VERSION` | `crates/cairn-protocol/src/message.rs` | wire 布局或消息语义变化时递增；帧头与 `Hello` 校验，`codec::wire_layout` 锁字节。递增须走完整发布。 |

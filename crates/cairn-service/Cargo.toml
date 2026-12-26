@@ -1,6 +1,5 @@
 [package]
 name = "cairn-service"
-version.workspace = true
 edition.workspace = true
 authors.workspace = true
 license.workspace = true
@@ -58,6 +57,7 @@ tempfile.workspace = true
 postcard.workspace = true
 
 [target.'cfg(windows)'.build-dependencies]
+cairn-product = { workspace = true, features = ["embedded"] }
 winresource.workspace = true
 
 [lints]
