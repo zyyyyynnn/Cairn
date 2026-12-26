@@ -6,9 +6,9 @@
 </picture>
 
 <p>
-  <a href="https://github.com/zyyyyynnn/Cairn/releases/latest"><strong>Download latest</strong></a>
+  <a href="https://github.com/yncraft/Cairn/releases/latest"><strong>Download latest</strong></a>
   &nbsp;&middot;&nbsp;
-  <a href="https://github.com/zyyyyynnn/Cairn/releases">All releases</a>
+  <a href="https://github.com/yncraft/Cairn/releases">All releases</a>
   &nbsp;&middot;&nbsp;
   <a href="CHANGELOG.md">Changelog</a>
   &nbsp;&middot;&nbsp;
@@ -18,7 +18,7 @@
 </p>
 
   <p>
-    <a href="LICENSE"><img alt="Apache-2.0 License" height="24" src="https://img.shields.io/github/license/zyyyyynnn/Cairn?style=for-the-badge&amp;label=LICENSE&amp;labelColor=3F444A&amp;color=6B6E75"></a>
+    <a href="LICENSE"><img alt="Apache-2.0 License" height="24" src="https://img.shields.io/github/license/yncraft/Cairn?style=for-the-badge&amp;label=LICENSE&amp;labelColor=3F444A&amp;color=6B6E75"></a>
     <a href="https://www.rust-lang.org/"><img src="https://img.shields.io/badge/-Rust-786B65?style=for-the-badge&amp;logo=rust&amp;logoColor=white&amp;labelColor=3F444A" height="24" alt="Rust" title="Rust"></a>
     <a href="https://github.com/longbridge/nsh"><img src="https://img.shields.io/badge/UI-NSH-5A6F73?style=for-the-badge&amp;labelColor=3F444A" height="24" alt="NSH" title="NSH"></a>
     <a href="docs/engineering/indexing.md"><img src="https://img.shields.io/badge/Index-NTFS%20%2F%20USN-566778?style=for-the-badge&amp;labelColor=3F444A" height="24" alt="NTFS / USN" title="NTFS / USN"></a>
@@ -54,7 +54,7 @@ Cairn consists of a read-only background service (`CairnService`), an isolated e
 
 ### Installation
 
-Download `CairnSetup.exe` from [GitHub Releases](https://github.com/zyyyyynnn/Cairn/releases).
+Download `CairnSetup.exe` from [GitHub Releases](https://github.com/yncraft/Cairn/releases).
 
 ### Requirements
 

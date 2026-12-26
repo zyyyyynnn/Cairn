@@ -5,7 +5,7 @@
   "build": 1,
   "singleInstance": true,
   "updater": {
-    "github": "zyyyyynnn/Cairn",
+    "github": "yncraft/Cairn",
     "publicKey": "aWxgJI1IJ8fRE9WlLvvqRnBci+akoyNhUly5q5pBp94=",
     "packages": {
       "roots": ["iTiKpfosPC6TE7jx6UDMA3qAULkH5Ay7HVeHlxeHcmk="]

@@ -17,7 +17,7 @@ use crate::elevation::{
 use cairn_protocol::product;
 use semver::Version;
 
-pub const REPOSITORY_URL: &str = "https://github.com/zyyyyynnn/Cairn";
+pub const REPOSITORY_URL: &str = "https://github.com/yncraft/Cairn";
 
 pub fn current_version() -> String {
     #[cfg(debug_assertions)]

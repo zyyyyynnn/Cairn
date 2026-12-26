@@ -440,14 +440,14 @@ mod tests {
     #[test]
     fn redirect_targets_must_be_absolute_https_urls_on_an_allowlisted_host() {
         let url = HttpsUrl::parse(
-            "https://github.com/zyyyyynnn/Cairn/releases/download/v1/CairnSetup.exe?x=1#frag",
+            "https://github.com/yncraft/Cairn/releases/download/v1/CairnSetup.exe?x=1#frag",
             HOSTS,
         )
         .expect("allowlisted URL");
         assert_eq!(url.host, "github.com");
         assert_eq!(
             url.target,
-            "/zyyyyynnn/Cairn/releases/download/v1/CairnSetup.exe?x=1"
+            "/yncraft/Cairn/releases/download/v1/CairnSetup.exe?x=1"
         );
 
         for rejected in [
