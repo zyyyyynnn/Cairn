@@ -30,7 +30,7 @@ env:
 jobs:
   changes:
     name: Plan verification
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-slim
     timeout-minutes: 1
     outputs:
       rust: ${{ steps.plan.outputs.rust }}
@@ -172,7 +172,7 @@ jobs:
     name: Code Quality & Static Analysis
     needs: [changes, verify]
     if: ${{ !cancelled() }}
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-slim
     permissions: {}
     timeout-minutes: 1
     steps:
@@ -224,7 +224,7 @@ jobs:
     name: Installer Package
     needs: [changes, binaries]
     if: ${{ !cancelled() && needs.changes.outputs.rust == 'true' }}
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-slim
     permissions: {}
     timeout-minutes: 1
     steps:
@@ -237,7 +237,7 @@ jobs:
     name: Domain & System Test Suite
     needs: [changes, tests, desktop, bytecode, binaries, reference]
     if: ${{ !cancelled() }}
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-slim
     permissions: {}
     timeout-minutes: 1
     steps:
