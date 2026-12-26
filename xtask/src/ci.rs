@@ -25,6 +25,7 @@ pub(crate) enum Stage {
     Desktop,
     Bindings,
     Ui,
+    Headless,
     Windows,
     Wrapper,
 }
@@ -52,7 +53,14 @@ pub(crate) fn reference(workspace: &Path, suite: Suite) -> Result<(), String> {
         .args(suite.args())
         .stdout(output);
     crate::forge_env::configure_dev(&mut cmd)?;
-    run(&mut cmd)
+    run(&mut cmd)?;
+    run(Command::new("pwsh").current_dir(workspace).args([
+        "-NoProfile",
+        "-File",
+        "scripts/forge-validation.ps1",
+        "-Suites",
+        name,
+    ]))
 }
 
 fn report_store(workspace: &Path) -> Result<(), String> {
@@ -186,13 +194,14 @@ fn verify_stage(workspace: &Path, stage: Stage) -> Result<(), String> {
             }
             Ok(())
         }
-        Stage::Windows | Stage::Ui => {
-            #[cfg(feature = "desktop-tests")]
-            return crate::desktop_runner::DesktopTestArgs::run_ci(
-                workspace,
-                matches!(stage, Stage::Windows),
-            );
-            #[cfg(not(feature = "desktop-tests"))]
+        #[cfg(feature = "desktop-tests")]
+        Stage::Ui => crate::desktop_runner::DesktopTestArgs::all().run(workspace),
+        #[cfg(feature = "desktop-tests")]
+        Stage::Headless => crate::desktop_runner::DesktopTestArgs::headless().run(workspace),
+        #[cfg(feature = "desktop-tests")]
+        Stage::Windows => crate::desktop_runner::DesktopTestArgs::windows().run(workspace),
+        #[cfg(not(feature = "desktop-tests"))]
+        Stage::Windows | Stage::Headless | Stage::Ui => {
             Err("desktop verification requires the desktop-tests feature".into())
         }
     }
@@ -373,14 +382,15 @@ mod tests {
                     $desktop = @($plan[3].Substring(8) | ConvertFrom-Json)
                     $stages = ($quality + $tests + $desktop).stage -join ','
                     if (($tests.Count -gt 0) -ne ($plan[0] -eq 'rust=true')) { throw "Rust plan mismatch" }
-                    if ($tests.stage -contains 'ui') { throw "UI blocks Rust inventory comparison" }
+                    if ($tests.stage -match '^(ui|windows|headless)$') { throw "UI blocks Rust inventory comparison" }
+                    if ($desktop.Count -and @($desktop | Where-Object save).Count -ne 1) { throw "Expected one UI cache publisher" }
                     if ($stages -cne $expected) { throw "$files produced $stages" }
                 }
-                $full = 'engine-quality,desktop-quality,engine,desktop,ui'
+                $full = 'engine-quality,desktop-quality,engine,desktop,headless,windows'
                 Assert-Plan @() $full
                 Assert-Plan @('docs/a.md', 'README.md') 'docs'
                 Assert-Plan @('.github/workflows/forge-warmup.yml') 'automation'
-                Assert-Plan @('desktop/tests/a.test.tsx') 'repository,ui,bindings'
+                Assert-Plan @('desktop/tests/a.test.tsx') 'repository,headless,windows,bindings'
                 Assert-Plan @('crates/cairn-worker/src/lib.rs') 'engine-quality,desktop-quality,engine,desktop'
                 foreach ($path in 'Cargo.lock', 'forge-toolchain.toml', '.github/workflows/ci.yml', 'desktop/App.tsx', 'xtask/src/main.rs', 'unclassified') {
                     Assert-Plan @('README.md', $path) $full

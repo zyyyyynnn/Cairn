@@ -1,7 +1,10 @@
 # SPDX-License-Identifier: Apache-2.0
-param([string]$Reports = (Join-Path (Split-Path -Parent $PSScriptRoot) 'target/reports'))
+param(
+    [string]$Reports = (Join-Path (Split-Path -Parent $PSScriptRoot) 'target/reports'),
+    [ValidateSet('engine', 'desktop')][string[]]$Suites = @('engine', 'desktop')
+)
 $ErrorActionPreference = 'Stop'
-foreach ($suite in 'engine', 'desktop') {
+foreach ($suite in $Suites) {
     $reference = Get-Content -Raw -LiteralPath (Join-Path $Reports "$suite.json") | ConvertFrom-Json -AsHashtable
     $expected = @(foreach ($binary in $reference['rust-suites'].Values) {
         foreach ($name in $binary.testcases.Keys) { "$($binary['binary-id']) $name" }

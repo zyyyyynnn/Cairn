@@ -49,7 +49,8 @@ $tests = @(
 
 $desktop = @(
     if ($ui) {
-        @{ stage = 'ui'; name = 'Desktop UI / Headless & Win32'; lineage = 'dev-ui'; save = $true }
+        @{ stage = 'headless'; name = 'Desktop UI / Headless'; lineage = 'dev-ui'; save = $true }
+        @{ stage = 'windows'; name = 'Desktop UI / Win32'; lineage = 'dev-ui'; save = $false }
         if (!$rust) { @{ stage = 'bindings'; name = 'Desktop Bindings'; lineage = 'dev-bytecode'; save = $false } }
     }
 )

@@ -106,7 +106,7 @@ enum Commands {
     },
     /// Inspect the packaged release and exercise the installed programs
     SmokeRelease,
-    /// Export the nextest reference for comparison with Forge JUnit
+    /// Compare the independently enumerated Nextest inventory with Forge JUnit
     CiReference { suite: test_groups::Suite },
     /// Run all fast repository gates (check-i18n, check-size, check-tests, check-comments, check-docs, check-hygiene, version governance, check-changelog)
     #[cfg(feature = "gates")]

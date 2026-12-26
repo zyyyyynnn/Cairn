@@ -58,13 +58,25 @@ impl Shard {
 }
 
 impl DesktopTestArgs {
-    pub(crate) fn run_ci(workspace: &Path, windows: bool) -> Result<(), String> {
+    pub(crate) fn all() -> Self {
         Self {
-            windows_smoke: windows,
-            all: !windows,
+            all: true,
             ..Self::default()
         }
-        .run(workspace)
+    }
+
+    pub(crate) fn headless() -> Self {
+        Self {
+            headless: true,
+            ..Self::default()
+        }
+    }
+
+    pub(crate) fn windows() -> Self {
+        Self {
+            windows_smoke: true,
+            ..Self::default()
+        }
     }
 
     pub(crate) fn run(self, workspace: &Path) -> Result<(), String> {

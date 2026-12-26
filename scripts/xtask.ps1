@@ -106,7 +106,7 @@ try {
     $features = @(
         if (!$needsGates) { '--no-default-features' }
         switch ($args[0]) {
-            'ci-verify' { if ($args[1] -in 'ui','windows') { '--features'; 'desktop-tests' } }
+            'ci-verify' { if ($args[1] -in 'ui','headless','windows') { '--features'; 'desktop-tests' } }
             'test-desktop' { '--features'; 'desktop-tests' }
             'bench-query' { '--features'; 'bench' }
             'ci-release' { '--features'; 'package' }

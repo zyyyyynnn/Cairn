@@ -98,7 +98,7 @@ jobs:
         uses: ./.github/actions/setup-windows-rust # zizmor: ignore[self-repository]
         with:
           install-nextest: ${{ github.event_name == 'pull_request' && (matrix.stage == 'engine' || matrix.stage == 'desktop') }}
-          install-nsh: ${{ matrix.stage == 'ui' || matrix.stage == 'bindings' }}
+          install-nsh: ${{ matrix.stage == 'headless' || matrix.stage == 'windows' || matrix.stage == 'bindings' }}
           cache-lineage: ${{ matrix.lineage }}
       - name: Install actionlint
         if: matrix.stage == 'engine-quality' || matrix.stage == 'automation'
@@ -127,7 +127,7 @@ jobs:
           FORGE_STORE_S3_SESSION_TOKEN: ${{ secrets.FORGE_STORE_S3_SESSION_TOKEN }}
           FORGE_STORE_S3_READ_ONLY: ${{ github.ref != 'refs/heads/main' }}
         run: ./scripts/xtask.ps1 ci-verify ${{ matrix.stage }}
-      - name: Enumerate linked test programs with Nextest
+      - name: Compare Forge JUnit with the Nextest inventory
         if: github.event_name == 'pull_request' && (matrix.stage == 'engine' || matrix.stage == 'desktop')
         run: ./scripts/xtask.ps1 ci-reference ${{ matrix.stage }}
       - name: Upload test reports
@@ -229,7 +229,7 @@ jobs:
 
   system:
     name: Domain & System Test Suite
-    needs: [changes, tests, desktop, bytecode, binaries, parity]
+    needs: [changes, tests, desktop, bytecode, binaries, reference]
     if: ${{ !cancelled() }}
     runs-on: ubuntu-latest
     permissions: {}
@@ -249,25 +249,6 @@ jobs:
             test "${{ needs.bytecode.result }}" = success
             test "${{ needs.binaries.result }}" = success
             if [[ "$GITHUB_EVENT_NAME" == pull_request ]]; then
-              test "${{ needs.parity.result }}" = success
+              test "${{ needs.reference.result }}" = success
             fi
           fi
-
-  parity:
-    name: Compare test identities
-    needs: [reference, tests]
-    runs-on: ubuntu-latest
-    timeout-minutes: 2
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
-        with:
-          persist-credentials: false
-          fetch-depth: 2
-      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
-        with:
-          pattern: 'parity-*'
-          merge-multiple: true
-          path: target/reports
-      - name: Compare nextest and Forge JUnit
-        shell: pwsh
-        run: ./scripts/forge-validation.ps1
