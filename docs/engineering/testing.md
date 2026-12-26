@@ -25,6 +25,7 @@ $env:FORGE_HOME = ./scripts/install-forge.ps1
 ./scripts/xtask.ps1 ci-verify desktop-quality
 ./scripts/xtask.ps1 ci-verify engine
 ./scripts/xtask.ps1 ci-verify desktop
+./scripts/xtask.ps1 ci-verify wrapper
 ./scripts/xtask.ps1 ci-verify bindings
 ./scripts/xtask.ps1 ci-verify ui
 ./scripts/xtask.ps1 ci-release --smoke
@@ -32,7 +33,7 @@ $env:FORGE_HOME = ./scripts/install-forge.ps1
 
 [CI](../../.github/workflows/ci.yml) 与本地共享以上命令。[变更分类](../../xtask/changes.ps1) 在分配 Windows runner 前选择检查范围。界面测试变更保留绑定和完整 UI 测试，共享输入或未知路径执行全量验证。
 
-本地全量 UI 联合构建描述程序和两个宿主。CI 并行构建各自的宿主，精确命中 Headless 宿主时按实测文件耗时分片。每片先用模型测试启动宿主，再并行执行其余文件。集成测试按文件隔离 IPC，Win32 用例依次独占桌面焦点。
+本地全量 UI 联合构建描述程序和两个宿主。CI 并行运行 Headless 和 Win32。Headless 先用模型测试启动共享宿主，再按历史耗时从长到短并行调度其余文件。集成测试按文件隔离 IPC，Win32 用例依次独占桌面焦点。
 
 查询基准复用优化构建。桌面原生测试包含安装预览，正式安装器单独构建。[清单对拍](../../scripts/forge-validation.ps1) 由 Nextest 独立枚举同一批链接产物，按二进制标识与用例名逐项核对 Forge JUnit。
 

@@ -489,11 +489,14 @@ mod tests {
                 }
                 $full = 'engine-quality,desktop-quality,engine,desktop,headless,windows'
                 Assert-Plan @() $full
-                $hot = & ./changes.ps1 -Paths @() -HeadlessReady
-                $ui = $hot[3].Substring(8) | ConvertFrom-Json
-                if (($ui.stage -join ',') -cne 'headless,headless,windows') { throw "Unexpected hot stages" }
-                if (($ui.shard -join ',') -cne '1/2,2/2,') { throw "Incomplete partition" }
-                if (($ui.publish -join ',') -cne 'always,never,rebuilt') { throw "Duplicate host publisher" }
+                $env:GITHUB_EVENT_NAME = 'pull_request'
+                $plan = & ./changes.ps1 -Paths @()
+                $rust = $plan[2].Substring(6) | ConvertFrom-Json
+                if (($rust.Where({ $_.inventory }).stage -join ',') -cne 'engine,desktop') { throw 'Missing inventory comparison' }
+                if (($rust.Where({ $_.wrapper }).stage -join ',') -cne 'desktop') { throw 'Expected one Forge wrapper check' }
+                $env:GITHUB_EVENT_NAME = 'push'
+                $plan = & ./changes.ps1 -Paths @()
+                if (($plan[2].Substring(6) | ConvertFrom-Json).Where({ $_.inventory -or $_.wrapper }).Count) { throw 'Unexpected reference workload' }
                 Assert-Plan @('docs/a.md', 'README.md') 'docs'
                 Assert-Plan @('.github/workflows/forge-warmup.yml') 'automation'
                 Assert-Plan @('desktop/tests/a.test.tsx') 'repository,headless,windows,bindings'

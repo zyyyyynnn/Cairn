@@ -10,7 +10,7 @@ use std::path::{Path, PathBuf};
 
 use crate::gate_common::normalize_rel;
 
-use super::ci_scan::{CI_WORKFLOW_DOC, FORGE_WORKFLOW_DOC};
+use super::ci_scan::{CI_WORKFLOW_DOC, FORGE_VALIDATION};
 
 pub(super) const TESTING_DOC: &str = "docs/engineering/testing.md";
 pub(super) const IGNORED_SECTION_HEADER: &str = "## 被忽略的测试";
@@ -202,8 +202,8 @@ pub(crate) fn check_ci_ignored_test_filters(
             workflows.push((rel, text));
         }
     }
-    if !workspace.join(FORGE_WORKFLOW_DOC).is_file() {
-        violations.push(format!("{FORGE_WORKFLOW_DOC} is missing"));
+    if !workspace.join(FORGE_VALIDATION).is_file() {
+        violations.push(format!("{FORGE_VALIDATION} is missing"));
     }
     let shared_key_workflows = workflows
         .iter()

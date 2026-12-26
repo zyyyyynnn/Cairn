@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: Apache-2.0
-param([string[]]$Paths, [string]$Warmup, [switch]$HeadlessReady)
+param([string[]]$Paths, [string]$Warmup)
 $ErrorActionPreference = 'Stop'
 
 $workloads = @{
@@ -61,38 +61,21 @@ $stages = @(
     }
 )
 
-$inventory = $env:GITHUB_EVENT_NAME -eq 'pull_request'
+$reference = $env:GITHUB_EVENT_NAME -eq 'pull_request'
 $tests = @(
     if ($rust) {
-        $workloads['engine-tests'] + @{ inventory = $inventory; publish = 'always' }
-        $workloads['desktop-tests'] + @{ inventory = $inventory; publish = 'always' }
+        $workloads['engine-tests'] + @{ inventory = $reference; publish = 'always' }
+        $workloads['desktop-tests'] + @{ inventory = $reference; wrapper = $reference; publish = 'always' }
     }
 )
 
 if ($ui -and $env:GITHUB_ACTIONS -and !$PSBoundParameters.ContainsKey('Paths')) {
-    $native = & "$PSScriptRoot/native-input.ps1"
-    "native=$native"
-    $key = "nsh-host-headless-$native"
-    $uri = "$env:GITHUB_API_URL/repos/$env:GITHUB_REPOSITORY/actions/caches?key=$key&per_page=100"
-    $cache = Invoke-RestMethod $uri -Headers @{ Authorization = "Bearer $env:GH_TOKEN" }
-    $HeadlessReady = $cache.actions_caches.Where({
-        $_.key -ceq $key -and $_.ref -cin 'refs/heads/main', $env:GITHUB_REF
-    }, 'First').Count -gt 0
+    "native=$(& "$PSScriptRoot/native-input.ps1")"
 }
 
 $desktop = @(
     if ($ui) {
-        $headless = $workloads['nsh-headless']
-        if ($HeadlessReady) {
-            foreach ($part in 1, 2) {
-                $headless + @{
-                    shard = "$part/2"
-                    publish = if ($part -eq 1) { 'always' } else { 'never' }
-                }
-            }
-        } else {
-            $headless + @{ publish = 'always' }
-        }
+        $workloads['nsh-headless'] + @{ publish = 'always' }
         $workloads['nsh-windows'] + @{ publish = 'rebuilt' }
         if (!$rust) { $workloads['nsh-bindings'] }
     }
