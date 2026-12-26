@@ -104,7 +104,7 @@ jobs:
             desktop/.nsh/rust/.built
             desktop/target/debug/nsh-app-*-describe.exe
             desktop/target/debug/nsh-app-*-${{ matrix.stage == 'windows' && 'windows-host' || 'test' }}.exe
-          key: nsh-host-${{ matrix.stage }}-${{ hashFiles('rust-toolchain.toml', 'forge-toolchain.toml', '.cargo/config.toml', 'desktop/.cargo/config.toml', 'Cargo.toml', 'Cargo.lock', 'xtask/nsh.lock', 'crates/**', 'desktop/ext/**', 'desktop/nsh.json') }}
+          key: nsh-host-${{ matrix.stage }}-${{ hashFiles('rust-toolchain.toml', 'forge-toolchain.toml', '.cargo/config.toml', 'desktop/.cargo/config.toml', 'Cargo.toml', 'Cargo.lock', 'xtask/nsh.lock', 'xtask/src/nsh_hosts.rs', 'crates/**', 'desktop/ext/**', 'desktop/nsh.json') }}
       - id: rust
         uses: ./.github/actions/setup-windows-rust # zizmor: ignore[self-repository]
         with:

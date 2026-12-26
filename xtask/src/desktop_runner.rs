@@ -96,6 +96,7 @@ impl DesktopTestArgs {
 mod windows_runner {
     use super::DesktopTestArgs;
     use super::synthetic_pipe::SyntheticPipe;
+    use crate::nsh_hosts::Hosts;
     use std::path::{Path, PathBuf};
     use std::process::{Command, Stdio};
     use std::sync::atomic::{AtomicUsize, Ordering};
@@ -189,6 +190,11 @@ mod windows_runner {
             }
         }
         NshRunner {
+            hosts: match (headless.is_empty(), windows.is_empty()) {
+                (false, false) => Hosts::All,
+                (true, _) => Hosts::Windows,
+                (_, true) => Hosts::Headless,
+            },
             nsh: args.nsh.as_deref().unwrap_or(Path::new("nsh")),
             desktop: &desktop,
             filter: args.filter.as_deref(),
@@ -221,6 +227,7 @@ mod windows_runner {
     }
 
     struct NshRunner<'a> {
+        hosts: Hosts,
         nsh: &'a Path,
         desktop: &'a Path,
         filter: Option<&'a str>,
@@ -279,7 +286,7 @@ mod windows_runner {
                 .stdin(Stdio::null())
                 .stdout(Stdio::inherit())
                 .stderr(Stdio::inherit());
-            crate::nsh_hosts::configure(&mut command)?;
+            self.hosts.configure(&mut command)?;
             if matches!(test.suite, Suite::Windows) {
                 command.args(["--target", "windows"]);
             }

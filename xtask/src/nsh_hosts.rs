@@ -18,8 +18,29 @@ pub(crate) fn prepare(desktop: &Path, project: &str) -> Result<(), String> {
     std::fs::write(&lock, pinned).map_err(|e| format!("pin {}: {e}", lock.display()))
 }
 
-pub(crate) fn configure(command: &mut Command) -> Result<(), String> {
-    route(command, "hosts".as_ref())
+#[derive(Clone, Copy, Debug, clap::ValueEnum)]
+pub(crate) enum Hosts {
+    Headless,
+    Windows,
+    All,
+}
+
+impl Hosts {
+    pub(crate) fn configure(self, command: &mut Command) -> Result<(), String> {
+        use clap::ValueEnum;
+        route(
+            command,
+            self.to_possible_value().unwrap().get_name().as_ref(),
+        )
+    }
+
+    fn targets(self) -> &'static [&'static str] {
+        match self {
+            Self::Headless => &["describe", "test"],
+            Self::Windows => &["describe", "windows-host"],
+            Self::All => &["describe", "test", "windows-host"],
+        }
+    }
 }
 
 fn route(command: &mut Command, role: &std::ffi::OsStr) -> Result<(), String> {
@@ -68,8 +89,11 @@ fn dispatch(role: &std::ffi::OsStr) -> Result<(), String> {
         }
         Some("build") => {
             forge.args(&args).arg("--locked");
-            if role == "hosts" {
-                for package in companions(&args) {
+            if !Path::new(role).is_absolute() {
+                use clap::ValueEnum;
+                let hosts =
+                    Hosts::from_str(role.to_str().ok_or("invalid NSH host selection")?, false)?;
+                for package in companions(hosts, &args) {
                     forge.arg("-p").arg(package);
                 }
             }
@@ -145,7 +169,7 @@ fn unified_extension_check(
     Ok(Some((workspace.to_path_buf(), rewritten)))
 }
 
-fn companions(args: &[std::ffi::OsString]) -> Vec<String> {
+fn companions(hosts: Hosts, args: &[std::ffi::OsString]) -> Vec<String> {
     let package = args
         .windows(2)
         .find(|pair| pair[0] == "-p")
@@ -154,11 +178,12 @@ fn companions(args: &[std::ffi::OsString]) -> Vec<String> {
     else {
         return Vec::new();
     };
-    let targets = ["describe", "test", "windows-host"];
-    for target in targets {
+    let targets = hosts.targets();
+    for &target in targets {
         if let Some(prefix) = name.strip_suffix(&format!("-{target}")) {
             return targets
-                .into_iter()
+                .iter()
+                .copied()
                 .filter(|other| *other != target)
                 .map(|other| format!("{prefix}-{other}"))
                 .collect();
@@ -171,10 +196,24 @@ fn companions(args: &[std::ffi::OsString]) -> Vec<String> {
 mod tests {
     #[test]
     fn shared_hosts_keep_one_feature_graph_for_every_nsh_request() {
+        use super::Hosts;
         let select = |command: &str| {
             let args: Vec<_> = command.split_whitespace().map(Into::into).collect();
-            super::companions(&args)
+            super::companions(Hosts::All, &args)
         };
+        for (hosts, target) in [(Hosts::Headless, "test"), (Hosts::Windows, "windows-host")] {
+            let args = ["build", "-p", "nsh-app-x-describe"].map(Into::into);
+            assert_eq!(
+                super::companions(hosts, &args),
+                [format!("nsh-app-x-{target}")]
+            );
+            let args = [
+                "build".into(),
+                "-p".into(),
+                format!("nsh-app-x-{target}").into(),
+            ];
+            assert_eq!(super::companions(hosts, &args), ["nsh-app-x-describe"]);
+        }
         for target in ["test", "describe", "windows-host"] {
             let package = format!("nsh-app-x-abc-{target}");
             let mut packages = select(&format!("build --manifest-path Cargo.toml -p {package}"));
