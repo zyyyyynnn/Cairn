@@ -5,7 +5,7 @@
 | 命令 | 用途 |
 | --- | --- |
 | `./scripts/xtask.ps1 verify` | 检查格式、仓库门禁和 Clippy。全量验证与 CI 共用引擎和桌面测试、查询基准及绑定检查。 |
-| `./scripts/xtask.ps1 test-desktop` | 默认运行无窗口夹具。分层命令见[桌面验证](frontend.md)。 |
+| `./scripts/xtask.ps1 test-desktop` | 默认运行模型测试和无窗口夹具。分层命令见[桌面验证](frontend.md)。 |
 | `./scripts/xtask.ps1 check` | 运行全部 8 项轻量门禁（`--fail-fast` 首错即停；`--docs-only` 仅文档相关门禁）。 |
 | `forge doc --locked --no-llvm-fallback --workspace --all-features --no-deps` | `RUSTDOCFLAGS=-D warnings` 零警告。 |
 | `cargo deny check` | 按 `x86_64-pc-windows-msvc` 校验许可证与漏洞（例外见 [deny.toml](../../deny.toml)）。 |

@@ -75,7 +75,7 @@ GitHub Release 上传以上全部产物（`dist/` 另含 `cairn.ico`、`cairn-64
 | 标识 | 单一来源 | 递增规则与消费方 |
 | --- | --- | --- |
 | 产品版本 | `desktop/nsh.json` 的 `version` | Windows 资源、安装包、更新器与发布标签使用同一产品版本。发布程序在构建时嵌入版本，NSH 开发宿主从当前工作区读取。私有包的 Cargo 身份独立于产品版本。 |
-| NSH build 计数器 | `desktop/nsh.json` 的 `build` | 完整包与 OTA 包共用、只增；发版协调器取 `max(当前值, 已发布 package build) + 1`，OTA 发布后提交回默认值。 |
+| NSH build 计数器 | `desktop/nsh.json` 的 `build` | 完整包与 OTA 包共享递增计数器。发版协调器取 `max(当前值, 已发布 package build) + 1`。 |
 | 更新签名公钥与包 roots | `crates/cairn-shared/identity.rs` | 与 `desktop/nsh.json` 的 `updater` 块一致（`xtask check` parity 门禁）。 |
 | `PROTOCOL_VERSION` | `crates/cairn-protocol/src/message.rs` | wire 布局或消息语义变化时递增；帧头与 `Hello` 校验，`codec::wire_layout` 锁字节。递增须走完整发布。 |
 | `INDEX_MAGIC` / `INDEX_VERSION` | `crates/cairn-core/src/index_file.rs` | 索引快照格式变更时递增，旧快照视作不兼容。 |

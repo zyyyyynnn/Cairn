@@ -25,7 +25,7 @@
 
 ## 4. 本地命令与验证
 
-将 `nsh.exe` 加入 `PATH`。在 `desktop/` 运行 NSH 命令，在仓库根目录运行 Cargo 命令。
+将 `nsh.exe` 加入 `PATH`。在 `desktop/` 运行 NSH 命令，在仓库根目录运行 `./scripts/xtask.ps1`。
 
 | 命令 | 用途 |
 | --- | --- |
