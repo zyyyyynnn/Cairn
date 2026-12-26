@@ -215,9 +215,6 @@ fn discover_forge_in_tools(workspace: &Path) -> Option<PathBuf> {
 }
 
 pub(crate) const POLICY: &[&str] = &["--no-llvm-fallback", "--locked"];
-pub(crate) const DEV_RUSTFLAGS_ENV: &str = "CARGO_TARGET_X86_64_PC_WINDOWS_MSVC_RUSTFLAGS";
-pub(crate) const DEV_RUSTFLAGS: &str = "-Clink-arg=/Brepro -Clink-arg=/DEBUG:NONE";
-pub(crate) const DEV_CODEGEN_THREADS_ENV: &str = "FORGE_CODEGEN_THREADS";
 pub(crate) const TEST: &[&str] = &[
     "--fast",
     "--no-fail-fast",
@@ -227,58 +224,10 @@ pub(crate) const TEST: &[&str] = &[
     "120",
 ];
 
-pub(crate) fn configure_dev_env(command: &mut Command) {
-    command
-        .env(DEV_RUSTFLAGS_ENV, DEV_RUSTFLAGS)
-        .env(DEV_CODEGEN_THREADS_ENV, "1");
-}
-
 pub(crate) fn clear_dev_env(command: &mut Command) {
     command
-        .env_remove(DEV_RUSTFLAGS_ENV)
-        .env_remove(DEV_CODEGEN_THREADS_ENV);
-}
-
-#[cfg(windows)]
-fn configure_msvc(command: &mut Command) -> Result<(), String> {
-    if [
-        "CC_x86_64-pc-windows-msvc",
-        "CC_x86_64_pc_windows_msvc",
-        "HOST_CC",
-        "CC",
-    ]
-    .iter()
-    .any(|name| env::var_os(name).is_some())
-    {
-        return Ok(());
-    }
-
-    let cl = find_msvc_tools::find_tool("x86_64-pc-windows-msvc", "cl.exe")
-        .ok_or("MSVC x64 compiler not found")?;
-    command.env("HOST_CC", cl.path());
-    for (key, value) in cl.env() {
-        if key == "INCLUDE" {
-            command.env(key, value);
-        }
-    }
-    Ok(())
-}
-
-pub(crate) fn apply_forge_env(command: &mut Command) -> Result<(), String> {
-    #[cfg(windows)]
-    configure_msvc(command)?;
-    command
-        .env("FORGE_NO_LLVM_FALLBACK", "1")
-        .env("FORGE_EXPERIMENTAL_WINDOWS", "1")
-        .env("FORGE_LTO", "0")
-        .env("FORGE_TURBO", "1")
-        .env("FORGE_LINKER", "lld");
-    if env::var_os("AR_x86_64_pc_windows_msvc").is_none()
-        && env::var_os("ARFLAGS_x86_64_pc_windows_msvc").is_none()
-    {
-        command.env("ARFLAGS_x86_64_pc_windows_msvc", "/Brepro");
-    }
-    Ok(())
+        .env_remove(crate::forge_env::DEV_RUSTFLAGS_ENV)
+        .env_remove(crate::forge_env::DEV_CODEGEN_THREADS_ENV);
 }
 
 pub(crate) fn command(workspace: &Path, action: &str) -> Result<Command, String> {
@@ -335,11 +284,9 @@ fn configured_command(
         .env("FORGE_HOME", &home)
         .env("CARGO_TARGET_DIR", target)
         .env("FORGE_STORE", store);
-    configure_dev_env(&mut command);
-    apply_forge_env(&mut command)?;
+    crate::forge_env::configure_dev(&mut command)?;
     for key in [
         "CAIRN_BUNDLE_TOKEN",
-        "FORGE_LAZY_LIBS",
         "RUSTC_WRAPPER",
         "RUSTC_WORKSPACE_WRAPPER",
         "CARGO_BUILD_RUSTC_WRAPPER",
@@ -555,8 +502,8 @@ mod tests {
         assert_eq!(env("FORGE_LTO"), Some(OsStr::new("0")));
         assert_eq!(env("FORGE_TURBO"), Some(OsStr::new("1")));
         assert_eq!(env("FORGE_LINKER"), Some(OsStr::new("lld")));
-        assert_eq!(env(super::DEV_RUSTFLAGS_ENV), None);
-        assert_eq!(env(super::DEV_CODEGEN_THREADS_ENV), None);
+        assert_eq!(env(crate::forge_env::DEV_RUSTFLAGS_ENV), None);
+        assert_eq!(env(crate::forge_env::DEV_CODEGEN_THREADS_ENV), None);
         assert_eq!(env("FORGE_LAZY_LIBS"), None);
         assert_eq!(env("RUSTC_WRAPPER"), None);
         assert_eq!(env("CARGO_BUILD_RUSTC_WORKSPACE_WRAPPER"), None);
@@ -604,17 +551,20 @@ mod tests {
             c.get_envs().find(|(k, _)| *k == name).and_then(|(_, v)| v)
         }
         assert_eq!(
-            env(&cmd, super::DEV_RUSTFLAGS_ENV),
-            Some(OsStr::new(super::DEV_RUSTFLAGS))
+            env(&cmd, crate::forge_env::DEV_RUSTFLAGS_ENV),
+            Some(OsStr::new(crate::forge_env::DEV_RUSTFLAGS))
         );
         assert_eq!(
-            env(&cmd, super::DEV_CODEGEN_THREADS_ENV),
+            env(&cmd, crate::forge_env::DEV_CODEGEN_THREADS_ENV),
             Some(OsStr::new("1"))
         );
         let optimized = run(&["test", "--release", "-p", "cairn-core"]).unwrap();
         assert!(optimized.get_args().any(|arg| arg == "--release"));
-        assert_eq!(env(&optimized, super::DEV_RUSTFLAGS_ENV), None);
-        assert_eq!(env(&optimized, super::DEV_CODEGEN_THREADS_ENV), None);
+        assert_eq!(env(&optimized, crate::forge_env::DEV_RUSTFLAGS_ENV), None);
+        assert_eq!(
+            env(&optimized, crate::forge_env::DEV_CODEGEN_THREADS_ENV),
+            None
+        );
         let missing_pkg = run(&["test"]).expect_err("test requires at least one package");
         assert!(missing_pkg.contains("--package"), "{missing_pkg}");
         let release = run(&["build", "--release"]).unwrap();

@@ -55,12 +55,8 @@ pub(crate) fn run_cargo_request() -> Option<std::process::ExitCode> {
 fn dispatch(role: &std::ffi::OsStr) -> Result<(), String> {
     let args: Vec<_> = std::env::args_os().skip(1).collect();
     let mut forge = Command::new("forge");
-    forge
-        .env_remove(REQUEST)
-        .env("CARGO", "forge")
-        .env_remove("FORGE_LAZY_LIBS");
-    crate::forge::configure_dev_env(&mut forge);
-    crate::forge::apply_forge_env(&mut forge)?;
+    forge.env_remove(REQUEST).env("CARGO", "forge");
+    crate::forge_env::configure_dev(&mut forge)?;
     match args.first().and_then(|arg| arg.to_str()) {
         Some("check") if Path::new(role).is_absolute() => {
             forge.env("CARGO_TARGET_DIR", Path::new(role));

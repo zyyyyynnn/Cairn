@@ -502,6 +502,7 @@ dependencies = [
 name = "cairn-host"
 version = "0.1.4"
 dependencies = [
+ "find-msvc-tools",
  "nsh-base",
  "nsh-core",
  "nsh-engine",

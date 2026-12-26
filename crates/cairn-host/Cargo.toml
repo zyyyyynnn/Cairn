@@ -26,5 +26,8 @@ nsh-icon.workspace = true
 [build-dependencies]
 serde_json.workspace = true
 
+[target.'cfg(windows)'.build-dependencies]
+find-msvc-tools.workspace = true
+
 [lints]
 workspace = true

@@ -22,6 +22,8 @@ mod desktop_runner;
 #[cfg(feature = "gates")]
 mod docs_check;
 mod forge;
+#[path = "../../crates/cairn-shared/forge_env.rs"]
+mod forge_env;
 #[cfg(feature = "gates")]
 mod gate_common;
 #[cfg(feature = "gates")]
