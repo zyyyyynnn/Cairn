@@ -26,7 +26,7 @@ if ($PSCmdlet.ParameterSetName -eq 'Restore') {
         'dev-bytecode' = @{ limit = '2500M' }
         'dev-desktop' = @{ limit = '1800M' }
         'dev-engine' = @{ limit = '1500M' }
-        'quality-engine' = @{ limit = '1000M' }
+        'quality-workspace' = @{ limit = '2000M' }
         'release-desktop' = @{ limit = '2200M' }
         'release-engine' = @{ limit = '1100M' }
     }[$Lineage]

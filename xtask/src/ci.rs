@@ -68,13 +68,8 @@ pub(crate) enum Stage {
     Automation,
     Repository,
     Docs,
-    EngineQuality,
+    RustQuality,
     DependencyPolicy,
-    DesktopQuality {
-        /// Reuse the bytecode just produced by ci-bundles in this job
-        #[arg(long)]
-        prepared: bool,
-    },
     Engine(TestOptions),
     Desktop(TestOptions),
     Bindings,
@@ -215,7 +210,7 @@ fn verify_stage(workspace: &Path, stage: Stage) -> Result<(), String> {
             #[cfg(not(feature = "gates"))]
             Err("repository gates require the gates feature".into())
         }
-        Stage::Quality | Stage::EngineQuality | Stage::Automation => {
+        Stage::Quality | Stage::RustQuality | Stage::Automation => {
             if matches!(stage, Stage::Automation) {
                 #[cfg(feature = "gates")]
                 return std::thread::scope(|scope| {
@@ -231,10 +226,9 @@ fn verify_stage(workspace: &Path, stage: Stage) -> Result<(), String> {
                 #[cfg(not(feature = "gates"))]
                 return Err("repository gates require the gates feature".into());
             }
-            let suite = matches!(stage, Stage::EngineQuality).then_some(Suite::Engine);
             std::thread::scope(|scope| {
                 let linters = scope.spawn(|| run_workflow_linters(workspace));
-                let checks_res = crate::verify::checks(workspace, suite);
+                let checks_res = crate::verify::checks(workspace);
                 let linters_res = linters
                     .join()
                     .map_err(|_| "workflow linters thread panicked".to_owned())?;
@@ -247,7 +241,6 @@ fn verify_stage(workspace: &Path, stage: Stage) -> Result<(), String> {
             Ok(())
         }
         Stage::DependencyPolicy => dependency_policy(workspace),
-        Stage::DesktopQuality { prepared } => bundles::check(workspace, prepared),
         Stage::Bindings => crate::nsh_hosts::check(workspace),
         Stage::Engine(options) => test(workspace, Suite::Engine, options),
         Stage::Desktop(options) => test(workspace, Suite::Desktop, options),
@@ -493,7 +486,7 @@ mod tests {
                 }
                 $bytecode = & ./changes.ps1 -Warmup 'nsh-bytecode'
                 if ($bytecode -cnotcontains 'lineage=dev-bytecode') { throw 'Missing desktop verification snapshot' }
-                $full = 'engine-quality,engine,desktop,headless,windows'
+                $full = 'rust-quality,engine,desktop,headless,windows'
                 Assert-Plan @() $full
                 $env:GITHUB_EVENT_NAME = 'pull_request'
                 $plan = & ./changes.ps1 -Paths @()
@@ -506,7 +499,7 @@ mod tests {
                 Assert-Plan @('docs/a.md', 'README.md') 'docs'
                 Assert-Plan @('.github/workflows/forge-warmup.yml') 'automation'
                 Assert-Plan @('desktop/tests/a.test.tsx') 'repository,headless,windows,bindings'
-                Assert-Plan @('crates/cairn-worker/src/lib.rs') 'engine-quality,engine,desktop'
+                Assert-Plan @('crates/cairn-worker/src/lib.rs') 'rust-quality,engine,desktop'
                 foreach ($path in 'Cargo.lock', 'forge-toolchain.toml', '.github/workflows/ci.yml', 'desktop/App.tsx', 'xtask/src/main.rs', 'unclassified') {
                     Assert-Plan @('README.md', $path) $full
                 }

@@ -6,9 +6,6 @@ on:
       revision:
         type: string
         required: true
-      quality:
-        type: boolean
-        default: false
     secrets:
       FORGE_STORE_S3_BUCKET:
         required: false
@@ -58,12 +55,7 @@ jobs:
           if-no-files-found: error
           overwrite: true
           retention-days: 1
-      - name: Check desktop Rust and bindings
-        if: inputs.quality
-        env: *store
-        run: ./scripts/xtask.ps1 ci-verify desktop-quality --prepared
       - name: Check desktop bindings
-        if: "!inputs.quality"
         env: *store
         run: ./scripts/xtask.ps1 ci-verify bindings
       - name: Save Forge L1 cache

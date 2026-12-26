@@ -13,7 +13,7 @@ use std::{env, fs};
 pub(crate) enum Workload {
     DesktopTests,
     EngineTests,
-    QualityEngine,
+    QualityWorkspace,
     NshBindings,
     NshBytecode,
     NshHeadless,
@@ -70,10 +70,12 @@ impl Workload {
         match self {
             Self::NshHeadless => ci::verify(workspace, ci::Stage::Headless { shard: None })?,
             Self::NshWindows => ci::verify(workspace, ci::Stage::Windows)?,
-            Self::NshBytecode => ci::bundles::check(workspace, false)?,
+            Self::NshBytecode => {
+                ci::bundles::compile(workspace, &workspace.join("desktop/.nsh/out"))?
+            }
             Self::DesktopTests => crate::verify::compile_suite(workspace, Suite::Desktop)?,
             Self::EngineTests => crate::verify::compile_suite(workspace, Suite::Engine)?,
-            Self::QualityEngine => crate::verify::checks(workspace, Some(Suite::Engine))?,
+            Self::QualityWorkspace => crate::verify::checks(workspace)?,
             Self::NshBindings => nsh_hosts::check(workspace)?,
             Self::ReleaseEngine => ci::compile_binaries(workspace, Some(Binaries::Engine))?,
             Self::ReleaseDesktop => ci::compile_binaries(workspace, Some(Binaries::Desktop))?,

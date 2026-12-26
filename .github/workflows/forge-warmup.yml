@@ -19,7 +19,7 @@ on:
         options:
           - desktop-tests
           - engine-tests
-          - quality-engine
+          - quality-workspace
           - nsh-bindings
           - nsh-bytecode
           - nsh-headless

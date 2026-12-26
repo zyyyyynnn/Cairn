@@ -1,6 +1,11 @@
 # SPDX-License-Identifier: Apache-2.0
 $ErrorActionPreference = 'Stop'
 $root = Split-Path -Parent $PSScriptRoot
+if ($args[0] -eq 'ci-timing') {
+    if ($args.Count -notin 2, 3) { throw 'Usage: xtask.ps1 ci-timing RUN_ID [warm|cold]' }
+    & (Join-Path $root 'xtask/ci-timing.ps1') $args[1] ($args[2] ?? 'warm')
+    exit $LASTEXITCODE
+}
 if ($args[0] -eq 'classify-changes') {
     & (Join-Path $root 'xtask/changes.ps1')
     exit 0
@@ -76,8 +81,8 @@ try {
         'verify' { $true }
         'ci-release' { $true }
         'package' { $true }
-        'ci-verify' { $args[1] -in 'docs', 'repository', 'quality', 'engine-quality', 'automation' }
-        'cache' { $warming -and $args[2] -eq 'quality-engine' }
+        'ci-verify' { $args[1] -in 'docs', 'repository', 'quality', 'rust-quality', 'automation' }
+        'cache' { $warming -and $args[2] -eq 'quality-workspace' }
         default { $args[0] -like 'check-*' }
     }
     $features = @(

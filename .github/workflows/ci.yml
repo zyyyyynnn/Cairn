@@ -54,7 +54,6 @@ jobs:
     uses: ./.github/workflows/bytecode.yml # zizmor: ignore[self-repository]
     with:
       revision: ${{ github.sha }}
-      quality: true
     secrets: &store-secrets
       FORGE_STORE_S3_BUCKET: ${{ secrets.FORGE_STORE_S3_BUCKET }}
       FORGE_STORE_S3_ENDPOINT: ${{ secrets.FORGE_STORE_S3_ENDPOINT }}
@@ -77,6 +76,7 @@ jobs:
   verify:
     permissions:
       contents: read
+      actions: read
     needs: changes
     name: ${{ matrix.name }}
     strategy:
@@ -102,12 +102,14 @@ jobs:
       - id: rust
         uses: ./.github/actions/setup-windows-rust # zizmor: ignore[self-repository]
         with:
-          install-workflow-lint: ${{ matrix.stage == 'engine-quality' || matrix.stage == 'automation' }}
+          install-workflow-lint: ${{ matrix.stage == 'rust-quality' || matrix.stage == 'automation' }}
           install-inventory: ${{ matrix.inventory == true }}
           install-nsh: ${{ matrix.host != '' || matrix.stage == 'bindings' }}
           cache-lineage: ${{ steps.host.outputs.cache-hit == 'true' && 'dev-ui-tools' || matrix.lineage }}
       - name: Verify
         env: &verification-env
+          CAIRN_BUNDLE_ARTIFACT: ${{ matrix.stage == 'rust-quality' && 'desktop-bytecode' || '' }}
+          CAIRN_ARTIFACT_TOKEN: ${{ matrix.stage == 'rust-quality' && github.token || '' }}
           FORGE_STORE_S3_BUCKET: ${{ secrets.FORGE_STORE_S3_BUCKET }}
           FORGE_STORE_S3_ENDPOINT: ${{ secrets.FORGE_STORE_S3_ENDPOINT }}
           FORGE_STORE_S3_ACCESS_KEY_ID: ${{ secrets.FORGE_STORE_S3_ACCESS_KEY_ID }}
@@ -151,21 +153,14 @@ jobs:
 
   quality:
     name: Code Quality & Static Analysis
-    needs: [changes, verify, bytecode]
+    needs: [changes, verify]
     if: ${{ !cancelled() }}
     runs-on: ubuntu-slim
     permissions: {}
     timeout-minutes: 1
     steps:
       - name: Require all planned quality checks
-        env:
-          RUST: ${{ needs.changes.outputs.rust }}
-        run: |
-          test "${{ needs.changes.result }}" = success
-          test "${{ needs.verify.result }}" = success
-          if [[ "$RUST" == true ]]; then
-            test "${{ needs.bytecode.result }}" = success
-          fi
+        run: test "${{ needs.changes.result }}" = success && test "${{ needs.verify.result }}" = success
 
   policy:
     name: Dependency Policy
