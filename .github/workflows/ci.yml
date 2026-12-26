@@ -143,7 +143,7 @@ jobs:
           path: target/reports/${{ matrix.stage }}.*
           if-no-files-found: ignore
       - name: Publish rebuilt NSH hosts
-        if: (github.ref == 'refs/heads/main' || (github.event_name == 'pull_request' && github.repository == 'zyyyyynnn/Cairn' && github.ref == 'refs/pull/170/merge')) && matrix.host != '' && matrix.publish != 'never' && steps.host.outputs.cache-hit != 'true'
+        if: github.ref == 'refs/heads/main' && matrix.host != '' && matrix.publish != 'never' && steps.host.outputs.cache-hit != 'true'
         uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9
         with:
           path: *host-paths
@@ -155,28 +155,8 @@ jobs:
           path: ${{ env.FORGE_HOME }}/cache/toolchain-*
           key: ${{ steps.rust.outputs.compiler-key }}
       - name: Save Forge L1 cache
-        if: success() && (github.ref == 'refs/heads/main' || ((github.event_name == 'pull_request' && github.repository == 'zyyyyynnn/Cairn' && github.ref == 'refs/pull/170/merge') && (matrix.stage == 'engine'))) && (matrix.publish == 'always' || (matrix.publish == 'rebuilt' && steps.host.outputs.cache-hit != 'true'))
+        if: success() && github.ref == 'refs/heads/main' && (matrix.publish == 'always' || (matrix.publish == 'rebuilt' && steps.host.outputs.cache-hit != 'true'))
         uses: ./.github/actions/save-forge-cache # zizmor: ignore[self-repository]
-        with:
-          cache-prefix: ${{ steps.rust.outputs.cache-prefix }}
-          restored-inventory: ${{ steps.rust.outputs.restored-inventory }}
-          max-size: ${{ steps.rust.outputs.max-size }}
-
-  seed-tools:
-    name: Prepare isolated UI tools
-    if: github.event_name == 'pull_request' && github.repository == 'zyyyyynnn/Cairn' && github.ref == 'refs/pull/170/merge'
-    runs-on: windows-latest
-    timeout-minutes: 7
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
-        with:
-          persist-credentials: false
-      - id: rust
-        uses: ./.github/actions/setup-windows-rust # zizmor: ignore[self-repository]
-        with:
-          cache-lineage: dev-ui-tools
-      - run: ./scripts/xtask.ps1 ci-verify headless --help
-      - uses: ./.github/actions/save-forge-cache # zizmor: ignore[self-repository]
         with:
           cache-prefix: ${{ steps.rust.outputs.cache-prefix }}
           restored-inventory: ${{ steps.rust.outputs.restored-inventory }}
