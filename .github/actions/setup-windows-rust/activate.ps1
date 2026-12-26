@@ -10,6 +10,9 @@ if ($tools.Error) { throw $tools.Error }
 $cargo = Join-Path $env:RUNNER_TEMP 'cargo'
 $bin = Join-Path $cargo 'bin'
 $store = Join-Path $env:RUNNER_TEMP 'forge-store'
+# Forge store status sums the entire event log, including transfers by previous runners.
+$stats = Join-Path $store 'v2/stats.log'
+if (Test-Path -LiteralPath $stats) { Remove-Item -LiteralPath $stats }
 New-Item -ItemType Directory -Force -Path $bin, "$cargo/registry/cache", "$cargo/registry/index", $store | Out-Null
 @(
     "CAIRN_RUST_CHANNEL=$($tools.Channel)"
