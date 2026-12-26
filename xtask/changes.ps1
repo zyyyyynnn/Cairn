@@ -29,28 +29,28 @@ $rust = $full -or $work.Contains('engine')
 $ui = $full -or $work.Contains('ui')
 $stages = @(
     if ($rust) {
-        @{ stage = 'engine-quality'; name = 'Quality / Engine & Tooling'; lineage = 'quality-engine'; save = $true; max_size = '900M' }
-        @{ stage = 'desktop-quality'; name = 'Quality / Desktop'; lineage = 'quality-desktop'; save = $true; max_size = '1200M' }
+        @{ stage = 'engine-quality'; name = 'Quality / Engine & Tooling'; lineage = 'quality-engine'; save = $true; max_size = '1000M' }
+        @{ stage = 'desktop-quality'; name = 'Quality / Desktop'; lineage = 'quality-desktop'; save = $true; max_size = '1500M' }
     } elseif ($work.Contains('workflow')) {
-        @{ stage = 'automation'; name = 'Repository & Workflow Checks'; lineage = 'dev-engine'; save = $false; max_size = '900M' }
+        @{ stage = 'automation'; name = 'Repository & Workflow Checks'; lineage = 'dev-engine'; save = $false; max_size = '1500M' }
     } elseif ($ui) {
-        @{ stage = 'repository'; name = 'Repository Gates'; lineage = 'dev-engine'; save = $false; max_size = '900M' }
+        @{ stage = 'repository'; name = 'Repository Gates'; lineage = 'dev-engine'; save = $false; max_size = '1500M' }
     } else {
-        @{ stage = 'docs'; name = 'Documentation Gates'; lineage = 'dev-engine'; save = $false; max_size = '900M' }
+        @{ stage = 'docs'; name = 'Documentation Gates'; lineage = 'dev-engine'; save = $false; max_size = '1500M' }
     }
 )
 
 $tests = @(
     if ($rust) {
-        @{ stage = 'engine'; name = 'Engine & Tooling'; lineage = 'dev-engine'; save = $true; max_size = '900M' }
-        @{ stage = 'desktop'; name = 'Desktop & Setup'; lineage = 'dev-desktop'; save = $true; max_size = '1200M' }
+        @{ stage = 'engine'; name = 'Engine & Tooling'; lineage = 'dev-engine'; save = $true; max_size = '1500M' }
+        @{ stage = 'desktop'; name = 'Desktop & Setup'; lineage = 'dev-desktop'; save = $true; max_size = '1800M' }
     }
 )
 
 $desktop = @(
     if ($ui) {
-        @{ stage = 'ui'; name = 'Desktop UI / Headless & Win32'; lineage = 'dev-ui'; save = $true; max_size = '2000M' }
-        if (!$rust) { @{ stage = 'bindings'; name = 'Desktop Bindings'; lineage = 'dev-bytecode'; save = $false; max_size = '1400M' } }
+        @{ stage = 'ui'; name = 'Desktop UI / Headless & Win32'; lineage = 'dev-ui'; save = $true; max_size = '3000M' }
+        if (!$rust) { @{ stage = 'bindings'; name = 'Desktop Bindings'; lineage = 'dev-bytecode'; save = $false; max_size = '2500M' } }
     }
 )
 "rust=$($rust.ToString().ToLowerInvariant())"

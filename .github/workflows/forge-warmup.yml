@@ -46,15 +46,15 @@ jobs:
         run: |
           $ErrorActionPreference = 'Stop'
           $config = switch ($env:WORKLOAD) {
-            'desktop-tests' { @{ lineage = 'dev-desktop'; max_size = '1200M'; nsh = 'true' } }
-            'engine-tests' { @{ lineage = 'dev-engine'; max_size = '900M'; nsh = 'false' } }
-            'quality-engine' { @{ lineage = 'quality-engine'; max_size = '900M'; nsh = 'false' } }
-            'quality-desktop' { @{ lineage = 'quality-desktop'; max_size = '1200M'; nsh = 'true' } }
-            'nsh-bindings' { @{ lineage = 'dev-bytecode'; max_size = '1400M'; nsh = 'true' } }
-            'nsh-bytecode' { @{ lineage = 'dev-bytecode'; max_size = '1400M'; nsh = 'true' } }
-            'nsh-ui' { @{ lineage = 'dev-ui'; max_size = '2000M'; nsh = 'true' } }
-            'release-engine' { @{ lineage = 'release-engine'; max_size = '900M'; nsh = 'false' } }
-            'release-desktop' { @{ lineage = 'release-desktop'; max_size = '1700M'; nsh = 'true' } }
+            'desktop-tests' { @{ lineage = 'dev-desktop'; max_size = '1800M'; nsh = 'true' } }
+            'engine-tests' { @{ lineage = 'dev-engine'; max_size = '1500M'; nsh = 'false' } }
+            'quality-engine' { @{ lineage = 'quality-engine'; max_size = '1000M'; nsh = 'false' } }
+            'quality-desktop' { @{ lineage = 'quality-desktop'; max_size = '1500M'; nsh = 'true' } }
+            'nsh-bindings' { @{ lineage = 'dev-bytecode'; max_size = '2500M'; nsh = 'true' } }
+            'nsh-bytecode' { @{ lineage = 'dev-bytecode'; max_size = '2500M'; nsh = 'true' } }
+            'nsh-ui' { @{ lineage = 'dev-ui'; max_size = '3000M'; nsh = 'true' } }
+            'release-engine' { @{ lineage = 'release-engine'; max_size = '1100M'; nsh = 'false' } }
+            'release-desktop' { @{ lineage = 'release-desktop'; max_size = '2200M'; nsh = 'true' } }
             default { throw "Unsupported warmup workload: $env:WORKLOAD" }
           }
           "lineage=$($config.lineage)" | Add-Content -LiteralPath $env:GITHUB_OUTPUT

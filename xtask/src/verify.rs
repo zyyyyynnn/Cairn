@@ -196,16 +196,20 @@ pub(crate) fn suite(workspace: &Path, suite: Suite, verbose: bool) -> Result<(),
 
 #[cfg(feature = "gates")]
 pub(crate) fn benchmark(workspace: &Path) -> Result<(), String> {
-    execute(forge::command(workspace, "run")?.args([
-        "--release",
-        "-p",
-        "xtask",
-        "--features",
-        "bench",
-        "--",
-        "bench-query",
-        "--check",
-    ]))
+    execute(
+        forge::command(workspace, "run")?
+            .env_remove(forge::DEV_RUSTFLAGS_ENV)
+            .args([
+                "--release",
+                "-p",
+                "xtask",
+                "--features",
+                "bench",
+                "--",
+                "bench-query",
+                "--check",
+            ]),
+    )
 }
 
 #[cfg(feature = "gates")]

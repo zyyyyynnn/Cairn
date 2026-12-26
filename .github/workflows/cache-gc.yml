@@ -84,7 +84,7 @@ jobs:
           kept_main = 0
 
           def delete_cache(cache_id: int, label: str) -> bool:
-              nonlocal already_gone
+              global already_gone
               del_proc = subprocess.run(
                   ["gh", "api", "--method", "DELETE", f"/repos/{repo}/actions/caches/{cache_id}"],
                   capture_output=True,

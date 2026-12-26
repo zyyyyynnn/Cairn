@@ -48,6 +48,7 @@ pub(crate) fn reference(workspace: &Path, suite: Suite) -> Result<(), String> {
         .current_dir(workspace)
         .env("CARGO", home.join("bin/forge.exe"))
         .env("CARGO_TARGET_DIR", xtask::target_dir(workspace))
+        .env(forge::DEV_RUSTFLAGS_ENV, forge::DEV_RUSTFLAGS)
         .args(["nextest", "list", "--locked", "--message-format", "json"])
         .args(suite.args())
         .stdout(output))
@@ -173,7 +174,8 @@ pub(crate) fn compile_binaries(
     benchmark: bool,
 ) -> Result<(), String> {
     let mut cmd = forge::command(workspace, "build")?;
-    cmd.args(["--release", "--bins"]);
+    cmd.args(["--release", "--bins"])
+        .env_remove(forge::DEV_RUSTFLAGS_ENV);
     let groups: &[Binaries] = match &group {
         Some(set) => std::slice::from_ref(set),
         None => &[Binaries::Engine, Binaries::Desktop],

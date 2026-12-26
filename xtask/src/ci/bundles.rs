@@ -56,7 +56,7 @@ fn receive(dir: &Path, name: &str, cancelled: Receiver<()>) -> Result<(), String
             count => return Err(format!("unexpected artifact count for {name}: {count}")),
         }
         if !matches!(
-            cancelled.recv_timeout(Duration::from_secs(8)),
+            cancelled.recv_timeout(Duration::from_secs(3)),
             Err(RecvTimeoutError::Timeout)
         ) {
             return Ok(());

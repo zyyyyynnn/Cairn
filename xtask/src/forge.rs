@@ -215,6 +215,8 @@ fn discover_forge_in_tools(workspace: &Path) -> Option<PathBuf> {
 }
 
 pub(crate) const POLICY: &[&str] = &["--no-llvm-fallback", "--locked"];
+pub(crate) const DEV_RUSTFLAGS_ENV: &str = "CARGO_TARGET_X86_64_PC_WINDOWS_MSVC_RUSTFLAGS";
+pub(crate) const DEV_RUSTFLAGS: &str = "-Clink-arg=/Brepro -Clink-arg=/DEBUG:NONE";
 pub(crate) const TEST: &[&str] = &[
     "--fast",
     "--no-fail-fast",
@@ -223,6 +225,78 @@ pub(crate) const TEST: &[&str] = &[
     "--timeout",
     "120",
 ];
+
+fn discover_llvm_ar() -> Option<PathBuf> {
+    if let Some(configured) = env::var_os("AR_x86_64_pc_windows_msvc")
+        .map(PathBuf::from)
+        .filter(|path| path.is_file())
+    {
+        return Some(configured);
+    }
+    if let Some(paths) = env::var_os("PATH") {
+        for dir in env::split_paths(&paths) {
+            let candidate = dir.join("llvm-ar.exe");
+            if candidate.is_file() {
+                return Some(candidate);
+            }
+        }
+    }
+    for fixed in [
+        r"C:\Program Files\LLVM\bin\llvm-ar.exe",
+        r"C:\Program Files\Microsoft Visual Studio\2022\Enterprise\VC\Tools\Llvm\x64\bin\llvm-ar.exe",
+        r"C:\Program Files\Microsoft Visual Studio\2022\Community\VC\Tools\Llvm\x64\bin\llvm-ar.exe",
+    ] {
+        let candidate = PathBuf::from(fixed);
+        if candidate.is_file() {
+            return Some(candidate);
+        }
+    }
+    let rustup_home = env::var_os("RUSTUP_HOME")
+        .map(PathBuf::from)
+        .or_else(|| env::var_os("USERPROFILE").map(|home| PathBuf::from(home).join(".rustup")))?;
+    if let Ok(toolchain) = env::var("RUSTUP_TOOLCHAIN") {
+        let candidate = rustup_home
+            .join("toolchains")
+            .join(format!("{toolchain}-x86_64-pc-windows-msvc"))
+            .join("lib/rustlib/x86_64-pc-windows-msvc/bin/llvm-ar.exe");
+        if candidate.is_file() {
+            return Some(candidate);
+        }
+    }
+    let toolchains = rustup_home.join("toolchains");
+    let entries = fs::read_dir(toolchains).ok()?;
+    for entry in entries.flatten() {
+        let candidate = entry
+            .path()
+            .join("lib/rustlib/x86_64-pc-windows-msvc/bin/llvm-ar.exe");
+        if candidate.is_file() {
+            return Some(candidate);
+        }
+    }
+    None
+}
+
+pub(crate) fn configure_native_archive(command: &mut Command) {
+    if let Some(ar) = discover_llvm_ar() {
+        command
+            .env("AR_x86_64_pc_windows_msvc", ar)
+            .env_remove("ARFLAGS_x86_64_pc_windows_msvc");
+    } else {
+        command.env("ARFLAGS_x86_64_pc_windows_msvc", "/Brepro");
+    }
+}
+
+pub(crate) fn apply_forge_env(command: &mut Command) {
+    command
+        .env("FORGE_NO_LLVM_FALLBACK", "1")
+        .env("FORGE_EXPERIMENTAL_WINDOWS", "1")
+        .env("FORGE_LTO", "local")
+        .env("FORGE_TURBO", "1")
+        .env("FORGE_LINKER", "lld")
+        .env("FORGE_STORE_INCREMENTAL", "1")
+        .env("FORGE_STORE_INCR_MAX_SIZE", "192M");
+    configure_native_archive(command);
+}
 
 pub(crate) fn command(workspace: &Path, action: &str) -> Result<Command, String> {
     let home =
@@ -276,11 +350,10 @@ fn configured_command(
     command
         .current_dir(&workspace)
         .env("FORGE_HOME", &home)
-        .env("FORGE_NO_LLVM_FALLBACK", "1")
-        .env("FORGE_EXPERIMENTAL_WINDOWS", "1")
-        .env("FORGE_LTO", "0")
         .env("CARGO_TARGET_DIR", target)
-        .env("FORGE_STORE", store);
+        .env("FORGE_STORE", store)
+        .env(DEV_RUSTFLAGS_ENV, DEV_RUSTFLAGS);
+    apply_forge_env(&mut command);
     for key in [
         "CAIRN_BUNDLE_TOKEN",
         "FORGE_LAZY_LIBS",
@@ -366,7 +439,7 @@ impl ForgeArgs {
             }
         };
         if optimized {
-            command.arg("--release");
+            command.arg("--release").env_remove(DEV_RUSTFLAGS_ENV);
         }
         command.args(POLICY);
         for package in packages {
@@ -473,7 +546,12 @@ mod tests {
             Some(root.join("target/forge/store").as_path())
         );
         assert_eq!(env("FORGE_EXPERIMENTAL_WINDOWS"), Some(OsStr::new("1")));
-        assert_eq!(env("FORGE_LTO"), Some(OsStr::new("0")));
+        assert_eq!(env("FORGE_LTO"), Some(OsStr::new("local")));
+        assert_eq!(env("FORGE_TURBO"), Some(OsStr::new("1")));
+        assert_eq!(env("FORGE_LINKER"), Some(OsStr::new("lld")));
+        assert_eq!(env("FORGE_STORE_INCREMENTAL"), Some(OsStr::new("1")));
+        assert_eq!(env("FORGE_STORE_INCR_MAX_SIZE"), Some(OsStr::new("192M")));
+        assert_eq!(env(super::DEV_RUSTFLAGS_ENV), None);
         assert_eq!(env("FORGE_LAZY_LIBS"), None);
         assert_eq!(env("RUSTC_WRAPPER"), None);
         assert_eq!(env("CARGO_BUILD_RUSTC_WORKSPACE_WRAPPER"), None);
@@ -517,8 +595,16 @@ mod tests {
             "-p",
             "cairn-core"
         ]));
+        fn env<'a>(c: &'a Command, name: &str) -> Option<&'a OsStr> {
+            c.get_envs().find(|(k, _)| *k == name).and_then(|(_, v)| v)
+        }
+        assert_eq!(
+            env(&cmd, super::DEV_RUSTFLAGS_ENV),
+            Some(OsStr::new(super::DEV_RUSTFLAGS))
+        );
         let optimized = run(&["test", "--release", "-p", "cairn-core"]).unwrap();
         assert!(optimized.get_args().any(|arg| arg == "--release"));
+        assert_eq!(env(&optimized, super::DEV_RUSTFLAGS_ENV), None);
         let missing_pkg = run(&["test"]).expect_err("test requires at least one package");
         assert!(missing_pkg.contains("--package"), "{missing_pkg}");
         let release = run(&["build", "--release"]).unwrap();

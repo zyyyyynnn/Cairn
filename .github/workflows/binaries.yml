@@ -68,4 +68,4 @@ jobs:
         uses: ./.github/actions/save-forge-cache # zizmor: ignore[self-repository]
         with:
           cache-lineage: release-${{ matrix.group }}
-          max-size: ${{ matrix.group == 'desktop' && '1700M' || '900M' }}
+          max-size: ${{ matrix.group == 'desktop' && '2200M' || '1100M' }}

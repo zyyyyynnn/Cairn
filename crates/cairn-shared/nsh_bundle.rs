@@ -26,7 +26,15 @@ pub fn compile(desktop: &Path, out: &Path, entries: &[&str]) -> Result<(), Strin
         let status = Command::new("nsh")
             .env("CARGO", "forge")
             .env_remove("CARGO_TARGET_DIR")
-            .env("FORGE_LTO", "0")
+            .env("FORGE_LTO", "local")
+            .env("FORGE_TURBO", "1")
+            .env("FORGE_LINKER", "lld")
+            .env("FORGE_STORE_INCREMENTAL", "1")
+            .env("FORGE_STORE_INCR_MAX_SIZE", "192M")
+            .env(
+                "CARGO_TARGET_X86_64_PC_WINDOWS_MSVC_RUSTFLAGS",
+                "-Clink-arg=/Brepro -Clink-arg=/DEBUG:NONE",
+            )
             .env_remove("FORGE_LAZY_LIBS")
             .env_remove("RUSTC_WRAPPER")
             .env_remove("RUSTC_WORKSPACE_WRAPPER")
