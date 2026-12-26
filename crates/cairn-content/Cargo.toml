@@ -1,6 +1,5 @@
 [package]
 name = "cairn-content"
-version.workspace = true
 edition.workspace = true
 authors.workspace = true
 license.workspace = true

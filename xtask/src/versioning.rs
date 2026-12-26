@@ -10,6 +10,22 @@ use std::path::{Component, Path, PathBuf};
 
 use toml::Value;
 
+/// Only product packages inherit the release version. Private implementation
+/// crates omit it so Cargo preserves their identity across releases.
+pub fn product_member(manifest: &toml::Table) -> Result<Option<&str>, &'static str> {
+    let package = manifest.get("package").ok_or("missing package")?;
+    let name = package
+        .get("name")
+        .and_then(Value::as_str)
+        .ok_or("missing package name")?;
+    let inherited = |field: &Value| field.get("workspace").and_then(Value::as_bool) == Some(true);
+    match package.get("version") {
+        Some(version) if inherited(version) => Ok(Some(name)),
+        None if package.get("publish").is_some_and(inherited) => Ok(None),
+        _ => Err("inherit the workspace product version or omit it for a private package"),
+    }
+}
+
 pub fn normalize_path(path: &Path) -> PathBuf {
     let mut normalized = PathBuf::new();
     for component in path.components() {

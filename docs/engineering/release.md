@@ -74,7 +74,7 @@ GitHub Release 上传以上全部产物（`dist/` 另含 `cairn.ico`、`cairn-64
 
 | 标识 | 单一来源 | 递增规则与消费方 |
 | --- | --- | --- |
-| 产品版本 | 根 `Cargo.toml` 的 `[workspace.package].version`（成员 `version.workspace = true`） | 发版递增；须与 `vMAJOR.MINOR.PATCH` Tag 及 MSI 规则一致，二进制经 `CARGO_PKG_VERSION` 读取。`desktop/nsh.json` 的 `version` 由发版协调器同步且受 `xtask check` 校验。 |
+| 产品版本 | 根 `Cargo.toml` 的 `[workspace.package].version`（发布程序、使用产品版本的库及 NSH 扩展继承，其他内部包省略版本） | 发版递增；须与 `vMAJOR.MINOR.PATCH` Tag 及 MSI 规则一致，二进制经 `CARGO_PKG_VERSION` 读取。`desktop/nsh.json` 的 `version` 由发版协调器同步且受 `xtask check` 校验。 |
 | NSH build 计数器 | `desktop/nsh.json` 的 `build` | 完整包与 OTA 包共用、只增；发版协调器取 `max(当前值, 已发布 package build) + 1`，OTA 发布后提交回默认值。 |
 | 更新签名公钥与包 roots | `crates/cairn-shared/identity.rs` | 与 `desktop/nsh.json` 的 `updater` 块一致（`xtask check` parity 门禁）。 |
 | `PROTOCOL_VERSION` | `crates/cairn-protocol/src/message.rs` | wire 布局或消息语义变化时递增；帧头与 `Hello` 校验，`codec::wire_layout` 锁字节。递增须走完整发布。 |

@@ -48,12 +48,11 @@ pub(crate) fn sync(root: &Path, next: &str) -> Result<(), String> {
     let mut members = BTreeSet::new();
     for path in workspace_members(root)? {
         let member = read_toml(&path)?;
-        let name = member
-            .get("package")
-            .and_then(|package| package.get("name"))
-            .and_then(toml::Value::as_str)
-            .ok_or_else(|| format!("{}: missing package name", path.display()))?;
-        members.insert(name.to_owned());
+        if let Some(name) = xtask::versioning::product_member(&member)
+            .map_err(|err| format!("{}: {err}", path.display()))?
+        {
+            members.insert(name.to_owned());
+        }
     }
 
     let replacement = format!("\"{next}\"");
@@ -102,7 +101,7 @@ mod tests {
         fs::create_dir(root.join("xtask")).unwrap();
         fs::write(
             root.join("Cargo.toml"),
-            "[workspace]\nmembers = [\"xtask\"]\n[workspace.package]\nversion = \"1.2.9\"\n",
+            "[workspace]\nmembers = [\"xtask\", \"internal\"]\n[workspace.package]\nversion = \"1.2.9\"\n",
         )
         .unwrap();
         fs::write(
@@ -110,14 +109,21 @@ mod tests {
             "[package]\nname = \"runner\"\nversion.workspace = true\n",
         )
         .unwrap();
+        fs::create_dir(root.join("internal")).unwrap();
+        fs::write(
+            root.join("internal/Cargo.toml"),
+            "[package]\nname = \"internal\"\npublish.workspace = true\n",
+        )
+        .unwrap();
+        let internal = "[[package]]\nname = \"internal\"\nversion = \"0.0.0\"\n";
         let local = "[[package]]\nname = \"runner\"\nversion = \"1.2.9\"\n";
         let external =
             format!("{local}source = \"registry+https://github.com/rust-lang/crates.io-index\"\n");
         let generated = "[[package]]\nname = \"generated-host\"\nversion = \"0.0.0\"\n";
         let root_lock = root.join("Cargo.lock");
         let nsh_lock = root.join("xtask/nsh.lock");
-        fs::write(&root_lock, format!("{local}{external}")).unwrap();
-        fs::write(&nsh_lock, format!("{generated}{local}")).unwrap();
+        fs::write(&root_lock, format!("{local}{external}{internal}")).unwrap();
+        fs::write(&nsh_lock, format!("{generated}{local}{internal}")).unwrap();
 
         for _ in 0..2 {
             sync(root, "1.2.10").unwrap();
@@ -125,11 +131,11 @@ mod tests {
         let updated = local.replace("1.2.9", "1.2.10");
         assert_eq!(
             fs::read_to_string(&root_lock).unwrap(),
-            format!("{updated}{external}")
+            format!("{updated}{external}{internal}")
         );
         assert_eq!(
             fs::read_to_string(&nsh_lock).unwrap(),
-            format!("{generated}{updated}")
+            format!("{generated}{updated}{internal}")
         );
 
         fs::write(&nsh_lock, local).unwrap();
@@ -137,7 +143,7 @@ mod tests {
         assert!(error.contains("xtask/nsh.lock: runner"), "{error}");
         assert_eq!(
             fs::read_to_string(root_lock).unwrap(),
-            format!("{updated}{external}")
+            format!("{updated}{external}{internal}")
         );
         assert_eq!(
             read_toml(&root.join("Cargo.toml")).unwrap()["workspace"]["package"]["version"]

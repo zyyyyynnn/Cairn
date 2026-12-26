@@ -7,10 +7,11 @@ use std::process::Command;
 
 const REQUEST: &str = "CAIRN_NSH_CARGO";
 
-pub(crate) fn prepare(desktop: &Path, project: &str) -> Result<(), String> {
-    let workspace = desktop.join(".nsh").join(project);
+pub(crate) fn prepare(root: &Path, project: &str) -> Result<(), String> {
+    let workspace = root.join("desktop/.nsh").join(project);
     let lock = workspace.join("Cargo.lock");
-    let pinned = include_bytes!("../nsh.lock");
+    let source = root.join("xtask/nsh.lock");
+    let pinned = std::fs::read(&source).map_err(|e| format!("{}: {e}", source.display()))?;
     if std::fs::read(&lock).is_ok_and(|current| current == pinned) {
         return Ok(());
     }
@@ -53,7 +54,7 @@ fn route(command: &mut Command, role: &std::ffi::OsStr) -> Result<(), String> {
 
 pub(crate) fn check(workspace: &Path) -> Result<(), String> {
     let desktop = workspace.join("desktop");
-    prepare(&desktop, "rust-describe")?;
+    prepare(workspace, "rust-describe")?;
     let targets = xtask::target_dir(workspace).join("bindings");
     let mut check = Command::new("nsh");
     route(&mut check, targets.as_os_str())?;
@@ -194,6 +195,21 @@ fn companions(hosts: Hosts, args: &[std::ffi::OsString]) -> Vec<String> {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn preparation_uses_the_current_checkout_lock_across_version_changes() {
+        let root = tempfile::tempdir().unwrap();
+        let root = root.path();
+        std::fs::create_dir(root.join("xtask")).unwrap();
+        for lock in ["before", "after"] {
+            std::fs::write(root.join("xtask/nsh.lock"), lock).unwrap();
+            for project in ["rust", "rust-describe"] {
+                super::prepare(root, project).unwrap();
+                let file = root.join("desktop/.nsh").join(project).join("Cargo.lock");
+                assert_eq!(std::fs::read_to_string(file).unwrap(), lock);
+            }
+        }
+    }
+
     #[test]
     fn shared_hosts_keep_one_feature_graph_for_every_nsh_request() {
         use super::Hosts;
