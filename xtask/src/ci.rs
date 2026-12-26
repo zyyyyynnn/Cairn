@@ -2,6 +2,7 @@
 // Copyright (c) 2026 Cairn Contributors
 // SPDX-License-Identifier: Apache-2.0
 
+mod artifacts;
 pub(crate) mod bundles;
 #[path = "../../crates/cairn-shared/nsh_bundle.rs"]
 pub(crate) mod nsh_bundle;
@@ -284,17 +285,24 @@ pub(crate) fn output(name: &str, value: &str) -> Result<(), String> {
 
 #[cfg(feature = "package")]
 pub(crate) fn release(workspace: &Path, smoke: bool, input: Option<&Path>) -> Result<(), String> {
-    if !crate::run_check(workspace, false, false) {
-        return Err("release gates failed".into());
-    }
+    let gates = || {
+        crate::run_check(workspace, false, false)
+            .then_some(())
+            .ok_or_else(|| "release gates failed".to_owned())
+    };
     let bin_dir = if let Some(path) = input {
         let dir = workspace.join(path);
         if let Ok(name) = env::var("CAIRN_DESKTOP_ARTIFACT") {
-            let (_sender, cancelled) = std::sync::mpsc::channel();
-            bundles::receive(&dir, &name, cancelled)?;
+            artifacts::prepare_while(
+                |cancelled| artifacts::receive(&dir, &name, cancelled),
+                gates,
+            )?;
+        } else {
+            gates()?;
         }
         dir
     } else {
+        gates()?;
         build(workspace, None, false)?;
         xtask::target_dir(workspace).join("release")
     };
