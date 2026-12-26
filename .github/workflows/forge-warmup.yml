@@ -19,7 +19,6 @@ on:
         options:
           - desktop-tests
           - engine-tests
-          - quality-desktop
           - quality-engine
           - nsh-bindings
           - nsh-bytecode

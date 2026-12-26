@@ -6,7 +6,6 @@ $workloads = @{
     'engine-tests' = @{ stage = 'engine'; name = 'Engine & Tooling'; lineage = 'dev-engine' }
     'desktop-tests' = @{ stage = 'desktop'; name = 'Desktop & Setup'; lineage = 'dev-desktop' }
     'quality-engine' = @{ stage = 'engine-quality'; name = 'Quality / Engine & Tooling'; lineage = 'quality-engine' }
-    'quality-desktop' = @{ stage = 'desktop-quality'; name = 'Quality / Desktop'; lineage = 'quality-desktop' }
     'nsh-headless' = @{ stage = 'headless'; name = 'Desktop UI / Headless'; lineage = 'dev-ui-headless'; host = 'test' }
     'nsh-windows' = @{ stage = 'windows'; name = 'Desktop UI / Win32'; lineage = 'dev-ui-windows'; host = 'windows-host' }
     'nsh-bindings' = @{ stage = 'bindings'; name = 'Desktop Bindings'; lineage = 'dev-bytecode' }
@@ -51,7 +50,6 @@ $ui = $full -or $work.Contains('ui')
 $stages = @(
     if ($rust) {
         $workloads['quality-engine'] + @{ publish = 'always' }
-        $workloads['quality-desktop'] + @{ publish = 'always' }
     } elseif ($work.Contains('workflow')) {
         @{ stage = 'automation'; name = 'Repository & Workflow Checks'; lineage = 'dev-engine' }
     } elseif ($ui) {

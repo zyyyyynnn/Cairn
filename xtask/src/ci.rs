@@ -70,7 +70,11 @@ pub(crate) enum Stage {
     Docs,
     EngineQuality,
     DependencyPolicy,
-    DesktopQuality,
+    DesktopQuality {
+        /// Reuse the bytecode just produced by ci-bundles in this job
+        #[arg(long)]
+        prepared: bool,
+    },
     Engine(TestOptions),
     Desktop(TestOptions),
     Bindings,
@@ -243,7 +247,7 @@ fn verify_stage(workspace: &Path, stage: Stage) -> Result<(), String> {
             Ok(())
         }
         Stage::DependencyPolicy => dependency_policy(workspace),
-        Stage::DesktopQuality => crate::verify::checks(workspace, Some(Suite::Desktop)),
+        Stage::DesktopQuality { prepared } => bundles::check(workspace, prepared),
         Stage::Bindings => crate::nsh_hosts::check(workspace),
         Stage::Engine(options) => test(workspace, Suite::Engine, options),
         Stage::Desktop(options) => test(workspace, Suite::Desktop, options),
@@ -487,7 +491,9 @@ mod tests {
                     }
                     if ($stages -cne $expected) { throw "$files produced $stages" }
                 }
-                $full = 'engine-quality,desktop-quality,engine,desktop,headless,windows'
+                $bytecode = & ./changes.ps1 -Warmup 'nsh-bytecode'
+                if ($bytecode -cnotcontains 'lineage=dev-bytecode') { throw 'Missing desktop verification snapshot' }
+                $full = 'engine-quality,engine,desktop,headless,windows'
                 Assert-Plan @() $full
                 $env:GITHUB_EVENT_NAME = 'pull_request'
                 $plan = & ./changes.ps1 -Paths @()
@@ -500,7 +506,7 @@ mod tests {
                 Assert-Plan @('docs/a.md', 'README.md') 'docs'
                 Assert-Plan @('.github/workflows/forge-warmup.yml') 'automation'
                 Assert-Plan @('desktop/tests/a.test.tsx') 'repository,headless,windows,bindings'
-                Assert-Plan @('crates/cairn-worker/src/lib.rs') 'engine-quality,desktop-quality,engine,desktop'
+                Assert-Plan @('crates/cairn-worker/src/lib.rs') 'engine-quality,engine,desktop'
                 foreach ($path in 'Cargo.lock', 'forge-toolchain.toml', '.github/workflows/ci.yml', 'desktop/App.tsx', 'xtask/src/main.rs', 'unclassified') {
                     Assert-Plan @('README.md', $path) $full
                 }

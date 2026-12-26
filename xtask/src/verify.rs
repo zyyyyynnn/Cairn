@@ -211,29 +211,42 @@ fn clippy_args(packages: &[String]) -> Vec<String> {
     clippy_args
 }
 
-pub(crate) fn checks(workspace: &Path, suite: Option<Suite>) -> Result<(), String> {
-    let packages = suite.map(Suite::packages).unwrap_or_default();
-    let doc_packages = package_target_args(&packages);
+fn rustdoc(workspace: &Path, packages: &[String]) -> Result<Command, String> {
     let mut doc = forge::command(workspace, "doc")?;
-    doc.args(doc_packages)
+    doc.args(package_target_args(packages))
         .args(["--all-features", "--no-deps"])
         .env("RUSTDOCFLAGS", "-D warnings");
-    if suite == Some(Suite::Desktop) {
-        return crate::ci::bundles::with_bundles(workspace, |dir| {
-            let home = forge::discover_forge_home(workspace, None).ok_or("Forge unavailable")?;
-            let mut clippy = forge::base_command(workspace, &home, None)?;
-            clippy.env(crate::ci::nsh_bundle::DIRECTORY, dir);
-            run_tool(
-                clippy,
-                OutputMode::from_env(),
-                "forge",
-                &clippy_args(&packages),
-            )?;
-            execute(doc.env(crate::ci::nsh_bundle::DIRECTORY, dir))
+    Ok(doc)
+}
+
+pub(crate) fn desktop_checks(workspace: &Path, bundles: &Path) -> Result<(), String> {
+    let packages = Suite::Desktop.packages();
+    let home = forge::discover_forge_home(workspace, None).ok_or("Forge unavailable")?;
+    let mut clippy = forge::base_command(workspace, &home, None)?;
+    clippy.env(crate::ci::nsh_bundle::DIRECTORY, bundles);
+    std::thread::scope(|scope| {
+        let bindings = scope.spawn(|| crate::nsh_hosts::check(workspace));
+        let rust = run_tool(
+            clippy,
+            OutputMode::from_env(),
+            "forge",
+            &clippy_args(&packages),
+        )
+        .and_then(|()| {
+            execute(rustdoc(workspace, &packages)?.env(crate::ci::nsh_bundle::DIRECTORY, bundles))
         });
-    }
+        bindings
+            .join()
+            .map_err(|_| "binding check panicked".to_string())??;
+        rust
+    })
+}
+
+pub(crate) fn checks(workspace: &Path, suite: Option<Suite>) -> Result<(), String> {
     #[cfg(feature = "gates")]
     {
+        let packages = suite.map(Suite::packages).unwrap_or_default();
+        let mut doc = rustdoc(workspace, &packages)?;
         run(Options {
             packages,
             workspace: workspace.to_owned(),
@@ -246,7 +259,7 @@ pub(crate) fn checks(workspace: &Path, suite: Option<Suite>) -> Result<(), Strin
     }
     #[cfg(not(feature = "gates"))]
     {
-        let _ = doc;
+        let _ = (workspace, suite);
         Err("engine quality checks require the gates feature".into())
     }
 }
