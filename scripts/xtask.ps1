@@ -17,8 +17,6 @@ $env:FORGE_LTO = '0'
 $env:FORGE_TURBO = '1'
 $env:FORGE_LINKER = 'lld'
 Remove-Item Env:\FORGE_LAZY_LIBS -ErrorAction SilentlyContinue
-$env:FORGE_STORE_S3_PREFIX = 'forge'
-$env:FORGE_STORE_S3_REGION = 'auto'
 if (!$env:FORGE_STORE) { $env:FORGE_STORE = Join-Path $root 'target/forge/store' }
 if (!$env:CARGO_TARGET_DIR) { $env:CARGO_TARGET_DIR = Join-Path $root 'target/forge/target' }
 if ($IsWindows -and !$env:CFLAGS_x86_64_pc_windows_msvc -and !$env:CC -and !$env:CC_x86_64_pc_windows_msvc) {
@@ -30,26 +28,9 @@ $forge = Join-Path $env:FORGE_HOME 'bin/forge.exe'
 $warming = $args[0] -eq 'cache' -and $args[1] -eq 'warm'
 $cacheCommand = $args[0] -eq 'cache' -and !$warming
 
-function Invoke-CairnTool([string]$exe, [string[]]$arguments, [string]$targetOverride = '', [switch]$Development) {
-    $start = [Diagnostics.ProcessStartInfo]::new($exe)
+function Invoke-CairnTool([Diagnostics.ProcessStartInfo]$start, [string[]]$arguments) {
     $start.WorkingDirectory = $root
     $start.Environment['RUSTUP_TOOLCHAIN'] = $toolchain
-    if ($targetOverride) {
-        $start.Environment['CARGO_TARGET_DIR'] = $targetOverride
-    }
-    if ($Development) {
-        $start.Environment['FORGE_CODEGEN_THREADS'] = '1'
-    } else {
-        [void]$start.Environment.Remove('FORGE_CODEGEN_THREADS')
-    }
-    if ($exe -eq $forge) {
-        [void]$start.Environment.Remove('CAIRN_ARTIFACT_TOKEN')
-        if ($cacheCommand) {
-            foreach ($name in @($start.Environment.Keys) -like 'FORGE_STORE_S3_*') {
-                [void]$start.Environment.Remove($name)
-            }
-        }
-    }
     foreach ($argument in $arguments) { $start.ArgumentList.Add($argument) }
     $measure = ($env:GITHUB_ACTIONS -or $env:CAIRN_TIMINGS) -and
         !$env:FORGE_TIMINGS_LOG -and !$cacheCommand -and $arguments[0] -ne 'store'
@@ -57,14 +38,14 @@ function Invoke-CairnTool([string]$exe, [string[]]$arguments, [string]$targetOve
         $log = [IO.Path]::GetTempFileName()
         $start.Environment['FORGE_TIMINGS_LOG'] = $log
         $start.Environment['FORGE_EXPLAIN_MISSES'] = '1'
-        if ($exe -eq $forge) { $start.Environment['FORGE_TRACE'] = 'front' }
+        if ($start.FileName -eq $forge) { $start.Environment['FORGE_TRACE'] = 'front' }
     }
     try {
         $process = [Diagnostics.Process]::Start($start)
         $process.WaitForExit()
         if ($measure -and (Get-Item $log).Length) {
             & $forge timings --from-log $log --top 8
-            if ($exe -ne $forge) {
+            if ($start.FileName -ne $forge) {
                 $misses = foreach ($line in [IO.File]::ReadLines($log)) {
                     $unit = $line.Split("`t")
                     if ($unit[0] -eq 'unit' -and $unit[6] -eq 'miss') {
@@ -120,10 +101,15 @@ try {
         $env:CARGO_TARGET_DIR
     }
     $build = @('build', '--profile', $profile, '--no-llvm-fallback', '--locked', '-p', 'xtask', '--bin', 'CairnXtask') + $features
-    Invoke-CairnTool $forge $build $xtaskTarget -Development:($profile -eq 'dev')
+    $launcher = Join-Path $root 'xtask/forge-process.ps1'
+    $bootstrap = & $launcher -Bootstrap $forge
+    $bootstrap.Environment['CARGO_TARGET_DIR'] = $xtaskTarget
+    if ($profile -eq 'dev') { $bootstrap.Environment['FORGE_CODEGEN_THREADS'] = '1' }
+    Invoke-CairnTool $bootstrap $build
 
     $dir = if ($profile -eq 'dev') { 'debug' } else { 'release' }
-    Invoke-CairnTool (Join-Path $xtaskTarget "$dir/CairnXtask.exe") $args
+    $task = & $launcher -Task (Join-Path $xtaskTarget "$dir/CairnXtask.exe")
+    Invoke-CairnTool $task $args
     exit 0
 } finally {
     Pop-Location
