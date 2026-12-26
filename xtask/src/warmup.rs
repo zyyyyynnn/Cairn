@@ -16,8 +16,7 @@ pub(crate) enum Workload {
     QualityWorkspace,
     NshBindings,
     NshBytecode,
-    NshHeadless,
-    NshWindows,
+    NshUi,
     ReleaseEngine,
     ReleaseDesktop,
 }
@@ -68,8 +67,7 @@ impl Workload {
         }
         let before = store_status(workspace)?;
         match self {
-            Self::NshHeadless => ci::verify(workspace, ci::Stage::Headless { shard: None })?,
-            Self::NshWindows => ci::verify(workspace, ci::Stage::Windows)?,
+            Self::NshUi => ci::verify(workspace, ci::Stage::Ui)?,
             Self::NshBytecode => {
                 ci::bundles::compile(workspace, &workspace.join("desktop/.nsh/out"))?
             }

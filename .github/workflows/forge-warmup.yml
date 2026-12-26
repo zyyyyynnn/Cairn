@@ -22,8 +22,7 @@ on:
           - quality-workspace
           - nsh-bindings
           - nsh-bytecode
-          - nsh-headless
-          - nsh-windows
+          - nsh-ui
           - release-engine
           - release-desktop
 

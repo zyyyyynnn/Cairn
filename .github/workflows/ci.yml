@@ -17,6 +17,11 @@ on:
       - ".cargo/config.toml"
   merge_group:
   workflow_dispatch:
+    inputs:
+      cold:
+        description: Run the full suite with empty stores and no cache publication
+        type: boolean
+        default: false
 
 permissions:
   contents: read
@@ -45,6 +50,8 @@ jobs:
       - name: Check out the workflow commit and its parents
         run: git clone --quiet --depth=2 --revision="$GITHUB_SHA" "$GITHUB_SERVER_URL/$GITHUB_REPOSITORY.git" .
       - id: plan
+        env:
+          CAIRN_COLD_RUN: ${{ inputs.cold }}
         shell: pwsh
         run: ./scripts/xtask.ps1 classify-changes >> $env:GITHUB_OUTPUT
 
@@ -91,20 +98,21 @@ jobs:
         run: git clone --quiet --depth=1 --revision="$env:GITHUB_SHA" "$env:GITHUB_SERVER_URL/$env:GITHUB_REPOSITORY.git" .
       - name: Restore native NSH hosts
         id: host
-        if: matrix.host != ''
+        if: matrix.stage == 'ui' && !inputs.cold
         uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9
         with:
           path: &host-paths |
             desktop/.nsh/rust/.built
             desktop/target/debug/nsh-app-*-describe.exe
-            desktop/target/debug/nsh-app-*-${{ matrix.host }}.exe
+            desktop/target/debug/nsh-app-*-test.exe
+            desktop/target/debug/nsh-app-*-windows-host.exe
           key: nsh-host-${{ matrix.stage }}-${{ needs.changes.outputs.native }}
       - id: rust
         uses: ./.github/actions/setup-windows-rust # zizmor: ignore[self-repository]
         with:
           install-workflow-lint: ${{ matrix.stage == 'rust-quality' || matrix.stage == 'automation' }}
           install-inventory: ${{ matrix.inventory == true }}
-          install-nsh: ${{ matrix.host != '' || matrix.stage == 'bindings' }}
+          install-nsh: ${{ matrix.stage == 'ui' || matrix.stage == 'bindings' }}
           cache-lineage: ${{ steps.host.outputs.cache-hit == 'true' && 'dev-ui-tools' || matrix.lineage }}
       - name: Verify
         env: &verification-env
@@ -134,19 +142,19 @@ jobs:
           path: target/reports/${{ matrix.stage }}.*
           if-no-files-found: ignore
       - name: Publish rebuilt NSH hosts
-        if: github.ref == 'refs/heads/main' && matrix.host != '' && steps.host.outputs.cache-hit != 'true'
+        if: github.ref == 'refs/heads/main' && !inputs.cold && matrix.stage == 'ui' && steps.host.outputs.cache-hit != 'true'
         uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9
         with:
           path: *host-paths
           key: ${{ steps.host.outputs.cache-primary-key }}
       - name: Publish Forge compiler identity
-        if: github.ref == 'refs/heads/main' && matrix.stage == 'engine' && steps.rust.outputs.compiler-key != ''
+        if: github.ref == 'refs/heads/main' && !inputs.cold && matrix.stage == 'engine' && steps.rust.outputs.compiler-key != ''
         uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9
         with:
           path: ${{ env.FORGE_HOME }}/cache/toolchain-*
           key: ${{ steps.rust.outputs.compiler-key }}
       - name: Save Forge L1 cache
-        if: success() && github.ref == 'refs/heads/main' && (matrix.publish == 'always' || (matrix.publish == 'rebuilt' && steps.host.outputs.cache-hit != 'true'))
+        if: success() && github.ref == 'refs/heads/main' && !inputs.cold && needs.changes.outputs.rust == 'true'
         uses: ./.github/actions/save-forge-cache # zizmor: ignore[self-repository]
         with:
           snapshot: ${{ steps.rust.outputs.snapshot }}
@@ -218,10 +226,12 @@ jobs:
 
   system:
     name: Domain & System Test Suite
-    needs: [changes, tests, desktop, bytecode, binaries]
+    needs: [changes, tests, desktop, bytecode, binaries, verify, policy]
     if: ${{ !cancelled() }}
     runs-on: ubuntu-slim
-    permissions: {}
+    permissions:
+      contents: read
+      actions: read
     timeout-minutes: 1
     steps:
       - name: Require all planned suites, benchmarks and inventory checks
@@ -238,3 +248,11 @@ jobs:
             test "${{ needs.bytecode.result }}" = success
             test "${{ needs.binaries.result }}" = success
           fi
+      - name: Check elapsed time
+        if: ${{ !cancelled() && needs.changes.result == 'success' }}
+        env:
+          GH_TOKEN: ${{ github.token }}
+          CACHE: ${{ inputs.cold && 'cold' || 'warm' }}
+        run: |
+          git clone --quiet --depth=1 --revision="$GITHUB_SHA" "$GITHUB_SERVER_URL/$GITHUB_REPOSITORY.git" .
+          pwsh -NoProfile -File ./scripts/xtask.ps1 ci-timing "$GITHUB_RUN_ID" "$CACHE"

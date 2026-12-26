@@ -6,8 +6,7 @@ $workloads = @{
     'engine-tests' = @{ stage = 'engine'; name = 'Engine & Tooling'; lineage = 'dev-engine' }
     'desktop-tests' = @{ stage = 'desktop'; name = 'Desktop & Setup'; lineage = 'dev-desktop' }
     'quality-workspace' = @{ stage = 'rust-quality'; name = 'Quality / Workspace'; lineage = 'quality-workspace' }
-    'nsh-headless' = @{ stage = 'headless'; name = 'Desktop UI / Headless'; lineage = 'dev-ui-headless'; host = 'test' }
-    'nsh-windows' = @{ stage = 'windows'; name = 'Desktop UI / Win32'; lineage = 'dev-ui-windows'; host = 'windows-host' }
+    'nsh-ui' = @{ stage = 'ui'; name = 'Desktop UI'; lineage = 'dev-ui' }
     'nsh-bindings' = @{ stage = 'bindings'; name = 'Desktop Bindings'; lineage = 'dev-bytecode' }
     'nsh-bytecode' = @{ lineage = 'dev-bytecode' }
     'release-engine' = @{ lineage = 'release-engine' }
@@ -49,7 +48,7 @@ $rust = $full -or $work.Contains('engine')
 $ui = $full -or $work.Contains('ui')
 $stages = @(
     if ($rust) {
-        $workloads['quality-workspace'] + @{ publish = 'always' }
+        $workloads['quality-workspace']
     } elseif ($work.Contains('workflow')) {
         @{ stage = 'automation'; name = 'Repository & Workflow Checks'; lineage = 'dev-engine' }
     } elseif ($ui) {
@@ -59,11 +58,11 @@ $stages = @(
     }
 )
 
-$reference = $env:GITHUB_EVENT_NAME -eq 'pull_request'
+$reference = $env:GITHUB_EVENT_NAME -eq 'pull_request' -or $env:CAIRN_COLD_RUN -eq 'true'
 $tests = @(
     if ($rust) {
-        $workloads['engine-tests'] + @{ inventory = $reference; publish = 'always' }
-        $workloads['desktop-tests'] + @{ inventory = $reference; wrapper = $reference; publish = 'always' }
+        $workloads['engine-tests'] + @{ inventory = $reference }
+        $workloads['desktop-tests'] + @{ inventory = $reference; wrapper = $reference }
     }
 )
 
@@ -73,8 +72,7 @@ if ($ui -and $env:GITHUB_ACTIONS -and !$PSBoundParameters.ContainsKey('Paths')) 
 
 $desktop = @(
     if ($ui) {
-        $workloads['nsh-headless'] + @{ publish = 'always' }
-        $workloads['nsh-windows'] + @{ publish = 'rebuilt' }
+        $workloads['nsh-ui']
         if (!$rust) { $workloads['nsh-bindings'] }
     }
 )

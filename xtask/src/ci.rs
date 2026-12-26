@@ -472,33 +472,36 @@ mod tests {
                     if (($tests.Count -gt 0) -ne ($plan[0] -eq 'rust=true')) { throw "Rust plan mismatch" }
                     if ($tests.stage -match '^(ui|windows|headless)$') { throw "UI blocks Rust inventory comparison" }
                     if ($desktop.Count) {
-                        $hosts = @($desktop | Where-Object host)
-                        if (($hosts.host -join ',') -cne 'test,windows-host') { throw "Missing UI host" }
-                        if (@($hosts | Where-Object publish -eq 'always').Count -ne 1) { throw "Expected one UI tool cache publisher" }
-                        if (@($hosts | Where-Object publish -eq 'rebuilt').Count -ne 1) { throw "Missing cold UI publisher" }
-                        if (($hosts.lineage | Sort-Object -Unique).Count -ne 2) { throw "Host graphs share a cache" }
-                        foreach ($target in $hosts) {
-                            $warm = & ./changes.ps1 -Warmup "nsh-$($target.stage)"
-                            if ($warm -cnotcontains "lineage=$($target.lineage)") { throw "Warmup and CI disagree" }
-                        }
+                        $ui = @($desktop | Where-Object stage -eq 'ui')
+                        if ($ui.Count -ne 1) { throw "Expected one complete desktop suite" }
+                        $warm = & ./changes.ps1 -Warmup 'nsh-ui'
+                        if ($warm -cnotcontains "lineage=$($ui.lineage)") { throw "Warmup and CI disagree" }
                     }
                     if ($stages -cne $expected) { throw "$files produced $stages" }
                 }
                 $bytecode = & ./changes.ps1 -Warmup 'nsh-bytecode'
                 if ($bytecode -cnotcontains 'lineage=dev-bytecode') { throw 'Missing desktop verification snapshot' }
-                $full = 'rust-quality,engine,desktop,headless,windows'
+                $full = 'rust-quality,engine,desktop,ui'
                 Assert-Plan @() $full
+                function Assert-Reference {
+                    $plan = & ./changes.ps1 -Paths @()
+                    $rust = $plan[2].Substring(6) | ConvertFrom-Json
+                    if (($rust.Where({ $_.inventory }).stage -join ',') -cne 'engine,desktop') { throw 'Missing inventory comparison' }
+                    if (($rust.Where({ $_.wrapper }).stage -join ',') -cne 'desktop') { throw 'Expected one Forge wrapper check' }
+                }
                 $env:GITHUB_EVENT_NAME = 'pull_request'
-                $plan = & ./changes.ps1 -Paths @()
-                $rust = $plan[2].Substring(6) | ConvertFrom-Json
-                if (($rust.Where({ $_.inventory }).stage -join ',') -cne 'engine,desktop') { throw 'Missing inventory comparison' }
-                if (($rust.Where({ $_.wrapper }).stage -join ',') -cne 'desktop') { throw 'Expected one Forge wrapper check' }
+                $env:CAIRN_COLD_RUN = 'false'
+                Assert-Reference
+                $env:GITHUB_EVENT_NAME = 'workflow_dispatch'
+                $env:CAIRN_COLD_RUN = 'true'
+                Assert-Reference
                 $env:GITHUB_EVENT_NAME = 'push'
+                $env:CAIRN_COLD_RUN = 'false'
                 $plan = & ./changes.ps1 -Paths @()
                 if (($plan[2].Substring(6) | ConvertFrom-Json).Where({ $_.inventory -or $_.wrapper }).Count) { throw 'Unexpected reference workload' }
                 Assert-Plan @('docs/a.md', 'README.md') 'docs'
                 Assert-Plan @('.github/workflows/forge-warmup.yml') 'automation'
-                Assert-Plan @('desktop/tests/a.test.tsx') 'repository,headless,windows,bindings'
+                Assert-Plan @('desktop/tests/a.test.tsx') 'repository,ui,bindings'
                 Assert-Plan @('crates/cairn-worker/src/lib.rs') 'rust-quality,engine,desktop'
                 foreach ($path in 'Cargo.lock', 'forge-toolchain.toml', '.github/workflows/ci.yml', 'desktop/App.tsx', 'xtask/src/main.rs', 'unclassified') {
                     Assert-Plan @('README.md', $path) $full

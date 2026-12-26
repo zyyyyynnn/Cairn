@@ -15,9 +15,9 @@
 
 ### CI 耗时验收
 
-用 `./scripts/xtask.ps1 ci-timing RUN_ID` 核对已完成的 CI，`RUN_ID` 取自运行链接。仅在隔离了宿主、L1 和远端存储的实验中显式追加 `cold`。命令按最近一次尝试验收，失败或超过预算返回非零。
+CI 的系统测试汇总按本次运行的起点验收耗时，计入排队。手动运行时选择 `cold` 可隔离宿主、Forge 本地与远端存储，并执行完整 PR 测试清单。
 
-按完成时间从后向前看。Queue 是作业创建至获得 Runner 的时间，Setup 计入 Run，Finish 从整轮开始计算。对照相同测试范围和缓存状态，先定位最后完成的工作，再区分排队、准备与执行。作业累计时长衡量资源占用。
+运行完成后用 `./scripts/xtask.ps1 ci-timing RUN_ID` 复核含收尾的墙钟，冷测追加 `cold`。按 Finish 定位拖尾作业。Queue 是获得 Runner 前的等待，Setup 已计入 Run，Windows 是对应作业的累计执行时间。
 
 ### Forge 构建与验证
 
@@ -38,7 +38,7 @@ $env:FORGE_HOME = ./scripts/install-forge.ps1
 
 [CI](../../.github/workflows/ci.yml) 与本地共享以上命令。[变更分类](../../xtask/changes.ps1) 在分配 Windows runner 前选择检查范围。界面测试变更保留绑定和完整 UI 测试，共享输入或未知路径执行全量验证。
 
-本地全量 UI 联合构建描述程序和两个宿主。CI 并行运行 Headless 和 Win32。Headless 先用模型测试启动共享宿主，再按历史耗时从长到短并行调度其余文件。集成测试按文件隔离 IPC，Win32 用例依次独占桌面焦点。
+本地与 CI 在同一台机器上联合构建描述程序和两个宿主，并行运行 Headless 和 Win32。Headless 先用模型测试启动共享宿主，再按历史耗时从长到短并行调度其余文件。集成测试按文件隔离 IPC，Win32 用例依次独占桌面焦点。
 
 Clippy、Rustdoc 覆盖整个工作区，与 NSH 字节码和绑定检查并行。查询基准复用优化构建。桌面原生测试包含安装预览，正式安装器单独构建。[清单对拍](../../scripts/forge-validation.ps1) 由 Nextest 独立枚举同一批链接产物，按二进制标识与用例名逐项核对 Forge JUnit。
 

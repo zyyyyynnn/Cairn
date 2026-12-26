@@ -21,8 +21,7 @@ function Get-ForgeInventory {
 if ($PSCmdlet.ParameterSetName -eq 'Restore') {
     $policy = @{
         'dev-ui-tools' = @{ limit = '500M' }
-        'dev-ui-headless' = @{ limit = '3900M'; scope = 'host' }
-        'dev-ui-windows' = @{ limit = '3900M'; scope = 'host' }
+        'dev-ui' = @{ limit = '3900M'; scope = 'host' }
         'dev-bytecode' = @{ limit = '2500M' }
         'dev-desktop' = @{ limit = '1800M' }
         'dev-engine' = @{ limit = '1500M' }

@@ -12,11 +12,11 @@ function Get-RunData([string]$path) {
 }
 
 $run = Get-RunData $RunId
-if ($run.path -ne '.github/workflows/ci.yml' -or $run.status -ne 'completed') {
-    throw 'Select a completed CI run.'
+$live = $env:GITHUB_RUN_ID -eq "$RunId" -and $run.status -eq 'in_progress'
+if ($run.path -ne '.github/workflows/ci.yml' -or (!$live -and $run.status -ne 'completed')) {
+    throw 'Select the current CI run or a completed CI run.'
 }
 $start = if ($run.run_attempt -gt 1) { $run.run_started_at } else { $run.created_at }
-$wall = ($run.updated_at - $start).TotalSeconds
 $limit = if ($Cache -eq 'cold') { 420 } elseif ($run.head_branch -eq 'main' -and $run.event -ne 'pull_request') { 180 } else { 120 }
 $pages = Get-RunData "$RunId/attempts/$($run.run_attempt)/jobs?per_page=100"
 $jobs = @($pages.jobs | Where-Object { $_.conclusion -ne 'skipped' -and $_.started_at -and $_.completed_at })
@@ -36,7 +36,20 @@ $peak = ($jobs | ForEach-Object {
     $jobs.Where({ $_.started_at -le $time -and $_.completed_at -gt $time }).Count
 } | Measure-Object -Maximum).Maximum
 $total = ($rows | Measure-Object Run -Sum).Sum
-"CI #$($run.run_number) attempt $($run.run_attempt) $($run.head_sha) $Cache"
-"Wall $wall/$limit s | Job time $total s | Peak concurrency $peak | $($jobs.Count) jobs"
-$rows | Sort-Object Finish -Descending | Format-Table -AutoSize
-if ($run.conclusion -ne 'success' -or $wall -gt $limit) { exit 1 }
+$windows = ($jobs | Where-Object { $_.labels -like 'windows-*' } | ForEach-Object {
+    ($_.completed_at - $_.started_at).TotalSeconds
+} | Measure-Object -Sum).Sum
+$table = $rows | Sort-Object Finish -Descending | Format-Table -AutoSize | Out-String -Width 160
+$end = if ($live) { [datetime]::UtcNow } else { $run.updated_at }
+$wall = [Math]::Ceiling(($end - $start).TotalSeconds)
+$report = @(
+    "CI #$($run.run_number) attempt $($run.run_attempt) $($run.head_sha) $Cache"
+    "Wall $wall/$limit s | Windows $windows s | Job time $total s | Peak concurrency $peak | $($jobs.Count) completed jobs"
+    $table
+)
+$report
+if ($live) {
+    @('~~~') + $report + '~~~' | Add-Content -LiteralPath $env:GITHUB_STEP_SUMMARY
+}
+if ($wall -gt $limit -or (!$live -and $run.conclusion -ne 'success')) { exit 1 }
+exit 0
