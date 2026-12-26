@@ -100,7 +100,7 @@ jobs:
         run: git clone --quiet --depth=1 --revision="$env:GITHUB_SHA" "$env:GITHUB_SERVER_URL/$env:GITHUB_REPOSITORY.git" .
       - name: Restore native NSH hosts
         id: host
-        if: matrix.host != '' && github.event_name != 'pull_request'
+        if: matrix.host != ''
         uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9
         with:
           path: &host-paths |
@@ -132,11 +132,7 @@ jobs:
             if ($env:SHARD) { '--shard'; $env:SHARD }
             if ($env:COMPARE_INVENTORY -eq 'true') { '--compare-inventory' }
           )
-          if ('${{ matrix.host }}') {
-            python ./xtask/measure-transfer.py ci-verify ${{ matrix.stage }} @options
-          } else {
-            ./scripts/xtask.ps1 ci-verify ${{ matrix.stage }} @options
-          }
+          ./scripts/xtask.ps1 ci-verify ${{ matrix.stage }} @options
       - name: Upload test reports
         if: always() && (matrix.stage == 'desktop' || matrix.stage == 'engine')
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
@@ -161,9 +157,6 @@ jobs:
         uses: ./.github/actions/save-forge-cache # zizmor: ignore[self-repository]
         with:
           snapshot: ${{ steps.rust.outputs.snapshot }}
-      - name: Measure cold snapshot compression
-        if: matrix.host != ''
-        run: ./xtask/measure-archive.ps1
 
   quality:
     name: Code Quality & Static Analysis
