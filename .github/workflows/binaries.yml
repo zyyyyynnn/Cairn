@@ -40,7 +40,8 @@ jobs:
           ref: ${{ inputs.ref }}
           persist-credentials: false
           fetch-depth: 2
-      - uses: ./.github/actions/setup-windows-rust # zizmor: ignore[self-repository]
+      - id: rust
+        uses: ./.github/actions/setup-windows-rust # zizmor: ignore[self-repository]
         with:
           cache-lineage: release-${{ matrix.group }}
       - name: Build optimized programs
@@ -67,5 +68,6 @@ jobs:
         if: success() && github.ref == 'refs/heads/main'
         uses: ./.github/actions/save-forge-cache # zizmor: ignore[self-repository]
         with:
-          cache-lineage: release-${{ matrix.group }}
+          cache-prefix: ${{ steps.rust.outputs.cache-prefix }}
+          restored-inventory: ${{ steps.rust.outputs.restored-inventory }}
           max-size: ${{ matrix.group == 'desktop' && '2200M' || '1100M' }}

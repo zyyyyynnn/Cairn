@@ -60,7 +60,8 @@ jobs:
           "lineage=$($config.lineage)" | Add-Content -LiteralPath $env:GITHUB_OUTPUT
           "max_size=$($config.max_size)" | Add-Content -LiteralPath $env:GITHUB_OUTPUT
           "install_nsh=$($config.nsh)" | Add-Content -LiteralPath $env:GITHUB_OUTPUT
-      - uses: ./.github/actions/setup-windows-rust # zizmor: ignore[self-repository]
+      - id: rust
+        uses: ./.github/actions/setup-windows-rust # zizmor: ignore[self-repository]
         with:
           install-nsh: ${{ steps.cache.outputs.install_nsh }}
           cache-lineage: ${{ steps.cache.outputs.lineage }}
@@ -79,5 +80,6 @@ jobs:
         if: success() && github.ref == 'refs/heads/main'
         uses: ./.github/actions/save-forge-cache # zizmor: ignore[self-repository]
         with:
-          cache-lineage: ${{ steps.cache.outputs.lineage }}
+          cache-prefix: ${{ steps.rust.outputs.cache-prefix }}
+          restored-inventory: ${{ steps.rust.outputs.restored-inventory }}
           max-size: ${{ steps.cache.outputs.max_size }}

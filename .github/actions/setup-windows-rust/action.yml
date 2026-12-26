@@ -16,6 +16,14 @@ inputs:
     required: false
     default: ""
 
+outputs:
+  cache-prefix:
+    description: Publication prefix for this toolchain, workload and dependency graph
+    value: ${{ steps.snapshot.outputs.prefix }}
+  restored-inventory:
+    description: Forge units and crate archives restored for the exact graph on main
+    value: ${{ steps.snapshot.outputs.inventory }}
+
 runs:
   using: "composite"
   steps:
@@ -113,6 +121,7 @@ runs:
       with:
         tool: cargo-nextest
     - name: Restore Forge L1 store and Cargo registry
+      id: restore
       if: inputs.cache-lineage != ''
       uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9
       with:
@@ -124,3 +133,17 @@ runs:
         restore-keys: |
           forge-l1-${{ inputs.cache-lineage }}-win-x64-${{ hashFiles('rust-toolchain.toml', 'forge-toolchain.toml', '.cargo/config.toml', 'desktop/.cargo/config.toml') }}-${{ hashFiles('Cargo.lock', 'xtask/nsh.lock') }}-
           forge-l1-${{ inputs.cache-lineage }}-win-x64-${{ hashFiles('rust-toolchain.toml', 'forge-toolchain.toml', '.cargo/config.toml', 'desktop/.cargo/config.toml') }}-
+    - name: Record the restored cache on main
+      id: snapshot
+      if: github.ref == 'refs/heads/main' && inputs.cache-lineage != ''
+      shell: pwsh
+      env:
+        PRIMARY: ${{ steps.restore.outputs.cache-primary-key }}
+        MATCHED: ${{ steps.restore.outputs.cache-matched-key }}
+      run: |
+        $prefix = $env:PRIMARY -replace '-main$', '-'
+        "prefix=$prefix" >> $env:GITHUB_OUTPUT
+        if ($env:MATCHED -and $env:MATCHED.StartsWith($prefix)) {
+          $inventory = & ./.github/actions/save-forge-cache/inventory.ps1
+          "inventory=$inventory" >> $env:GITHUB_OUTPUT
+        }

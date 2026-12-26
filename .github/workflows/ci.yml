@@ -94,7 +94,8 @@ jobs:
         with:
           persist-credentials: false
           fetch-depth: 2
-      - uses: ./.github/actions/setup-windows-rust # zizmor: ignore[self-repository]
+      - id: rust
+        uses: ./.github/actions/setup-windows-rust # zizmor: ignore[self-repository]
         with:
           install-nextest: ${{ github.event_name == 'pull_request' && (matrix.stage == 'engine' || matrix.stage == 'desktop') }}
           install-nsh: ${{ matrix.stage == 'ui' || matrix.stage == 'bindings' }}
@@ -140,7 +141,8 @@ jobs:
         if: success() && github.ref == 'refs/heads/main' && matrix.save == true
         uses: ./.github/actions/save-forge-cache # zizmor: ignore[self-repository]
         with:
-          cache-lineage: ${{ matrix.lineage }}
+          cache-prefix: ${{ steps.rust.outputs.cache-prefix }}
+          restored-inventory: ${{ steps.rust.outputs.restored-inventory }}
           max-size: ${{ matrix.max_size }}
 
   quality:
