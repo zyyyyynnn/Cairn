@@ -3,6 +3,14 @@ name: Warm Forge store
 on:
   workflow_dispatch:
     inputs:
+      target:
+        description: Refresh the Actions snapshot or verify remote transfers
+        required: true
+        type: choice
+        default: remote
+        options:
+          - snapshot
+          - remote
       workload:
         description: Compile one trusted workload
         type: choice
@@ -29,10 +37,10 @@ concurrency:
 
 jobs:
   warm:
-    name: Warm / ${{ inputs.workload }}
+    name: Warm / ${{ inputs.target }} / ${{ inputs.workload }}
     if: github.ref == 'refs/heads/main'
     runs-on: windows-latest
-    environment: forge-publish
+    environment: ${{ inputs.target == 'snapshot' && 'forge-read' || 'forge-publish' }}
     timeout-minutes: 7
     steps:
       - name: Check out the workflow commit
@@ -47,7 +55,7 @@ jobs:
         uses: ./.github/actions/setup-windows-rust # zizmor: ignore[self-repository]
         with:
           install-nsh: ${{ steps.cache.outputs.install_nsh }}
-          cache-lineage: ${{ steps.cache.outputs.lineage }}
+          cache-lineage: ${{ inputs.target == 'snapshot' && steps.cache.outputs.lineage || '' }}
       - name: Populate the native store
         shell: pwsh
         env:
@@ -57,10 +65,11 @@ jobs:
           FORGE_STORE_S3_ACCESS_KEY_ID: ${{ secrets.FORGE_STORE_S3_ACCESS_KEY_ID }}
           FORGE_STORE_S3_SECRET_ACCESS_KEY: ${{ secrets.FORGE_STORE_S3_SECRET_ACCESS_KEY }}
           FORGE_STORE_S3_SESSION_TOKEN: ${{ secrets.FORGE_STORE_S3_SESSION_TOKEN }}
-          FORGE_STORE_S3_READ_ONLY: "false"
-        run: ./scripts/xtask.ps1 cache warm $env:WORKLOAD
+          FORGE_STORE_S3_READ_ONLY: ${{ inputs.target == 'snapshot' }}
+          TARGET: ${{ inputs.target }}
+        run: ./scripts/xtask.ps1 cache warm $env:WORKLOAD --target $env:TARGET
       - name: Save Forge L1 cache
-        if: success() && github.ref == 'refs/heads/main'
+        if: success() && github.ref == 'refs/heads/main' && inputs.target == 'snapshot'
         uses: ./.github/actions/save-forge-cache # zizmor: ignore[self-repository]
         with:
           snapshot: ${{ steps.rust.outputs.snapshot }}

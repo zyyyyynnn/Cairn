@@ -53,6 +53,9 @@ pub(crate) enum Store {
     Warm {
         #[arg(value_enum, default_value = "desktop-tests")]
         workload: crate::warmup::Workload,
+        /// Validate snapshot reuse and growth or require remote transfers
+        #[arg(long, value_enum, default_value = "remote")]
+        target: crate::warmup::Target,
     },
     /// Report Forge store usage
     Status,
@@ -76,7 +79,7 @@ impl Store {
     pub(crate) fn run(self, workspace: &Path) -> Result<(), String> {
         let args: &[&str] = match self {
             Self::Configure => &["s3", "check"],
-            Self::Warm { workload } => return workload.run(workspace),
+            Self::Warm { workload, target } => return workload.run(workspace, target),
             Self::Status => &["status"],
             Self::Gc { remote: false, .. } => &["gc"],
             Self::Purge { remote: false, .. } => &["gc", "--all"],
