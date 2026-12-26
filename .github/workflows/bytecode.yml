@@ -63,12 +63,3 @@ jobs:
         uses: ./.github/actions/save-forge-cache # zizmor: ignore[self-repository]
         with:
           snapshot: ${{ steps.rust.outputs.snapshot }}
-      - name: Measure tool reuse in this pull request scope
-        if: success() && github.event_name == 'pull_request' && github.ref == 'refs/pull/177/merge'
-        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9
-        with:
-          path: |
-            ${{ runner.temp }}/forge-store
-            ${{ runner.temp }}/cargo/registry/cache
-            ${{ runner.temp }}/cargo/registry/index
-          key: forge-l1-dev-bytecode-win-x64-${{ hashFiles('rust-toolchain.toml', 'forge-toolchain.toml', '.cargo/config.toml', 'desktop/.cargo/config.toml') }}-${{ hashFiles('Cargo.lock', 'xtask/nsh.lock') }}-${{ github.run_id }}-${{ github.run_attempt }}
