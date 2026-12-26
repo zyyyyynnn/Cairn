@@ -32,6 +32,8 @@ mod hygiene_check;
 mod i18n_check;
 mod nsh_hosts;
 #[cfg(feature = "gates")]
+mod release_version;
+#[cfg(feature = "gates")]
 mod size_check;
 mod test_groups;
 #[cfg(feature = "gates")]
@@ -167,6 +169,9 @@ enum Commands {
         #[arg(default_value = ".")]
         workspace: PathBuf,
     },
+    /// Align the workspace and NSH package versions and validate the release notes
+    #[cfg(feature = "gates")]
+    PrepareReleaseVersion { version: String },
     /// Check CHANGELOG.md structure, category ordering, MSI versions, and reference hygiene
     #[cfg(feature = "gates")]
     CheckChangelog {
@@ -637,6 +642,15 @@ fn main() -> ExitCode {
             Some(root),
             ci::smoke_release(root, &xtask::target_dir(root).join("release")),
         ),
+        #[cfg(feature = "gates")]
+        Commands::PrepareReleaseVersion { version } => {
+            let result = release_version::sync(root, &version).and_then(|()| {
+                run_check(root, true, false)
+                    .then_some(())
+                    .ok_or_else(|| "release documentation gates failed".to_owned())
+            });
+            finish_standalone(mode, "prepare-release-version", Some(root), result)
+        }
         #[cfg(feature = "gates")]
         Commands::Check {
             workspace,

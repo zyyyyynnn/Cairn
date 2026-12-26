@@ -218,23 +218,6 @@ jobs:
           if not stripped:
               sys.exit("CHANGELOG.md `## Unreleased` is empty during release PR preparation.")
 
-          cargo_path = Path("Cargo.toml")
-          cargo_lines = cargo_path.read_text(encoding="utf-8").splitlines(keepends=True)
-          in_ws_pkg = False
-          replaced = 0
-          updated_cargo = []
-          for line in cargo_lines:
-              header = line.strip()
-              if header.startswith("[") and header.endswith("]"):
-                  in_ws_pkg = header == "[workspace.package]"
-              elif in_ws_pkg and re.match(r'^version\s*=\s*"[^"]*"', header):
-                  line = re.sub(r'^(\s*version\s*=\s*")[^"]*(")', rf'\g<1>{next_version}\g<2>', line, count=1)
-                  replaced += 1
-              updated_cargo.append(line)
-          if replaced != 1:
-              sys.exit(f"Expected 1 version replacement in [workspace.package], got {replaced}")
-          cargo_path.write_text("".join(updated_cargo), encoding="utf-8")
-
           nsh_path = Path("desktop/nsh.json")
           nsh_data = json.loads(nsh_path.read_text(encoding="utf-8"))
           nsh_data["version"] = next_version
@@ -303,44 +286,14 @@ jobs:
         if: steps.plan.outputs.mode == 'prepare_pr'
         uses: ./.github/actions/setup-ubuntu-rust # zizmor: ignore[self-repository]
 
-      - name: Sync Cargo.lock and validate changelog gates
+      - name: Synchronize release versions and validate the locked graph
         if: steps.plan.outputs.mode == 'prepare_pr'
         env:
           NEXT_VERSION: ${{ steps.plan.outputs.version }}
         run: |
           set -euo pipefail
-          cp Cargo.lock "${RUNNER_TEMP}/Cargo.lock.before"
-          cargo update --workspace
+          cargo run --locked -p xtask -- prepare-release-version "$NEXT_VERSION"
           cargo metadata --locked --format-version 1 > /dev/null
-          python3 - <<'PY'
-          import os
-          import sys
-          import tomllib
-          from pathlib import Path
-
-          before = tomllib.loads((Path(os.environ["RUNNER_TEMP"]) / "Cargo.lock.before").read_text(encoding="utf-8"))
-          after = tomllib.loads(Path("Cargo.lock").read_text(encoding="utf-8"))
-          metadata_members = {
-              Path(m).name for m in tomllib.loads(Path("Cargo.toml").read_text(encoding="utf-8"))["workspace"]["members"]
-          }
-
-          def index_packages(lock):
-              out = []
-              for pkg in lock.get("package", []):
-                  is_workspace = pkg.get("source") is None and pkg["name"] in metadata_members
-                  ver = "<workspace>" if is_workspace else pkg["version"]
-                  out.append((pkg["name"], ver, pkg.get("source"), pkg.get("checksum"), tuple(pkg.get("dependencies", []))))
-              return out
-
-          if index_packages(before) != index_packages(after):
-              sys.exit("cargo update --workspace unexpectedly modified non-workspace dependencies in Cargo.lock.")
-
-          next_version = os.environ["NEXT_VERSION"]
-          for pkg in after.get("package", []):
-              if pkg.get("source") is None and pkg["name"] in metadata_members and pkg["version"] != next_version:
-                  sys.exit(f"Workspace crate `{pkg['name']}` version `{pkg['version']}` != `{next_version}` in Cargo.lock.")
-          PY
-          cargo run -p xtask -- check --docs-only
 
       - name: Create or update release pull request
         if: steps.plan.outputs.mode == 'prepare_pr'
@@ -350,6 +303,7 @@ jobs:
           add-paths: |
             Cargo.toml
             Cargo.lock
+            xtask/nsh.lock
             CHANGELOG.md
             desktop/nsh.json
           branch: release/prepare

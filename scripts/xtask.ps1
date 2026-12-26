@@ -98,6 +98,7 @@ try {
         'check' { $true }
         'verify' { $true }
         'ci-release' { $true }
+        'prepare-release-version' { $true }
         'package' { $true }
         'ci-verify' { $args[1] -in 'docs', 'repository', 'quality', 'engine-quality', 'automation' }
         'cache' { $warming -and $args[2] -eq 'quality-engine' }
