@@ -51,6 +51,7 @@ pub(crate) fn reference(workspace: &Path, suite: Suite) -> Result<(), String> {
         .args(["nextest", "list", "--locked", "--message-format", "json"])
         .args(suite.args())
         .stdout(output);
+    forge::apply_forge_env(&mut cmd)?;
     forge::configure_dev_env(&mut cmd);
     run(&mut cmd)
 }
@@ -321,11 +322,11 @@ impl Mutants {
     pub(crate) fn run(self, workspace: &Path) -> Result<(), String> {
         let home = forge::discover_forge_home(workspace, None).ok_or("Forge unavailable")?;
         let mut command = Command::new("cargo-mutants");
+        forge::apply_forge_env(&mut command)?;
         command
             .current_dir(workspace)
             .env_remove("CARGO_TARGET_DIR")
             .env("CARGO", home.join("bin/forge.exe"))
-            .env("FORGE_NO_LLVM_FALLBACK", "1")
             .args([
                 "mutants",
                 "--cargo-arg=--locked",

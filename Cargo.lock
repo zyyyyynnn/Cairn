@@ -5066,6 +5066,7 @@ dependencies = [
  "cairn-setup",
  "clap",
  "filetime",
+ "find-msvc-tools",
  "httpdate",
  "md-5",
  "proc-macro2",

@@ -239,7 +239,30 @@ pub(crate) fn clear_dev_env(command: &mut Command) {
         .env_remove(DEV_CODEGEN_THREADS_ENV);
 }
 
-pub(crate) fn apply_forge_env(command: &mut Command) {
+#[cfg(windows)]
+fn configure_msvc(command: &mut Command) -> Result<(), String> {
+    const CC: &str = "CC_x86_64_pc_windows_msvc";
+    if ["CC_x86_64-pc-windows-msvc", CC, "TARGET_CC", "CC"]
+        .iter()
+        .any(|name| env::var_os(name).is_some())
+    {
+        return Ok(());
+    }
+
+    let cl = find_msvc_tools::find_tool("x86_64-pc-windows-msvc", "cl.exe")
+        .ok_or("MSVC x64 compiler not found")?;
+    command.env(CC, cl.path());
+    for (key, value) in cl.env() {
+        if key == "INCLUDE" {
+            command.env(key, value);
+        }
+    }
+    Ok(())
+}
+
+pub(crate) fn apply_forge_env(command: &mut Command) -> Result<(), String> {
+    #[cfg(windows)]
+    configure_msvc(command)?;
     command
         .env("FORGE_NO_LLVM_FALLBACK", "1")
         .env("FORGE_EXPERIMENTAL_WINDOWS", "1")
@@ -251,6 +274,7 @@ pub(crate) fn apply_forge_env(command: &mut Command) {
     {
         command.env("ARFLAGS_x86_64_pc_windows_msvc", "/Brepro");
     }
+    Ok(())
 }
 
 pub(crate) fn command(workspace: &Path, action: &str) -> Result<Command, String> {
@@ -308,7 +332,7 @@ fn configured_command(
         .env("CARGO_TARGET_DIR", target)
         .env("FORGE_STORE", store);
     configure_dev_env(&mut command);
-    apply_forge_env(&mut command);
+    apply_forge_env(&mut command)?;
     for key in [
         "CAIRN_BUNDLE_TOKEN",
         "FORGE_LAZY_LIBS",
@@ -473,6 +497,26 @@ mod tests {
             fs::write(dir.join("bin/forge.exe"), "").unwrap();
         }
         assert_eq!(super::discover_forge_in_tools(tmp.path()), Some(home));
+    }
+
+    #[test]
+    #[cfg(windows)]
+    fn native_builds_resolve_the_compiler_without_importing_linker_search_paths() {
+        let tmp = tempfile::tempdir().unwrap();
+        let cmd = invocation(tmp.path(), &["build"]).unwrap();
+        let setting = |name: &str| {
+            cmd.get_envs()
+                .find(|(key, _)| *key == name)
+                .and_then(|(_, value)| value.map(OsStr::to_owned))
+                .or_else(|| std::env::var_os(name))
+        };
+        assert!(
+            setting("CC_x86_64_pc_windows_msvc").is_some()
+                || setting("CC_x86_64-pc-windows-msvc").is_some()
+                || setting("TARGET_CC").is_some()
+                || setting("CC").is_some()
+        );
+        assert!(!cmd.get_envs().any(|(key, _)| key == "LIB"));
     }
 
     #[test]
