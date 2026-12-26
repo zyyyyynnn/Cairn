@@ -114,7 +114,7 @@ try {
             'package' { '--features'; 'package' }
             'cache' {
                 if ($args -contains '--remote') { '--features'; 'cache' }
-                if ($warming -and $args[2] -eq 'nsh-ui') { '--features'; 'desktop-tests' }
+                if ($warming -and $args[2] -in 'nsh-headless', 'nsh-windows') { '--features'; 'desktop-tests' }
             }
         }
     )

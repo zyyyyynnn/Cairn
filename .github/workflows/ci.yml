@@ -30,6 +30,9 @@ env:
 jobs:
   changes:
     name: Plan verification
+    permissions:
+      contents: read
+      actions: read
     runs-on: ubuntu-slim
     timeout-minutes: 1
     outputs:
@@ -37,6 +40,7 @@ jobs:
       verify: ${{ steps.plan.outputs.verify }}
       tests: ${{ steps.plan.outputs.tests }}
       desktop: ${{ steps.plan.outputs.desktop }}
+      native: ${{ steps.plan.outputs.native }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
@@ -44,7 +48,9 @@ jobs:
           fetch-depth: 2
       - id: plan
         shell: pwsh
-        run: ./scripts/xtask.ps1 classify-changes | Add-Content -LiteralPath $env:GITHUB_OUTPUT
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: ./scripts/xtask.ps1 classify-changes >> $env:GITHUB_OUTPUT
 
   reference:
     needs: changes
@@ -96,20 +102,20 @@ jobs:
           persist-credentials: false
       - name: Restore native NSH hosts
         id: host
-        if: matrix.lineage == 'dev-ui'
+        if: matrix.host != ''
         uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9
         with:
           path: &host-paths |
             desktop/.nsh/rust/.built
             desktop/target/debug/nsh-app-*-describe.exe
-            desktop/target/debug/nsh-app-*-${{ matrix.stage == 'windows' && 'windows-host' || 'test' }}.exe
-          key: nsh-host-${{ matrix.stage }}-${{ hashFiles('rust-toolchain.toml', 'forge-toolchain.toml', '.cargo/config.toml', 'desktop/.cargo/config.toml', 'Cargo.toml', 'Cargo.lock', 'xtask/nsh.lock', 'xtask/src/nsh_hosts.rs', 'crates/**', 'desktop/ext/**', 'desktop/nsh.json') }}
+            desktop/target/debug/nsh-app-*-${{ matrix.host }}.exe
+          key: nsh-host-${{ matrix.stage }}-${{ needs.changes.outputs.native }}
       - id: rust
         uses: ./.github/actions/setup-windows-rust # zizmor: ignore[self-repository]
         with:
           install-workflow-lint: ${{ matrix.stage == 'engine-quality' || matrix.stage == 'automation' }}
           install-inventory: ${{ matrix.inventory == true }}
-          install-nsh: ${{ matrix.stage == 'headless' || matrix.stage == 'windows' || matrix.stage == 'bindings' }}
+          install-nsh: ${{ matrix.host != '' || matrix.stage == 'bindings' }}
           cache-lineage: ${{ steps.host.outputs.cache-hit == 'true' && 'dev-ui-tools' || matrix.lineage }}
       - name: Verify
         env:
@@ -121,7 +127,14 @@ jobs:
           FORGE_STORE_S3_SECRET_ACCESS_KEY: ${{ secrets.FORGE_STORE_S3_SECRET_ACCESS_KEY }}
           FORGE_STORE_S3_SESSION_TOKEN: ${{ secrets.FORGE_STORE_S3_SESSION_TOKEN }}
           FORGE_STORE_S3_READ_ONLY: ${{ github.ref != 'refs/heads/main' }}
-        run: ./scripts/xtask.ps1 ci-verify ${{ matrix.stage }} ${{ matrix.inventory && '--compare-inventory' || '' }}
+          SHARD: ${{ matrix.shard }}
+          COMPARE_INVENTORY: ${{ matrix.inventory == true }}
+        run: |
+          $options = @(
+            if ($env:SHARD) { '--shard'; $env:SHARD }
+            if ($env:COMPARE_INVENTORY -eq 'true') { '--compare-inventory' }
+          )
+          ./scripts/xtask.ps1 ci-verify ${{ matrix.stage }} @options
       - name: Upload test reports
         if: always() && (matrix.stage == 'desktop' || matrix.stage == 'engine')
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
@@ -130,7 +143,7 @@ jobs:
           path: target/reports/${{ matrix.stage }}.*
           if-no-files-found: ignore
       - name: Publish rebuilt NSH hosts
-        if: github.ref == 'refs/heads/main' && matrix.lineage == 'dev-ui' && steps.host.outputs.cache-hit != 'true'
+        if: github.ref == 'refs/heads/main' && matrix.host != '' && matrix.publish != 'never' && steps.host.outputs.cache-hit != 'true'
         uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9
         with:
           path: *host-paths
@@ -142,7 +155,7 @@ jobs:
           path: ${{ env.FORGE_HOME }}/cache/toolchain-*
           key: ${{ steps.rust.outputs.compiler-key }}
       - name: Save Forge L1 cache
-        if: success() && github.ref == 'refs/heads/main' && matrix.save == true
+        if: success() && github.ref == 'refs/heads/main' && (matrix.publish == 'always' || (matrix.publish == 'rebuilt' && steps.host.outputs.cache-hit != 'true'))
         uses: ./.github/actions/save-forge-cache # zizmor: ignore[self-repository]
         with:
           cache-prefix: ${{ steps.rust.outputs.cache-prefix }}
@@ -191,7 +204,7 @@ jobs:
   desktop:
     needs: changes
     if: needs.changes.outputs.desktop != '[]'
-    name: ${{ matrix.name }}
+    name: ${{ matrix.shard && format('{0} ({1})', matrix.name, matrix.shard) || matrix.name }}
     strategy:
       fail-fast: false
       matrix:

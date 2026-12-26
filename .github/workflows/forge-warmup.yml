@@ -15,7 +15,8 @@ on:
           - quality-engine
           - nsh-bindings
           - nsh-bytecode
-          - nsh-ui
+          - nsh-headless
+          - nsh-windows
           - release-engine
           - release-desktop
 
@@ -43,22 +44,7 @@ jobs:
         shell: pwsh
         env:
           WORKLOAD: ${{ inputs.workload }}
-        run: |
-          $ErrorActionPreference = 'Stop'
-          $config = switch ($env:WORKLOAD) {
-            'desktop-tests' { @{ lineage = 'dev-desktop'; nsh = 'true' } }
-            'engine-tests' { @{ lineage = 'dev-engine'; nsh = 'false' } }
-            'quality-engine' { @{ lineage = 'quality-engine'; nsh = 'false' } }
-            'quality-desktop' { @{ lineage = 'quality-desktop'; nsh = 'true' } }
-            'nsh-bindings' { @{ lineage = 'dev-bytecode'; nsh = 'true' } }
-            'nsh-bytecode' { @{ lineage = 'dev-bytecode'; nsh = 'true' } }
-            'nsh-ui' { @{ lineage = 'dev-ui'; nsh = 'true' } }
-            'release-engine' { @{ lineage = 'release-engine'; nsh = 'false' } }
-            'release-desktop' { @{ lineage = 'release-desktop'; nsh = 'true' } }
-            default { throw "Unsupported warmup workload: $env:WORKLOAD" }
-          }
-          "lineage=$($config.lineage)" | Add-Content -LiteralPath $env:GITHUB_OUTPUT
-          "install_nsh=$($config.nsh)" | Add-Content -LiteralPath $env:GITHUB_OUTPUT
+        run: ./xtask/changes.ps1 -Warmup $env:WORKLOAD >> $env:GITHUB_OUTPUT
       - id: rust
         uses: ./.github/actions/setup-windows-rust # zizmor: ignore[self-repository]
         with:

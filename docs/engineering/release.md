@@ -84,7 +84,7 @@ GitHub Release 上传以上全部产物（`dist/` 另含 `cairn.ico`、`cairn-64
 | installer payload | `crates/cairn-setup/src/payload.rs` | 无版本，与同次构建配套。 |
 | MSI 升级码 | `crates/cairn-setup/src/lib.rs` | 固定不变，用于升级识别。 |
 | MSI 产品码 | WiX 每构建生成 | 无常量，区分同版本不同构建。 |
-| WiX Toolset | `scripts/install-windows-tools.ps1` | CI 固定 WiX 和 Util 的相同版本。`xtask check_wix` 校验稳定版 7.x 的最低版本和匹配的扩展。 |
+| WiX Toolset | `scripts/install-wix.ps1` | CI 固定 WiX 和 Util 的相同版本。`xtask check_wix` 校验稳定版 7.x 的最低版本和匹配的扩展。 |
 | 服务端配置与客户端偏好 | 无版本；`crates/cairn-service/src/config.rs` 与 `desktop/src/preferences.ts` | 仅做向后兼容字段增补。 |
 | `skills-lock.json` `version` | 外部技能锁工具生成 | 不参与运行时版本。 |
 | Common Controls assembly version | `crates/cairn-setup-bin/installer.manifest` | Windows 程序集版本，不参与项目版本。 |

@@ -1,6 +1,7 @@
 {
   "dev-ui-tools": "500M",
-  "dev-ui": "3900M",
+  "dev-ui-headless": "3900M",
+  "dev-ui-windows": "3900M",
   "dev-bytecode": "2500M",
   "dev-desktop": "1800M",
   "dev-engine": "1500M",

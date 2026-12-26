@@ -20,6 +20,35 @@ pub(crate) struct TestOptions {
     compare_inventory: bool,
 }
 
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct Shard {
+    index: usize,
+    total: usize,
+}
+
+impl std::str::FromStr for Shard {
+    type Err = &'static str;
+    fn from_str(s: &str) -> Result<Self, Self::Err> {
+        let error = "expected I/N where 1 <= I <= N";
+        let (i, n) = s.split_once('/').ok_or(error)?;
+        let shard = Self {
+            index: i.parse().map_err(|_| error)?,
+            total: n.parse().map_err(|_| error)?,
+        };
+        if !(1..=shard.total).contains(&shard.index) {
+            return Err(error);
+        }
+        Ok(shard)
+    }
+}
+
+#[cfg(feature = "desktop-tests")]
+impl Shard {
+    pub(crate) fn contains(self, offset: usize) -> bool {
+        offset % self.total == self.index - 1
+    }
+}
+
 #[derive(Clone, Copy, Debug, clap::Subcommand)]
 pub(crate) enum Stage {
     Quality,
@@ -33,7 +62,10 @@ pub(crate) enum Stage {
     Desktop(TestOptions),
     Bindings,
     Ui,
-    Headless,
+    Headless {
+        #[arg(long, value_name = "I/N")]
+        shard: Option<Shard>,
+    },
     Windows,
     Wrapper,
 }
@@ -223,11 +255,13 @@ fn verify_stage(workspace: &Path, stage: Stage) -> Result<(), String> {
         #[cfg(feature = "desktop-tests")]
         Stage::Ui => crate::desktop_runner::DesktopTestArgs::all().run(workspace),
         #[cfg(feature = "desktop-tests")]
-        Stage::Headless => crate::desktop_runner::DesktopTestArgs::headless().run(workspace),
+        Stage::Headless { shard } => {
+            crate::desktop_runner::DesktopTestArgs::headless(shard).run(workspace)
+        }
         #[cfg(feature = "desktop-tests")]
         Stage::Windows => crate::desktop_runner::DesktopTestArgs::windows().run(workspace),
         #[cfg(not(feature = "desktop-tests"))]
-        Stage::Windows | Stage::Headless | Stage::Ui => {
+        Stage::Windows | Stage::Headless { .. } | Stage::Ui => {
             Err("desktop verification requires the desktop-tests feature".into())
         }
     }
@@ -295,10 +329,14 @@ pub(crate) fn build(
             .filter(|name| !name.is_empty()),
     ) {
         let input = target.join("package-input");
-        artifacts::prepare_while(
-            |cancelled| artifacts::receive(&input, &name, cancelled),
-            compile,
-        )?;
+        std::thread::scope(|scope| {
+            let wix = scope.spawn(|| install_wix(workspace, &target));
+            artifacts::prepare_while(
+                |cancelled| artifacts::receive(&input, &name, cancelled),
+                compile,
+            )?;
+            wix.join().map_err(|_| "WiX installer thread panicked")?
+        })?;
         artifacts::stage_programs(&dir, &input)?;
         output("package-input", &input.display().to_string())?;
     } else {
@@ -311,6 +349,27 @@ pub(crate) fn build(
     }
     report_store(workspace)?;
     output("directory", &dir.display().to_string())
+}
+
+fn install_wix(workspace: &Path, target: &Path) -> Result<(), String> {
+    let tools = target.join("tools");
+    let mut cmd = Command::new("pwsh");
+    cmd.current_dir(workspace)
+        .args([
+            "-NoProfile",
+            "-File",
+            "scripts/install-wix.ps1",
+            "-ToolsDir",
+        ])
+        .arg(&tools)
+        .env_remove("CAIRN_ARTIFACT_TOKEN");
+    for (key, _) in env::vars_os() {
+        if key.to_string_lossy().starts_with("FORGE_STORE_S3_") {
+            cmd.env_remove(key);
+        }
+    }
+    run(&mut cmd)?;
+    output("wix", &tools.join("wix/wix.exe").display().to_string())
 }
 
 fn output(name: &str, value: &str) -> Result<(), String> {
@@ -426,11 +485,26 @@ mod tests {
                     $stages = ($quality + $tests + $desktop).stage -join ','
                     if (($tests.Count -gt 0) -ne ($plan[0] -eq 'rust=true')) { throw "Rust plan mismatch" }
                     if ($tests.stage -match '^(ui|windows|headless)$') { throw "UI blocks Rust inventory comparison" }
-                    if ($desktop.Count -and @($desktop | Where-Object save).Count -ne 1) { throw "Expected one UI cache publisher" }
+                    if ($desktop.Count) {
+                        $hosts = @($desktop | Where-Object host)
+                        if (($hosts.host -join ',') -cne 'test,windows-host') { throw "Missing UI host" }
+                        if (@($hosts | Where-Object publish -eq 'always').Count -ne 1) { throw "Expected one UI tool cache publisher" }
+                        if (@($hosts | Where-Object publish -eq 'rebuilt').Count -ne 1) { throw "Missing cold UI publisher" }
+                        if (($hosts.lineage | Sort-Object -Unique).Count -ne 2) { throw "Host graphs share a cache" }
+                        foreach ($target in $hosts) {
+                            $warm = & ./changes.ps1 -Warmup "nsh-$($target.stage)"
+                            if ($warm -cnotcontains "lineage=$($target.lineage)") { throw "Warmup and CI disagree" }
+                        }
+                    }
                     if ($stages -cne $expected) { throw "$files produced $stages" }
                 }
                 $full = 'engine-quality,desktop-quality,engine,desktop,headless,windows'
                 Assert-Plan @() $full
+                $hot = & ./changes.ps1 -Paths @() -HeadlessReady
+                $ui = $hot[3].Substring(8) | ConvertFrom-Json
+                if (($ui.stage -join ',') -cne 'headless,headless,windows') { throw "Unexpected hot stages" }
+                if (($ui.shard -join ',') -cne '1/2,2/2,') { throw "Incomplete partition" }
+                if (($ui.publish -join ',') -cne 'always,never,rebuilt') { throw "Duplicate host publisher" }
                 Assert-Plan @('docs/a.md', 'README.md') 'docs'
                 Assert-Plan @('.github/workflows/forge-warmup.yml') 'automation'
                 Assert-Plan @('desktop/tests/a.test.tsx') 'repository,headless,windows,bindings'
