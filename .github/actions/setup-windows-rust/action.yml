@@ -49,8 +49,6 @@ runs:
         $process = Start-Process pwsh -ArgumentList '-NoProfile', '-File', "`"$installer`"" -WindowStyle Hidden -PassThru
         "process=$($process.Id)" >> $env:GITHUB_OUTPUT
         "image=$env:ImageVersion" >> $env:GITHUB_OUTPUT
-        $paths = @($env:GITHUB_WORKSPACE, $env:RUNNER_TEMP, $env:TEMP, $env:RUSTUP_HOME)
-        Add-MpPreference -ExclusionPath ($paths | Where-Object { $_ } | Sort-Object -Unique)
     - name: Restore Forge L1 store and Cargo registry
       id: restore
       if: inputs.cache-lineage != ''

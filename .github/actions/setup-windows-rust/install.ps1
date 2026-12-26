@@ -9,12 +9,18 @@ try {
         Inventory = $env:INSTALL_INVENTORY -eq 'true'
         WorkflowLint = $env:INSTALL_WORKFLOW_LINT -eq 'true'
     }
+    $runner = Start-ThreadJob {
+        $ErrorActionPreference = 'Stop'
+        $paths = @($env:GITHUB_WORKSPACE, $env:RUNNER_TEMP, $env:TEMP, $env:RUSTUP_HOME)
+        Add-MpPreference -ExclusionPath ($paths | Where-Object { $_ } | Sort-Object -Unique)
+    }
     $rust = Start-ThreadJob -ArgumentList $env:GITHUB_WORKSPACE -ScriptBlock {
         param($workspace)
         $ErrorActionPreference = 'Stop'
         & "$workspace/xtask/rust-toolchain.ps1"
     }
     $tools = & "$env:GITHUB_WORKSPACE/scripts/install-windows-tools.ps1" @options
+    $runner | Receive-Job -Wait -AutoRemoveJob -ErrorAction Stop
     $channel = $rust | Receive-Job -Wait -AutoRemoveJob -ErrorAction Stop
     @{
         Channel = $channel
