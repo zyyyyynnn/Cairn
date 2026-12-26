@@ -35,10 +35,8 @@ jobs:
     environment: forge-publish
     timeout-minutes: 7
     steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
-        with:
-          ref: ${{ github.sha }}
-          persist-credentials: false
+      - name: Check out the workflow commit
+        run: git clone --quiet --depth=1 --revision="$env:GITHUB_SHA" "$env:GITHUB_SERVER_URL/$env:GITHUB_REPOSITORY.git" .
       - name: Resolve cache lineage
         id: cache
         shell: pwsh
