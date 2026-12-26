@@ -63,7 +63,7 @@ jobs:
           FORGE_STORE_S3_SECRET_ACCESS_KEY: ${{ secrets.FORGE_STORE_S3_SECRET_ACCESS_KEY }}
           FORGE_STORE_S3_SESSION_TOKEN: ${{ secrets.FORGE_STORE_S3_SESSION_TOKEN }}
           FORGE_STORE_S3_READ_ONLY: ${{ github.ref != 'refs/heads/main' && github.ref_type != 'tag' }}
-        run: ./scripts/xtask.ps1 ci-build ${{ matrix.group }}
+        run: python ./xtask/measure-transfer.py ci-build ${{ matrix.group }}
       - name: Upload programs
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         with:
@@ -95,3 +95,5 @@ jobs:
         uses: ./.github/actions/save-forge-cache # zizmor: ignore[self-repository]
         with:
           snapshot: ${{ steps.rust.outputs.snapshot }}
+      - name: Measure cold snapshot compression
+        run: ./xtask/measure-archive.ps1
