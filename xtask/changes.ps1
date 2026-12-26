@@ -69,17 +69,6 @@ $tests = @(
     }
 )
 
-if ($ui -and $env:GITHUB_ACTIONS -and !$PSBoundParameters.ContainsKey('Paths')) {
-    $native = & "$PSScriptRoot/native-input.ps1"
-    "native=$native"
-    $key = "nsh-host-headless-$native"
-    $uri = "$env:GITHUB_API_URL/repos/$env:GITHUB_REPOSITORY/actions/caches?key=$key&per_page=100"
-    $cache = Invoke-RestMethod $uri -Headers @{ Authorization = "Bearer $env:GH_TOKEN" }
-    $HeadlessReady = $cache.actions_caches.Where({
-        $_.key -ceq $key -and $_.ref -cin 'refs/heads/main', $env:GITHUB_REF
-    }, 'First').Count -gt 0
-}
-
 $desktop = @(
     if ($ui) {
         $headless = $workloads['nsh-headless']
