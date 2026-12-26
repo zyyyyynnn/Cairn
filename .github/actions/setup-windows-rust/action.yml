@@ -64,6 +64,11 @@ runs:
         $forgeStore = Join-Path $env:RUNNER_TEMP 'forge-store'
         New-Item -ItemType Directory -Force -Path $cargoBin, (Join-Path $cargoHome 'registry/cache'), (Join-Path $cargoHome 'registry/index'), $forgeStore | Out-Null
 
+        $installer = Start-Process pwsh -WindowStyle Hidden -PassThru -ArgumentList @(
+          '-NoProfile', '-NonInteractive', '-File', ('"{0}/install.ps1"' -f $env:GITHUB_ACTION_PATH)
+        )
+        "installer=$($installer.Id)" >> $env:GITHUB_OUTPUT
+
         $excludePaths = @($env:GITHUB_WORKSPACE, $cargoHome, $rustupHome)
         if ($env:TEMP -and ($excludePaths -notcontains $env:TEMP)) {
           $excludePaths += $env:TEMP
@@ -82,14 +87,6 @@ runs:
           $ErrorActionPreference = 'Stop'
           & "$workspace/xtask/rust-toolchain.ps1"
         }
-        $install = @{
-          ToolsDir = $env:RUNNER_TEMP
-          Nsh = $env:INSTALL_NSH -eq 'true'
-          Wix = $env:INSTALL_WIX -eq 'true'
-          Inventory = $env:INSTALL_INVENTORY -eq 'true'
-          WorkflowLint = $env:INSTALL_WORKFLOW_LINT -eq 'true'
-        }
-        $tools = & "$env:GITHUB_WORKSPACE/scripts/install-windows-tools.ps1" @install
         $defender | Receive-Job -Wait -AutoRemoveJob -ErrorAction Stop
 
         $channel = $rust | Receive-Job -Wait -AutoRemoveJob -ErrorAction Stop
@@ -101,16 +98,8 @@ runs:
         "image=$env:ImageVersion" >> $env:GITHUB_OUTPUT
         "CARGO_HOME=$cargoHome" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
         "RUSTUP_HOME=$rustupHome" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
-        "FORGE_HOME=$($tools.ForgeHome)" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
         "FORGE_STORE=$forgeStore" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
         $cargoBin | Out-File -FilePath $env:GITHUB_PATH -Encoding utf8 -Append
-        $tools.Bin | Add-Content -LiteralPath $env:GITHUB_PATH
-    - name: Restore Forge compiler identity
-      id: compiler
-      uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9
-      with:
-        path: ${{ env.FORGE_HOME }}/cache/toolchain-*
-        key: forge-toolchain-windows-${{ steps.tools.outputs.image }}-${{ hashFiles('rust-toolchain.toml', 'forge-toolchain.toml') }}
     - name: Restore Forge L1 store and Cargo registry
       id: restore
       if: inputs.cache-lineage != ''
@@ -124,6 +113,23 @@ runs:
         restore-keys: |
           forge-l1-${{ inputs.cache-lineage }}-win-x64-${{ hashFiles('rust-toolchain.toml', 'forge-toolchain.toml', '.cargo/config.toml', 'desktop/.cargo/config.toml') }}-${{ hashFiles('Cargo.lock', 'xtask/nsh.lock') }}-
           forge-l1-${{ inputs.cache-lineage }}-win-x64-${{ hashFiles('rust-toolchain.toml', 'forge-toolchain.toml', '.cargo/config.toml', 'desktop/.cargo/config.toml') }}-
+    - name: Resolve installed tools
+      shell: pwsh
+      env:
+        INSTALLER: ${{ steps.tools.outputs.installer }}
+      run: | # zizmor: ignore[github-env]
+        $installer = Get-Process -Id $env:INSTALLER -ErrorAction Ignore
+        if ($installer) { $installer.WaitForExit() }
+        $tools = Import-Clixml -LiteralPath "$env:RUNNER_TEMP/windows-tools.xml"
+        if ($tools.Error) { throw $tools.Error }
+        "FORGE_HOME=$($tools.ForgeHome)" >> $env:GITHUB_ENV
+        $tools.Bin | Add-Content -LiteralPath $env:GITHUB_PATH
+    - name: Restore Forge compiler identity
+      id: compiler
+      uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9
+      with:
+        path: ${{ env.FORGE_HOME }}/cache/toolchain-*
+        key: forge-toolchain-windows-${{ steps.tools.outputs.image }}-${{ hashFiles('rust-toolchain.toml', 'forge-toolchain.toml') }}
     - name: Record the restored cache on main
       id: snapshot
       if: github.ref == 'refs/heads/main' && inputs.cache-lineage != ''
