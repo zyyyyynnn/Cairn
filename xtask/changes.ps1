@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: Apache-2.0
-param([string[]]$Paths, [string]$Warmup)
+param([string[]]$Paths, [string]$Warmup, [switch]$HeadlessReady)
 $ErrorActionPreference = 'Stop'
 
 $workloads = @{
@@ -69,9 +69,26 @@ $tests = @(
     }
 )
 
+if ($ui -and $env:CAIRN_NSH_INPUTS) {
+    $key = "nsh-host-headless-$env:CAIRN_NSH_INPUTS"
+    $uri = "$env:GITHUB_API_URL/repos/$env:GITHUB_REPOSITORY/actions/caches?ref=refs%2Fheads%2Fmain&key=$key"
+    $cache = Invoke-RestMethod $uri -Headers @{ Authorization = "Bearer $env:GH_TOKEN" }
+    $HeadlessReady = $cache.actions_caches.key -contains $key
+}
+
 $desktop = @(
     if ($ui) {
-        $workloads['nsh-headless'] + @{ publish = 'always' }
+        $headless = $workloads['nsh-headless']
+        if ($HeadlessReady) {
+            foreach ($part in 1, 2) {
+                $headless + @{
+                    shard = "$part/2"
+                    publish = if ($part -eq 1) { 'always' } else { 'never' }
+                }
+            }
+        } else {
+            $headless + @{ publish = 'always' }
+        }
         $workloads['nsh-windows'] + @{ publish = 'rebuilt' }
         if (!$rust) { $workloads['nsh-bindings'] }
     }

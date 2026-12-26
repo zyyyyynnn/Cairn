@@ -20,6 +20,35 @@ pub(crate) struct TestOptions {
     compare_inventory: bool,
 }
 
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct Shard {
+    index: usize,
+    total: usize,
+}
+
+impl std::str::FromStr for Shard {
+    type Err = &'static str;
+    fn from_str(s: &str) -> Result<Self, Self::Err> {
+        let error = "expected I/N where 1 <= I <= N";
+        let (i, n) = s.split_once('/').ok_or(error)?;
+        let shard = Self {
+            index: i.parse().map_err(|_| error)?,
+            total: n.parse().map_err(|_| error)?,
+        };
+        if !(1..=shard.total).contains(&shard.index) {
+            return Err(error);
+        }
+        Ok(shard)
+    }
+}
+
+#[cfg(feature = "desktop-tests")]
+impl Shard {
+    pub(crate) fn contains(self, offset: usize) -> bool {
+        offset % self.total == self.index - 1
+    }
+}
+
 #[derive(Clone, Copy, Debug, clap::Subcommand)]
 pub(crate) enum Stage {
     Quality,
@@ -33,7 +62,10 @@ pub(crate) enum Stage {
     Desktop(TestOptions),
     Bindings,
     Ui,
-    Headless,
+    Headless {
+        #[arg(long, value_name = "I/N")]
+        shard: Option<Shard>,
+    },
     Windows,
     Wrapper,
 }
@@ -223,11 +255,13 @@ fn verify_stage(workspace: &Path, stage: Stage) -> Result<(), String> {
         #[cfg(feature = "desktop-tests")]
         Stage::Ui => crate::desktop_runner::DesktopTestArgs::all().run(workspace),
         #[cfg(feature = "desktop-tests")]
-        Stage::Headless => crate::desktop_runner::DesktopTestArgs::headless().run(workspace),
+        Stage::Headless { shard } => {
+            crate::desktop_runner::DesktopTestArgs::headless(shard).run(workspace)
+        }
         #[cfg(feature = "desktop-tests")]
         Stage::Windows => crate::desktop_runner::DesktopTestArgs::windows().run(workspace),
         #[cfg(not(feature = "desktop-tests"))]
-        Stage::Windows | Stage::Headless | Stage::Ui => {
+        Stage::Windows | Stage::Headless { .. } | Stage::Ui => {
             Err("desktop verification requires the desktop-tests feature".into())
         }
     }
@@ -466,6 +500,11 @@ mod tests {
                 }
                 $full = 'engine-quality,desktop-quality,engine,desktop,headless,windows'
                 Assert-Plan @() $full
+                $hot = & ./changes.ps1 -Paths @() -HeadlessReady
+                $ui = $hot[3].Substring(8) | ConvertFrom-Json
+                if (($ui.stage -join ',') -cne 'headless,headless,windows') { throw "Unexpected hot stages" }
+                if (($ui.shard -join ',') -cne '1/2,2/2,') { throw "Incomplete partition" }
+                if (($ui.publish -join ',') -cne 'always,never,rebuilt') { throw "Duplicate host publisher" }
                 Assert-Plan @('docs/a.md', 'README.md') 'docs'
                 Assert-Plan @('.github/workflows/forge-warmup.yml') 'automation'
                 Assert-Plan @('desktop/tests/a.test.tsx') 'repository,headless,windows,bindings'

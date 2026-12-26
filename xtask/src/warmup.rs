@@ -28,7 +28,7 @@ impl Workload {
         crate::forge::Store::Configure.run(workspace)?;
         let before = remote_activity(workspace)?;
         match self {
-            Self::NshHeadless => ci::verify(workspace, ci::Stage::Headless)?,
+            Self::NshHeadless => ci::verify(workspace, ci::Stage::Headless { shard: None })?,
             Self::NshWindows => ci::verify(workspace, ci::Stage::Windows)?,
             Self::NshBytecode => {
                 ci::bundles::compile(workspace, &workspace.join("desktop/.nsh/out"))?

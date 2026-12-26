@@ -4,6 +4,7 @@
 
 //! NSH must finish linking its shared headless host before concurrent test processes can open it.
 
+use crate::ci::Shard;
 use clap::Args;
 use std::path::{Path, PathBuf};
 
@@ -32,31 +33,6 @@ pub(crate) struct DesktopTestArgs {
     nsh: Option<PathBuf>,
 }
 
-#[derive(Debug, Clone, Copy)]
-struct Shard {
-    index: usize,
-    total: usize,
-}
-
-impl std::str::FromStr for Shard {
-    type Err = &'static str;
-    fn from_str(s: &str) -> Result<Self, Self::Err> {
-        let error = "expected I/N where 1 <= I <= N";
-        let (i, n) = s.split_once('/').ok_or(error)?;
-        let index = i.parse().map_err(|_| error)?;
-        let total = n.parse().map_err(|_| error)?;
-        if !(1..=total).contains(&index) {
-            return Err(error);
-        }
-        Ok(Self { index, total })
-    }
-}
-impl Shard {
-    fn contains(self, offset: usize) -> bool {
-        offset % self.total == self.index - 1
-    }
-}
-
 impl DesktopTestArgs {
     pub(crate) fn all() -> Self {
         Self {
@@ -65,9 +41,10 @@ impl DesktopTestArgs {
         }
     }
 
-    pub(crate) fn headless() -> Self {
+    pub(crate) fn headless(shard: Option<Shard>) -> Self {
         Self {
             headless: true,
+            shard,
             ..Self::default()
         }
     }
@@ -104,6 +81,7 @@ mod windows_runner {
 
     #[derive(Clone, Copy, Debug, PartialEq, Eq)]
     pub(super) enum Suite {
+        Model,
         Fixture,
         Integration,
         Windows,
@@ -120,19 +98,16 @@ mod windows_runner {
         let bootstrap_idx = files
             .iter()
             .enumerate()
-            .filter(|(_, file)| file.suite == Suite::Fixture)
-            .min_by(|(_, left), (_, right)| {
-                left.size
-                    .cmp(&right.size)
-                    .then_with(|| left.path.cmp(&right.path))
-            })
+            .filter(|(_, file)| matches!(file.suite, Suite::Model | Suite::Fixture))
+            .min_by_key(|(_, file)| (file.suite != Suite::Model, file.size, &file.path))
             .map(|(idx, _)| idx);
         let bootstrap = bootstrap_idx.map(|idx| files.remove(idx));
         files.sort_by(|left, right| {
             let rank = |suite| match suite {
                 Suite::Integration => 0u8,
                 Suite::Fixture => 1u8,
-                Suite::Windows => 2u8,
+                Suite::Model => 2u8,
+                Suite::Windows => 3u8,
             };
             rank(left.suite)
                 .cmp(&rank(right.suite))
@@ -152,7 +127,7 @@ mod windows_runner {
         let mut headless = Vec::new();
         let fixtures = args.all || (!args.integration && !args.windows_smoke);
         if fixtures {
-            headless.extend(collect_test_files(&tests.join("model"), Suite::Fixture)?);
+            headless.extend(collect_test_files(&tests.join("model"), Suite::Model)?);
         }
         if args.all || args.headless || args.integration {
             headless.extend(collect_test_files(
@@ -163,7 +138,7 @@ mod windows_runner {
         if fixtures {
             headless.extend(collect_test_files(&tests, Suite::Fixture)?);
         }
-        let mut headless = order_headless(headless);
+
         let mut windows = if args.all || args.windows_smoke {
             let mut items = collect_test_files(&tests.join("windows"), Suite::Windows)?;
             items.sort_by(|left, right| {
@@ -189,6 +164,7 @@ mod windows_runner {
                 return Err("desktop shard has no files".into());
             }
         }
+        let headless = order_headless(headless);
         NshRunner {
             hosts: match (headless.is_empty(), windows.is_empty()) {
                 (false, false) => Hosts::All,
@@ -274,7 +250,7 @@ mod windows_runner {
         fn run_test(&self, test: &TestFile) -> Result<(), String> {
             let path = &test.path;
             let pipe = match test.suite {
-                Suite::Fixture => None,
+                Suite::Model | Suite::Fixture => None,
                 Suite::Integration | Suite::Windows => Some(SyntheticPipe::start()?),
             };
             let mut command = Command::new(self.nsh);
@@ -332,18 +308,18 @@ mod tests {
 
     #[cfg(windows)]
     #[test]
-    fn headless_scheduling_bootstraps_smallest_fixture_then_runs_longest_integrations_first() {
+    fn headless_bootstraps_a_model_then_prioritizes_window_interactions() {
         use super::windows_runner::{Suite, TestFile, order_headless};
         use std::path::PathBuf;
         let ordered = order_headless(vec![
             TestFile {
                 path: PathBuf::from("tests/model/big.test.tsx"),
-                suite: Suite::Fixture,
+                suite: Suite::Model,
                 size: 20_000,
             },
             TestFile {
                 path: PathBuf::from("tests/model/tiny.test.tsx"),
-                suite: Suite::Fixture,
+                suite: Suite::Model,
                 size: 400,
             },
             TestFile {
@@ -372,8 +348,8 @@ mod tests {
                 "tests/model/tiny.test.tsx",
                 "tests/integration/long.test.tsx",
                 "tests/integration/short.test.tsx",
-                "tests/model/big.test.tsx",
                 "tests/about.test.tsx",
+                "tests/model/big.test.tsx",
             ]
         );
     }
