@@ -90,7 +90,7 @@ pub fn bootstrap_entry<T, E: std::fmt::Display>(
 pub mod payload;
 #[cfg(feature = "gui")]
 pub(crate) mod platform;
-#[cfg(all(feature = "gui", debug_assertions))]
+#[cfg(all(feature = "gui", feature = "setup-preview"))]
 pub(crate) mod preview;
 #[cfg(feature = "gui")]
 pub mod quiet;

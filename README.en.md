@@ -42,25 +42,24 @@ Download `CairnSetup.exe` from [GitHub Releases](https://github.com/zyyyyynnn/Ca
 
 ```powershell
 # Background service (elevated PowerShell)
-cargo run -p cairn-service -- --console
+forge run --release --locked --no-llvm-fallback -p cairn-service -- --console
 
 # Desktop client
-cargo run --profile dev-ui -p cairn-app
+forge run --release --locked --no-llvm-fallback -p cairn-app
 
 # CLI queries
-cargo run -p cairn-cli -- --status
-cargo run -p cairn-cli -- "ext:rs" --max 50 --sort size-desc
+forge run --release --locked --no-llvm-fallback -p cairn-cli -- --status
+forge run --release --locked --no-llvm-fallback -p cairn-cli -- "ext:rs" --max 50 --sort size-desc
 
 # Release build and package
-cargo build --workspace --release
-cargo run -p xtask --features package -- package
+./scripts/xtask.ps1 ci-release --smoke
 ```
 
 ### Local Verification
 
 ```powershell
-cargo xtask verify          # fmt, repository gates, clippy, and tests
-cargo xtask check           # repository gates only
+./scripts/xtask.ps1 verify          # fmt, repository gates, clippy, and tests
+./scripts/xtask.ps1 check           # repository gates only
 cargo deny check            # license and dependency policy
 ```
 

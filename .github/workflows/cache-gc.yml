@@ -13,32 +13,31 @@ concurrency:
 
 jobs:
   r2:
-    name: Prune Cloudflare R2 Cache
+    name: Enforce Forge store budget
+    if: github.ref == 'refs/heads/main'
+    environment: forge-maintenance
     runs-on: windows-latest
-    timeout-minutes: 10
+    timeout-minutes: 7
     permissions:
       contents: read
     steps:
-      - name: Checkout repository
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
           persist-credentials: false
-      - name: Maintain Cloudflare R2 cache
+      - uses: ./.github/actions/setup-windows-rust # zizmor: ignore[self-repository]
+      - name: Prune remote store
         shell: pwsh
         env:
-          CAIRN_R2_BUCKET: ${{ secrets.KACHE_R2_BUCKET }}
-          CAIRN_R2_ENDPOINT: ${{ secrets.KACHE_R2_ENDPOINT }}
-          CAIRN_R2_ACCESS_KEY_ID: ${{ secrets.KACHE_R2_ACCESS_KEY_ID }}
-          CAIRN_R2_SECRET_ACCESS_KEY: ${{ secrets.KACHE_R2_SECRET_ACCESS_KEY }}
-        run: |
-          $ErrorActionPreference = 'Stop'
-          $exe = & "$env:GITHUB_WORKSPACE/scripts/install-xtask.ps1" -ToolsDir (Join-Path $env:RUNNER_TEMP 'xtask-tools')
-          & $exe maintain
-          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          FORGE_STORE_S3_BUCKET: ${{ secrets.FORGE_STORE_S3_BUCKET }}
+          FORGE_STORE_S3_ENDPOINT: ${{ secrets.FORGE_STORE_S3_ENDPOINT }}
+          FORGE_STORE_S3_ACCESS_KEY_ID: ${{ secrets.FORGE_STORE_S3_ACCESS_KEY_ID }}
+          FORGE_STORE_S3_SECRET_ACCESS_KEY: ${{ secrets.FORGE_STORE_S3_SECRET_ACCESS_KEY }}
+        run: ./scripts/xtask.ps1 cache gc --remote
+
   actions-cache:
     name: Prune Closed PR Actions Caches
     runs-on: ubuntu-latest
-    timeout-minutes: 10
+    timeout-minutes: 7
     permissions:
       actions: write
       contents: read
@@ -65,7 +64,7 @@ jobs:
                   "--paginate",
                   f"/repos/{repo}/actions/caches?per_page=100",
                   "--jq",
-                  ".actions_caches[] | {id, ref}",
+                  ".actions_caches[] | {id, ref, key, created_at}",
               ],
               capture_output=True,
               text=True,
@@ -74,11 +73,31 @@ jobs:
               sys.exit(f"Failed to list repository caches: {list_proc.stderr.strip()}")
 
           pr_pattern = re.compile(r"^refs/pull/(\d+)/merge$")
+          l1_lineage_pattern = re.compile(r"^(forge-l1-[a-z0-9-]+-win-x64)-")
           pr_states: dict[int, str] = {}
+          main_lineages: dict[str, list[dict]] = {}
           scanned = 0
           preserved_open = 0
           deleted = 0
           already_gone = 0
+          pruned_main = 0
+          kept_main = 0
+
+          def delete_cache(cache_id: int, label: str) -> bool:
+              nonlocal already_gone
+              del_proc = subprocess.run(
+                  ["gh", "api", "--method", "DELETE", f"/repos/{repo}/actions/caches/{cache_id}"],
+                  capture_output=True,
+                  text=True,
+              )
+              if del_proc.returncode != 0:
+                  detail = f"{del_proc.stdout}\n{del_proc.stderr}".strip()
+                  if "404" in detail or "not found" in detail.lower():
+                      print(f"Cache {cache_id} ({label}) already gone; skipping.")
+                      already_gone += 1
+                      return False
+                  sys.exit(f"Failed to delete cache {cache_id} ({label}): {detail}")
+              return True
 
           for line in list_proc.stdout.splitlines():
               line = line.strip()
@@ -86,6 +105,12 @@ jobs:
                   continue
               entry = json.loads(line)
               ref = entry.get("ref") or ""
+              key = entry.get("key") or ""
+              if ref == "refs/heads/main":
+                  lineage_match = l1_lineage_pattern.match(key)
+                  if lineage_match:
+                      main_lineages.setdefault(lineage_match.group(1), []).append(entry)
+                  continue
               m = pr_pattern.match(ref)
               if not m:
                   continue
@@ -111,30 +136,26 @@ jobs:
               if state != "closed":
                   continue
 
-              cache_id = entry["id"]
-              del_proc = subprocess.run(
-                  ["gh", "api", "--method", "DELETE", f"/repos/{repo}/actions/caches/{cache_id}"],
-                  capture_output=True,
-                  text=True,
-              )
-              if del_proc.returncode != 0:
-                  detail = f"{del_proc.stdout}\n{del_proc.stderr}".strip()
-                  if "404" in detail or "not found" in detail.lower():
-                      print(f"Cache {cache_id} (PR #{pr_num}) already gone; skipping.")
-                      already_gone += 1
-                      continue
-                  sys.exit(f"Failed to delete cache {cache_id} (PR #{pr_num}): {detail}")
-              deleted += 1
+              if delete_cache(entry["id"], f"PR #{pr_num}"):
+                  deleted += 1
+
+          for lineage, entries in sorted(main_lineages.items()):
+              entries.sort(key=lambda item: item.get("created_at") or "", reverse=True)
+              kept_main += min(len(entries), 2)
+              for stale in entries[2:]:
+                  if delete_cache(stale["id"], lineage):
+                      pruned_main += 1
 
           rows = [
               ("Scanned", f"{scanned} PR caches"),
               ("Deleted", f"{deleted} closed PR caches"),
+              ("Main L1", f"kept {kept_main}, pruned {pruned_main}"),
               ("Missing", f"{already_gone} already gone"),
               ("Preserved", f"{preserved_open} open PR caches"),
           ]
           col0 = max(len("METRIC"), len("PASS"), max(len(k) for k, _ in rows))
           col1 = max(len("VALUE"), max(len(v) for _, v in rows))
-          footer_detail = f"deleted {deleted}, preserved {preserved_open}"
+          footer_detail = f"deleted {deleted} PR + {pruned_main} main, preserved {preserved_open} PR + {kept_main} main"
           total_w = max(col0 + 2 + col1, col0 + 2 + len(footer_detail))
           use_color = os.environ.get("GITHUB_ACTIONS") == "true" and not os.environ.get("NO_COLOR")
           ch = "─" if use_color else "-"

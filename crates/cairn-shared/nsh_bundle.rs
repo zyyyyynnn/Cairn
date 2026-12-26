@@ -8,12 +8,7 @@ use std::process::Command;
 pub const DIRECTORY: &str = "CAIRN_NSH_BUNDLES";
 pub const LOCK: &str = "bundle.lock";
 
-pub fn compile(
-    desktop: &Path,
-    out: &Path,
-    entries: &[&str],
-    cargo: &std::ffi::OsStr,
-) -> Result<(), String> {
+pub fn compile(desktop: &Path, out: &Path, entries: &[&str]) -> Result<(), String> {
     let cli = Command::new("nsh")
         .arg("--version")
         .output()
@@ -29,9 +24,9 @@ pub fn compile(
     for entry in entries {
         let source = format!("{entry}.tsx");
         let status = Command::new("nsh")
-            .env("CARGO", cargo)
+            .env("CARGO", "forge")
             .env_remove("CARGO_TARGET_DIR")
-            .env_remove("FORGE_LTO")
+            .env("FORGE_LTO", "0")
             .env_remove("FORGE_LAZY_LIBS")
             .env_remove("RUSTC_WRAPPER")
             .env_remove("RUSTC_WORKSPACE_WRAPPER")

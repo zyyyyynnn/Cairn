@@ -1,0 +1,71 @@
+name: Release binaries
+
+on:
+  workflow_call:
+    inputs:
+      ref:
+        type: string
+        required: true
+    secrets:
+      FORGE_STORE_S3_BUCKET:
+        required: false
+      FORGE_STORE_S3_ENDPOINT:
+        required: false
+      FORGE_STORE_S3_ACCESS_KEY_ID:
+        required: false
+      FORGE_STORE_S3_SECRET_ACCESS_KEY:
+        required: false
+      FORGE_STORE_S3_SESSION_TOKEN:
+        required: false
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    permissions:
+      contents: read
+      actions: read
+    name: Release / ${{ matrix.group }}
+    runs-on: windows-latest
+    environment: ${{ (github.ref == 'refs/heads/main' || github.ref_type == 'tag') && 'forge-publish' || 'forge-read' }}
+    timeout-minutes: 7
+    strategy:
+      fail-fast: false
+      matrix:
+        group: [engine, desktop]
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          ref: ${{ inputs.ref }}
+          persist-credentials: false
+          fetch-depth: 2
+      - uses: ./.github/actions/setup-windows-rust # zizmor: ignore[self-repository]
+        with:
+          cache-lineage: release-${{ matrix.group }}
+      - name: Build optimized programs
+        id: binaries
+        env:
+          CAIRN_BUNDLE_ARTIFACT: ${{ matrix.group == 'desktop' && 'desktop-bytecode' || '' }}
+          CAIRN_BUNDLE_TOKEN: ${{ matrix.group == 'desktop' && github.token || '' }}
+          FORGE_STORE_S3_BUCKET: ${{ secrets.FORGE_STORE_S3_BUCKET }}
+          FORGE_STORE_S3_ENDPOINT: ${{ secrets.FORGE_STORE_S3_ENDPOINT }}
+          FORGE_STORE_S3_ACCESS_KEY_ID: ${{ secrets.FORGE_STORE_S3_ACCESS_KEY_ID }}
+          FORGE_STORE_S3_SECRET_ACCESS_KEY: ${{ secrets.FORGE_STORE_S3_SECRET_ACCESS_KEY }}
+          FORGE_STORE_S3_SESSION_TOKEN: ${{ secrets.FORGE_STORE_S3_SESSION_TOKEN }}
+          FORGE_STORE_S3_READ_ONLY: ${{ github.ref != 'refs/heads/main' && github.ref_type != 'tag' }}
+        run: ./scripts/xtask.ps1 ci-build ${{ matrix.group }} --benchmark
+      - name: Upload programs
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        with:
+          name: release-${{ matrix.group }}
+          path: ${{ steps.binaries.outputs.directory }}/*.exe
+          compression-level: 1
+          retention-days: 1
+          if-no-files-found: error
+      - name: Save Forge L1 cache
+        if: success() && github.ref == 'refs/heads/main'
+        uses: ./.github/actions/save-forge-cache # zizmor: ignore[self-repository]
+        with:
+          cache-lineage: release-${{ matrix.group }}
+          max-size: ${{ matrix.group == 'desktop' && '1700M' || '900M' }}

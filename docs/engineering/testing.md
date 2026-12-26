@@ -4,12 +4,12 @@
 
 | 命令 | 用途 |
 | --- | --- |
-| `cargo xtask verify` | 检查格式、仓库门禁和 Clippy 警告，运行工作区测试。选中 `cairn-service` 时先构建 `CairnWorker`。 |
-| `cargo xtask-desktop` | 默认运行无窗口夹具。分层命令见[桌面验证](frontend.md)。 |
-| `cargo xtask check` | 运行全部 8 项轻量门禁（`--fail-fast` 首错即停；`--docs-only` 仅文档相关门禁）。 |
-| `cargo doc --workspace --all-features --no-deps` | `RUSTDOCFLAGS=-D warnings` 零警告。 |
+| `./scripts/xtask.ps1 verify` | 检查格式、仓库门禁和 Clippy。全量验证与 CI 共用引擎和桌面测试、查询基准及绑定检查。 |
+| `./scripts/xtask.ps1 test-desktop` | 默认运行无窗口夹具。分层命令见[桌面验证](frontend.md)。 |
+| `./scripts/xtask.ps1 check` | 运行全部 8 项轻量门禁（`--fail-fast` 首错即停；`--docs-only` 仅文档相关门禁）。 |
+| `forge doc --locked --no-llvm-fallback --workspace --all-features --no-deps` | `RUSTDOCFLAGS=-D warnings` 零警告。 |
 | `cargo deny check` | 按 `x86_64-pc-windows-msvc` 校验许可证与漏洞（例外见 [deny.toml](../../deny.toml)）。 |
-| `cargo run --release -p xtask --features bench -- bench-query --check` | 内存与查询延迟回归门禁（口径见 [performance.md](performance.md)）。 |
+| `./scripts/xtask.ps1 bench-query --check` | 内存与查询延迟回归门禁（口径见 [performance.md](performance.md)）。 |
 
 ### `xtask check` 8 项门禁
 
@@ -24,25 +24,24 @@
 | 7 | `version` | 校验产品版本唯一来源（`Cargo.toml`/`Cargo.lock`/`CHANGELOG.md`/`desktop/nsh.json`，`crates/cairn-desktop/tests/fixtures/signed-latest.json` 除外）、updater 身份一致性、MSI 数字格式与 [release.md](release.md) 路径有效。 |
 | 8 | `check-changelog` | 校验 `CHANGELOG.md` 结构、分类顺序、无 `#<num>` 引用及有效发布版本/日期。 |
 
-### CI 与本机构建要点
+### Forge 构建与验证
 
-- [CI](../../.github/workflows/ci.yml) 按改动路径选择引擎测试和查询基准。PR 预检降低发布构建优化等级并关闭 MSI 压缩，合并队列与正式发布使用完整优化；安装器测试二进制固定使用 `release-fast`。
-- **本机构建开关**：开发调试需完整局部变量时临时设 `CARGO_PROFILE_DEV_DEBUG=true`，快速验包可用 `[profile.release-fast]`，开发期需嵌入图标资源时设非零 `CAIRN_EMBED_WINRES`。建议将仓库目录、`$env:CARGO_HOME` 与 `$env:RUSTUP_HOME` 加入 Windows Defender 排除列表。
-
-### Forge 开发构建与测试
-
-在 Windows x64 MSVC 环境中，`xtask` 从 `FORGE_HOME` 或 `target/tools/forge-*` 查找 [Forge](https://github.com/0xtlt/forge)。
+Windows x64 MSVC 环境使用 [forge-toolchain.toml](../../forge-toolchain.toml) 锁定的发行包。
 
 ```powershell
 $env:FORGE_HOME = ./scripts/install-forge.ps1
-cargo xtask verify
-cargo xtask forge build -p cairn-core
-cargo xtask forge test -p cairn-core
+./scripts/xtask.ps1 forge diagnose
+./scripts/xtask.ps1 ci-verify dependency-policy
+./scripts/xtask.ps1 ci-verify engine-quality
+./scripts/xtask.ps1 ci-verify desktop-quality
+./scripts/xtask.ps1 ci-verify engine
+./scripts/xtask.ps1 ci-verify desktop
+./scripts/xtask.ps1 ci-verify bindings
+./scripts/xtask.ps1 ci-verify ui
+./scripts/xtask.ps1 ci-release --smoke
 ```
 
-检测到 Forge 时，`verify` 用它预构建 Worker 并执行 `forge test --fast`。编译失败时直接报错。需要用 Cargo 复核时运行 `cargo xtask verify --cargo`，已安装 nextest 时使用[仓库配置](../../.config/nextest.toml)。
-
-[Forge 验证工作流](../../.github/workflows/forge.yml) 按测试二进制标识和用例名比对 Forge 与 nextest 的测试清单。Forge 只读复用对应测试作业的缓存，Cargo 独立缓存。需安装 `cargo-nextest` 与 Forge；运行 `./scripts/forge-validation.ps1` 验证全部分组，使用 `-Stage Desktop` 仅验证桌面组。
+[CI](../../.github/workflows/ci.yml) 与本地共享以上命令。[变更分类](../../xtask/changes.ps1) 在分配 Windows runner 前选择检查范围。文档和独立工作流只触发对应门禁。界面测试变更保留绑定和完整 UI 测试。共享输入或未知路径执行全量验证。工程门禁运行格式、依赖策略、Clippy 和 Rustdoc。引擎阶段包含服务与工具测试。Rust 测试和 NSH 测试宿主优先缩短编译时间。UI 测试联合构建描述程序、Headless 和 Win32 宿主。两组并行运行，Win32 用例依次独占桌面焦点。查询基准复用优化构建。桌面原生测试包含安装预览功能，正式安装器单独构建。[清单对拍](../../scripts/forge-validation.ps1) 由 Nextest 独立枚举同一批链接产物，按二进制标识与用例名逐项核对 Forge JUnit。
 
 ## 2. 测试分层与规则
 
@@ -61,7 +60,7 @@ cargo xtask forge test -p cairn-core
 ```powershell
 New-Item -ItemType Directory -Force scratch | Out-Null
 git diff origin/main --output=scratch/changes.diff
-cargo mutants -p cairn-core -p cairn-ntfs --exclude crates/cairn-ntfs/src/volume.rs --exclude crates/cairn-ntfs/src/file_id.rs --exclude crates/cairn-ntfs/src/volume_identity.rs --in-diff scratch/changes.diff
+./scripts/xtask.ps1 mutants --in-diff scratch/changes.diff
 ```
 
 ## 二进制夹具偏移
@@ -95,4 +94,4 @@ cargo mutants -p cairn-core -p cairn-ntfs --exclude crates/cairn-ntfs/src/volume
 | `cairn-desktop` `os::tests::a_deleted_file_lists_and_restores_through_the_shell` | 手工验证删除/列举/还原均经 Shell 真实回收站。 | 手动运行 `cargo test -p cairn-desktop a_deleted_file_lists_and_restores_through_the_shell -- --ignored`，会触碰真实回收站中 `cairn-bin-round-trip.txt`。 |
 | `cairn-desktop` `update::tests::the_update_manifest_reaches_the_release` | 需要访问 GitHub Release 的 `latest.json`。 | WinHTTP 传输、TLS 策略或代理配置变更后，执行 `cargo test -p cairn-desktop the_update_manifest_reaches_the_release -- --ignored` 验证实际请求。 |
 | `cairn-setup` `platform::tests::staging_root_is_locked_to_administrators` | 需要管理员权限对安装包暂存目录写入 `SYSTEM` 与 `Administrators` 受保护 DACL。 | 提权后执行 `cargo test -p cairn-setup --features gui staging_root_is_locked_to_administrators -- --ignored`。 |
-| `xtask` `package::tests::real_package_builds_msi_and_setup` | 需要 WiX 7、`mt.exe` 与 `target/release` 下的发布二进制。 | 本地构建 release 资产后执行 `cargo test -p xtask --features package real_package_builds_msi_and_setup -- --ignored`。 |
+| `xtask` `package::tests::real_package_builds_msi_and_setup` | 需要 WiX 7、`mt.exe` 与 `CARGO_TARGET_DIR` 对应的发布二进制。 | 本地构建 release 资产后执行 `forge test --locked --no-llvm-fallback -p xtask --features package real_package_builds_msi_and_setup -- --ignored`。 |

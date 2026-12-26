@@ -38,6 +38,22 @@ fn is_shared_host_desktop_input(rel: &str) -> bool {
             .any(|prefix| rel.starts_with(prefix))
 }
 
+fn affects_nsh_build(profile: &TargetProfile, rel: &str) -> bool {
+    if profile.nsh.is_some() {
+        return rel == "Cargo.toml" || rel.starts_with("crates/") || rel.starts_with("desktop/");
+    }
+    is_shared_host_desktop_input(rel)
+        || matches!(
+            rel,
+            "Cargo.lock"
+                | "desktop/App.tsx"
+                | "desktop/Setup.tsx"
+                | "crates/cairn-host/Cargo.toml"
+                | "crates/cairn-host/build.rs"
+                | "crates/cairn-shared/identity.rs"
+        )
+}
+
 fn manifest_path_for(workspace: &Path, target_dir: &str) -> PathBuf {
     workspace.join(target_dir).join(MANIFEST_FILE)
 }
@@ -314,6 +330,7 @@ pub(crate) fn write_workspace_manifest(
 
 #[derive(Clone, Debug, Default)]
 pub(crate) struct MtimeRestore {
+    pub(crate) nsh_inputs_changed: bool,
     pub(crate) restored: usize,
     pub(crate) modified: usize,
     pub(crate) added: usize,
@@ -403,6 +420,7 @@ pub(crate) fn restore_workspace_mtimes(
     let mut added = 0usize;
     let mut deleted = 0usize;
     let mut shared_desktop_changed = false;
+    let mut nsh_inputs_changed = false;
     let mut desktop_fresh = safe_fresh;
     for (rel, current) in &scanned.files {
         let abs = workspace.join(rel);
@@ -420,6 +438,7 @@ pub(crate) fn restore_workspace_mtimes(
                 restored += 1;
             }
             previous => {
+                nsh_inputs_changed |= affects_nsh_build(&profile, rel);
                 if is_shared_host_desktop_input(rel) {
                     shared_desktop_changed = true;
                 }
@@ -434,6 +453,7 @@ pub(crate) fn restore_workspace_mtimes(
     let mut touched_manifests = BTreeSet::new();
     for previous_rel in manifest.files.keys() {
         if !scanned.files.contains_key(previous_rel) {
+            nsh_inputs_changed |= affects_nsh_build(&profile, previous_rel);
             deleted += 1;
             if is_shared_host_desktop_input(previous_rel) {
                 shared_desktop_changed = true;
@@ -459,6 +479,7 @@ pub(crate) fn restore_workspace_mtimes(
         }
     }
     Ok(MtimeRestore {
+        nsh_inputs_changed,
         restored,
         modified,
         added,

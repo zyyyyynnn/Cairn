@@ -42,25 +42,24 @@ Cairn 由只读后台服务 `CairnService`、隔离子进程 `CairnWorker` 与�
 
 ```powershell
 # 后台索引服务（需管理员权限）
-cargo run -p cairn-service -- --console
+forge run --release --locked --no-llvm-fallback -p cairn-service -- --console
 
 # 桌面客户端
-cargo run --profile dev-ui -p cairn-app
+forge run --release --locked --no-llvm-fallback -p cairn-app
 
 # 命令行检索
-cargo run -p cairn-cli -- --status
-cargo run -p cairn-cli -- "ext:rs" --max 50 --sort size-desc
+forge run --release --locked --no-llvm-fallback -p cairn-cli -- --status
+forge run --release --locked --no-llvm-fallback -p cairn-cli -- "ext:rs" --max 50 --sort size-desc
 
 # 发布构建与打包
-cargo build --workspace --release
-cargo run -p xtask --features package -- package
+./scripts/xtask.ps1 ci-release --smoke
 ```
 
 ### 本地验证
 
 ```powershell
-cargo xtask verify          # fmt、仓库门禁、clippy 与测试
-cargo xtask check           # 仅运行仓库门禁
+./scripts/xtask.ps1 verify          # fmt、仓库门禁、clippy 与测试
+./scripts/xtask.ps1 check           # 仅运行仓库门禁
 cargo deny check            # 许可证与依赖安全策略
 ```
 

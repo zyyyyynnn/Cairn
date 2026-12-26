@@ -5,6 +5,7 @@
 mod archive;
 mod budget;
 mod env;
+pub(crate) mod forge_store;
 mod maintain;
 mod manifest;
 mod profile;

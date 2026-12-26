@@ -9,6 +9,7 @@ use super::profile::{
     source_archive_keys,
 };
 use super::r2::R2Client;
+use super::restore_sources::complete_source_lock;
 use super::store::parse_last_modified_ms;
 use super::store::{ListedObject, ObjectHead, ObjectStore};
 use crate::cache_slots::KEEP_ALIVE_PR_SLOTS;
@@ -391,11 +392,7 @@ fn maintain(runtime: &Runtime) -> Result<(), String> {
     let mut main_source_locks = Vec::new();
     for key in source_archive_keys("main") {
         let head = store.head_object(&key)?;
-        main_source_locks.push(if head.exists {
-            head.meta_value("lock-hash").map(str::to_string)
-        } else {
-            None
-        });
+        main_source_locks.push(complete_source_lock(&head).map(str::to_string));
     }
     let main_sources_hash = if main_source_locks[0].is_some()
         && main_source_locks

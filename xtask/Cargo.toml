@@ -14,9 +14,12 @@ name = "CairnXtask"
 path = "src/main.rs"
 
 [features]
-default = []
+default = ["gates"]
+gates = ["dep:syn", "dep:proc-macro2", "dep:serde_json"]
 cache = [
+    "dep:sha2",
     "dep:serde",
+    "dep:serde_json",
     "dep:sha1",
     "dep:md-5",
     "dep:base64",
@@ -30,26 +33,26 @@ cache = [
 ]
 bench = ["dep:cairn-core", "dep:cairn-ntfs", "dep:cairn-service"]
 desktop-tests = ["dep:cairn-core", "dep:cairn-protocol", "dep:tokio"]
-package = ["dep:cairn-setup", "dep:semver"]
+package = ["gates", "dep:cairn-setup", "dep:semver", "dep:sha2"]
 
 [dependencies]
 clap.workspace = true
-serde_json.workspace = true
 toml.workspace = true
-syn.workspace = true
-proc-macro2.workspace = true
+serde_json = { workspace = true, optional = true }
+syn = { workspace = true, optional = true }
+proc-macro2 = { workspace = true, optional = true }
 serde = { workspace = true, optional = true }
-sha2.workspace = true
-sha1 = { workspace = true, optional = true }
-md-5 = { workspace = true, optional = true }
-base64 = { workspace = true, optional = true }
-httpdate = { workspace = true, optional = true }
-url = { workspace = true, optional = true }
-filetime = { workspace = true, optional = true }
+sha2 = { workspace = true, optional = true }
+sha1 = { version = "0.11", optional = true }
+md-5 = { version = "0.11", optional = true }
+base64 = { version = "0.22", optional = true }
+httpdate = { version = "1.0", optional = true }
+url = { version = "2.5", optional = true }
+filetime = { version = "0.2", optional = true }
 quick-xml = { workspace = true, optional = true }
-ureq = { workspace = true, optional = true }
-tar = { workspace = true, optional = true }
-zstd = { workspace = true, optional = true }
+ureq = { version = "3.6", default-features = false, features = ["native-tls-no-default"], optional = true }
+tar = { version = "0.4", optional = true }
+zstd = { version = "0.14", optional = true }
 cairn-core = { workspace = true, optional = true }
 cairn-protocol = { workspace = true, features = ["framed"], optional = true }
 cairn-ntfs = { workspace = true, optional = true }
@@ -59,8 +62,6 @@ semver = { workspace = true, optional = true }
 tempfile.workspace = true
 tokio = { workspace = true, features = ["rt", "net", "io-util", "macros"], optional = true }
 
-[target.'cfg(windows)'.build-dependencies]
-winresource.workspace = true
 
 [lints]
 workspace = true

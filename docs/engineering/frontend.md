@@ -31,10 +31,11 @@
 | --- | --- |
 | `nsh check` | 校验原生扩展与 TypeScript 类型 |
 | `nsh run --target windows` | 启动开发宿主并连接本机 `CairnService` |
-| `cargo xtask-desktop` | 运行模型测试和无窗口夹具 |
-| `cargo xtask-desktop --integration` | 无窗口运行 `integration/` 用例，通过隔离的命名管道连接模拟服务 |
-| `cargo xtask-desktop --windows-smoke` | 在真实窗口验证托盘、原生菜单、IME 组字、焦点与选区 |
-| `cargo xtask-desktop --all` | 模型用例启动宿主后，无窗口与实窗测试并行。实窗用例逐个执行 |
+| `./scripts/xtask.ps1 test-desktop` | 运行模型测试和无窗口夹具 |
+| `./scripts/xtask.ps1 test-desktop --headless` | 运行模型测试、无窗口夹具和模拟服务集成测试 |
+| `./scripts/xtask.ps1 test-desktop --integration` | 无窗口运行 `integration/` 用例，通过隔离的命名管道连接模拟服务 |
+| `./scripts/xtask.ps1 test-desktop --windows-smoke` | 在真实窗口验证托盘、原生菜单、IME 组字、焦点与选区 |
+| `./scripts/xtask.ps1 test-desktop --all` | 模型用例启动宿主后，无窗口与实窗测试并行。实窗用例逐个执行 |
 
 每个集成与实窗测试文件独享模拟服务。仅非 `application` 构建接受 `CAIRN_TEST_PIPE`。连接模拟服务的测试窗口将全局快捷键留给交互式应用。
 

@@ -7,9 +7,13 @@ on:
         description: Compile one trusted workload
         type: choice
         required: true
-        default: libraries
+        default: desktop-tests
         options:
-          - libraries
+          - desktop-tests
+          - engine-tests
+          - quality-desktop
+          - quality-engine
+          - nsh-bindings
           - nsh-bytecode
           - nsh-ui
           - release-engine
@@ -19,7 +23,7 @@ permissions:
   contents: read
 
 concurrency:
-  group: forge-store-warmup
+  group: forge-store-warmup-${{ inputs.workload }}
   cancel-in-progress: false
 
 jobs:
@@ -34,31 +38,46 @@ jobs:
         with:
           ref: ${{ github.sha }}
           persist-credentials: false
-      - uses: ./.github/actions/setup-windows-rust # zizmor: ignore[self-repository]
-        with:
-          install-forge: "true"
-          install-nsh: ${{ startsWith(inputs.workload, 'nsh-') || inputs.workload == 'release-desktop' }}
-      - name: Build trusted warm-up command
+      - name: Resolve cache lineage
+        id: cache
         shell: pwsh
         env:
-          RUSTUP_TOOLCHAIN: stable
-          CARGO_TARGET_DIR: ${{ github.workspace }}\target\forge\target
+          WORKLOAD: ${{ inputs.workload }}
         run: |
-          $pin = (Select-String -Path rust-toolchain.toml -Pattern '^channel').Line.Split('"')[1]
-          if ((rustc --version).Split(' ')[1] -ne $pin) { throw "Expected stable Rust $pin" }
-          forge build --locked --no-llvm-fallback -p xtask --bin CairnXtask
+          $ErrorActionPreference = 'Stop'
+          $config = switch ($env:WORKLOAD) {
+            'desktop-tests' { @{ lineage = 'dev-desktop'; max_size = '1200M'; nsh = 'true' } }
+            'engine-tests' { @{ lineage = 'dev-engine'; max_size = '900M'; nsh = 'false' } }
+            'quality-engine' { @{ lineage = 'quality-engine'; max_size = '900M'; nsh = 'false' } }
+            'quality-desktop' { @{ lineage = 'quality-desktop'; max_size = '1200M'; nsh = 'true' } }
+            'nsh-bindings' { @{ lineage = 'dev-bytecode'; max_size = '1400M'; nsh = 'true' } }
+            'nsh-bytecode' { @{ lineage = 'dev-bytecode'; max_size = '1400M'; nsh = 'true' } }
+            'nsh-ui' { @{ lineage = 'dev-ui'; max_size = '2000M'; nsh = 'true' } }
+            'release-engine' { @{ lineage = 'release-engine'; max_size = '900M'; nsh = 'false' } }
+            'release-desktop' { @{ lineage = 'release-desktop'; max_size = '1700M'; nsh = 'true' } }
+            default { throw "Unsupported warmup workload: $env:WORKLOAD" }
+          }
+          "lineage=$($config.lineage)" | Add-Content -LiteralPath $env:GITHUB_OUTPUT
+          "max_size=$($config.max_size)" | Add-Content -LiteralPath $env:GITHUB_OUTPUT
+          "install_nsh=$($config.nsh)" | Add-Content -LiteralPath $env:GITHUB_OUTPUT
+      - uses: ./.github/actions/setup-windows-rust # zizmor: ignore[self-repository]
+        with:
+          install-nsh: ${{ steps.cache.outputs.install_nsh }}
+          cache-lineage: ${{ steps.cache.outputs.lineage }}
       - name: Populate the native store
         shell: pwsh
         env:
           WORKLOAD: ${{ inputs.workload }}
-          RUSTUP_TOOLCHAIN: stable
           FORGE_STORE_S3_BUCKET: ${{ secrets.FORGE_STORE_S3_BUCKET }}
           FORGE_STORE_S3_ENDPOINT: ${{ secrets.FORGE_STORE_S3_ENDPOINT }}
           FORGE_STORE_S3_ACCESS_KEY_ID: ${{ secrets.FORGE_STORE_S3_ACCESS_KEY_ID }}
           FORGE_STORE_S3_SECRET_ACCESS_KEY: ${{ secrets.FORGE_STORE_S3_SECRET_ACCESS_KEY }}
           FORGE_STORE_S3_SESSION_TOKEN: ${{ secrets.FORGE_STORE_S3_SESSION_TOKEN }}
           FORGE_STORE_S3_READ_ONLY: "false"
-          FORGE_STORE_S3_PREFIX: forge
-          FORGE_STORE_S3_REGION: auto
-          CARGO_TARGET_DIR: ${{ github.workspace }}\target\forge\target
-        run: ./target/forge/target/debug/CairnXtask.exe warm $env:WORKLOAD
+        run: ./scripts/xtask.ps1 cache warm $env:WORKLOAD
+      - name: Save Forge L1 cache
+        if: success() && github.ref == 'refs/heads/main'
+        uses: ./.github/actions/save-forge-cache # zizmor: ignore[self-repository]
+        with:
+          cache-lineage: ${{ steps.cache.outputs.lineage }}
+          max-size: ${{ steps.cache.outputs.max_size }}

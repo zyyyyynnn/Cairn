@@ -1,0 +1,340 @@
+// Cairn - High-performance Windows file search engine
+// Copyright (c) 2026 Cairn Contributors
+// SPDX-License-Identifier: Apache-2.0
+
+pub(crate) mod bundles;
+#[path = "../../crates/cairn-shared/nsh_bundle.rs"]
+pub(crate) mod nsh_bundle;
+
+use crate::{forge, run, test_groups::Suite};
+use clap::ValueEnum;
+use std::path::Path;
+use std::process::Command;
+use std::{env, fs};
+
+#[derive(Clone, Copy, Debug, ValueEnum)]
+pub(crate) enum Stage {
+    Quality,
+    Automation,
+    Repository,
+    Docs,
+    EngineQuality,
+    DependencyPolicy,
+    DesktopQuality,
+    Engine,
+    Desktop,
+    Bindings,
+    Ui,
+    Windows,
+    Wrapper,
+}
+
+pub(crate) fn classify(workspace: &Path) -> Result<(), String> {
+    run(Command::new("pwsh").current_dir(workspace).args([
+        "-NoProfile",
+        "-File",
+        "xtask/changes.ps1",
+    ]))
+}
+
+pub(crate) fn reference(workspace: &Path, suite: Suite) -> Result<(), String> {
+    let reports = crate::verify::reports(workspace);
+    fs::create_dir_all(&reports).map_err(|err| err.to_string())?;
+    let name = suite.name();
+    let path = reports.join(format!("{name}.json"));
+    let output = fs::File::create(path).map_err(|err| err.to_string())?;
+    let home = forge::discover_forge_home(workspace, None).ok_or("Forge unavailable")?;
+    run(Command::new("cargo-nextest")
+        .current_dir(workspace)
+        .env("CARGO", home.join("bin/forge.exe"))
+        .env("CARGO_TARGET_DIR", xtask::target_dir(workspace))
+        .args(["nextest", "list", "--locked", "--message-format", "json"])
+        .args(suite.args())
+        .stdout(output))
+}
+
+fn report_store(workspace: &Path) -> Result<(), String> {
+    if env::var_os("FORGE_STORE_S3_BUCKET").is_some_and(|bucket| !bucket.is_empty()) {
+        forge::Store::Status.run(workspace)?;
+    }
+    Ok(())
+}
+
+pub(crate) fn verify(workspace: &Path, stage: Stage) -> Result<(), String> {
+    verify_stage(workspace, stage)?;
+    if !matches!(stage, Stage::Wrapper) {
+        report_store(workspace)?;
+    }
+    Ok(())
+}
+
+fn dependency_policy(workspace: &Path) -> Result<(), String> {
+    run(Command::new("cargo")
+        .current_dir(workspace)
+        .args(["deny", "check"]))
+}
+
+fn verify_stage(workspace: &Path, stage: Stage) -> Result<(), String> {
+    match stage {
+        Stage::Docs | Stage::Repository => {
+            #[cfg(feature = "gates")]
+            return crate::run_check(workspace, matches!(stage, Stage::Docs), false)
+                .then_some(())
+                .ok_or_else(|| "repository gates failed".to_owned());
+            #[cfg(not(feature = "gates"))]
+            Err("repository gates require the gates feature".into())
+        }
+        Stage::Quality | Stage::EngineQuality | Stage::Automation => {
+            run(Command::new("actionlint").current_dir(workspace))?;
+            run(Command::new("zizmor").current_dir(workspace).args([
+                "-q",
+                "--no-progress",
+                "--offline",
+                ".github/workflows",
+                ".github/actions",
+            ]))?;
+            if matches!(stage, Stage::Automation) {
+                #[cfg(feature = "gates")]
+                return crate::run_check(workspace, false, false)
+                    .then_some(())
+                    .ok_or_else(|| "repository gates failed".to_string());
+                #[cfg(not(feature = "gates"))]
+                return Err("repository gates require the gates feature".into());
+            }
+            let suite = matches!(stage, Stage::EngineQuality).then_some(Suite::Engine);
+            crate::verify::checks(workspace, suite)?;
+            if matches!(stage, Stage::Quality) {
+                dependency_policy(workspace)?;
+            }
+            Ok(())
+        }
+        Stage::DependencyPolicy => dependency_policy(workspace),
+        Stage::DesktopQuality => crate::verify::checks(workspace, Some(Suite::Desktop)),
+        Stage::Bindings => crate::nsh_hosts::check(workspace),
+        Stage::Engine => crate::verify::suite(workspace, Suite::Engine, false),
+        Stage::Desktop => crate::verify::suite(workspace, Suite::Desktop, false),
+        Stage::Wrapper => {
+            let exe = env::current_exe().map_err(|err| err.to_string())?;
+            if env::var_os("FORGE_STORE_S3_BUCKET").is_some_and(|value| !value.is_empty()) {
+                forge::Store::Configure.run(workspace)?;
+            }
+            run(Command::new(&exe).args(["forge", "test", "-p", "cairn-core"]))?;
+            run(Command::new(&exe).args(["forge", "diagnose"]))?;
+            let missing = "cairn-forge-missing-package";
+            let output = Command::new(exe)
+                .args(["forge", "build", "-p", missing])
+                .output()
+                .map_err(|err| err.to_string())?;
+            let error = String::from_utf8_lossy(&output.stderr);
+            if output.status.success() || !error.contains(missing) {
+                return Err(format!("expected a missing-package failure, got {error}"));
+            }
+            Ok(())
+        }
+        Stage::Windows | Stage::Ui => {
+            #[cfg(feature = "desktop-tests")]
+            return crate::desktop_runner::DesktopTestArgs::run_ci(
+                workspace,
+                matches!(stage, Stage::Windows),
+            );
+            #[cfg(not(feature = "desktop-tests"))]
+            Err("desktop verification requires the desktop-tests feature".into())
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, ValueEnum)]
+pub(crate) enum Binaries {
+    Engine,
+    Desktop,
+}
+
+impl Binaries {
+    fn select(self, cmd: &mut Command, benchmark: bool) {
+        for package in self.packages() {
+            cmd.args(["-p", package]);
+        }
+        if benchmark && matches!(self, Self::Engine) {
+            cmd.args(["-p", "xtask", "--features", "xtask/bench,xtask/package"]);
+        }
+    }
+
+    fn packages(self) -> &'static [&'static str] {
+        match self {
+            Self::Engine => &["cairn-service", "cairn-worker", "cairn-cli"],
+            Self::Desktop => &["cairn-app", "cairn-setup-bin", "cairn-install-guard"],
+        }
+    }
+}
+
+pub(crate) fn compile_binaries(
+    workspace: &Path,
+    group: Option<Binaries>,
+    benchmark: bool,
+) -> Result<(), String> {
+    let mut cmd = forge::command(workspace, "build")?;
+    cmd.args(["--release", "--bins"]);
+    let groups: &[Binaries] = match &group {
+        Some(set) => std::slice::from_ref(set),
+        None => &[Binaries::Engine, Binaries::Desktop],
+    };
+    for set in groups {
+        set.select(&mut cmd, benchmark);
+    }
+    match group {
+        Some(Binaries::Engine) => run(&mut cmd),
+        Some(Binaries::Desktop) | None => {
+            bundles::with_bundles(workspace, |dir| run(cmd.env(nsh_bundle::DIRECTORY, dir)))
+        }
+    }
+}
+
+pub(crate) fn build(
+    workspace: &Path,
+    group: Option<Binaries>,
+    benchmark: bool,
+) -> Result<(), String> {
+    compile_binaries(workspace, group, benchmark)?;
+    let dir = xtask::target_dir(workspace).join("release");
+    if benchmark && !matches!(group, Some(Binaries::Desktop)) {
+        run(Command::new(dir.join("CairnXtask.exe"))
+            .current_dir(workspace)
+            .args(["bench-query", "--check"]))?;
+    }
+    report_store(workspace)?;
+    output("directory", &dir.display().to_string())
+}
+
+fn output(name: &str, value: &str) -> Result<(), String> {
+    if let Some(output) = env::var_os("GITHUB_OUTPUT") {
+        use std::io::Write;
+        let mut file = fs::OpenOptions::new()
+            .append(true)
+            .open(output)
+            .map_err(|e| e.to_string())?;
+        writeln!(file, "{name}={value}").map_err(|e| e.to_string())?;
+    }
+    Ok(())
+}
+
+#[cfg(feature = "package")]
+pub(crate) fn release(workspace: &Path, smoke: bool, input: Option<&Path>) -> Result<(), String> {
+    if !crate::run_check(workspace, false, false) {
+        return Err("release gates failed".into());
+    }
+    let bin_dir = if let Some(path) = input {
+        workspace.join(path)
+    } else {
+        build(workspace, None, false)?;
+        xtask::target_dir(workspace).join("release")
+    };
+    xtask::package::run_package_from(workspace, &workspace.join("dist"), &bin_dir, smoke)
+        .map_err(|err| err.to_string())?;
+    if smoke {
+        smoke_release(workspace, &bin_dir)?;
+    }
+    Ok(())
+}
+
+pub(crate) fn smoke_release(workspace: &Path, bin_dir: &Path) -> Result<(), String> {
+    run(Command::new("pwsh")
+        .current_dir(workspace)
+        .args([
+            "-NoProfile",
+            "-File",
+            "scripts/smoke-release.ps1",
+            "-BinDir",
+        ])
+        .arg(bin_dir))
+}
+
+#[derive(clap::Args)]
+pub(crate) struct Mutants {
+    /// Zero-based cargo-mutants shard (K/N)
+    #[arg(long)]
+    shard: Option<String>,
+    #[arg(short, long)]
+    jobs: Option<std::num::NonZeroUsize>,
+    #[arg(long)]
+    in_diff: Option<std::path::PathBuf>,
+    #[arg(long)]
+    list: bool,
+}
+
+impl Mutants {
+    pub(crate) fn run(self, workspace: &Path) -> Result<(), String> {
+        let home = forge::discover_forge_home(workspace, None).ok_or("Forge unavailable")?;
+        let mut command = Command::new("cargo-mutants");
+        command
+            .current_dir(workspace)
+            .env_remove("CARGO_TARGET_DIR")
+            .env("CARGO", home.join("bin/forge.exe"))
+            .env("FORGE_NO_LLVM_FALLBACK", "1")
+            .args([
+                "mutants",
+                "--cargo-arg=--locked",
+                "-p",
+                "cairn-core",
+                "-p",
+                "cairn-ntfs",
+                "--exclude",
+                "crates/cairn-ntfs/src/volume.rs",
+                "--exclude",
+                "crates/cairn-ntfs/src/file_id.rs",
+                "--exclude",
+                "crates/cairn-ntfs/src/volume_identity.rs",
+            ]);
+        if let Some(shard) = self.shard {
+            command.args(["--shard", &shard, "--sharding", "round-robin"]);
+        }
+        if let Some(jobs) = self.jobs {
+            command.arg("--jobs").arg(jobs.to_string());
+        }
+        if let Some(diff) = self.in_diff {
+            command.arg("--in-diff").arg(diff);
+        }
+        if self.list {
+            command.arg("--list");
+        }
+        run(&mut command)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::process::Command;
+
+    #[test]
+    fn a_mixed_change_always_verifies_code() {
+        let output = Command::new("pwsh")
+            .current_dir(env!("CARGO_MANIFEST_DIR"))
+            .args(["-NoProfile", "-Command", r#"
+                $ErrorActionPreference = 'Stop'
+                function Assert-Plan([string[]]$files, [string]$expected) {
+                    $plan = & ./changes.ps1 -Paths $files
+                    $quality = @($plan[1].Substring(7) | ConvertFrom-Json)
+                    $tests = @($plan[2].Substring(6) | ConvertFrom-Json)
+                    $desktop = @($plan[3].Substring(8) | ConvertFrom-Json)
+                    $stages = ($quality + $tests + $desktop).stage -join ','
+                    if (($tests.Count -gt 0) -ne ($plan[0] -eq 'rust=true')) { throw "Rust plan mismatch" }
+                    if ($tests.stage -contains 'ui') { throw "UI blocks Rust inventory comparison" }
+                    if ($stages -cne $expected) { throw "$files produced $stages" }
+                }
+                $full = 'engine-quality,desktop-quality,engine,desktop,ui'
+                Assert-Plan @() $full
+                Assert-Plan @('docs/a.md', 'README.md') 'docs'
+                Assert-Plan @('.github/workflows/forge-warmup.yml') 'automation'
+                Assert-Plan @('desktop/tests/a.test.tsx') 'repository,ui,bindings'
+                Assert-Plan @('crates/cairn-worker/src/lib.rs') 'engine-quality,desktop-quality,engine,desktop'
+                foreach ($path in 'Cargo.lock', 'forge-toolchain.toml', '.github/workflows/ci.yml', 'desktop/App.tsx', 'xtask/src/main.rs', 'unclassified') {
+                    Assert-Plan @('README.md', $path) $full
+                }
+            "#])
+            .output().expect("launch plan checks");
+        assert!(
+            output.status.success(),
+            "{}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+    }
+}

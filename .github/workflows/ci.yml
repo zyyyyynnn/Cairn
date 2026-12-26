@@ -7,7 +7,11 @@ on:
   push:
     branches: ["main"]
     paths:
+      - "**/Cargo.toml"
       - "Cargo.lock"
+      - "desktop/.cargo/config.toml"
+      - "xtask/nsh.lock"
+      - "forge-toolchain.toml"
       - "rust-toolchain.toml"
       - ".cargo/config.toml"
   merge_group:
@@ -22,951 +26,243 @@ concurrency:
 
 env:
   CARGO_TERM_COLOR: always
-  CARGO_INCREMENTAL: "0"
-  CARGO_HTTP_MULTIPLEXING: "false"
 
 jobs:
   changes:
-    name: Detect documentation-only change
+    name: Plan verification
     runs-on: ubuntu-latest
-    timeout-minutes: 5
-    permissions:
-      contents: read
-      pull-requests: read
+    timeout-minutes: 1
     outputs:
-      docs_only: ${{ steps.classify.outputs.docs_only }}
-      run_engine: ${{ steps.classify.outputs.run_engine }}
-      run_desktop_tests: ${{ steps.classify.outputs.run_desktop_tests }}
-      run_package: ${{ steps.classify.outputs.run_package }}
-      run_tools: ${{ steps.classify.outputs.run_tools }}
-      run_bench: ${{ steps.classify.outputs.run_bench }}
+      rust: ${{ steps.plan.outputs.rust }}
+      verify: ${{ steps.plan.outputs.verify }}
+      tests: ${{ steps.plan.outputs.tests }}
+      desktop: ${{ steps.plan.outputs.desktop }}
     steps:
-      - id: filter
-        if: github.event_name == 'pull_request'
-        uses: dorny/paths-filter@ceb8a2b8f2d89434be7ff52d3de7ec3738c5cc9d # v4
-        with:
-          # Neutral paths excluded here must mirror the classify case arms below;
-          # the all-off fallback in classify catches any drift between the two.
-          # `some` ignores negated patterns; `every` keeps a docs-only PR out of `code`.
-          predicate-quantifier: every
-          list-files: json
-          filters: |
-            code:
-              - '**'
-              - '!docs/**'
-              - '!**/*.md'
-              - '!.codegraph/**'
-              - '!.agents/**'
-              - '!skills-lock.json'
-              - '!.github/ISSUE_TEMPLATE/**'
-      - id: classify
-        env:
-          EVENT: ${{ github.event_name }}
-          CODE_CHANGED: ${{ steps.filter.outputs.code }}
-          CODE_FILES: ${{ steps.filter.outputs.code_files }}
-        run: |
-          set -euo pipefail
-          if [[ "$EVENT" != "pull_request" ]]; then
-            printf 'docs_only=false\nrun_engine=true\nrun_desktop_tests=true\nrun_package=true\nrun_tools=true\nrun_bench=true\n' >> "$GITHUB_OUTPUT"
-            exit 0
-          fi
-          if [[ "$CODE_CHANGED" != "true" ]]; then
-            printf 'docs_only=true\nrun_engine=false\nrun_desktop_tests=false\nrun_package=false\nrun_tools=false\nrun_bench=false\n' >> "$GITHUB_OUTPUT"
-            exit 0
-          fi
-          engine=false
-          shared_engine=false
-          desktop_tests=false
-          desktop=false
-          packaging=false
-          shared=false
-          tools=false
-          bench=false
-          other=false
-          package=false
-          while IFS= read -r file; do
-            file="${file%$'\r'}"
-            [[ -z "$file" ]] && continue
-            case "$file" in
-              Cargo.toml|Cargo.lock|rust-toolchain.toml|.cargo/config.toml|.github/workflows/ci.yml|.github/actions/*|tools/xtask/*|scripts/install-xtask.ps1) shared=true ;;
-              .config/nextest.toml) engine=true; desktop_tests=true; tools=true ;;
-              clippy.toml|deny.toml|.github/workflows/*) tools=true ;;
-              crates/cairn-service/Cargo.toml|crates/cairn-service/build.rs) engine=true; bench=true; packaging=true ;;
-              crates/cairn-cli/Cargo.toml|crates/cairn-cli/build.rs|crates/cairn-worker/Cargo.toml|crates/cairn-worker/build.rs) engine=true; packaging=true ;;
-              crates/cairn-setup/*) packaging=true; desktop_tests=true ;;
-              xtask/src/package.rs|xtask/src/package/*|xtask/src/versioning.rs|xtask/src/lib.rs|crates/cairn-setup-bin/*|crates/cairn-install-guard/*) packaging=true ;;
-              xtask/Cargo.toml|xtask/build.rs) bench=true; packaging=true; desktop_tests=true ;;
-              xtask/src/bench.rs) bench=true; tools=true ;;
-              xtask/src/main.rs) bench=true; packaging=true; tools=true; desktop_tests=true ;;
-              xtask/src/desktop_runner.rs|xtask/src/desktop_runner/*) tools=true; desktop_tests=true ;;
-              xtask/*) tools=true ;;
-              desktop/tests/*|desktop/*.test.ts) desktop_tests=true ;;
-              desktop/*|crates/cairn-i18n/*|crates/cairn-app/*|crates/cairn-desktop/*|crates/cairn-host/*|assets/*) desktop=true ;;
-              crates/cairn-core/*|crates/cairn-protocol/*) shared_engine=true; bench=true ;;
-              crates/cairn-client/*) shared_engine=true ;;
-              crates/cairn-ntfs/*|crates/cairn-content/*|crates/cairn-service/*) engine=true; bench=true ;;
-              crates/cairn-worker/*|crates/cairn-cli/*) engine=true ;;
-              # Neutral paths are no-ops here; keep in sync with the paths-filter exclusions above.
-              .codegraph/*|.agents/*|skills-lock.json|.github/ISSUE_TEMPLATE/*) ;;
-              *) other=true ;;
-            esac
-          done < <(jq -r '.[]' <<< "${CODE_FILES:-[]}")
-          if $shared || $other; then
-            engine=true
-            bench=true
-            desktop_tests=true
-            tools=true
-            package=true
-          fi
-          if $packaging; then
-            tools=true
-            package=true
-          fi
-          if $desktop; then
-            desktop_tests=true
-            package=true
-          fi
-          if $shared_engine; then
-            engine=true
-            desktop_tests=true
-          fi
-          if ! $shared && ! $other && ! $packaging && ! $desktop && ! $shared_engine && ! $engine && ! $desktop_tests && ! $tools && ! $package && ! $bench; then
-            printf 'docs_only=true\nrun_engine=false\nrun_desktop_tests=false\nrun_package=false\nrun_tools=false\nrun_bench=false\n' >> "$GITHUB_OUTPUT"
-            exit 0
-          fi
-          printf 'docs_only=false\nrun_engine=%s\nrun_desktop_tests=%s\nrun_package=%s\nrun_tools=%s\nrun_bench=%s\n' "$engine" "$desktop_tests" "$package" "$tools" "$bench" >> "$GITHUB_OUTPUT"
-
-  repo-gates:
-    name: Repository Gates
-    needs: changes
-    runs-on: ubuntu-latest
-    timeout-minutes: 10
-    steps:
-      - name: Checkout repository
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
           persist-credentials: false
+          fetch-depth: 2
+      - id: plan
+        shell: pwsh
+        run: ./scripts/xtask.ps1 classify-changes | Add-Content -LiteralPath $env:GITHUB_OUTPUT
+
+  reference:
+    needs: changes
+    if: github.event_name == 'pull_request' && needs.changes.outputs.rust == 'true'
+    uses: ./.github/workflows/forge.yml # zizmor: ignore[self-repository]
+    secrets: &store-secrets
+      FORGE_STORE_S3_BUCKET: ${{ secrets.FORGE_STORE_S3_BUCKET }}
+      FORGE_STORE_S3_ENDPOINT: ${{ secrets.FORGE_STORE_S3_ENDPOINT }}
+      FORGE_STORE_S3_ACCESS_KEY_ID: ${{ secrets.FORGE_STORE_S3_ACCESS_KEY_ID }}
+      FORGE_STORE_S3_SECRET_ACCESS_KEY: ${{ secrets.FORGE_STORE_S3_SECRET_ACCESS_KEY }}
+      FORGE_STORE_S3_SESSION_TOKEN: ${{ secrets.FORGE_STORE_S3_SESSION_TOKEN }}
+
+  bytecode:
+    needs: changes
+    if: needs.changes.outputs.rust == 'true'
+    uses: ./.github/workflows/bytecode.yml # zizmor: ignore[self-repository]
+    with:
+      ref: ${{ github.sha }}
+    secrets: *store-secrets
+
+  binaries:
+    permissions:
+      contents: read
+      actions: read
+    needs: changes
+    if: needs.changes.outputs.rust == 'true'
+    uses: ./.github/workflows/binaries.yml # zizmor: ignore[self-repository]
+    with:
+      ref: ${{ github.sha }}
+    secrets: *store-secrets
+
+  verify:
+    permissions:
+      contents: read
+      actions: read
+    needs: changes
+    name: ${{ matrix.name }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include: ${{ fromJSON(needs.changes.outputs.verify) }}
+    runs-on: windows-latest
+    environment: ${{ github.ref == 'refs/heads/main' && 'forge-publish' || 'forge-read' }}
+    timeout-minutes: 7
+    steps: &verify-steps
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+          fetch-depth: 2
+      - uses: ./.github/actions/setup-windows-rust # zizmor: ignore[self-repository]
+        with:
+          install-nextest: ${{ github.event_name == 'pull_request' && (matrix.stage == 'engine' || matrix.stage == 'desktop') }}
+          install-nsh: ${{ matrix.stage == 'ui' || matrix.stage == 'bindings' }}
+          cache-lineage: ${{ matrix.lineage }}
+      - name: Install actionlint
+        if: matrix.stage == 'engine-quality' || matrix.stage == 'automation'
+        shell: pwsh
+        run: |
+          $archive = Join-Path $env:RUNNER_TEMP 'actionlint.zip'
+          Invoke-WebRequest 'https://github.com/rhysd/actionlint/releases/download/v1.7.12/actionlint_1.7.12_windows_amd64.zip' -OutFile $archive
+          if ((Get-FileHash -LiteralPath $archive).Hash -ne '6e7241b51e6817ea6a047693d8e6fed13b31819c9a0dd6c5a726e1592d22f6e9') {
+            throw 'actionlint archive checksum mismatch'
+          }
+          Expand-Archive -LiteralPath $archive -DestinationPath "$env:RUNNER_TEMP/actionlint"
+          "$env:RUNNER_TEMP/actionlint" | Add-Content -LiteralPath $env:GITHUB_PATH
       - name: Install zizmor
+        if: matrix.stage == 'engine-quality' || matrix.stage == 'automation'
         uses: taiki-e/install-action@796b71f44efba433c90f3fb578eeb2fc2e0c364c # v2
         with:
           tool: zizmor@1.33.1
-      - name: Install actionlint
-        shell: bash
-        run: |
-          set -euo pipefail
-          asset="actionlint_1.7.12_linux_amd64.tar.gz"
-          curl -fsSL "https://github.com/rhysd/actionlint/releases/download/v1.7.12/${asset}" -o "${RUNNER_TEMP}/${asset}"
-          echo "8aca8db96f1b94770f1b0d72b6dddcb1ebb8123cb3712530b08cc387b349a3d8  ${RUNNER_TEMP}/${asset}" | sha256sum -c -
-          mkdir -p "${RUNNER_TEMP}/actionlint-bin"
-          tar -xzf "${RUNNER_TEMP}/${asset}" -C "${RUNNER_TEMP}/actionlint-bin" actionlint
-          echo "${RUNNER_TEMP}/actionlint-bin" >> "$GITHUB_PATH"
-      - name: Lint GitHub Actions
-        run: actionlint
-      - name: Audit GitHub Actions
-        run: zizmor -q --no-progress --offline .github/workflows .github/actions
-      - name: Install Rust toolchain
-        uses: ./.github/actions/setup-ubuntu-rust # zizmor: ignore[self-repository]
-      - name: Setup Cargo cache
-        uses: ./.github/actions/cargo-cache # zizmor: ignore[self-repository]
-        with:
-          shared-key: ubuntu-xtask
-          cache-workspace-crates: "true"
-      - name: Run repository gates
+      - name: Verify
         env:
-          DOCS_ONLY: ${{ needs.changes.outputs.docs_only }}
-        run: |
-          set -euo pipefail
-          if [[ "$DOCS_ONLY" == "true" ]]; then
-            cargo run -p xtask -- check --docs-only
-          else
-            cargo run -p xtask -- check
-            cargo test --locked -p xtask --features cache --bin CairnXtask cache::
-          fi
-
-      - name: Save Cargo cache
-        if: success()
-        uses: ./.github/actions/cargo-cache-save # zizmor: ignore[self-repository]
-      - name: Report sccache stats
-        if: always()
-        uses: ./.github/actions/sccache-stats # zizmor: ignore[self-repository]
-
-  lint:
-    name: Lint & Rustdoc
-    needs: changes
-    if: needs.changes.outputs.docs_only != 'true'
-    runs-on: windows-latest
-    timeout-minutes: 20
-    steps:
-      - name: Checkout repository
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+          CAIRN_BUNDLE_ARTIFACT: ${{ matrix.stage == 'desktop-quality' && 'desktop-bytecode' || '' }}
+          CAIRN_BUNDLE_TOKEN: ${{ matrix.stage == 'desktop-quality' && github.token || '' }}
+          FORGE_STORE_S3_BUCKET: ${{ secrets.FORGE_STORE_S3_BUCKET }}
+          FORGE_STORE_S3_ENDPOINT: ${{ secrets.FORGE_STORE_S3_ENDPOINT }}
+          FORGE_STORE_S3_ACCESS_KEY_ID: ${{ secrets.FORGE_STORE_S3_ACCESS_KEY_ID }}
+          FORGE_STORE_S3_SECRET_ACCESS_KEY: ${{ secrets.FORGE_STORE_S3_SECRET_ACCESS_KEY }}
+          FORGE_STORE_S3_SESSION_TOKEN: ${{ secrets.FORGE_STORE_S3_SESSION_TOKEN }}
+          FORGE_STORE_S3_READ_ONLY: ${{ github.ref != 'refs/heads/main' }}
+        run: ./scripts/xtask.ps1 ci-verify ${{ matrix.stage }}
+      - name: Enumerate linked test programs with Nextest
+        if: github.event_name == 'pull_request' && (matrix.stage == 'engine' || matrix.stage == 'desktop')
+        run: ./scripts/xtask.ps1 ci-reference ${{ matrix.stage }}
+      - name: Upload test reports
+        if: always() && (matrix.stage == 'desktop' || matrix.stage == 'engine')
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         with:
-          persist-credentials: false
-      - name: Setup Windows Rust environment
-        uses: ./.github/actions/setup-windows-rust # zizmor: ignore[self-repository]
+          name: parity-tests-${{ matrix.stage }}
+          path: target/reports/${{ matrix.stage }}.*
+          if-no-files-found: ignore
+      - name: Save Forge L1 cache
+        if: success() && github.ref == 'refs/heads/main' && matrix.save == true
+        uses: ./.github/actions/save-forge-cache # zizmor: ignore[self-repository]
         with:
-          install-nsh: "true"
-          install-forge: "true"
-      - name: Setup Cargo cache
-        uses: ./.github/actions/cargo-cache # zizmor: ignore[self-repository]
-        with:
-          shared-key: windows-lint
-          fallback-keys: windows-test-desktop
-          enable-sccache: "false"
-          r2-bucket: ${{ secrets.KACHE_R2_BUCKET }}
-          r2-endpoint: ${{ secrets.KACHE_R2_ENDPOINT }}
-          r2-access-key-id: ${{ secrets.KACHE_R2_ACCESS_KEY_ID }}
-          r2-secret-access-key: ${{ secrets.KACHE_R2_SECRET_ACCESS_KEY }}
-      - name: Clippy lint
-        run: forge clippy --no-llvm-fallback --workspace --all-targets --all-features -- -D warnings
-      - name: Rust documentation
-        run: forge doc --no-llvm-fallback --workspace --all-features --no-deps
-        env:
-          RUSTDOCFLAGS: "-D warnings"
-
-      - name: Save Cargo cache
-        if: success()
-        uses: ./.github/actions/cargo-cache-save # zizmor: ignore[self-repository]
-        with:
-          r2-bucket: ${{ secrets.KACHE_R2_BUCKET }}
-          r2-endpoint: ${{ secrets.KACHE_R2_ENDPOINT }}
-          r2-access-key-id: ${{ secrets.KACHE_R2_ACCESS_KEY_ID }}
-          r2-secret-access-key: ${{ secrets.KACHE_R2_SECRET_ACCESS_KEY }}
-      - name: Report sccache stats
-        if: always()
-        uses: ./.github/actions/sccache-stats # zizmor: ignore[self-repository]
+          cache-lineage: ${{ matrix.lineage }}
+          max-size: ${{ matrix.max_size }}
 
   quality:
     name: Code Quality & Static Analysis
-    needs: [changes, repo-gates, lint]
-    if: always() && !cancelled()
+    needs: [changes, verify]
+    if: ${{ !cancelled() }}
     runs-on: ubuntu-latest
-    timeout-minutes: 5
     permissions: {}
+    timeout-minutes: 1
     steps:
-      - name: Verify quality gates
-        env:
-          CHANGES_RESULT: ${{ needs.changes.result }}
-          DOCS_ONLY: ${{ needs.changes.outputs.docs_only }}
-          REPO_GATES_RESULT: ${{ needs.repo-gates.result }}
-          LINT_RESULT: ${{ needs.lint.result }}
-        run: |
-          set -euo pipefail
-          if [[ "$CHANGES_RESULT" != "success" ]]; then
-            echo "Change detection did not succeed."
-            exit 1
-          fi
-          if [[ "$REPO_GATES_RESULT" != "success" ]]; then
-            echo "Repository gates did not succeed."
-            exit 1
-          fi
-          if [[ "$DOCS_ONLY" != "true" && "$LINT_RESULT" != "success" ]]; then
-            echo "Lint and rustdoc did not succeed."
-            exit 1
-          fi
+      - name: Require all planned quality checks
+        run: test "${{ needs.changes.result }}" = success && test "${{ needs.verify.result }}" = success
 
-  deny:
+  policy:
     name: Dependency Policy
     needs: changes
-    if: always() && !cancelled()
-    runs-on: ubuntu-latest
-    timeout-minutes: 10
+    if: needs.changes.outputs.rust == 'true'
+    runs-on: windows-latest
+    timeout-minutes: 7
     steps:
-      - name: Verify change detection
-        env:
-          CHANGES_RESULT: ${{ needs.changes.result }}
-        run: |
-          set -euo pipefail
-          if [[ "$CHANGES_RESULT" != "success" ]]; then
-            echo "Change detection did not succeed."
-            exit 1
-          fi
-      - name: Documentation-only change
-        if: needs.changes.outputs.docs_only == 'true'
-        run: echo "Documentation-only change; dependency checks are not required."
-      - name: Checkout repository
-        if: needs.changes.outputs.docs_only != 'true'
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
           persist-credentials: false
-      - name: Install Rust toolchain
-        if: needs.changes.outputs.docs_only != 'true'
-        uses: ./.github/actions/setup-ubuntu-rust # zizmor: ignore[self-repository]
+      - uses: ./.github/actions/setup-windows-rust # zizmor: ignore[self-repository]
         with:
-          components: rustfmt
-      - name: Format check
-        if: needs.changes.outputs.docs_only != 'true'
-        run: cargo fmt --all --check
-      - name: Install cargo-deny
-        if: needs.changes.outputs.docs_only != 'true'
-        uses: taiki-e/install-action@796b71f44efba433c90f3fb578eeb2fc2e0c364c # v2
+          cache-lineage: dev-engine
+      - uses: taiki-e/install-action@796b71f44efba433c90f3fb578eeb2fc2e0c364c # v2
         with:
           tool: cargo-deny
-      - name: Dependency policy
-        if: needs.changes.outputs.docs_only != 'true'
-        run: cargo deny check
+      - run: ./scripts/xtask.ps1 ci-verify dependency-policy
 
-  test-engine:
-    name: Test / Engine
+  tests:
     needs: changes
-    if: needs.changes.outputs.docs_only != 'true' && needs.changes.outputs.run_engine == 'true'
+    if: needs.changes.outputs.rust == 'true'
+    name: ${{ matrix.name }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include: ${{ fromJSON(needs.changes.outputs.tests) }}
     runs-on: windows-latest
-    timeout-minutes: 30
-    steps:
-      - name: Checkout repository
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
-        with:
-          persist-credentials: false
-      - name: Setup Windows Rust environment
-        uses: ./.github/actions/setup-windows-rust # zizmor: ignore[self-repository]
-        with:
-          install-forge: "true"
-      - name: Setup Cargo cache
-        uses: ./.github/actions/cargo-cache # zizmor: ignore[self-repository]
-        with:
-          shared-key: windows-test-engine
-          fallback-keys: windows-test-service-worker,windows-lint
-          enable-sccache: "false"
-          r2-bucket: ${{ secrets.KACHE_R2_BUCKET }}
-          r2-endpoint: ${{ secrets.KACHE_R2_ENDPOINT }}
-          r2-access-key-id: ${{ secrets.KACHE_R2_ACCESS_KEY_ID }}
-          r2-secret-access-key: ${{ secrets.KACHE_R2_SECRET_ACCESS_KEY }}
-      - name: Run engine tests
-        run: forge test --fast --no-llvm-fallback --no-fail-fast -p cairn-protocol -p cairn-core -p cairn-ntfs -p cairn-content -p cairn-client -p cairn-worker
+    environment: ${{ github.ref == 'refs/heads/main' && 'forge-publish' || 'forge-read' }}
+    timeout-minutes: 7
+    steps: *verify-steps
 
-      - name: Save Cargo cache
-        if: success()
-        uses: ./.github/actions/cargo-cache-save # zizmor: ignore[self-repository]
-        with:
-          r2-bucket: ${{ secrets.KACHE_R2_BUCKET }}
-          r2-endpoint: ${{ secrets.KACHE_R2_ENDPOINT }}
-          r2-access-key-id: ${{ secrets.KACHE_R2_ACCESS_KEY_ID }}
-          r2-secret-access-key: ${{ secrets.KACHE_R2_SECRET_ACCESS_KEY }}
-      - name: Report sccache stats
-        if: always()
-        uses: ./.github/actions/sccache-stats # zizmor: ignore[self-repository]
-
-  test-service:
-    name: Test / Service & Tooling
+  desktop:
     needs: changes
-    if: needs.changes.outputs.docs_only != 'true' && (needs.changes.outputs.run_engine == 'true' || needs.changes.outputs.run_tools == 'true')
+    if: needs.changes.outputs.desktop != '[]'
+    name: ${{ matrix.name }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include: ${{ fromJSON(needs.changes.outputs.desktop) }}
     runs-on: windows-latest
-    timeout-minutes: 30
-    steps:
-      - name: Checkout repository
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
-        with:
-          persist-credentials: false
-      - name: Setup Windows Rust environment
-        uses: ./.github/actions/setup-windows-rust # zizmor: ignore[self-repository]
-        with:
-          install-forge: "true"
-      - name: Setup Cargo cache
-        uses: ./.github/actions/cargo-cache # zizmor: ignore[self-repository]
-        with:
-          shared-key: windows-test-service-worker
-          fallback-keys: windows-test-engine
-          enable-sccache: "false"
-          r2-bucket: ${{ secrets.KACHE_R2_BUCKET }}
-          r2-endpoint: ${{ secrets.KACHE_R2_ENDPOINT }}
-          r2-access-key-id: ${{ secrets.KACHE_R2_ACCESS_KEY_ID }}
-          r2-secret-access-key: ${{ secrets.KACHE_R2_SECRET_ACCESS_KEY }}
-      - name: Run service and tooling tests
-        shell: pwsh
-        env:
-          RUN_ENGINE: ${{ needs.changes.outputs.run_engine }}
-          RUN_BENCH: ${{ needs.changes.outputs.run_bench }}
-          RUN_PACKAGE: ${{ needs.changes.outputs.run_package }}
-        run: |
-          $ErrorActionPreference = 'Stop'
+    environment: ${{ github.ref == 'refs/heads/main' && 'forge-publish' || 'forge-read' }}
+    timeout-minutes: 7
+    steps: *verify-steps
 
-          function Get-XtaskFeatureArgs {
-            $names = @('xtask/cache', 'xtask/desktop-tests')
-            if ($env:RUN_BENCH -eq 'true') { $names += 'xtask/bench' }
-            if ($env:RUN_PACKAGE -eq 'true') { $names += 'xtask/package' }
-            return @('--features', ($names -join ','))
-          }
-
-          if ($env:RUN_ENGINE -ne 'true') {
-            $forgeArgs = @('test', '--fast', '--no-llvm-fallback', '--no-fail-fast', '-p', 'xtask') + @(Get-XtaskFeatureArgs)
-            & forge @forgeArgs
-            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-            exit 0
-          }
-
-          $servicePackages = @('-p', 'cairn-service', '-p', 'cairn-cli', '-p', 'xtask')
-          $xtaskFeatureArgs = @(Get-XtaskFeatureArgs)
-
-          Write-Host "::group::Build worker binary"
-          try {
-            forge build --no-llvm-fallback -p cairn-worker --bin CairnWorker
-            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-            if (-not (Test-Path -LiteralPath 'target\debug\CairnWorker.exe')) {
-              throw "CairnWorker.exe was not produced at target\debug\CairnWorker.exe."
-            }
-          }
-          finally {
-            Write-Host "::endgroup::"
-          }
-
-          Write-Host "::group::Run service and tooling tests"
-          try {
-            $forgeArgs = @('test', '--fast', '--no-llvm-fallback', '--no-fail-fast') + $servicePackages + $xtaskFeatureArgs
-            & forge @forgeArgs
-            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          }
-          finally {
-            Write-Host "::endgroup::"
-          }
-
-      - name: Save Cargo cache
-        if: success()
-        uses: ./.github/actions/cargo-cache-save # zizmor: ignore[self-repository]
-        with:
-          r2-bucket: ${{ secrets.KACHE_R2_BUCKET }}
-          r2-endpoint: ${{ secrets.KACHE_R2_ENDPOINT }}
-          r2-access-key-id: ${{ secrets.KACHE_R2_ACCESS_KEY_ID }}
-          r2-secret-access-key: ${{ secrets.KACHE_R2_SECRET_ACCESS_KEY }}
-      - name: Report sccache stats
-        if: always()
-        uses: ./.github/actions/sccache-stats # zizmor: ignore[self-repository]
-
-  test-desktop:
-    name: Test / Desktop & Setup
-    needs: changes
-    if: needs.changes.outputs.docs_only != 'true' && needs.changes.outputs.run_desktop_tests == 'true'
-    runs-on: windows-latest
-    timeout-minutes: 30
-    steps:
-      - name: Checkout repository
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
-        with:
-          persist-credentials: false
-      - name: Setup Windows Rust environment
-        uses: ./.github/actions/setup-windows-rust # zizmor: ignore[self-repository]
-        with:
-          install-nsh: "true"
-          install-forge: "true"
-      - name: Setup Cargo cache
-        uses: ./.github/actions/cargo-cache # zizmor: ignore[self-repository]
-        with:
-          shared-key: windows-test-desktop
-          fallback-keys: windows-lint
-          enable-sccache: "false"
-          r2-bucket: ${{ secrets.KACHE_R2_BUCKET }}
-          r2-endpoint: ${{ secrets.KACHE_R2_ENDPOINT }}
-          r2-access-key-id: ${{ secrets.KACHE_R2_ACCESS_KEY_ID }}
-          r2-secret-access-key: ${{ secrets.KACHE_R2_SECRET_ACCESS_KEY }}
-      - name: Run desktop and setup tests
-        run: >-
-          forge test --fast --no-llvm-fallback --no-fail-fast
-          -p cairn-i18n -p cairn-desktop -p cairn-native -p cairn-maintenance
-          -p cairn-host -p cairn-setup -p cairn-app -p nsh-icon --features cairn-setup/gui
-
-      - name: Save Cargo cache
-        if: success()
-        uses: ./.github/actions/cargo-cache-save # zizmor: ignore[self-repository]
-        with:
-          r2-bucket: ${{ secrets.KACHE_R2_BUCKET }}
-          r2-endpoint: ${{ secrets.KACHE_R2_ENDPOINT }}
-          r2-access-key-id: ${{ secrets.KACHE_R2_ACCESS_KEY_ID }}
-          r2-secret-access-key: ${{ secrets.KACHE_R2_SECRET_ACCESS_KEY }}
-      - name: Report sccache stats
-        if: always()
-        uses: ./.github/actions/sccache-stats # zizmor: ignore[self-repository]
-
-  check-desktop:
-    name: Check / Desktop Bindings
-    needs: changes
-    if: needs.changes.outputs.docs_only != 'true' && needs.changes.outputs.run_desktop_tests == 'true'
-    runs-on: windows-latest
-    timeout-minutes: 30
-    steps:
-      - name: Checkout repository
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
-        with:
-          persist-credentials: false
-      - name: Setup Windows Rust environment
-        uses: ./.github/actions/setup-windows-rust # zizmor: ignore[self-repository]
-        with:
-          install-nsh: "true"
-      - name: Setup Cargo cache
-        uses: ./.github/actions/cargo-cache # zizmor: ignore[self-repository]
-        with:
-          shared-key: windows-check-desktop
-          target-dir: target/bindings
-          extra-target-paths: desktop/.nsh/rust-describe
-          r2-bucket: ${{ secrets.KACHE_R2_BUCKET }}
-          r2-endpoint: ${{ secrets.KACHE_R2_ENDPOINT }}
-          r2-access-key-id: ${{ secrets.KACHE_R2_ACCESS_KEY_ID }}
-          r2-secret-access-key: ${{ secrets.KACHE_R2_SECRET_ACCESS_KEY }}
-      - name: Check desktop types and native bindings
-        working-directory: desktop
-        env:
-          CARGO_TARGET_DIR: ${{ github.workspace }}/target/bindings
-        shell: pwsh
-        run: |
-          if (-not (Test-Path -LiteralPath '.nsh/rust-describe/Cargo.lock')) {
-            nsh build
-            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          }
-          nsh check
-
-      - name: Save Cargo cache
-        if: success()
-        uses: ./.github/actions/cargo-cache-save # zizmor: ignore[self-repository]
-        with:
-          r2-bucket: ${{ secrets.KACHE_R2_BUCKET }}
-          r2-endpoint: ${{ secrets.KACHE_R2_ENDPOINT }}
-          r2-access-key-id: ${{ secrets.KACHE_R2_ACCESS_KEY_ID }}
-          r2-secret-access-key: ${{ secrets.KACHE_R2_SECRET_ACCESS_KEY }}
-      - name: Report sccache stats
-        if: always()
-        uses: ./.github/actions/sccache-stats # zizmor: ignore[self-repository]
-
-  test-desktop-ui:
-    name: Test / Desktop UI
-    needs: changes
-    if: needs.changes.outputs.docs_only != 'true' && needs.changes.outputs.run_desktop_tests == 'true'
-    runs-on: windows-latest
-    timeout-minutes: 20
-    steps:
-      - name: Checkout repository
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
-        with:
-          persist-credentials: false
-      - name: Setup Windows Rust environment
-        uses: ./.github/actions/setup-windows-rust # zizmor: ignore[self-repository]
-        with:
-          install-nsh: "true"
-      - name: Setup Cargo cache
-        uses: ./.github/actions/cargo-cache # zizmor: ignore[self-repository]
-        with:
-          shared-key: windows-test-desktop-ui
-          target-dir: desktop/target
-          extra-target-paths: desktop/.nsh/rust,target/debug
-          # NSH validates .built host records against the compiler environment; toggling RUSTC_WRAPPER invalidates them.
-          enable-sccache: "true"
-          r2-bucket: ${{ secrets.KACHE_R2_BUCKET }}
-          r2-endpoint: ${{ secrets.KACHE_R2_ENDPOINT }}
-          r2-access-key-id: ${{ secrets.KACHE_R2_ACCESS_KEY_ID }}
-          r2-secret-access-key: ${{ secrets.KACHE_R2_SECRET_ACCESS_KEY }}
-      - name: Tune NSH fixture Cargo profile
-        shell: pwsh
-        run: |
-          $ErrorActionPreference = 'Stop'
-          Copy-Item -LiteralPath '.github/nsh-fixture-cargo.toml' -Destination (Join-Path $env:CARGO_HOME 'config.toml')
-      - name: Run desktop fixtures, synthetic integration, and Win32 smoke
-        run: cargo xtask-desktop --all
-
-      - name: Save Cargo cache
-        if: success()
-        uses: ./.github/actions/cargo-cache-save # zizmor: ignore[self-repository]
-        with:
-          r2-bucket: ${{ secrets.KACHE_R2_BUCKET }}
-          r2-endpoint: ${{ secrets.KACHE_R2_ENDPOINT }}
-          r2-access-key-id: ${{ secrets.KACHE_R2_ACCESS_KEY_ID }}
-          r2-secret-access-key: ${{ secrets.KACHE_R2_SECRET_ACCESS_KEY }}
-      - name: Report sccache stats
-        if: always()
-        uses: ./.github/actions/sccache-stats # zizmor: ignore[self-repository]
-
-  bench_query:
-    name: Benchmark / Query
-    needs: changes
-    if: needs.changes.outputs.docs_only != 'true' && needs.changes.outputs.run_bench == 'true'
-    runs-on: windows-latest
-    timeout-minutes: 20
-    env:
-      CARGO_PROFILE_RELEASE_LTO: ${{ github.event_name == 'pull_request' && 'off' || 'thin' }}
-      FORGE_LTO: ${{ github.event_name == 'pull_request' && '0' || '1' }}
-    steps:
-      - name: Checkout repository
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
-        with:
-          persist-credentials: false
-      - name: Setup Windows Rust environment
-        uses: ./.github/actions/setup-windows-rust # zizmor: ignore[self-repository]
-        with:
-          install-forge: "true"
-      - name: Setup Cargo cache
-        uses: ./.github/actions/cargo-cache # zizmor: ignore[self-repository]
-        with:
-          shared-key: windows-bench-query-${{ github.event_name == 'pull_request' && 'pr' || 'main' }}
-          fallback-keys: ${{ github.event_name == 'pull_request' && 'windows-release-engine-pr,windows-release-engine-main' || 'windows-release-engine-main' }}
-          enable-sccache: "false"
-          r2-bucket: ${{ secrets.KACHE_R2_BUCKET }}
-          r2-endpoint: ${{ secrets.KACHE_R2_ENDPOINT }}
-          r2-access-key-id: ${{ secrets.KACHE_R2_ACCESS_KEY_ID }}
-          r2-secret-access-key: ${{ secrets.KACHE_R2_SECRET_ACCESS_KEY }}
-      - name: Build and run query regression benchmark
-        shell: pwsh
-        run: |
-          $ErrorActionPreference = 'Stop'
-          forge build --no-llvm-fallback --locked --release -p xtask --features bench
-          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          & ".\target\release\CairnXtask.exe" bench-query --check
-          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-
-      - name: Save Cargo cache
-        if: success()
-        uses: ./.github/actions/cargo-cache-save # zizmor: ignore[self-repository]
-        with:
-          r2-bucket: ${{ secrets.KACHE_R2_BUCKET }}
-          r2-endpoint: ${{ secrets.KACHE_R2_ENDPOINT }}
-          r2-access-key-id: ${{ secrets.KACHE_R2_ACCESS_KEY_ID }}
-          r2-secret-access-key: ${{ secrets.KACHE_R2_SECRET_ACCESS_KEY }}
-      - name: Report sccache stats
-        if: always()
-        uses: ./.github/actions/sccache-stats # zizmor: ignore[self-repository]
-
-  test:
-    name: Domain & System Test Suite
-    needs: [changes, test-engine, test-service, test-desktop, check-desktop, test-desktop-ui, bench_query]
-    if: always() && !cancelled()
-    runs-on: ubuntu-latest
-    timeout-minutes: 5
-    permissions: {}
-    steps:
-      - name: Verify every test suite
-        env:
-          CHANGES_RESULT: ${{ needs.changes.result }}
-          DOCS_ONLY: ${{ needs.changes.outputs.docs_only }}
-          RUN_ENGINE: ${{ needs.changes.outputs.run_engine }}
-          RUN_DESKTOP_TESTS: ${{ needs.changes.outputs.run_desktop_tests }}
-          RUN_TOOLS: ${{ needs.changes.outputs.run_tools }}
-          RUN_BENCH: ${{ needs.changes.outputs.run_bench }}
-          ENGINE_RESULT: ${{ needs.test-engine.result }}
-          SERVICE_RESULT: ${{ needs.test-service.result }}
-          DESKTOP_RESULT: ${{ needs.test-desktop.result }}
-          BINDINGS_RESULT: ${{ needs.check-desktop.result }}
-          DESKTOP_UI_RESULT: ${{ needs.test-desktop-ui.result }}
-          BENCH_RESULT: ${{ needs.bench_query.result }}
-        run: |
-          set -euo pipefail
-          if [[ "$CHANGES_RESULT" != "success" ]]; then
-            echo "Change detection did not succeed."
-            exit 1
-          fi
-          if [[ "$DOCS_ONLY" == "true" ]]; then
-            echo "Documentation-only change; no test suite is required."
-            exit 0
-          fi
-          if [[ "$RUN_ENGINE" == "true" && "$ENGINE_RESULT" != "success" ]]; then
-            echo "Engine tests did not succeed."
-            exit 1
-          fi
-          if [[ ("$RUN_ENGINE" == "true" || "$RUN_TOOLS" == "true") && "$SERVICE_RESULT" != "success" ]]; then
-            echo "Service and tooling tests did not succeed."
-            exit 1
-          fi
-          if [[ "$RUN_BENCH" == "true" && "$BENCH_RESULT" != "success" ]]; then
-            echo "Query regression benchmark did not succeed."
-            exit 1
-          fi
-          if [[ "$RUN_DESKTOP_TESTS" == "true" && "$DESKTOP_RESULT" != "success" ]]; then
-            echo "Desktop tests did not succeed."
-            exit 1
-          fi
-          if [[ "$RUN_DESKTOP_TESTS" == "true" && "$BINDINGS_RESULT" != "success" ]]; then
-            echo "Desktop binding checks did not succeed."
-            exit 1
-          fi
-          if [[ "$RUN_DESKTOP_TESTS" == "true" && "$DESKTOP_UI_RESULT" != "success" ]]; then
-            echo "Desktop UI tests did not succeed."
-            exit 1
-          fi
-          if [[ "$RUN_ENGINE" != "true" && "$RUN_DESKTOP_TESTS" != "true" && "$RUN_TOOLS" != "true" && "$RUN_BENCH" != "true" ]]; then
-            echo "No test suite was selected for this change."
-            exit 1
-          fi
-
-  release_engine:
-    name: Release / Engine
-    needs: changes
-    if: needs.changes.outputs.docs_only != 'true' && (needs.changes.outputs.run_engine == 'true' || needs.changes.outputs.run_package == 'true')
-    runs-on: windows-latest
-    timeout-minutes: 30
-    env:
-      CARGO_PROFILE_RELEASE_LTO: ${{ github.event_name == 'pull_request' && 'off' || 'thin' }}
-      CARGO_PROFILE_RELEASE_OPT_LEVEL: ${{ github.event_name == 'pull_request' && '1' || '3' }}
-      FORGE_LTO: ${{ github.event_name == 'pull_request' && '0' || '1' }}
-    steps:
-      - name: Checkout repository
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
-        with:
-          persist-credentials: false
-      - name: Setup Windows Rust environment
-        uses: ./.github/actions/setup-windows-rust # zizmor: ignore[self-repository]
-        with:
-          install-forge: "true"
-      - name: Setup Cargo cache
-        uses: ./.github/actions/cargo-cache # zizmor: ignore[self-repository]
-        with:
-          shared-key: windows-release-engine-${{ github.event_name == 'pull_request' && 'pr' || 'main' }}
-          fallback-keys: windows-release-app-${{ github.event_name == 'pull_request' && 'pr' || 'main' }}
-          enable-sccache: "false"
-          r2-bucket: ${{ secrets.KACHE_R2_BUCKET }}
-          r2-endpoint: ${{ secrets.KACHE_R2_ENDPOINT }}
-          r2-access-key-id: ${{ secrets.KACHE_R2_ACCESS_KEY_ID }}
-          r2-secret-access-key: ${{ secrets.KACHE_R2_SECRET_ACCESS_KEY }}
-      - name: Build engine release binaries
-        uses: ./.github/actions/build-release-binaries # zizmor: ignore[self-repository]
-        with:
-          group: engine
-          upload: ${{ needs.changes.outputs.run_package }}
-
-      - name: Save Cargo cache
-        if: success()
-        uses: ./.github/actions/cargo-cache-save # zizmor: ignore[self-repository]
-        with:
-          r2-bucket: ${{ secrets.KACHE_R2_BUCKET }}
-          r2-endpoint: ${{ secrets.KACHE_R2_ENDPOINT }}
-          r2-access-key-id: ${{ secrets.KACHE_R2_ACCESS_KEY_ID }}
-          r2-secret-access-key: ${{ secrets.KACHE_R2_SECRET_ACCESS_KEY }}
-      - name: Report sccache stats
-        if: always()
-        uses: ./.github/actions/sccache-stats # zizmor: ignore[self-repository]
-
-  release_app:
-    name: Release / App
-    needs: changes
-    if: needs.changes.outputs.docs_only != 'true' && needs.changes.outputs.run_package == 'true'
-    runs-on: windows-latest
-    timeout-minutes: 30
-    env:
-      CARGO_PROFILE_RELEASE_LTO: ${{ github.event_name == 'pull_request' && 'off' || 'thin' }}
-      CARGO_PROFILE_RELEASE_OPT_LEVEL: ${{ github.event_name == 'pull_request' && '1' || '3' }}
-      FORGE_LTO: ${{ github.event_name == 'pull_request' && '0' || '1' }}
-    steps:
-      - name: Checkout repository
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
-        with:
-          persist-credentials: false
-      - name: Setup Windows Rust environment
-        uses: ./.github/actions/setup-windows-rust # zizmor: ignore[self-repository]
-        with:
-          install-nsh: "true"
-          install-forge: "true"
-      - name: Setup Cargo cache
-        uses: ./.github/actions/cargo-cache # zizmor: ignore[self-repository]
-        with:
-          shared-key: windows-release-app-${{ github.event_name == 'pull_request' && 'pr' || 'main' }}
-          fallback-keys: windows-release-setup-${{ github.event_name == 'pull_request' && 'pr' || 'main' }}
-          enable-sccache: "false"
-          r2-bucket: ${{ secrets.KACHE_R2_BUCKET }}
-          r2-endpoint: ${{ secrets.KACHE_R2_ENDPOINT }}
-          r2-access-key-id: ${{ secrets.KACHE_R2_ACCESS_KEY_ID }}
-          r2-secret-access-key: ${{ secrets.KACHE_R2_SECRET_ACCESS_KEY }}
-      - name: Build desktop application binary
-        uses: ./.github/actions/build-release-binaries # zizmor: ignore[self-repository]
-        with:
-          group: app
-
-      - name: Save Cargo cache
-        if: success()
-        uses: ./.github/actions/cargo-cache-save # zizmor: ignore[self-repository]
-        with:
-          r2-bucket: ${{ secrets.KACHE_R2_BUCKET }}
-          r2-endpoint: ${{ secrets.KACHE_R2_ENDPOINT }}
-          r2-access-key-id: ${{ secrets.KACHE_R2_ACCESS_KEY_ID }}
-          r2-secret-access-key: ${{ secrets.KACHE_R2_SECRET_ACCESS_KEY }}
-      - name: Report sccache stats
-        if: always()
-        uses: ./.github/actions/sccache-stats # zizmor: ignore[self-repository]
-
-  release_setup:
-    name: Release / Setup & Guard
-    needs: changes
-    if: needs.changes.outputs.docs_only != 'true' && needs.changes.outputs.run_package == 'true'
-    runs-on: windows-latest
-    timeout-minutes: 30
-    env:
-      CARGO_PROFILE_RELEASE_LTO: ${{ github.event_name == 'pull_request' && 'off' || 'thin' }}
-      CARGO_PROFILE_RELEASE_OPT_LEVEL: ${{ github.event_name == 'pull_request' && '1' || '3' }}
-      FORGE_LTO: ${{ github.event_name == 'pull_request' && '0' || '1' }}
-    steps:
-      - name: Checkout repository
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
-        with:
-          persist-credentials: false
-      - name: Setup Windows Rust environment
-        uses: ./.github/actions/setup-windows-rust # zizmor: ignore[self-repository]
-        with:
-          install-nsh: "true"
-          install-forge: "true"
-      - name: Setup Cargo cache
-        uses: ./.github/actions/cargo-cache # zizmor: ignore[self-repository]
-        with:
-          shared-key: windows-release-setup-${{ github.event_name == 'pull_request' && 'pr' || 'main' }}
-          fallback-keys: windows-release-app-${{ github.event_name == 'pull_request' && 'pr' || 'main' }}
-          enable-sccache: "false"
-          r2-bucket: ${{ secrets.KACHE_R2_BUCKET }}
-          r2-endpoint: ${{ secrets.KACHE_R2_ENDPOINT }}
-          r2-access-key-id: ${{ secrets.KACHE_R2_ACCESS_KEY_ID }}
-          r2-secret-access-key: ${{ secrets.KACHE_R2_SECRET_ACCESS_KEY }}
-      - name: Build maintenance executables
-        uses: ./.github/actions/build-release-binaries # zizmor: ignore[self-repository]
-        with:
-          group: setup
-
-      - name: Save Cargo cache
-        if: success()
-        uses: ./.github/actions/cargo-cache-save # zizmor: ignore[self-repository]
-        with:
-          r2-bucket: ${{ secrets.KACHE_R2_BUCKET }}
-          r2-endpoint: ${{ secrets.KACHE_R2_ENDPOINT }}
-          r2-access-key-id: ${{ secrets.KACHE_R2_ACCESS_KEY_ID }}
-          r2-secret-access-key: ${{ secrets.KACHE_R2_SECRET_ACCESS_KEY }}
-      - name: Report sccache stats
-        if: always()
-        uses: ./.github/actions/sccache-stats # zizmor: ignore[self-repository]
-
-  release_package_test:
-    name: Release / Package Test
-    needs: changes
-    if: needs.changes.outputs.docs_only != 'true' && needs.changes.outputs.run_package == 'true'
-    runs-on: windows-latest
-    timeout-minutes: 20
-    env:
-      FORGE_LTO: "0"
-    steps:
-      - name: Checkout repository
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
-        with:
-          persist-credentials: false
-      - name: Setup Windows Rust environment
-        uses: ./.github/actions/setup-windows-rust # zizmor: ignore[self-repository]
-        with:
-          install-forge: "true"
-      - name: Setup Cargo cache
-        uses: ./.github/actions/cargo-cache # zizmor: ignore[self-repository]
-        with:
-          shared-key: windows-release-package-test-${{ github.event_name == 'pull_request' && 'pr' || 'main' }}
-          fallback-keys: ${{ github.event_name == 'pull_request' && 'windows-release-package-test-main,windows-test-service-worker' || 'windows-test-service-worker' }}
-          enable-sccache: "false"
-          r2-bucket: ${{ secrets.KACHE_R2_BUCKET }}
-          r2-endpoint: ${{ secrets.KACHE_R2_ENDPOINT }}
-          r2-access-key-id: ${{ secrets.KACHE_R2_ACCESS_KEY_ID }}
-          r2-secret-access-key: ${{ secrets.KACHE_R2_SECRET_ACCESS_KEY }}
-      - name: Build installer test binary
-        shell: pwsh
-        run: |
-          $ErrorActionPreference = 'Stop'
-          $json = forge test --no-llvm-fallback --profile release-fast -p xtask --features package --lib --no-run --message-format=json
-          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          $packageTest = $json | Where-Object { $_.TrimStart().StartsWith('{') } | ForEach-Object { $_ | ConvertFrom-Json } | Where-Object {
-            $_.reason -eq 'compiler-artifact' -and $_.executable -and $_.profile.test -eq $true -and $_.target.name -eq 'xtask'
-          } | Select-Object -Last 1
-          if (-not $packageTest) { throw "The installer test binary was not produced." }
-          $tests = & $packageTest.executable --list
-          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          if (-not ($tests -match 'real_package_builds_msi_and_setup')) {
-            throw "The installer test binary does not carry the package test."
-          }
-          Copy-Item -LiteralPath $packageTest.executable -Destination package-test.exe
-      - name: Upload installer test binary
-        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
-        with:
-          name: package-test-binary
-          path: package-test.exe
-          if-no-files-found: error
-          retention-days: 1
-
-      - name: Save Cargo cache
-        if: success()
-        uses: ./.github/actions/cargo-cache-save # zizmor: ignore[self-repository]
-        with:
-          r2-bucket: ${{ secrets.KACHE_R2_BUCKET }}
-          r2-endpoint: ${{ secrets.KACHE_R2_ENDPOINT }}
-          r2-access-key-id: ${{ secrets.KACHE_R2_ACCESS_KEY_ID }}
-          r2-secret-access-key: ${{ secrets.KACHE_R2_SECRET_ACCESS_KEY }}
-      - name: Report sccache stats
-        if: always()
-        uses: ./.github/actions/sccache-stats # zizmor: ignore[self-repository]
-
-  package:
+  release:
+    needs: binaries
     name: Installer Package
-    needs: [changes, release_engine, release_app, release_setup, release_package_test]
-    if: always() && !cancelled()
-    runs-on: ${{ (needs.changes.result != 'success' || needs.changes.outputs.docs_only == 'true' || needs.changes.outputs.run_package != 'true' || needs.release_engine.result != 'success' || needs.release_app.result != 'success' || needs.release_setup.result != 'success' || needs.release_package_test.result != 'success') && 'ubuntu-latest' || 'windows-latest' }}
-    timeout-minutes: 20
+    runs-on: windows-latest
+    timeout-minutes: 7
     steps:
-      - name: Verify upstream prerequisites
-        shell: bash
-        env:
-          CHANGES_RESULT: ${{ needs.changes.result }}
-          DOCS_ONLY: ${{ needs.changes.outputs.docs_only }}
-          RUN_ENGINE: ${{ needs.changes.outputs.run_engine }}
-          RUN_PACKAGE: ${{ needs.changes.outputs.run_package }}
-          ENGINE_RESULT: ${{ needs.release_engine.result }}
-          APP_RESULT: ${{ needs.release_app.result }}
-          SETUP_RESULT: ${{ needs.release_setup.result }}
-          PACKAGE_TEST_RESULT: ${{ needs.release_package_test.result }}
-        run: |
-          set -euo pipefail
-          if [[ "$CHANGES_RESULT" != "success" ]]; then
-            echo "Change detection did not succeed."
-            exit 1
-          fi
-          if [[ "$DOCS_ONLY" == "true" ]]; then
-            echo "Packaging is not required for documentation-only changes."
-            exit 0
-          fi
-          if [[ "$RUN_ENGINE" == "true" && "$ENGINE_RESULT" != "success" ]]; then
-            echo "Engine release build did not succeed."
-            exit 1
-          fi
-          if [[ "$RUN_PACKAGE" != "true" ]]; then
-            echo "Packaging is not required for this change."
-            exit 0
-          fi
-          if [[ "$ENGINE_RESULT" != "success" || "$APP_RESULT" != "success" || "$SETUP_RESULT" != "success" ]]; then
-            echo "At least one release build job did not succeed."
-            exit 1
-          fi
-          if [[ "$PACKAGE_TEST_RESULT" != "success" ]]; then
-            echo "The installer package test build did not succeed."
-            exit 1
-          fi
-      - name: Checkout repository
-        if: needs.changes.result == 'success' && needs.changes.outputs.docs_only != 'true' && needs.changes.outputs.run_package == 'true'
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
           persist-credentials: false
-          sparse-checkout: |
-            assets/icons
-            crates/cairn-setup-bin
-            .github/actions/setup-wix
-      - name: Download release binaries
-        if: needs.changes.result == 'success' && needs.changes.outputs.docs_only != 'true' && needs.changes.outputs.run_package == 'true'
-        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
+          fetch-depth: 2
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
         with:
-          pattern: release-bin-*
-          path: release-bin
+          pattern: release-*
           merge-multiple: true
-      - name: Download installer test binary
-        if: needs.changes.result == 'success' && needs.changes.outputs.docs_only != 'true' && needs.changes.outputs.run_package == 'true'
-        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
-        with:
-          name: package-test-binary
-          path: package-test-bin
-      - name: Setup WiX Toolset
-        if: needs.changes.result == 'success' && needs.changes.outputs.docs_only != 'true' && needs.changes.outputs.run_package == 'true'
-        uses: ./.github/actions/setup-wix # zizmor: ignore[self-repository]
+          path: target/package-input
+      - uses: ./.github/actions/setup-wix # zizmor: ignore[self-repository]
         with:
           cache-save: "true"
-      - name: Build and validate the installer
-        if: needs.changes.result == 'success' && needs.changes.outputs.docs_only != 'true' && needs.changes.outputs.run_package == 'true'
-        shell: pwsh
+      - name: Package and verify the release
+        timeout-minutes: 2
         env:
-          CAIRN_BIN_DIR: ${{ github.workspace }}\release-bin
-          CAIRN_MSI_COMPRESSION: ${{ github.event_name == 'pull_request' && 'none' || '' }}
+          CAIRN_MSI_COMPRESSION: none
+        run: ./target/package-input/CairnXtask.exe ci-release --smoke --bin-dir target/package-input
+
+  system:
+    name: Domain & System Test Suite
+    needs: [changes, tests, desktop, bytecode, binaries, parity]
+    if: ${{ !cancelled() }}
+    runs-on: ubuntu-latest
+    permissions: {}
+    timeout-minutes: 1
+    steps:
+      - name: Require all planned suites, benchmarks and inventory checks
+        env:
+          DESKTOP: ${{ needs.changes.outputs.desktop != '[]' }}
+          RUST: ${{ needs.changes.outputs.rust }}
         run: |
-          $ErrorActionPreference = 'Stop'
-          $output = & "$env:GITHUB_WORKSPACE\package-test-bin\package-test.exe" package::tests::real_package_builds_msi_and_setup --ignored --nocapture --exact 2>&1
-          $output | Out-Host
-          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          $plainOutput = ($output -join "`n") -replace "`e\[[0-9;]*[a-zA-Z]", ""
-          if (-not ($plainOutput -match 'test result: ok\. 1 passed; 0 failed;')) {
-            throw "Expected exactly 1 passing installer packaging test."
-          }
+          test "${{ needs.changes.result }}" = success
+          if [[ "$DESKTOP" == true ]]; then
+            test "${{ needs.desktop.result }}" = success
+          fi
+          if [[ "$RUST" == true ]]; then
+            test "${{ needs.tests.result }}" = success
+            test "${{ needs.bytecode.result }}" = success
+            test "${{ needs.binaries.result }}" = success
+            if [[ "$GITHUB_EVENT_NAME" == pull_request ]]; then
+              test "${{ needs.parity.result }}" = success
+            fi
+          fi
+
+  parity:
+    name: Compare test identities
+    needs: [reference, tests]
+    runs-on: ubuntu-latest
+    timeout-minutes: 2
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+          fetch-depth: 2
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
+        with:
+          pattern: 'parity-*'
+          merge-multiple: true
+          path: target/reports
+      - name: Compare nextest and Forge JUnit
+        shell: pwsh
+        run: ./scripts/forge-validation.ps1

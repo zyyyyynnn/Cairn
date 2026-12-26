@@ -89,13 +89,7 @@ fn main() {
     }
     match env::var_os(nsh_bundle::DIRECTORY) {
         Some(dir) => embed_bundles(&PathBuf::from(dir), &out),
-        None => nsh_bundle::compile(
-            desktop,
-            &out,
-            ENTRIES,
-            &env::var_os("CARGO").expect("Cargo build script"),
-        )
-        .expect("build NSH bundles"),
+        None => nsh_bundle::compile(desktop, &out, ENTRIES).expect("build NSH bundles"),
     }
 }
 

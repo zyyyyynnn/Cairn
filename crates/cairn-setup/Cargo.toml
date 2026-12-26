@@ -13,6 +13,7 @@ doctest = false
 
 [features]
 default = []
+setup-preview = ["gui"]
 gui = [
     "dep:cairn-i18n",
     "dep:fluent-bundle",

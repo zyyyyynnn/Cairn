@@ -19,14 +19,12 @@ concurrency:
 
 env:
   CARGO_TERM_COLOR: always
-  CARGO_INCREMENTAL: "0"
-  CARGO_HTTP_MULTIPLEXING: "false"
 
 jobs:
   tag:
     name: Verify Release Tag
     runs-on: ubuntu-latest
-    timeout-minutes: 10
+    timeout-minutes: 7
     permissions:
       contents: read
     outputs:
@@ -96,231 +94,61 @@ jobs:
               fh.write(f"{delimiter}\n")
           PY
 
-  repo_gates:
-    name: Repository Gates
+  bytecode:
     needs: tag
-    runs-on: ubuntu-latest
-    timeout-minutes: 10
     permissions:
       contents: read
-    steps:
-      - name: Checkout release tag
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
-        with:
-          ref: ${{ needs.tag.outputs.tag }}
-          persist-credentials: false
-      - name: Install Rust toolchain
-        uses: ./.github/actions/setup-ubuntu-rust # zizmor: ignore[self-repository]
-      - name: Setup Cargo cache
-        uses: ./.github/actions/cargo-cache # zizmor: ignore[self-repository]
-        with:
-          shared-key: ubuntu-xtask
-          cache-workspace-crates: "true"
-          save-cache: "false"
-      - name: Run repository gates
-        run: cargo run -p xtask -- check
+    uses: ./.github/workflows/bytecode.yml # zizmor: ignore[self-repository]
+    with:
+      ref: ${{ needs.tag.outputs.tag }}
+    secrets: &store-secrets
+      FORGE_STORE_S3_BUCKET: ${{ secrets.FORGE_STORE_S3_BUCKET }}
+      FORGE_STORE_S3_ENDPOINT: ${{ secrets.FORGE_STORE_S3_ENDPOINT }}
+      FORGE_STORE_S3_ACCESS_KEY_ID: ${{ secrets.FORGE_STORE_S3_ACCESS_KEY_ID }}
+      FORGE_STORE_S3_SECRET_ACCESS_KEY: ${{ secrets.FORGE_STORE_S3_SECRET_ACCESS_KEY }}
+      FORGE_STORE_S3_SESSION_TOKEN: ${{ secrets.FORGE_STORE_S3_SESSION_TOKEN }}
 
-      - name: Save Cargo cache
-        if: success()
-        uses: ./.github/actions/cargo-cache-save # zizmor: ignore[self-repository]
-      - name: Report sccache stats
-        if: always()
-        uses: ./.github/actions/sccache-stats # zizmor: ignore[self-repository]
-
-  release_engine:
-    name: Release / Engine
+  binaries:
     needs: tag
-    runs-on: windows-latest
-    timeout-minutes: 30
     permissions:
       contents: read
-    steps:
-      - name: Checkout release tag
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
-        with:
-          ref: ${{ needs.tag.outputs.tag }}
-          persist-credentials: false
-      - name: Setup Windows Rust environment
-        uses: ./.github/actions/setup-windows-rust # zizmor: ignore[self-repository]
-        with:
-          install-forge: "true"
-      - name: Setup Cargo cache
-        uses: ./.github/actions/cargo-cache # zizmor: ignore[self-repository]
-        with:
-          shared-key: windows-release-engine-main
-          fallback-keys: windows-release-app-main
-          enable-sccache: "false"
-          save-cache: "false"
-          r2-bucket: ${{ secrets.KACHE_R2_BUCKET }}
-          r2-endpoint: ${{ secrets.KACHE_R2_ENDPOINT }}
-          r2-access-key-id: ${{ secrets.KACHE_R2_ACCESS_KEY_ID }}
-          r2-secret-access-key: ${{ secrets.KACHE_R2_SECRET_ACCESS_KEY }}
-      - name: Build engine release binaries
-        uses: ./.github/actions/build-release-binaries # zizmor: ignore[self-repository]
-        with:
-          group: engine
-
-      - name: Save Cargo cache
-        if: success()
-        uses: ./.github/actions/cargo-cache-save # zizmor: ignore[self-repository]
-        with:
-          r2-bucket: ${{ secrets.KACHE_R2_BUCKET }}
-          r2-endpoint: ${{ secrets.KACHE_R2_ENDPOINT }}
-          r2-access-key-id: ${{ secrets.KACHE_R2_ACCESS_KEY_ID }}
-          r2-secret-access-key: ${{ secrets.KACHE_R2_SECRET_ACCESS_KEY }}
-      - name: Report sccache stats
-        if: always()
-        uses: ./.github/actions/sccache-stats # zizmor: ignore[self-repository]
-
-  release_app:
-    name: Release / App
-    needs: tag
-    runs-on: windows-latest
-    timeout-minutes: 30
-    permissions:
-      contents: read
-    steps:
-      - name: Checkout release tag
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
-        with:
-          ref: ${{ needs.tag.outputs.tag }}
-          persist-credentials: false
-      - name: Setup Windows Rust environment
-        uses: ./.github/actions/setup-windows-rust # zizmor: ignore[self-repository]
-        with:
-          install-nsh: "true"
-          install-forge: "true"
-      - name: Setup Cargo cache
-        uses: ./.github/actions/cargo-cache # zizmor: ignore[self-repository]
-        with:
-          shared-key: windows-release-app-main
-          fallback-keys: windows-release-setup-main
-          enable-sccache: "false"
-          save-cache: "false"
-          r2-bucket: ${{ secrets.KACHE_R2_BUCKET }}
-          r2-endpoint: ${{ secrets.KACHE_R2_ENDPOINT }}
-          r2-access-key-id: ${{ secrets.KACHE_R2_ACCESS_KEY_ID }}
-          r2-secret-access-key: ${{ secrets.KACHE_R2_SECRET_ACCESS_KEY }}
-      - name: Build desktop application binary
-        uses: ./.github/actions/build-release-binaries # zizmor: ignore[self-repository]
-        with:
-          group: app
-
-      - name: Save Cargo cache
-        if: success()
-        uses: ./.github/actions/cargo-cache-save # zizmor: ignore[self-repository]
-        with:
-          r2-bucket: ${{ secrets.KACHE_R2_BUCKET }}
-          r2-endpoint: ${{ secrets.KACHE_R2_ENDPOINT }}
-          r2-access-key-id: ${{ secrets.KACHE_R2_ACCESS_KEY_ID }}
-          r2-secret-access-key: ${{ secrets.KACHE_R2_SECRET_ACCESS_KEY }}
-      - name: Report sccache stats
-        if: always()
-        uses: ./.github/actions/sccache-stats # zizmor: ignore[self-repository]
-
-  release_setup:
-    name: Release / Setup & Packager
-    needs: tag
-    runs-on: windows-latest
-    timeout-minutes: 30
-    permissions:
-      contents: read
-    steps:
-      - name: Checkout release tag
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
-        with:
-          ref: ${{ needs.tag.outputs.tag }}
-          persist-credentials: false
-      - name: Setup Windows Rust environment
-        uses: ./.github/actions/setup-windows-rust # zizmor: ignore[self-repository]
-        with:
-          install-nsh: "true"
-          install-forge: "true"
-      - name: Setup Cargo cache
-        uses: ./.github/actions/cargo-cache # zizmor: ignore[self-repository]
-        with:
-          shared-key: windows-release-setup-main
-          fallback-keys: windows-release-app-main
-          enable-sccache: "false"
-          save-cache: "false"
-          r2-bucket: ${{ secrets.KACHE_R2_BUCKET }}
-          r2-endpoint: ${{ secrets.KACHE_R2_ENDPOINT }}
-          r2-access-key-id: ${{ secrets.KACHE_R2_ACCESS_KEY_ID }}
-          r2-secret-access-key: ${{ secrets.KACHE_R2_SECRET_ACCESS_KEY }}
-      - name: Build maintenance executables
-        uses: ./.github/actions/build-release-binaries # zizmor: ignore[self-repository]
-        with:
-          group: setup
-      - name: Build packager
-        run: forge build --no-llvm-fallback --locked --release -p xtask --features package
-      - name: Upload packager binary
-        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
-        with:
-          name: release-packager-binary
-          path: target/release/CairnXtask.exe
-          if-no-files-found: error
-          retention-days: 1
-
-      - name: Save Cargo cache
-        if: success()
-        uses: ./.github/actions/cargo-cache-save # zizmor: ignore[self-repository]
-        with:
-          r2-bucket: ${{ secrets.KACHE_R2_BUCKET }}
-          r2-endpoint: ${{ secrets.KACHE_R2_ENDPOINT }}
-          r2-access-key-id: ${{ secrets.KACHE_R2_ACCESS_KEY_ID }}
-          r2-secret-access-key: ${{ secrets.KACHE_R2_SECRET_ACCESS_KEY }}
-      - name: Report sccache stats
-        if: always()
-        uses: ./.github/actions/sccache-stats # zizmor: ignore[self-repository]
+      actions: read
+    uses: ./.github/workflows/binaries.yml # zizmor: ignore[self-repository]
+    with:
+      ref: ${{ needs.tag.outputs.tag }}
+    secrets: *store-secrets
 
   package-and-publish:
     name: Package and Publish Release
-    needs: [tag, repo_gates, release_engine, release_app, release_setup]
+    needs: [tag, bytecode, binaries]
     runs-on: windows-latest
-    timeout-minutes: 20
+    environment: forge-publish
+    timeout-minutes: 7
     permissions:
       contents: write
     steps:
-      - name: Checkout release tag
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
           ref: ${{ needs.tag.outputs.tag }}
           persist-credentials: false
-
-      - name: Download release binaries
-        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
-        with:
-          pattern: release-bin-*
-          path: release-bin
-          merge-multiple: true
-
-      - name: Download packager binary
-        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
-        with:
-          name: release-packager-binary
-          path: packager-bin
-
-      - name: Setup WiX Toolset
-        uses: ./.github/actions/setup-wix # zizmor: ignore[self-repository]
-        with:
-          cache-save: "false"
-
-      - name: Setup Windows Rust environment (NSH)
-        uses: ./.github/actions/setup-windows-rust # zizmor: ignore[self-repository]
+      - uses: ./.github/actions/setup-windows-rust # zizmor: ignore[self-repository]
         with:
           install-nsh: "true"
-
-      - name: Package Windows installer
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
+        with:
+          pattern: release-*
+          merge-multiple: true
+          path: target/package-input
+      - uses: ./.github/actions/setup-wix # zizmor: ignore[self-repository]
+        with:
+          cache-save: "false"
+      - name: Build and verify release
         shell: pwsh
+        timeout-minutes: 2
         env:
-          CAIRN_BIN_DIR: ${{ github.workspace }}\release-bin
           GITHUB_REF_TYPE: tag
           GITHUB_REF_NAME: ${{ needs.tag.outputs.tag }}
-        run: |
-          $ErrorActionPreference = 'Stop'
-          & "$env:GITHUB_WORKSPACE\packager-bin\CairnXtask.exe" package
-          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-
+        run: ./target/package-input/CairnXtask.exe ci-release --smoke --bin-dir target/package-input
       - name: Prepare NSH update keys
         shell: pwsh
         env:

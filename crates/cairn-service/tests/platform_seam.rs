@@ -28,42 +28,13 @@ use std::time::Duration;
 use tempfile::tempdir;
 
 fn cairn_worker_exe() -> PathBuf {
-    let profile = if cfg!(debug_assertions) {
-        "debug"
-    } else {
-        "release"
-    };
-    let name = if cfg!(windows) {
-        "CairnWorker.exe"
-    } else {
-        "CairnWorker"
-    };
-    let target = std::env::var_os("CARGO_TARGET_DIR").map_or_else(
-        || {
-            std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
-                .parent()
-                .and_then(std::path::Path::parent)
-                .expect("workspace root")
-                .join("target")
-        },
-        PathBuf::from,
-    );
-    let candidate = target.join(profile).join(name);
-    if candidate.is_file() {
-        return candidate;
-    }
-    if let Ok(exe) = std::env::current_exe() {
-        for ancestor in exe.ancestors().skip(1) {
-            let fallback = ancestor.join(name);
-            if fallback.is_file() {
-                return fallback;
-            }
-        }
-    }
-    panic!(
-        "CairnWorker executable must exist at {} (build cairn-worker first)",
-        candidate.display()
-    );
+    let exe = std::env::current_exe().expect("resolve service test executable");
+    let worker = format!("CairnWorker{}", std::env::consts::EXE_SUFFIX);
+    exe.ancestors()
+        .skip(1)
+        .map(|dir| dir.join(&worker))
+        .find(|file| file.is_file())
+        .expect("build CairnWorker alongside the service tests")
 }
 
 fn minimal_png_bytes(width: u32, height: u32) -> Vec<u8> {

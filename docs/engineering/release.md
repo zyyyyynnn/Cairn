@@ -14,10 +14,10 @@
 GitHub Release 上传以上全部产物（`dist/` 另含 `cairn.ico`、`cairn-64.png` 与生成的 WiX 源码 `cairn.wxs`）。
 
 ```powershell
-cargo run -p xtask --features package -- package
+./scripts/xtask.ps1 ci-release --smoke
 ```
 
-- 需将匹配版本的 `nsh.exe` 加入 `PATH`（见 [frontend.md](frontend.md)）；默认输出 `dist/`，`CAIRN_MSI_COMPRESSION`（`none`/`low`/`medium`/`high`/`mszip`）可覆盖压缩级别（PR 预检用 `none`）。
+- 需将匹配版本的 `nsh.exe` 加入 `PATH`（见 [frontend.md](frontend.md)）；默认输出 `dist/`，`CAIRN_MSI_COMPRESSION`（`none`/`low`/`medium`/`high`/`mszip`）可覆盖压缩级别。
 - 流程：`xtask package` 生成 `cairn.wxs` → `mt.exe` 注入 `installer.manifest` → WiX v7 构建 MSI → 追加载荷至 `CairnSetup.exe` → 写出 `SHA256SUMS.txt`；`release.yml` 再执行 `nsh publish` 签 OTA 包、`nsh update-manifest` 写出 `latest.json` 与签名并上传。打包任一步失败保留上次成功产物。
 
 ## 2. 安装模式与更新
@@ -33,7 +33,7 @@ cargo run -p xtask --features package -- package
 
 ## 3. 发布门禁与自动化工作流
 
-发布前须全部通过 `cargo xtask verify`、`cargo doc`、`cargo deny check` 与 `bench-query --check`（见 [testing.md](testing.md)）。
+发布前须全部通过 `./scripts/xtask.ps1 verify`、`./scripts/xtask.ps1 ci-verify quality`、`cargo deny check` 与 `bench-query --check`（见 [testing.md](testing.md)）。
 
 | 工作流 | 触发事件 | 职责 |
 | --- | --- | --- |
@@ -41,19 +41,17 @@ cargo run -p xtask --features package -- package
 | [release-coordinator.yml](../../.github/workflows/release-coordinator.yml) | 主线触及 `CHANGELOG.md` / `Cargo.toml`、`workflow_dispatch` | 维护发版 PR（分支 `release/prepare`）与注解 Tag 推送。 |
 | [release.yml](../../.github/workflows/release.yml) | `v*.*.*` Tag `push`、`workflow_dispatch` | 校验 Tag 一致性、发布构建并上传 Release 产物（含签名清单与 OTA 包）。 |
 | [ota.yml](../../.github/workflows/ota.yml) | `workflow_dispatch` | 对既有 stable Release 发布 OTA 包与签名清单（门禁见 §2）。 |
-| [cache-gc.yml](../../.github/workflows/cache-gc.yml) | 每日定时、`workflow_dispatch` | 保活 R2 槽位、按最后修改时间回收 `sccache` 并清理已关闭 PR 缓存。 |
+| [cache-gc.yml](../../.github/workflows/cache-gc.yml) | 每日定时、`workflow_dispatch` | 按全桶预算回收 Forge 缓存并清理已关闭 PR 缓存。 |
 | [mutants.yml](../../.github/workflows/mutants.yml) | `workflow_dispatch` | 按需变异测试。 |
-| [forge.yml](../../.github/workflows/forge.yml) | 影响 Rust/Forge 构建或测试清单的 `pull_request`、`workflow_dispatch` | 验证开发命令、完整发布构建及[测试清单一致性](testing.md)。 |
+| [forge.yml](../../.github/workflows/forge.yml) | 由 PR 工作流调用 | 验证开发命令及[测试清单一致性](testing.md)。 |
 
-CI 在同一作业中[构建安装器、Guard 和卸载器](../../.github/actions/build-release-binaries/action.yml)。PR 预检关闭 LTO 并降低发布构建的优化等级，手动运行保留完整优化。Forge 共享存储仅在作业内复用。
+[CI](../../.github/workflows/ci.yml) 和标签发布共享[二进制构建](../../.github/workflows/binaries.yml)。引擎、桌面程序和界面字节码并行生成。桌面编译与静态检查只消费同次运行发布的字节码，绑定检查复用生成字节码的工作目录。引擎构建同时产出查询基准和打包工具。安装包作业使用同次运行的工具与程序，验证 WiX 数据库、安装载荷和权限。本地 `ci-release --smoke` 可一次构建和验证 7 个程序，检查版本资源、CLI、Worker 提取和 MSI 内容。
 
-桌面 UI 测试和绑定检查分别缓存 NSH 宿主，前者保留运行器构建产物，后者保留类型检查产物。仅改界面源码时，两项检查照常执行并复用原生缓存。
+本地、CI 和预热共用 `./scripts/xtask.ps1`。Forge 将编译器绝对路径计入缓存键。预装 stable 与 `rust-toolchain.toml` 锁定版本一致时统一使用 stable 目录，其余情况使用锁定版本目录。
 
-Windows 作业用[预编译工具](../../tools/xtask/README.md)并行恢复 Cargo 元数据和 crate 分片。缓存仅在构建成功后写入。非主线分支手动运行 CI 时只读访问 R2。
+构建和测试的 xtask 引导与业务编译共享 Forge store，并按需裁剪 `xtask` 特性以压缩引导耗时；正式与 CI 发布构建统一使用 `lto = false` 与 `FORGE_LTO=0` 的单图谱。CI 在 R2 L2（`FORGE_STORE_S3_*`）之前分层叠加由 `main` 经 `forge store gc` 限容写回的 L1 Actions Cache（含 `FORGE_STORE` 与 Cargo registry）；PR 严格只读两层缓存，main 和发布标签使用受保护环境的读写凭据。手动预热由 main 执行 `cache warm` 并刷新对应 L1 谱系，按引导完成后的远端命中与写入增量验收。用 `cache configure` 检查远端访问，`cache status` 查看用量。
 
-GC 仅续期登记的目标缓存。对同名且依赖锁、编译配置和目标目录匹配的两份缓存，优先续期 main 副本，PR 副本保留至生命周期到期。
-
-sccache 启动前按全桶用量决定是否允许写入。达到 8 GB 或清单读取失败时只读，已启动的并发作业仍可继续写入。每日 GC 先清理超过 14 天的编译缓存，再从最早修改的对象开始回收到全桶 7.5 GB。`ci-cache/` 与其他对象占用预算，仅 `sccache/` 参与容量淘汰。
+每日维护任务负责删除。全桶达到 8 GB 时，按最后修改时间从早到晚回收 `forge/` 对象，目标为 7.5 GB；同时清理已关闭 PR 缓存，并将 `main` 各 L1 谱系收敛保留最近两代。用 `cache gc --remote --dry-run` 预览回收范围。
 
 ### 发布协调状态机
 

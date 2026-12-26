@@ -3,8 +3,9 @@
 // SPDX-License-Identifier: Apache-2.0
 
 use super::env::{Runtime, format_mib, now_ms};
+use super::profile::SOURCE_SCOPE;
 use super::restore::{ExtractError, extract_r2_archive, is_verified};
-use super::store::ObjectStore;
+use super::store::{ObjectHead, ObjectStore};
 use crate::cache::CacheKeys;
 use std::fs;
 use std::path::Path;
@@ -30,7 +31,6 @@ struct SourceCandidate {
     tier: &'static str,
     keys: [String; 3],
     sizes: [u64; 3],
-    lock_hash: String,
     bytes: u64,
     saved_at: u64,
 }
@@ -62,6 +62,13 @@ fn extract_source_shards(
         result.map_err(|error| error.to_string())?;
     }
     Ok(())
+}
+
+pub(crate) fn complete_source_lock(head: &ObjectHead) -> Option<&str> {
+    if !is_verified(head) || head.meta_value("source-scope") != Some(SOURCE_SCOPE) {
+        return None;
+    }
+    head.meta_value("lock-hash").filter(|lock| !lock.is_empty())
 }
 
 pub(crate) fn restore_sources(
@@ -115,11 +122,13 @@ pub(crate) fn restore_sources(
             tier,
             keys: shard_keys.clone(),
             sizes: [heads[0].size, heads[1].size, heads[2].size],
-            lock_hash: locks[0].clone(),
             bytes,
             saved_at,
         };
-        if candidate.lock_hash != lock_hash {
+        if !heads
+            .iter()
+            .all(|head| complete_source_lock(head) == Some(lock_hash))
+        {
             fallbacks.push(candidate);
             continue;
         }
