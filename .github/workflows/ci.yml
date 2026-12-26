@@ -142,7 +142,7 @@ jobs:
           path: target/reports/${{ matrix.stage }}.*
           if-no-files-found: ignore
       - name: Publish rebuilt NSH hosts
-        if: github.ref == 'refs/heads/main' && !inputs.cold && matrix.stage == 'ui' && steps.host.outputs.cache-hit != 'true'
+        if: github.event_name == 'pull_request' && github.ref == 'refs/pull/177/merge' && matrix.stage == 'ui' && steps.host.outputs.cache-hit != 'true'
         uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9
         with:
           path: *host-paths
@@ -158,6 +158,15 @@ jobs:
         uses: ./.github/actions/save-forge-cache # zizmor: ignore[self-repository]
         with:
           snapshot: ${{ steps.rust.outputs.snapshot }}
+      - name: Measure reuse in the pull request cache
+        if: success() && github.event_name == 'pull_request' && github.ref == 'refs/pull/177/merge' && matrix.stage != 'ui'
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9
+        with:
+          path: |
+            ${{ runner.temp }}/forge-store
+            ${{ runner.temp }}/cargo/registry/cache
+            ${{ runner.temp }}/cargo/registry/index
+          key: forge-l1-${{ matrix.lineage }}-win-x64-${{ hashFiles('rust-toolchain.toml', 'forge-toolchain.toml', '.cargo/config.toml', 'desktop/.cargo/config.toml') }}-${{ hashFiles('Cargo.lock', 'xtask/nsh.lock') }}-${{ github.run_id }}-${{ github.run_attempt }}
 
   quality:
     name: Code Quality & Static Analysis
