@@ -3,7 +3,7 @@
 // SPDX-License-Identifier: Apache-2.0
 
 use crate::run;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::sync::mpsc::{self, Receiver, RecvTimeoutError};
 use std::time::Duration;
@@ -69,7 +69,47 @@ pub(super) fn receive(dir: &Path, name: &str, cancelled: Receiver<()>) -> Result
     }
 }
 
-pub(super) fn stage_programs(source: &Path, input: &Path) -> Result<(), String> {
+pub(super) fn prepare_installer(
+    workspace: &Path,
+    programs: &Path,
+    engine: &str,
+    compile: impl FnOnce() -> Result<(), String>,
+) -> Result<(), String> {
+    let runner = env::var_os("RUNNER_TEMP").ok_or("missing runner temporary directory")?;
+    let stage = PathBuf::from(runner).join("cairn-installer");
+    let input = stage.join("programs");
+    let wix = std::thread::scope(|scope| {
+        let wix = scope.spawn(|| install_wix(workspace, &stage));
+        prepare_while(|cancelled| receive(&input, engine, cancelled), compile)?;
+        wix.join().map_err(|_| "WiX installer thread panicked")?
+    })?;
+    stage_programs(programs, &input)?;
+    super::output("package-input", &input.display().to_string())?;
+    super::output("wix", &wix.display().to_string())
+}
+
+fn install_wix(workspace: &Path, stage: &Path) -> Result<PathBuf, String> {
+    let tools = stage.join("tools");
+    let mut cmd = Command::new("pwsh");
+    cmd.current_dir(workspace)
+        .args([
+            "-NoProfile",
+            "-File",
+            "scripts/install-wix.ps1",
+            "-ToolsDir",
+        ])
+        .arg(&tools)
+        .env_remove("CAIRN_ARTIFACT_TOKEN");
+    for (key, _) in env::vars_os() {
+        if key.to_string_lossy().starts_with("FORGE_STORE_S3_") {
+            cmd.env_remove(key);
+        }
+    }
+    run(&mut cmd)?;
+    Ok(tools.join("wix/wix.exe"))
+}
+
+fn stage_programs(source: &Path, input: &Path) -> Result<(), String> {
     for entry in fs::read_dir(source).map_err(|err| err.to_string())? {
         let entry = entry.map_err(|err| err.to_string())?;
         let program = entry.path();

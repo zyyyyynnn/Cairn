@@ -319,52 +319,18 @@ pub(crate) fn compile_binaries(workspace: &Path, group: Option<Binaries>) -> Res
 }
 
 pub(crate) fn build(workspace: &Path, group: Option<Binaries>) -> Result<(), String> {
-    let target = xtask::target_dir(workspace);
-    let dir = target.join("release");
+    let dir = xtask::target_dir(workspace).join("release");
     let compile = || compile_binaries(workspace, group);
-    if let (Some(Binaries::Desktop), Some(name)) = (
-        group,
-        env::var("CAIRN_ENGINE_ARTIFACT")
-            .ok()
-            .filter(|name| !name.is_empty()),
-    ) {
-        let input = target.join("package-input");
-        std::thread::scope(|scope| {
-            let wix = scope.spawn(|| install_wix(workspace, &target));
-            artifacts::prepare_while(
-                |cancelled| artifacts::receive(&input, &name, cancelled),
-                compile,
-            )?;
-            wix.join().map_err(|_| "WiX installer thread panicked")?
-        })?;
-        artifacts::stage_programs(&dir, &input)?;
-        output("package-input", &input.display().to_string())?;
+    let engine = env::var("CAIRN_ENGINE_ARTIFACT")
+        .ok()
+        .filter(|name| !name.is_empty());
+    if let (Some(Binaries::Desktop), Some(name)) = (group, engine) {
+        artifacts::prepare_installer(workspace, &dir, &name, compile)?;
     } else {
         compile()?;
     }
     report_store(workspace)?;
     output("directory", &dir.display().to_string())
-}
-
-fn install_wix(workspace: &Path, target: &Path) -> Result<(), String> {
-    let tools = target.join("tools");
-    let mut cmd = Command::new("pwsh");
-    cmd.current_dir(workspace)
-        .args([
-            "-NoProfile",
-            "-File",
-            "scripts/install-wix.ps1",
-            "-ToolsDir",
-        ])
-        .arg(&tools)
-        .env_remove("CAIRN_ARTIFACT_TOKEN");
-    for (key, _) in env::vars_os() {
-        if key.to_string_lossy().starts_with("FORGE_STORE_S3_") {
-            cmd.env_remove(key);
-        }
-    }
-    run(&mut cmd)?;
-    output("wix", &tools.join("wix/wix.exe").display().to_string())
 }
 
 fn output(name: &str, value: &str) -> Result<(), String> {
