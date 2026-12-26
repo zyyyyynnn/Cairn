@@ -10,7 +10,7 @@ use std::path::{Path, PathBuf};
 
 const REQUIRED: &[&str] = &[
     "README.md",
-    "README.en.md",
+    "README.zh-CN.md",
     "CONTRIBUTING.md",
     "SECURITY.md",
     "CODE_OF_CONDUCT.md",
