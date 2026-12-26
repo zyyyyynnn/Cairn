@@ -70,4 +70,4 @@ jobs:
         with:
           cache-prefix: ${{ steps.rust.outputs.cache-prefix }}
           restored-inventory: ${{ steps.rust.outputs.restored-inventory }}
-          max-size: ${{ matrix.group == 'desktop' && '2200M' || '1100M' }}
+          max-size: ${{ steps.rust.outputs.max-size }}

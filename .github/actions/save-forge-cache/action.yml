@@ -11,8 +11,7 @@ inputs:
     required: false
   max-size:
     description: Maximum local Forge store size before saving (passed to forge store gc --max-size)
-    required: false
-    default: "1200M"
+    required: true
 
 runs:
   using: "composite"

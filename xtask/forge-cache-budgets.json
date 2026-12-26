@@ -1,0 +1,10 @@
+{
+  "dev-ui": "3900M",
+  "dev-bytecode": "2500M",
+  "dev-desktop": "1800M",
+  "dev-engine": "1500M",
+  "quality-desktop": "1500M",
+  "quality-engine": "1000M",
+  "release-desktop": "2200M",
+  "release-engine": "1100M"
+}

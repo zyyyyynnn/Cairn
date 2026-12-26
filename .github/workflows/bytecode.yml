@@ -65,4 +65,4 @@ jobs:
         with:
           cache-prefix: ${{ steps.rust.outputs.cache-prefix }}
           restored-inventory: ${{ steps.rust.outputs.restored-inventory }}
-          max-size: 2500M
+          max-size: ${{ steps.rust.outputs.max-size }}
