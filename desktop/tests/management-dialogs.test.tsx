@@ -26,7 +26,10 @@ test("the folder toolbar keeps its actions aligned", async () => {
   expect(path.x).toBe(app.layout("id:folder-source-1")!.x + 32);
   expect(picker.x + picker.width).toBeLessThan(path.x);
   expect(add.x + add.width / 2).toBe(remove.x + remove.width / 2);
-  expect(app.enabled("id:folder-add")).toBe(false);
+  expect(app.enabled("id:folder-add")).toBe(true);
+  await app.press("id:folder-add");
+  await app.waitFor("输入路径或选择要索引的文件夹");
+  expect(app.accessibility("id:folder-path")?.description).toBe("输入路径或选择要索引的文件夹");
 });
 
 test("long folder sources keep two lines and a rename shares the journal row grid", async () => {

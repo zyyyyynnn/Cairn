@@ -245,7 +245,7 @@ function Dismiss(props: { label: string; id: string; queue: ToastControls["queue
     boxShadow: props.stacked ? "none" : "0 1px 5px rgba(0,0,0,0.10)" }}>
     <View role="button" testID={"toast-close-" + props.id} accessibilityLabel={props.label} focusable={props.enabled}
       hitSlop={3} onPress={() => props.queue.dismiss(props.id)} hoverStyle={feedback.hoverStyle()}
-      focusVisibleStyle={feedback.hoverStyle()} activeStyle={feedback.press("ghost").activeStyle}
+      focusVisibleStyle={feedback.focusRing()} activeStyle={feedback.press("ghost").activeStyle}
       class="items-center justify-center" style={{ width: size(), height: size(), borderRadius: size() / 2 }}>
       <Icon icon={X} size={props.stacked ? 13 : 15} class="text-muted-foreground" />
       <ProgressRing size={size()} fraction={reduceMotion() ? 0 : props.queue.progress(props.id)} />
@@ -323,7 +323,7 @@ function Notice(props: ToastControls & { entry: NoticeEntry; front: boolean; inc
           <If when={action()}>{button =>
             <View role="button" testID={"toast-action-" + id} focusable={interactive()} accessibilityLabel={button().label}
               class="items-center justify-center px-2 rounded" style={{ minHeight: 28, flexShrink: 0 }}
-              hoverStyle={feedback.hoverStyle()} focusVisibleStyle={feedback.hoverStyle()} activeStyle={feedback.press("ghost").activeStyle}
+              hoverStyle={feedback.hoverStyle()} focusVisibleStyle={feedback.focusRing()} activeStyle={feedback.press("ghost").activeStyle}
               onPress={() => { if (interactive()) queue.invoke(id); }}>
               <Text class="text-foreground" style={{ fontSize: 13 }}>{button().label}</Text>
             </View>}</If>

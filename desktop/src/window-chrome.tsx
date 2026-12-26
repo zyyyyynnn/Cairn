@@ -70,7 +70,7 @@ export function WindowChrome(props: {
         selectedPanel = null;
       }}>
         <MenuTrigger>
-          <View ref={node => { trigger = node; }} testID="brand-menu" focusVisibleStyle={feedback.hoverStyle()} accessibilityLabel={props.label("menu_settings")} role="button"
+          <View ref={node => { trigger = node; }} testID="brand-menu" focusVisibleStyle={feedback.focusRing()} accessibilityLabel={props.label("menu_settings")} role="button"
             accessibilityState={{ expanded: props.menuOpen }}
             hoverStyle={feedback.hoverStyle()} activeStyle={feedback.press("ghost").activeStyle}
             class="flex-row items-center gap-1 rounded px-2" style={{ height: shellLayout.titleButtonSize }}>

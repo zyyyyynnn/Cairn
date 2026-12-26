@@ -37,6 +37,13 @@ export function focusRingClass(
 ): string {
   const ring = activeRing(o?.values);
   const tone = o?.tone ?? "ring";
+  if (ring.style === "underline") {
+    const ink = tone === "destructive" ? colors.destructive
+      : tone === "primary-ink" ? colors.primaryInk
+      : colors.ring;
+    const line = `shadow-[${arbitraryValue(`inset 0 -${ring.width}px 0 ${ink}`)}]`;
+    return o?.rest ? `shadow-none ${state}:${line}` : `${state}:${line}`;
+  }
   const offset = ringOffset(ring, o);
   const focusOffset = ring.style === "double" ? offset + RING_SEPARATOR : offset;
   const prefix = o?.rest ? "" : `${state}:`;

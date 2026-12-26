@@ -360,7 +360,6 @@ function buttonStyles(variant: Live<ButtonVariant> = "secondary", o?: ButtonLook
     },
     get focusVisibleStyle(): ViewStyle {
       const variant = v();
-      if (variant === "ghost") return feedback.hoverStyle();
       const ink = variant === "destructive" ? colors.destructive
         : filled(variant) ? colors.primaryForeground : undefined;
       return feedback.focusRing({ ink });
@@ -477,7 +476,9 @@ function iconButtonStyles(o: IconButtonLookOptions = {}) {
       return pressStretchOwnsPress() ? withoutPressTransform(style) : style;
     },
     get focusVisibleStyle(): ViewStyle {
-      return this.hoverStyle ?? {};
+      return feedback.focusRing({
+        ink: destructive() ? colors.destructive : undefined,
+      });
     },
     get disabledClass(): string {
       const disabled = feedback.disabled;

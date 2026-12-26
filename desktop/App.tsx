@@ -318,7 +318,7 @@ function SearchWindow(preferences: WindowPreferences, desktop: ReturnType<typeof
             return <ToggleButton testID={"match-" + item().key} selected={selected()} accessibilityLabel={name()}
               tooltip={tooltipBubble(name(), { shortcut: item().shortcut })} onPress={() => toggleMatch(item().flag)}
               class="items-center justify-center rounded"
-              focusVisibleStyle={selected() ? feedback.focusRing({ ink: colors.primaryForeground }) : feedback.hoverStyle()}
+              focusVisibleStyle={feedback.focusRing(selected() ? { ink: colors.primaryForeground } : undefined)}
               style={{ width: metrics().row, height: metrics().control, borderWidth: 1, borderColor: "transparent" }} hoverStyle={selected() ? undefined : feedback.hoverStyle()}
               activeStyle={selected() ? undefined : feedback.press("ghost").activeStyle}
               selectedStyle={{ backgroundColor: colors.primary }}>
