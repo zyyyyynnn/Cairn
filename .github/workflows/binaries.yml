@@ -88,7 +88,7 @@ jobs:
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
           "verified=true" >> $env:GITHUB_OUTPUT
       - name: Save Forge L1 cache
-        if: success() && (github.ref == 'refs/heads/main' || (github.event_name == 'pull_request' && github.repository == 'zyyyyynnn/Cairn' && github.ref == 'refs/pull/167/merge'))
+        if: success() && github.ref == 'refs/heads/main'
         uses: ./.github/actions/save-forge-cache # zizmor: ignore[self-repository]
         with:
           cache-prefix: ${{ steps.rust.outputs.cache-prefix }}
