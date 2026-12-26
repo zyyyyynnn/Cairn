@@ -28,8 +28,8 @@
 <br>
 
 <picture>
-  <source media="(prefers-color-scheme: dark)" srcset="docs/assets/showcase-dark.webp">
-  <img alt="Cairn 桌面端主窗口" src="docs/assets/showcase-light.webp" width="960">
+  <source media="(prefers-color-scheme: dark)" srcset="docs/assets/showcase-zh-dark.webp">
+  <img alt="Cairn 桌面端主窗口" src="docs/assets/showcase-zh-light.webp" width="960">
 </picture>
 
 </div>
