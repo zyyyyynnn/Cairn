@@ -54,7 +54,7 @@ export interface DocumentTab {
   forward(): void;
 }
 
-/** Tab strip geometry: slot layout, overflow, scroll offsets and the panel corner they produce. */
+/** The active tab's visible left edge determines the panel's top-left corner. */
 export function createTabStrip(inputs: {
   tabs: () => readonly DocumentTab[];
   active: () => DocumentTab;

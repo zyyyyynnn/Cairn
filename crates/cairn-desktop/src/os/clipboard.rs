@@ -2,8 +2,6 @@
 // Copyright (c) 2026 Cairn Contributors
 // SPDX-License-Identifier: Apache-2.0
 
-//! Clipboard text read/write over the Win32 clipboard.
-
 use super::log_failed;
 
 #[cfg(windows)]

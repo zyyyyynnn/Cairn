@@ -11,8 +11,6 @@
 
 ## 2. 依赖锁定与源码边界
 
-具体版本号、提交哈希与校验值以各自锁文件为单一事实来源，维护时须遵守以下约束：
-
 - **NSH 升级**需要对齐 Rust 依赖与 [Windows 工具安装脚本](../../scripts/install-windows-tools.ps1) 中的 CLI。升级 NSH 时须复核 Windows 明暗主题下的[图标着色](https://github.com/longbridge/nsh/pull/5077)与 [Canvas 着色](https://github.com/longbridge/nsh/pull/5078)。
 - 应用自行维护 [shadcn-nsh 派生组件](../../desktop/components/NOTICE)，[来源锁](../../desktop/nsh-ui.json)记录上游版本。本地 [nsh-icon](../../desktop/ext/nsh-icon/LICENSE) 与工作区共用 `nsh-core`，按需收录 [Lucide 图标](../../desktop/lib/icons.LICENSE)。
 - **主题合并层**：运行时主题按基础层（`desktop/lib/ui/base.ts`）+ WinUI 预设 + 产品覆盖（`desktop/theme.json`）三层合并。

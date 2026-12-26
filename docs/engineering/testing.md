@@ -5,24 +5,13 @@
 | 命令 | 用途 |
 | --- | --- |
 | `./scripts/xtask.ps1 verify` | 检查格式、仓库门禁和 Clippy。全量验证与 CI 共用引擎和桌面测试、查询基准及绑定检查。 |
-| `./scripts/xtask.ps1 test-desktop` | 默认运行模型测试和无窗口夹具。分层命令见[桌面验证](frontend.md)。 |
-| `./scripts/xtask.ps1 check` | 运行全部 8 项轻量门禁（`--fail-fast` 首错即停；`--docs-only` 仅文档相关门禁）。 |
+| `./scripts/xtask.ps1 test-desktop` | [桌面测试分层与命令](frontend.md)。 |
+| `./scripts/xtask.ps1 check` | 运行仓库门禁。`--fail-fast` 首错即停，`--docs-only` 用于纯文档变更。 |
 | `forge doc --locked --no-llvm-fallback --workspace --all-features --no-deps` | `RUSTDOCFLAGS=-D warnings` 零警告。 |
 | `cargo deny check` | 按 `x86_64-pc-windows-msvc` 校验许可证与漏洞（例外见 [deny.toml](../../deny.toml)）。 |
 | `./scripts/xtask.ps1 bench-query --check` | 内存与查询延迟回归门禁（口径见 [performance.md](performance.md)）。 |
 
-### `xtask check` 8 项门禁
-
-| 顺序 | 门禁 | 约束 |
-| --- | --- | --- |
-| 1 | `check-i18n` | `zh-CN`/`en-US` `.ftl` 键与插值变量 100% 对齐。 |
-| 2 | `check-size` | 单 Rust 文件总行数 ≤ 2000，生产代码 ≤ 1000。 |
-| 3 | `check-tests` | 拦截静默跳过、裸 `is_err()`、非虚拟时钟 `sleep`、无兜底条件断言与多余集成测试入口。 |
-| 4 | `check-comments` | 强制许可证头；注释仅允许模块/公开 API 文档、邻接 `unsafe` 的 `SAFETY:` 与经验证决策链接（见 [comment_check.rs](../../xtask/src/comment_check.rs)）。 |
-| 5 | `check-docs` | 校验必需文档存在、相对链接有效，以及错误码表与 [ipc-security.md](ipc-security.md) 一致。 |
-| 6 | `check-hygiene` | 校验 `[workspace.lints]`、`#![forbid(unsafe_code)]` 清单、解析依赖隔离、反抑制 lint、`#[ignore]` 台账同步与文案符号。 |
-| 7 | `version` | 校验产品版本唯一来源 `desktop/nsh.json`、私有包版本、updater 身份一致性、MSI 数字格式与 [release.md](release.md) 路径有效。 |
-| 8 | `check-changelog` | 校验 `CHANGELOG.md` 结构、分类顺序、无 `#<num>` 引用及有效发布版本/日期。 |
+提交前执行 `check`。失败时按报告中的重跑命令定位，修改后再运行完整检查。门禁范围以[检查定义](../../xtask/src/main.rs)为准。调整协议、版本或忽略用例时，同步核对[错误码](ipc-security.md)、[版本来源](release.md)和本文的真机测试登记。
 
 ### Forge 构建与验证
 
@@ -85,17 +74,17 @@ git diff origin/main --output=scratch/changes.diff
 仅真机出现的差异（权限、SCM、UAC、DPI、真实 IME）走人工验证；提权脚本集中一次 UAC 并在结束时恢复服务与临时文件：
 
 - **热键、托盘与自启**：`Ctrl+Alt+Space` 呼出/隐藏（被占用启动提示一次）；关闭到托盘工作集回落，退出客户端服务仍响应；`--autostart` 隐藏启动并可恢复查询。
-- **权限与事务**：开启属性索引后用 `CairnCli "probe dimensions:<宽>x<高>"` 验 USN 增量重抽；提权运行 `cargo test -p cairn-service a_secure_write_replaces_only_restricted_contents_and_leaves_no_temporary` 验 `service.toml` ACL；独立目录验证安装/升级/卸载、应用内更新 UAC 与回收站批量操作。
+- **权限与事务**：开启属性索引后用 `CairnCli "probe dimensions:<宽>x<高>"` 验 USN 增量重抽；提权运行 `forge test --locked --no-llvm-fallback -p cairn-service a_secure_write_replaces_only_restricted_contents_and_leaves_no_temporary` 验 `service.toml` ACL；独立目录验证安装/升级/卸载、应用内更新 UAC 与回收站批量操作。
 - **中文 IME**（微软拼音、搜狗拼音、微信输入法，覆盖 `1.0×`–`2.0×` 与多屏）：长拼音选词零丢字/零重复、组字期 Backspace/方向/数字键稳定、候选窗贴光标不遮挡输入行、Shift/CapsLock 切换无乱码、已有中文前缀续输光标精确。
 
 ## 被忽略的测试
 
-`#[ignore]` 仅用于无法在默认 `cargo test` 中构造前置条件的测试，增删须同步更新本表。
+`#[ignore]` 仅用于默认验证环境无法提供前置条件的测试，增删须同步更新本表。
 
 | 测试 | 忽略理由 | 运行方式与前条件 |
 | --- | --- | --- |
-| `cairn-service` `sync_engine::journal_reconciliation::tests::test_live_scan_reconciles_with_the_real_change_journal` | 需要启用 USN 日志的真实 NTFS 卷，并以管理员身份读取裸卷。 | 提权后执行 `cargo test -p cairn-service test_live_scan_reconciles_with_the_real_change_journal -- --ignored`；`C:` 必须已启用 USN 日志。 |
-| `cairn-desktop` `os::tests::a_deleted_file_lists_and_restores_through_the_shell` | 手工验证删除/列举/还原均经 Shell 真实回收站。 | 手动运行 `cargo test -p cairn-desktop a_deleted_file_lists_and_restores_through_the_shell -- --ignored`，会触碰真实回收站中 `cairn-bin-round-trip.txt`。 |
-| `cairn-desktop` `update::tests::the_update_manifest_reaches_the_release` | 需要访问 GitHub Release 的 `latest.json`。 | WinHTTP 传输、TLS 策略或代理配置变更后，执行 `cargo test -p cairn-desktop the_update_manifest_reaches_the_release -- --ignored` 验证实际请求。 |
-| `cairn-setup` `platform::tests::staging_root_is_locked_to_administrators` | 需要管理员权限对安装包暂存目录写入 `SYSTEM` 与 `Administrators` 受保护 DACL。 | 提权后执行 `cargo test -p cairn-setup --features gui staging_root_is_locked_to_administrators -- --ignored`。 |
+| `cairn-service` `sync_engine::journal_reconciliation::tests::test_live_scan_reconciles_with_the_real_change_journal` | 需要启用 USN 日志的真实 NTFS 卷，并以管理员身份读取裸卷。 | 提权后执行 `forge test --locked --no-llvm-fallback -p cairn-service test_live_scan_reconciles_with_the_real_change_journal -- --ignored`；`C:` 必须已启用 USN 日志。 |
+| `cairn-desktop` `os::tests::a_deleted_file_lists_and_restores_through_the_shell` | 手工验证删除/列举/还原均经 Shell 真实回收站。 | 手动运行 `forge test --locked --no-llvm-fallback -p cairn-desktop a_deleted_file_lists_and_restores_through_the_shell -- --ignored`，会触碰真实回收站中 `cairn-bin-round-trip.txt`。 |
+| `cairn-desktop` `update::tests::the_update_manifest_reaches_the_release` | 需要访问 GitHub Release 的 `latest.json`。 | WinHTTP 传输、TLS 策略或代理配置变更后，执行 `forge test --locked --no-llvm-fallback -p cairn-desktop the_update_manifest_reaches_the_release -- --ignored` 验证实际请求。 |
+| `cairn-setup` `platform::tests::staging_root_is_locked_to_administrators` | 需要管理员权限对安装包暂存目录写入 `SYSTEM` 与 `Administrators` 受保护 DACL。 | 提权后执行 `forge test --locked --no-llvm-fallback -p cairn-setup --features gui staging_root_is_locked_to_administrators -- --ignored`。 |
 | `xtask` `package::tests::real_package_builds_msi_and_setup` | 需要 WiX 7、`mt.exe` 与 `CARGO_TARGET_DIR` 对应的发布二进制。 | 本地构建 release 资产后执行 `forge test --locked --no-llvm-fallback -p xtask --features package real_package_builds_msi_and_setup -- --ignored`。 |

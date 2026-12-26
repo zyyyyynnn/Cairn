@@ -4,11 +4,11 @@
 
 | 编号 | 类别 | 门槛 / 预算 | 验证口径 |
 | --- | --- | --- | --- |
-| **NFR-01** | 首次全量索引 | 400 万条、NVMe **≤ 15 秒**；合成构建门禁 **≤ 3 秒**（仅合成 400 万条 release 口径） | 发布前 release 实测；`bench-query` |
-| **NFR-02** | 缓存加载 | 400 万条加载与校验 **≤ 3 秒**；合成加载+重建门禁 **≤ 600ms**（同口径） | 发布前 release 实测；`bench-query` |
-| **NFR-03** | 查询响应 | 命中 ≤ 10 万典型查询首屏 **P95 ≤ 30ms**；全量匹配 **P95 ≤ 100ms**；10 万合成门禁 **P95 ≤ 10ms** | 400 万条文件名/元数据查询；`!`/`\|` 内容查询属慢路径（§2.3） |
-| **NFR-04** | 界面渲染 | 输入到首屏像素（含 50ms 防抖与 IPC）**P95 ≤ 80ms**；100 万行滚动 **≥ 60 FPS** | UI 基准 |
-| **NFR-05** | 服务内存 | 基础常驻：产品目标 **≤125 B/record**，合成门禁 100k ≤125、400 万 ≤110 B/record；单列预排序 **≤4 B/record**；属性综合：产品目标 ≤160 B/record，合成全覆盖低基数门禁 ≤145 B/record（未启用零分配） | `bench-query --check` + 合成 400 万条复核 |
+| **NFR-01** | 首次全量索引 | **≤ 15 秒** | 400 万条，NVMe，发布构建 |
+| **NFR-02** | 缓存加载 | 加载与校验 **≤ 3 秒** | 400 万条，发布构建 |
+| **NFR-03** | 查询响应 | 命中 ≤ 10 万的常见查询首屏 **P95 ≤ 30ms**，全量匹配 **P95 ≤ 100ms** | 400 万条，文件名和元数据查询，从查询开始到结果可用 |
+| **NFR-04** | 界面渲染 | 输入到首屏像素 **P95 ≤ 80ms**，100 万行滚动 **≥ 60 FPS** | UI 基准，含 50ms 防抖与 IPC |
+| **NFR-05** | 服务内存 | 基础常驻 **≤ 125 B/条**，单列预排序 **≤ 4 B/条**，低基数属性综合 **≤ 160 B/条** | 400 万条，按常驻账本复核 |
 | **NFR-06** | GUI 内存 | 免提权客户端空闲常驻 **≤ 150 MB** | 启动与托盘基准 |
 | **NFR-07** | 空闲 CPU | 无变更时服务与 Worker **< 1%** | 真机观测 |
 | **NFR-08** | 增量延迟 | 文件变更到内存索引可见 **P95 ≤ 1.5 秒** | 集成 / 真机实测 |
@@ -16,11 +16,11 @@
 | **NFR-10** | 隐私 | 零遥测；除手动检查更新外不联网；内容索引默认关闭 | [ipc-security.md](ipc-security.md) |
 | **NFR-11** | 无障碍 | 核心交互控件具备可访问名称与角色 | 无头与实机检查 |
 
-`bench-query --check` 对每条查询预热 2 次，正式采样至少 100 次。P95 取升序排列后第 ⌈0.95 × 样本数⌉ 个值，逐条执行 10ms 门禁。MAX 保留单次峰值。
+合成回归阈值由[基准程序](../../xtask/src/bench.rs)维护。`--check` 对每条查询预热两次并采样至少 100 次。P95 取升序排列第 ⌈0.95 × 样本数⌉ 个值，逐条判定，另报单次峰值。
 
 ```powershell
-cargo run --release -p xtask --features bench -- bench-query --check
-cargo run --release -p xtask --features bench -- bench-query --corpus synthetic-4m.tsv --records 4000000 --property-index --property-ratio 1 --runs 6
+./scripts/xtask.ps1 bench-query --check
+./scripts/xtask.ps1 bench-query --corpus synthetic-4m.tsv --records 4000000 --property-index --property-ratio 1 --runs 6
 ```
 
 ## 2. 性能与内存约束
@@ -47,12 +47,12 @@ cargo run --release -p xtask --features bench -- bench-query --corpus synthetic-
 
 - 统一使用 release 构建，对比用独立 target 目录，10% 内波动视为噪声；测量值与目标值分列，不以均值代分位数。
 - 合成语料预热 2 次采 P50/P95；真机使用安装版服务预热 5 次采 30 次 `CairnCli`；常驻账本用 `VolumeIndex::memory_footprint()`（属性侧表与 Worker 单列）；GUI 启动以 UIA `search-input` 可交互为准（不含 UAC）。
-- 内存门禁按口径分档：100k `--check` 基础 ≤125 B/record，合成 400 万条基础 ≤110 B/record、预排序 ≤4 B/record、全覆盖属性综合 ≤145 B/record，自备语料保持产品值 125/160 B/record。构建/缓存耗时门禁仅适用于合成 400 万条 release 运行（≤3 秒 / ≤600ms），400 万条命令以 `--corpus synthetic-4m.tsv`（不存在）强制合成语料。
+- 自备语料按产品内存预算验收。合成 400 万条的发布构建另测索引构建、缓存加载和重建。运行示例前确认 `synthetic-4m.tsv` 不存在，触发合成语料生成。
 
 | 触发条件 | 回退动作 |
 | --- | --- |
 | 属性语义差分失败 | 回退该优化 |
-| 属性综合账本超过对应门禁（合成全覆盖 ≤145 B/record） | 回退属性内存优化 |
+| 属性综合账本超过对应门禁 | 回退属性内存优化 |
 | 同口径连续两次查询/启动/渲染 P95 回退 > 10% | 回退对应优化 |
 | `bench-query --check` 失败 | 阻断合入 |
 

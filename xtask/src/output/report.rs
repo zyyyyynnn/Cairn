@@ -2,8 +2,6 @@
 // Copyright (c) 2026 Cairn Contributors
 // SPDX-License-Identifier: Apache-2.0
 
-//! Step telemetry, failure diagnostic formatting, and GitHub Actions summary reporting.
-
 use super::{
     COL_GAP, Cell, OutputMode, Table, TableFooter, Tone, char_display_width, clean_path,
     display_width, format_duration, paint, plural, print_section, print_title, print_warning,
@@ -157,7 +155,7 @@ fn truncate_display_width(text: &str, max_width: usize) -> String {
     format!("{}...", text[..end].trim_end())
 }
 
-/// Streaming multi-step runner used by `cargo xtask verify`.
+/// Streams verification steps and records their outcomes.
 pub struct StepRunner {
     mode: OutputMode,
     total: usize,
@@ -328,7 +326,7 @@ impl StepRunner {
     }
 }
 
-/// Renders a single-table repository gate report for `cargo xtask check` and returns pass/fail.
+/// Renders the repository checks and returns their combined outcome.
 pub fn finish_check_report(
     mode: OutputMode,
     records: &[StepRecord],
@@ -570,7 +568,7 @@ mod tests {
             status,
             elapsed,
             summary: detail.to_string(),
-            repro: Some(format!("cargo xtask check-{name}")),
+            repro: Some(format!("./scripts/xtask.ps1 check-{name}")),
             error: (status == StepStatus::Fail).then(|| format!("crates/foo.rs:12: {detail}")),
         }
     }
@@ -583,7 +581,7 @@ mod tests {
             Duration::from_millis(12),
             "Cargo.toml missing",
         );
-        version.repro = Some("cargo xtask check-hygiene".to_string());
+        version.repro = Some("./scripts/xtask.ps1 check-hygiene".to_string());
         let mut changelog = record(
             "changelog",
             StepStatus::Fail,
@@ -647,10 +645,13 @@ mod tests {
             !footer.contains("  changelog\n"),
             "verbatim single-line error already shown in table must not repeat in Failures"
         );
-        assert_eq!(footer.matches("cargo xtask check-hygiene").count(), 1);
+        assert_eq!(
+            footer.matches("./scripts/xtask.ps1 check-hygiene").count(),
+            1
+        );
         assert!(
             footer.contains(
-                "\n\nRe-run\n  cargo xtask check-hygiene\n  cargo xtask check-changelog\n"
+                "\n\nRe-run\n  ./scripts/xtask.ps1 check-hygiene\n  ./scripts/xtask.ps1 check-changelog\n"
             )
         );
 
@@ -658,7 +659,7 @@ mod tests {
         assert!(!verify_footer.contains("Failures"));
         assert_eq!(
             verify_footer,
-            "\nRe-run\n  cargo xtask check-hygiene\n  cargo xtask check-changelog\n"
+            "\nRe-run\n  ./scripts/xtask.ps1 check-hygiene\n  ./scripts/xtask.ps1 check-changelog\n"
         );
 
         let standalone = render_command_failure(OutputMode::Plain, "check-docs", "line 1\nline 2");

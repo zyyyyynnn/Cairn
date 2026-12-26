@@ -2,8 +2,6 @@
 // Copyright (c) 2026 Cairn Contributors
 // SPDX-License-Identifier: Apache-2.0
 
-//! Resident presorted columns for zero-latency sorting on large datasets.
-
 use super::{
     NameSortEntry, SortColumn, SortContext, cmp_ascii_ignore_case, cmp_indices, cmp_name_entries,
     cmp_name_only, make_name_entry,
@@ -15,8 +13,7 @@ use rayon::prelude::*;
 use std::cmp::Ordering;
 use std::sync::Arc;
 
-/// Presorted arrays of record indices for zero-latency sorting on large datasets.
-/// Each presorted index consumes exactly 4 Bytes / record (16 MB for 4 million items).
+/// Record indices in sort order. Each resident column uses four bytes per record.
 #[derive(Default, Clone)]
 pub struct PresortedIndices {
     pub by_name: Vec<u32>,

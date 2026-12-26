@@ -2,16 +2,8 @@
 // Copyright (c) 2026 Cairn Contributors
 // SPDX-License-Identifier: Apache-2.0
 
-//! What this PC already has.
-//!
-//! The MSI's own registration is authoritative for version and product code. The registry values
-//! are the fast path and the place the legacy Burn entry is found.
-//!
-//! ## Design notes
-//! - `InstalledProductState` keeps a failed MSI enumeration distinct from "not installed": cleanup that deletes data runs only for `Absent`, never for `Unavailable`.
-//! - `find_product_codes_checked` returns every product under the upgrade code — a failed side-by-side install can leave more than one — and surfaces an installer API failure instead of collapsing it to an empty list.
-//! - `legacy_burn_uninstallers`: the old Burn entries cannot be upgraded by the new MSI, so setup removes every one before installing, and a failed migration can leave several.
-//! - `split_command_line` parses the Windows `CreateProcess` command-line form of a legacy uninstall entry, not shell syntax.
+//! Only a successful MSI enumeration can establish that no related product remains.
+//! Interrupted installs may leave multiple registrations under one upgrade code.
 
 use std::path::PathBuf;
 

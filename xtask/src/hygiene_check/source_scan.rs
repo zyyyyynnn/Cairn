@@ -2,8 +2,6 @@
 // Copyright (c) 2026 Cairn Contributors
 // SPDX-License-Identifier: Apache-2.0
 
-//! Lexical Rust source scanner and workspace Rust file collector.
-
 use std::fs;
 use std::path::{Path, PathBuf};
 

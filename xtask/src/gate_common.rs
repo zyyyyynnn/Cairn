@@ -2,9 +2,6 @@
 // Copyright (c) 2026 Cairn Contributors
 // SPDX-License-Identifier: Apache-2.0
 
-//! Shared gate infrastructure: POSIX path normalization, standalone-test detection,
-//! item attribute access, bidirectional counter ratchets and exemption validation.
-
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 use std::thread;

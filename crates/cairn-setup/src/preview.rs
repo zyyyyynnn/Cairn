@@ -2,7 +2,7 @@
 // Copyright (c) 2026 Cairn Contributors
 // SPDX-License-Identifier: Apache-2.0
 
-//! Debug-only previews with no authority to run transactions.
+//! Previews cannot start installation transactions.
 
 use std::path::PathBuf;
 

@@ -2,19 +2,8 @@
 // Copyright (c) 2026 Cairn Contributors
 // SPDX-License-Identifier: Apache-2.0
 
-//! The MSI transaction behind the installer's progress page.
-//!
-//! The MSI is installed in-process through `msiexec`'s API rather than as a second `msiexec.exe`
-//! process. That keeps the MSI's own external UI silent while giving this window the real action
-//! and percentage records: the bar reflects work Windows Installer actually reports, never a timer.
-//!
-//! ## Design notes
-//! - `FailureKind::message_key` deliberately omits the raw installer code; the code belongs to the MSI log the failure page links to.
-//! - `start_install` runs the transaction on a worker thread; events arrive in order and always end with `Done`.
-//! - `start_uninstall_with` removes every product under the upgrade code and runs `after_success` before the final `Done`, so data cleanup is part of the same visible operation instead of a detached task the window can interrupt.
-//! - `start_cleanup`: warnings still reach the normal success page with the cleanup alert, but a failure to remove the visible ARP key is an uninstall failure so the entry is never silently left behind.
-//! - `package_product_code` names the build, not the version: the `ProductCode` is generated per build, so two packages of one version carry different codes.
-//! - `MsiExternalUiGuard` owns the callback context and unregisters the external UI handler in `Drop`, before the context field drops.
+//! Windows Installer callbacks report actual progress. Unregister the callback before dropping
+//! its context and finish post-uninstall cleanup before signaling completion.
 
 use std::ffi::c_void;
 use std::path::{Path, PathBuf};

@@ -1,7 +1,5 @@
 # 索引、同步与多来源管线
 
-本文件定义 Cairn 索引层（NTFS `$MFT`/USN、`IndexSource` 文件夹源、内容索引、扩展属性与只读日志）的核心不变量与并发边界。
-
 ## 1. 数据真值与持久化
 
 - **先落盘后声明同步**：索引快照写入确认前不得上报 `Synced`。
@@ -17,7 +15,7 @@
 
 ## 3. 并发、内存与流式查询
 
-- 不跨线程共享可变状态，`MultiVolumeEngine` 遵循严格全局锁序：
+`MultiVolumeEngine` 按以下顺序获取共享状态的锁。
 
 ```text
 persist_lock → config_apply_lock → volumes → folder_sources → folder_watchers
@@ -40,7 +38,7 @@ persist_lock → config_apply_lock → volumes → folder_sources → folder_wat
 
 ## 4. `IndexSource` 与文件夹索引源
 
-查询侧由 [`IndexSource`](../../crates/cairn-service/src/sync_engine/index_source.rs) trait 统一只读投影（`view`、`presorted_order`、`frn_lookup`、`source_id`、`stamp`）；摄入生命周期按 NTFS 卷（USN）与文件夹源（扫描 + watcher）各自实现，均由 `LocalSystem` 服务独占管理（无用户态回退，不含网络盘/云盘）。
+[`IndexSource`](../../crates/cairn-service/src/sync_engine/index_source.rs) 为查询提供统一的只读视图。服务分别管理 NTFS 卷的 USN 同步和文件夹的扫描与监听。
 
 - **身份与准入**：路径规范化后大小写不敏感去重；拒绝 UNC、设备路径、相对路径、reparse point 根、不存在目录及与未排除 NTFS 卷重叠的目录。
 - **状态与重扫**：扫描前先挂 watcher 缓冲事件，就绪后切 `Synced`；watcher 异常或持续溢出保持 `SnapshotMode` 并受重试预算约束，支持每日重扫（默认 `86400s`，`0` 关闭）；离线来源保留快照并标 `Offline`。

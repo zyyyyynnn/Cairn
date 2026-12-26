@@ -2,12 +2,7 @@
 // Copyright (c) 2026 Cairn Contributors
 // SPDX-License-Identifier: Apache-2.0
 
-//! Whole-repository comment gate. Every Rust file must carry the exact license header. A comment
-//! survives only as crate/module documentation, rustdoc on an item reachable through a library
-//! target's public module chain or a public re-export, Clap/unsafe tool documentation, a
-//! `SAFETY:` directive adjacent to an unsafe block, or a validated decision link. `pub(crate)`,
-//! `pub(super)`, private fields, private items, bin-only crates, and `cfg(test)` items are not
-//! public contracts.
+//! Public re-exports can expose items declared in private modules.
 
 use crate::gate_common::{normalize_rel, parallel_try_map};
 use crate::hygiene_check::{ScannedSource, is_ident_char, scan_rust_source};

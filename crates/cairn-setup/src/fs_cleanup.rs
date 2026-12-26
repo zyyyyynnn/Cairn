@@ -2,12 +2,8 @@
 // Copyright (c) 2026 Cairn Contributors
 // SPDX-License-Identifier: Apache-2.0
 
-//! Handle-verified deletion shared by the gui platform layer and the always-compiled
-//! payload reader, so both feature builds delete through the same checked path.
-//!
-//! ## Design notes
-//! - A tree is emptied in one pass without following a reparse point: an entry that cannot be removed now is reported instead of ending the pass.
-//! - A deleted file keeps its directory entry until the last handle on it closes, so the pass reports such a file, and every folder that holds it, as still in use.
+//! Delete through verified handles without following reparse points. A pending deletion
+//! can keep a directory occupied until the last handle closes.
 
 use std::path::{Path, PathBuf};
 

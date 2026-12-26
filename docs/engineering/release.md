@@ -11,14 +11,13 @@
 | `io.github.zyyyyynnn.cairn-<build>.nshpkg` | 与完整包同次发布的签名 OTA 包（纯 TSX 层）。 |
 | `Cairn-<version>-windows-x86_64.zip` | 清单中的 Windows 完整包资产，内容为 `CairnSetup.exe`。 |
 
-GitHub Release 上传以上全部产物（`dist/` 另含 `cairn.ico`、`cairn-64.png` 与生成的 WiX 源码 `cairn.wxs`）。
+[发布工作流](../../.github/workflows/release.yml) 签署更新清单与 OTA 包，并将表中产物上传到 GitHub Release。
 
 ```powershell
 ./scripts/xtask.ps1 ci-release --smoke
 ```
 
-- 需将匹配版本的 `nsh.exe` 加入 `PATH`（见 [frontend.md](frontend.md)）；默认输出 `dist/`，`CAIRN_MSI_COMPRESSION`（`none`/`low`/`medium`/`high`/`mszip`）可覆盖压缩级别。
-- 流程：`xtask package` 生成 `cairn.wxs` → `mt.exe` 注入 `installer.manifest` → WiX v7 构建 MSI → 追加载荷至 `CairnSetup.exe` → 写出 `SHA256SUMS.txt`；`release.yml` 再执行 `nsh publish` 签 OTA 包、`nsh update-manifest` 写出 `latest.json` 与签名并上传。打包任一步失败保留上次成功产物。
+将匹配的 [NSH CLI](frontend.md) 加入 `PATH`。[打包入口](../../xtask/src/package.rs) 默认输出到 `dist/`，失败时保留上次成功的产物。`CAIRN_MSI_COMPRESSION` 可指定压缩级别。
 
 ## 2. 安装模式与更新
 
@@ -45,11 +44,16 @@ GitHub Release 上传以上全部产物（`dist/` 另含 `cairn.ico`、`cairn-64
 | [mutants.yml](../../.github/workflows/mutants.yml) | 运行变异测试。 |
 | [forge.yml](../../.github/workflows/forge.yml) | 验证开发命令和[测试清单一致性](testing.md)。 |
 
-[CI](../../.github/workflows/ci.yml) 和标签发布共享[二进制构建](../../.github/workflows/binaries.yml)。引擎、桌面程序和界面字节码并行生成。桌面编译与静态检查只消费同次运行发布的字节码，绑定检查复用生成字节码的工作目录。引擎构建同时产出查询基准和打包工具。安装包作业使用同次运行的工具与程序，验证 WiX 数据库、安装载荷和权限。本地 `ci-release --smoke` 可一次构建和验证 7 个程序，检查版本资源、CLI、Worker 提取和 MSI 内容。
+### 构建与缓存
 
-本地、CI 和预热共用 `./scripts/xtask.ps1`。Forge 将编译器绝对路径计入缓存键。预装 stable 与 `rust-toolchain.toml` 锁定版本一致时统一使用 stable 目录，其余情况使用锁定版本目录。
+[CI](../../.github/workflows/ci.yml) 和标签发布共用[二进制构建](../../.github/workflows/binaries.yml)。引擎、桌面程序与字节码并行构建，打包仅使用同次运行的程序与工具。桌面编译和静态检查共享字节码，绑定检查复用对应工作目录。本地冒烟检查覆盖七个程序的版本资源、CLI 启动、Worker 提取与 MSI 内容。
 
-构建和测试的 xtask 引导使用独立目标目录并与业务编译共享 Forge store，按需裁剪 `xtask` 特性以保持业务目标目录冷启动复用；开发、测试与发布构建统一使用 `FORGE_LTO=0`、`FORGE_TURBO=1`、`FORGE_LINKER=lld` 与确定性 C/PE 链接参数（本地自动启用 Forge 原生便携增量会话缓存）。CI 在 R2 L2（`FORGE_STORE_S3_*`）之前分层叠加由 `main` 经 `forge store gc` 限容写回的 L1 Actions Cache（含 `FORGE_STORE` 与 Cargo registry）；PR 严格只读两层缓存，main 和发布标签使用受保护环境的读写凭据。main 手动预热使用 `cache warm <workload> --target snapshot` 刷新 L1，按引导后复用或新增的单元验收，R2 只读。`--target remote` 在干净的 Runner 上跳过 L1 恢复，要求工作负载产生 R2 命中或上传。用 `cache configure` 检查远端访问，`cache status` 查看用量。
+[统一入口](../../scripts/xtask.ps1) 为 xtask 分配独立目标目录，与业务构建共享 Forge store。Forge 的缓存键包含编译器绝对路径，预装 stable 与锁定版本一致时，构建和预热均使用 stable 目录。
+
+PR 只读访问 Actions 缓存（L1）和 R2（L2）。主分支限容后发布 L1 编译单元和依赖源。主分支和发布标签通过受保护环境写入 R2。
+
+- `cache warm <workload> --target snapshot` 刷新 L1，以引导后复用或新增的编译单元验收，R2 保持只读。
+- `--target remote` 使用干净的运行器直接验证 R2，必须有远端命中或上传。用 `cache configure` 检查访问权限，`cache status` 查看用量。
 
 每日维护任务负责删除。全桶达到 8 GB 时，按最后修改时间从早到晚回收 `forge/` 对象，目标为 7.5 GB；同时清理已关闭 PR 缓存，并将 `main` 各 L1 谱系收敛保留最近两代。用 `cache gc --remote --dry-run` 预览回收范围。
 
@@ -66,11 +70,9 @@ GitHub Release 上传以上全部产物（`dist/` 另含 `cairn.ico`、`cairn-64
 ## 4. 版本与兼容性
 
 - 产品版本单调递增。发布标签采用 `vMAJOR.MINOR.PATCH`，打包前校验标签与产品版本一致。
-- MSI `ProductVersion` 仅接受数字三段式（无前导零且符合 `xtask::versioning` 上限）；升级码固定、产品码每构建生成。
+- MSI `ProductVersion` 仅接受数字三段式（无前导零且符合 `xtask::versioning` 上限）。
 
 ### 4.1 版本登记
-
-本表仅登记单一来源与递增规则，数值以源码常量为准。
 
 | 标识 | 单一来源 | 递增规则与消费方 |
 | --- | --- | --- |
