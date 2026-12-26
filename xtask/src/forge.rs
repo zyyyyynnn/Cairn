@@ -227,66 +227,6 @@ pub(crate) const TEST: &[&str] = &[
     "120",
 ];
 
-fn discover_llvm_ar() -> Option<PathBuf> {
-    if let Some(configured) = env::var_os("AR_x86_64_pc_windows_msvc")
-        .map(PathBuf::from)
-        .filter(|path| path.is_file())
-    {
-        return Some(configured);
-    }
-    if let Some(paths) = env::var_os("PATH") {
-        for dir in env::split_paths(&paths) {
-            let candidate = dir.join("llvm-ar.exe");
-            if candidate.is_file() {
-                return Some(candidate);
-            }
-        }
-    }
-    for fixed in [
-        r"C:\Program Files\LLVM\bin\llvm-ar.exe",
-        r"C:\Program Files\Microsoft Visual Studio\2022\Enterprise\VC\Tools\Llvm\x64\bin\llvm-ar.exe",
-        r"C:\Program Files\Microsoft Visual Studio\2022\Community\VC\Tools\Llvm\x64\bin\llvm-ar.exe",
-    ] {
-        let candidate = PathBuf::from(fixed);
-        if candidate.is_file() {
-            return Some(candidate);
-        }
-    }
-    let rustup_home = env::var_os("RUSTUP_HOME")
-        .map(PathBuf::from)
-        .or_else(|| env::var_os("USERPROFILE").map(|home| PathBuf::from(home).join(".rustup")))?;
-    if let Ok(toolchain) = env::var("RUSTUP_TOOLCHAIN") {
-        let candidate = rustup_home
-            .join("toolchains")
-            .join(format!("{toolchain}-x86_64-pc-windows-msvc"))
-            .join("lib/rustlib/x86_64-pc-windows-msvc/bin/llvm-ar.exe");
-        if candidate.is_file() {
-            return Some(candidate);
-        }
-    }
-    let toolchains = rustup_home.join("toolchains");
-    let entries = fs::read_dir(toolchains).ok()?;
-    for entry in entries.flatten() {
-        let candidate = entry
-            .path()
-            .join("lib/rustlib/x86_64-pc-windows-msvc/bin/llvm-ar.exe");
-        if candidate.is_file() {
-            return Some(candidate);
-        }
-    }
-    None
-}
-
-pub(crate) fn configure_native_archive(command: &mut Command) {
-    if let Some(ar) = discover_llvm_ar() {
-        command
-            .env("AR_x86_64_pc_windows_msvc", ar)
-            .env_remove("ARFLAGS_x86_64_pc_windows_msvc");
-    } else {
-        command.env("ARFLAGS_x86_64_pc_windows_msvc", "/Brepro");
-    }
-}
-
 pub(crate) fn configure_dev_env(command: &mut Command) {
     command
         .env(DEV_RUSTFLAGS_ENV, DEV_RUSTFLAGS)
@@ -306,7 +246,11 @@ pub(crate) fn apply_forge_env(command: &mut Command) {
         .env("FORGE_LTO", "0")
         .env("FORGE_TURBO", "1")
         .env("FORGE_LINKER", "lld");
-    configure_native_archive(command);
+    if env::var_os("AR_x86_64_pc_windows_msvc").is_none()
+        && env::var_os("ARFLAGS_x86_64_pc_windows_msvc").is_none()
+    {
+        command.env("ARFLAGS_x86_64_pc_windows_msvc", "/Brepro");
+    }
 }
 
 pub(crate) fn command(workspace: &Path, action: &str) -> Result<Command, String> {

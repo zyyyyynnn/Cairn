@@ -27,32 +27,6 @@ $cacheCommand = $args[0] -eq 'cache' -and !$warming
 $devRustflagsEnv = 'CARGO_TARGET_X86_64_PC_WINDOWS_MSVC_RUSTFLAGS'
 $devRustflags = '-Clink-arg=/Brepro -Clink-arg=/DEBUG:NONE'
 
-function Resolve-LlvmAr([string]$toolchainName) {
-    if ($env:AR_x86_64_pc_windows_msvc -and (Test-Path -LiteralPath $env:AR_x86_64_pc_windows_msvc -PathType Leaf)) {
-        return $env:AR_x86_64_pc_windows_msvc
-    }
-    $onPath = Get-Command 'llvm-ar' -ErrorAction SilentlyContinue
-    if ($onPath -and $onPath.Source) { return $onPath.Source }
-    foreach ($candidate in @(
-        'C:\Program Files\LLVM\bin\llvm-ar.exe',
-        'C:\Program Files\Microsoft Visual Studio\2022\Enterprise\VC\Tools\Llvm\x64\bin\llvm-ar.exe',
-        'C:\Program Files\Microsoft Visual Studio\2022\Community\VC\Tools\Llvm\x64\bin\llvm-ar.exe'
-    )) {
-        if (Test-Path -LiteralPath $candidate -PathType Leaf) { return $candidate }
-    }
-    $rustupHome = if ($env:RUSTUP_HOME) { $env:RUSTUP_HOME } else { Join-Path $env:USERPROFILE '.rustup' }
-    $sysrootAr = Join-Path $rustupHome "toolchains\$toolchainName-x86_64-pc-windows-msvc\lib\rustlib\x86_64-pc-windows-msvc\bin\llvm-ar.exe"
-    if (Test-Path -LiteralPath $sysrootAr -PathType Leaf) { return $sysrootAr }
-    $toolchains = Join-Path $rustupHome 'toolchains'
-    if (Test-Path -LiteralPath $toolchains -PathType Container) {
-        foreach ($dir in Get-ChildItem -LiteralPath $toolchains -Directory) {
-            $candidate = Join-Path $dir.FullName 'lib\rustlib\x86_64-pc-windows-msvc\bin\llvm-ar.exe'
-            if (Test-Path -LiteralPath $candidate -PathType Leaf) { return $candidate }
-        }
-    }
-    return $null
-}
-
 function Invoke-CairnTool([string]$exe, [string[]]$arguments, [string]$targetOverride = '', [string]$rustflagsOverride = '') {
     $start = [Diagnostics.ProcessStartInfo]::new($exe)
     $start.WorkingDirectory = $root
@@ -81,6 +55,7 @@ function Invoke-CairnTool([string]$exe, [string[]]$arguments, [string]$targetOve
     if ($measure) {
         $log = [IO.Path]::GetTempFileName()
         $start.Environment['FORGE_TIMINGS_LOG'] = $log
+        $start.Environment['FORGE_EXPLAIN_MISSES'] = '1'
     }
     try {
         $process = [Diagnostics.Process]::Start($start)
@@ -97,13 +72,9 @@ function Invoke-CairnTool([string]$exe, [string[]]$arguments, [string]$targetOve
 Push-Location $root
 try {
     $toolchain = & (Join-Path $root 'xtask/rust-toolchain.ps1')
-    if ($env:GITHUB_ACTIONS) { Write-Host "Rust toolchain: $toolchain" }
-    $llvmAr = Resolve-LlvmAr $toolchain
-    if ($llvmAr) {
-        $env:AR_x86_64_pc_windows_msvc = $llvmAr
-        Remove-Item Env:\ARFLAGS_x86_64_pc_windows_msvc -ErrorAction SilentlyContinue
-    } else {
-        $env:ARFLAGS_x86_64_pc_windows_msvc = '/Brepro'
+    if ($env:GITHUB_ACTIONS -or $env:CAIRN_TIMINGS) {
+        $archiver = if ($env:AR_x86_64_pc_windows_msvc) { Split-Path $env:AR_x86_64_pc_windows_msvc -Leaf } else { "MSVC lib $env:ARFLAGS_x86_64_pc_windows_msvc" }
+        Write-Host "Rust toolchain: $toolchain, native archiver: $archiver"
     }
     $needsGates = switch ($args[0]) {
         'check' { $true }
