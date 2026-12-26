@@ -32,7 +32,6 @@ jobs:
         with:
           ref: ${{ inputs.ref }}
           persist-credentials: false
-          fetch-depth: 2
       - id: rust
         uses: ./.github/actions/setup-windows-rust # zizmor: ignore[self-repository]
         with:

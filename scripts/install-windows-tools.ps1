@@ -3,6 +3,7 @@ param(
     [Parameter(Mandatory)][string]$ToolsDir,
     [switch]$Nsh,
     [switch]$Inventory,
+    [switch]$Wix,
     [switch]$WorkflowLint
 )
 $ErrorActionPreference = 'Stop'
@@ -44,6 +45,22 @@ $jobs = @(
         $ErrorActionPreference = 'Stop'
         $homeDir = & $script -ToolsDir (Join-Path $root 'forge-tools')
         @{ ForgeHome = $homeDir; Bin = Join-Path $homeDir 'bin' }
+    }
+    if ($Wix) {
+        Start-ThreadJob -ArgumentList $ToolsDir -ScriptBlock {
+            param($root)
+            $ErrorActionPreference = 'Stop'
+            $version = '7.0.1'
+            $bin = Join-Path $root 'wix'
+            dotnet tool install wix --tool-path $bin --version $version | Out-Host
+            if ($LASTEXITCODE) { throw "WiX $version installation failed" }
+            $exe = Join-Path $bin 'wix.exe'
+            $reported = & $exe --version
+            if ($LASTEXITCODE -or ($reported -split '\+')[0] -cne $version) { throw "Expected WiX $version" }
+            & $exe extension add -g "WixToolset.Util.wixext/$version" -acceptEula wix7 | Out-Host
+            if ($LASTEXITCODE) { throw "WiX Util $version installation failed" }
+            @{ Bin = $bin }
+        }
     }
     foreach ($asset in $assets) {
         Start-ThreadJob -ArgumentList $asset,$ToolsDir -ScriptBlock {

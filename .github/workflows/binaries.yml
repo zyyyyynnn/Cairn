@@ -47,10 +47,10 @@ jobs:
         with:
           ref: ${{ inputs.ref }}
           persist-credentials: false
-          fetch-depth: 2
       - id: rust
         uses: ./.github/actions/setup-windows-rust # zizmor: ignore[self-repository]
         with:
+          install-wix: ${{ inputs.smoke && matrix.group == 'desktop' }}
           cache-lineage: release-${{ matrix.group }}
       - name: Build optimized programs
         id: binaries
@@ -73,8 +73,6 @@ jobs:
           compression-level: 1
           retention-days: 1
           if-no-files-found: error
-      - uses: ./.github/actions/setup-wix # zizmor: ignore[self-repository]
-        if: inputs.smoke && matrix.group == 'desktop'
       - name: Package and verify the release
         id: package
         if: inputs.smoke && matrix.group == 'desktop'

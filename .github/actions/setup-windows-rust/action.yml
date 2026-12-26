@@ -3,6 +3,10 @@ name: Setup Windows Rust Environment
 description: Configure Windows Rust paths, Defender exclusions, Forge, optional tools, and read-only Forge L1 cache restoration.
 
 inputs:
+  install-wix:
+    description: Install the pinned installer toolchain
+    required: false
+    default: "false"
   install-inventory:
     description: Install the Nextest inventory reader
     required: false
@@ -41,6 +45,7 @@ runs:
       id: tools
       shell: pwsh
       env:
+        INSTALL_WIX: ${{ inputs.install-wix }}
         INSTALL_INVENTORY: ${{ inputs.install-inventory }}
         INSTALL_WORKFLOW_LINT: ${{ inputs.install-workflow-lint }}
         INSTALL_NSH: ${{ inputs.install-nsh }}
@@ -72,15 +77,27 @@ runs:
           $ErrorActionPreference = 'Stop'
           Add-MpPreference -ExclusionPath $paths
         }
+        $rust = Start-ThreadJob -ArgumentList $env:GITHUB_WORKSPACE -ScriptBlock {
+          param($workspace)
+          $ErrorActionPreference = 'Stop'
+          & "$workspace/xtask/rust-toolchain.ps1"
+        }
         $install = @{
           ToolsDir = $env:RUNNER_TEMP
           Nsh = $env:INSTALL_NSH -eq 'true'
+          Wix = $env:INSTALL_WIX -eq 'true'
           Inventory = $env:INSTALL_INVENTORY -eq 'true'
           WorkflowLint = $env:INSTALL_WORKFLOW_LINT -eq 'true'
         }
         $tools = & "$env:GITHUB_WORKSPACE/scripts/install-windows-tools.ps1" @install
         $defender | Receive-Job -Wait -AutoRemoveJob -ErrorAction Stop
 
+        $channel = $rust | Receive-Job -Wait -AutoRemoveJob -ErrorAction Stop
+        "CAIRN_RUST_CHANNEL=$channel" >> $env:GITHUB_ENV
+        foreach ($name in 'AR_x86_64_pc_windows_msvc', 'ARFLAGS_x86_64_pc_windows_msvc') {
+          $value = [Environment]::GetEnvironmentVariable($name)
+          if ($value) { "$name=$value" >> $env:GITHUB_ENV }
+        }
         "image=$env:ImageVersion" >> $env:GITHUB_OUTPUT
         "CARGO_HOME=$cargoHome" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
         "RUSTUP_HOME=$rustupHome" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append

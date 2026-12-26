@@ -89,7 +89,7 @@ function Invoke-CairnTool([string]$exe, [string[]]$arguments, [string]$targetOve
 
 Push-Location $root
 try {
-    $toolchain = & (Join-Path $root 'xtask/rust-toolchain.ps1')
+    $toolchain = $env:CAIRN_RUST_CHANNEL ?? (& (Join-Path $root 'xtask/rust-toolchain.ps1'))
     if ($env:GITHUB_ACTIONS -or $env:CAIRN_TIMINGS) {
         $archiver = if ($env:AR_x86_64_pc_windows_msvc) { Split-Path $env:AR_x86_64_pc_windows_msvc -Leaf } else { "MSVC lib $env:ARFLAGS_x86_64_pc_windows_msvc" }
         Write-Host "Rust toolchain: $toolchain, native archiver: $archiver"
