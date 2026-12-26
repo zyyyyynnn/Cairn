@@ -4,6 +4,8 @@ All notable user-facing changes to Cairn are documented in this file.
 
 ## Unreleased
 
+## [0.1.5] - 2026-12-26
+
 ### Improvements
 
 - Move in-app updates onto the signed NSH manifest: TSX-only fixes now arrive as signed OTA packages with automatic rollback, and full upgrades are verified against the manifest before the installer runs.
