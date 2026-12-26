@@ -132,7 +132,7 @@ runs:
         key: forge-toolchain-windows-${{ steps.tools.outputs.image }}-${{ hashFiles('rust-toolchain.toml', 'forge-toolchain.toml') }}
     - name: Record the restored cache on main
       id: snapshot
-      if: github.ref == 'refs/heads/main' && inputs.cache-lineage != ''
+      if: (github.ref == 'refs/heads/main' || ((github.event_name == 'pull_request' && github.repository == 'zyyyyynnn/Cairn' && github.ref == 'refs/pull/170/merge') && (inputs.cache-lineage == 'dev-engine' || inputs.cache-lineage == 'dev-ui-tools'))) && inputs.cache-lineage != ''
       shell: pwsh
       env:
         LINEAGE: ${{ inputs.cache-lineage }}
