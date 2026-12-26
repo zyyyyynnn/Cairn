@@ -58,8 +58,8 @@ fn dispatch(role: &std::ffi::OsStr) -> Result<(), String> {
     forge
         .env_remove(REQUEST)
         .env("CARGO", "forge")
-        .env(crate::forge::DEV_RUSTFLAGS_ENV, crate::forge::DEV_RUSTFLAGS)
         .env_remove("FORGE_LAZY_LIBS");
+    crate::forge::configure_dev_env(&mut forge);
     crate::forge::apply_forge_env(&mut forge);
     match args.first().and_then(|arg| arg.to_str()) {
         Some("check") if Path::new(role).is_absolute() => {

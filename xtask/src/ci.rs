@@ -44,14 +44,15 @@ pub(crate) fn reference(workspace: &Path, suite: Suite) -> Result<(), String> {
     let path = reports.join(format!("{name}.json"));
     let output = fs::File::create(path).map_err(|err| err.to_string())?;
     let home = forge::discover_forge_home(workspace, None).ok_or("Forge unavailable")?;
-    run(Command::new("cargo-nextest")
-        .current_dir(workspace)
+    let mut cmd = Command::new("cargo-nextest");
+    cmd.current_dir(workspace)
         .env("CARGO", home.join("bin/forge.exe"))
         .env("CARGO_TARGET_DIR", xtask::target_dir(workspace))
-        .env(forge::DEV_RUSTFLAGS_ENV, forge::DEV_RUSTFLAGS)
         .args(["nextest", "list", "--locked", "--message-format", "json"])
         .args(suite.args())
-        .stdout(output))
+        .stdout(output);
+    forge::configure_dev_env(&mut cmd);
+    run(&mut cmd)
 }
 
 fn report_store(workspace: &Path) -> Result<(), String> {
@@ -227,8 +228,8 @@ pub(crate) fn compile_binaries(
     benchmark: bool,
 ) -> Result<(), String> {
     let mut cmd = forge::command(workspace, "build")?;
-    cmd.args(["--release", "--bins"])
-        .env_remove(forge::DEV_RUSTFLAGS_ENV);
+    cmd.args(["--release", "--bins"]);
+    forge::clear_dev_env(&mut cmd);
     let groups: &[Binaries] = match &group {
         Some(set) => std::slice::from_ref(set),
         None => &[Binaries::Engine, Binaries::Desktop],

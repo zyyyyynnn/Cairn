@@ -217,6 +217,7 @@ fn discover_forge_in_tools(workspace: &Path) -> Option<PathBuf> {
 pub(crate) const POLICY: &[&str] = &["--no-llvm-fallback", "--locked"];
 pub(crate) const DEV_RUSTFLAGS_ENV: &str = "CARGO_TARGET_X86_64_PC_WINDOWS_MSVC_RUSTFLAGS";
 pub(crate) const DEV_RUSTFLAGS: &str = "-Clink-arg=/Brepro -Clink-arg=/DEBUG:NONE";
+pub(crate) const DEV_CODEGEN_THREADS_ENV: &str = "FORGE_CODEGEN_THREADS";
 pub(crate) const TEST: &[&str] = &[
     "--fast",
     "--no-fail-fast",
@@ -286,6 +287,18 @@ pub(crate) fn configure_native_archive(command: &mut Command) {
     }
 }
 
+pub(crate) fn configure_dev_env(command: &mut Command) {
+    command
+        .env(DEV_RUSTFLAGS_ENV, DEV_RUSTFLAGS)
+        .env(DEV_CODEGEN_THREADS_ENV, "1");
+}
+
+pub(crate) fn clear_dev_env(command: &mut Command) {
+    command
+        .env_remove(DEV_RUSTFLAGS_ENV)
+        .env_remove(DEV_CODEGEN_THREADS_ENV);
+}
+
 pub(crate) fn apply_forge_env(command: &mut Command) {
     command
         .env("FORGE_NO_LLVM_FALLBACK", "1")
@@ -349,8 +362,8 @@ fn configured_command(
         .current_dir(&workspace)
         .env("FORGE_HOME", &home)
         .env("CARGO_TARGET_DIR", target)
-        .env("FORGE_STORE", store)
-        .env(DEV_RUSTFLAGS_ENV, DEV_RUSTFLAGS);
+        .env("FORGE_STORE", store);
+    configure_dev_env(&mut command);
     apply_forge_env(&mut command);
     for key in [
         "CAIRN_BUNDLE_TOKEN",
@@ -437,7 +450,8 @@ impl ForgeArgs {
             }
         };
         if optimized {
-            command.arg("--release").env_remove(DEV_RUSTFLAGS_ENV);
+            command.arg("--release");
+            clear_dev_env(&mut command);
         }
         command.args(POLICY);
         for package in packages {
@@ -548,6 +562,7 @@ mod tests {
         assert_eq!(env("FORGE_TURBO"), Some(OsStr::new("1")));
         assert_eq!(env("FORGE_LINKER"), Some(OsStr::new("lld")));
         assert_eq!(env(super::DEV_RUSTFLAGS_ENV), None);
+        assert_eq!(env(super::DEV_CODEGEN_THREADS_ENV), None);
         assert_eq!(env("FORGE_LAZY_LIBS"), None);
         assert_eq!(env("RUSTC_WRAPPER"), None);
         assert_eq!(env("CARGO_BUILD_RUSTC_WORKSPACE_WRAPPER"), None);
@@ -598,9 +613,14 @@ mod tests {
             env(&cmd, super::DEV_RUSTFLAGS_ENV),
             Some(OsStr::new(super::DEV_RUSTFLAGS))
         );
+        assert_eq!(
+            env(&cmd, super::DEV_CODEGEN_THREADS_ENV),
+            Some(OsStr::new("1"))
+        );
         let optimized = run(&["test", "--release", "-p", "cairn-core"]).unwrap();
         assert!(optimized.get_args().any(|arg| arg == "--release"));
         assert_eq!(env(&optimized, super::DEV_RUSTFLAGS_ENV), None);
+        assert_eq!(env(&optimized, super::DEV_CODEGEN_THREADS_ENV), None);
         let missing_pkg = run(&["test"]).expect_err("test requires at least one package");
         assert!(missing_pkg.contains("--package"), "{missing_pkg}");
         let release = run(&["build", "--release"]).unwrap();

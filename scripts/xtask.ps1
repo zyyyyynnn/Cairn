@@ -62,8 +62,10 @@ function Invoke-CairnTool([string]$exe, [string[]]$arguments, [string]$targetOve
     }
     if ($rustflagsOverride -eq 'remove') {
         [void]$start.Environment.Remove($devRustflagsEnv)
+        [void]$start.Environment.Remove('FORGE_CODEGEN_THREADS')
     } elseif ($rustflagsOverride) {
         $start.Environment[$devRustflagsEnv] = $rustflagsOverride
+        $start.Environment['FORGE_CODEGEN_THREADS'] = '1'
     }
     if ($exe -eq $forge) {
         [void]$start.Environment.Remove('CAIRN_BUNDLE_TOKEN')
@@ -72,17 +74,6 @@ function Invoke-CairnTool([string]$exe, [string[]]$arguments, [string]$targetOve
                 [void]$start.Environment.Remove($name)
             }
         }
-    }
-    # Forge's adaptive frontend still sees four cores while remote reads overlap.
-    $buildOrTest = switch ($arguments[0]) {
-        'ci-verify' { $arguments[1] -in 'engine', 'desktop', 'engine-quality', 'desktop-quality', 'ui', 'windows', 'bindings' }
-        'cache' { $warming }
-        'forge' { $arguments[1] -in 'build', 'test' }
-        default { $arguments[0] -in 'ci-build', 'ci-bundles', 'test-desktop', 'bench-query' }
-    }
-    if ($buildOrTest -and $start.Environment['FORGE_STORE_S3_BUCKET'] -and
-        !$env:FORGE_JOBS -and !$env:CARGO_BUILD_JOBS -and [Environment]::ProcessorCount -eq 4) {
-        $start.Environment['FORGE_JOBS'] = '8'
     }
     foreach ($argument in $arguments) { $start.ArgumentList.Add($argument) }
     $measure = ($env:GITHUB_ACTIONS -or $env:CAIRN_TIMINGS) -and
