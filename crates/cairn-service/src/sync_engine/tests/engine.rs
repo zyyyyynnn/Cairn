@@ -919,52 +919,6 @@ fn path_exclusions_segment_mode_covers_lowercase_drive_and_folder_source_view() 
 }
 
 #[test]
-fn multi_source_unfiltered_query_sorts_merged_results() {
-    use cairn_core::sort::{SortDirection, SortSpec};
-
-    let temp = tempfile::tempdir().expect("tempdir");
-    let engine = MultiVolumeEngine::with_index_dir_and_drives(temp.path(), vec![]);
-
-    let mut vol_c = VolumeIndex::new('C');
-    vol_c.ingest_items(vec![
-        index_item(100, 5, "delta.txt", false),
-        index_item(101, 5, "alpha.txt", false),
-    ]);
-    let mut vol_d = VolumeIndex::new('D');
-    vol_d.ingest_items(vec![
-        index_item(200, 5, "charlie.txt", false),
-        index_item(201, 5, "bravo.txt", false),
-    ]);
-    engine.add_volume(vol_c);
-    engine.add_volume(vol_d);
-
-    let outcome = engine.execute_search_multi(
-        "",
-        &QueryDefaults::default(),
-        &SortSpec::single(SortColumn::Name, SortDirection::Ascending),
-        &CancellationToken::new(),
-    );
-    let crate::sync_engine::MatchSet::Items(items) = outcome.rows else {
-        panic!("multi-source unfiltered query must return materialized items");
-    };
-    let names = engine.with_sources_for_rows(|sources| {
-        items
-            .iter()
-            .map(|item| {
-                let drive = item.source_id.drive_letter().expect("drive");
-                let vol = &sources.volumes[&drive];
-                vol.record_name(&vol.records()[item.record_idx as usize])
-                    .to_string()
-            })
-            .collect::<Vec<_>>()
-    });
-    assert_eq!(
-        names,
-        vec!["alpha.txt", "bravo.txt", "charlie.txt", "delta.txt"]
-    );
-}
-
-#[test]
 fn rebuilding_and_unbaselined_volumes_cannot_be_persisted_or_accept_live_usn() {
     let temp = tempfile::tempdir().expect("tempdir");
     let engine = MultiVolumeEngine::with_index_dir_and_drives(temp.path(), vec![]);

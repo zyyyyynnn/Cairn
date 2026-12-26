@@ -196,7 +196,9 @@ pub(crate) fn suite(workspace: &Path, suite: Suite, verbose: bool) -> Result<(),
 
 #[cfg(feature = "gates")]
 pub(crate) fn benchmark(workspace: &Path) -> Result<(), String> {
-    execute(forge::command(workspace, "run")?.args([
+    let mut cmd = forge::command(workspace, "run")?;
+    forge::clear_dev_env(&mut cmd);
+    execute(cmd.args([
         "--release",
         "-p",
         "xtask",

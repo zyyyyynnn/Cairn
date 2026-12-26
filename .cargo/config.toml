@@ -3,7 +3,8 @@ xtask = "run --package xtask --"
 xtask-desktop = "run --package xtask --features desktop-tests -- test-desktop"
 
 [env]
-ARFLAGS_x86_64_pc_windows_msvc = "/Brepro"
+CFLAGS_x86_64_pc_windows_msvc = "/Brepro"
 
 [target.x86_64-pc-windows-msvc]
 linker = "rust-lld"
+rustflags = ["-Clink-arg=/Brepro", "-Clink-arg=/PDBALTPATH:%_PDB%"]

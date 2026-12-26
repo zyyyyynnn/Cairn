@@ -58,28 +58,95 @@ fn dispatch(role: &std::ffi::OsStr) -> Result<(), String> {
     forge
         .env_remove(REQUEST)
         .env("CARGO", "forge")
-        .env("FORGE_LTO", "0")
-        .env_remove("FORGE_LAZY_LIBS")
-        .args(&args);
+        .env_remove("FORGE_LAZY_LIBS");
+    crate::forge::configure_dev_env(&mut forge);
+    crate::forge::apply_forge_env(&mut forge);
     match args.first().and_then(|arg| arg.to_str()) {
         Some("check") if Path::new(role).is_absolute() => {
-            let dir = std::env::current_dir().map_err(|e| e.to_string())?;
-            let name = dir.file_name().ok_or("missing extension directory name")?;
-            forge
-                .env("CARGO_TARGET_DIR", Path::new(role).join(name))
-                .arg("--locked");
+            forge.env("CARGO_TARGET_DIR", Path::new(role));
+            if let Some((workspace, unified)) = unified_extension_check(&args)? {
+                forge.current_dir(workspace).args(unified);
+            } else {
+                forge.args(&args).arg("--locked");
+            }
         }
         Some("build") => {
-            forge.arg("--locked");
+            forge.args(&args).arg("--locked");
             if role == "hosts" {
                 for package in companions(&args) {
                     forge.arg("-p").arg(package);
                 }
             }
         }
-        _ => {}
+        _ => {
+            forge.args(&args);
+        }
     }
     crate::run(&mut forge)
+}
+
+fn unified_extension_check(
+    args: &[std::ffi::OsString],
+) -> Result<Option<(std::path::PathBuf, Vec<std::ffi::OsString>)>, String> {
+    let Some(pos) = args.iter().position(|arg| arg == "--manifest-path") else {
+        return Ok(None);
+    };
+    let Some(manifest) = args.get(pos + 1).map(Path::new) else {
+        return Ok(None);
+    };
+    let Some(ext_root) = manifest.parent().and_then(Path::parent) else {
+        return Ok(None);
+    };
+    if ext_root.file_name() != Some(std::ffi::OsStr::new("ext")) {
+        return Ok(None);
+    }
+    let Some(workspace) = ext_root.parent().and_then(Path::parent) else {
+        return Ok(None);
+    };
+    if !workspace.join("Cargo.toml").is_file() {
+        return Ok(None);
+    }
+    let mut packages = Vec::new();
+    for entry in std::fs::read_dir(ext_root).map_err(|e| format!("{}: {e}", ext_root.display()))? {
+        let entry = entry.map_err(|e| format!("{}: {e}", ext_root.display()))?;
+        let cargo_toml = entry.path().join("Cargo.toml");
+        if !cargo_toml.is_file() {
+            continue;
+        }
+        let text = std::fs::read_to_string(&cargo_toml)
+            .map_err(|e| format!("{}: {e}", cargo_toml.display()))?;
+        let table: toml::Table = text
+            .parse()
+            .map_err(|e| format!("{}: {e}", cargo_toml.display()))?;
+        if let Some(name) = table
+            .get("package")
+            .and_then(toml::Value::as_table)
+            .and_then(|pkg| pkg.get("name"))
+            .and_then(toml::Value::as_str)
+        {
+            packages.push(name.to_owned());
+        }
+    }
+    if packages.is_empty() {
+        return Ok(None);
+    }
+    packages.sort();
+    let mut rewritten = Vec::with_capacity(args.len() + packages.len() * 2 + 1);
+    let mut idx = 0;
+    while idx < args.len() {
+        if idx == pos {
+            idx += 2;
+            continue;
+        }
+        rewritten.push(args[idx].clone());
+        idx += 1;
+    }
+    rewritten.push("--locked".into());
+    for package in packages {
+        rewritten.push("-p".into());
+        rewritten.push(package.into());
+    }
+    Ok(Some((workspace.to_path_buf(), rewritten)))
 }
 
 fn companions(args: &[std::ffi::OsString]) -> Vec<String> {
@@ -141,5 +208,47 @@ mod tests {
         ] {
             assert!(select(command).is_empty());
         }
+    }
+
+    #[test]
+    fn extension_checks_unify_into_one_workspace_feature_graph() {
+        let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .parent()
+            .unwrap();
+        let mut invocations = Vec::new();
+        for ext in ["cairn-maintenance", "cairn-native", "nsh-icon"] {
+            let manifest = root.join("desktop/ext").join(ext).join("Cargo.toml");
+            let args: Vec<std::ffi::OsString> = vec![
+                "check".into(),
+                "--manifest-path".into(),
+                manifest.into_os_string(),
+                "--all-targets".into(),
+            ];
+            let (dir, rewritten) = super::unified_extension_check(&args)
+                .unwrap()
+                .expect("desktop extension check should unify");
+            assert_eq!(dir, root);
+            invocations.push(rewritten);
+        }
+        assert_eq!(invocations[0], invocations[1]);
+        assert_eq!(invocations[1], invocations[2]);
+        let rendered: Vec<_> = invocations[0]
+            .iter()
+            .map(|arg| arg.to_string_lossy().into_owned())
+            .collect();
+        assert_eq!(
+            rendered,
+            vec![
+                "check",
+                "--all-targets",
+                "--locked",
+                "-p",
+                "cairn-maintenance",
+                "-p",
+                "cairn-native",
+                "-p",
+                "nsh-icon",
+            ]
+        );
     }
 }

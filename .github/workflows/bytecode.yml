@@ -63,4 +63,4 @@ jobs:
         uses: ./.github/actions/save-forge-cache # zizmor: ignore[self-repository]
         with:
           cache-lineage: dev-bytecode
-          max-size: 1400M
+          max-size: 2500M

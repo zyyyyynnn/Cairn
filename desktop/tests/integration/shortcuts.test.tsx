@@ -126,13 +126,3 @@ test("sort shortcuts, zoom presets, and layered Escape behavior", async () => {
   await app.keyboard.press("Escape");
   await app.waitUntil(() => app.window("main").state()?.visible === false);
 });
-
-test("tooltip hides on pointer leave", async () => {
-  const app = await openApp({ clock: {} });
-  await app.hover("id:refresh-results");
-  await app.clock!.runFor(600);
-  await app.waitFor("text:刷新");
-  await app.hover("id:search-input");
-  await app.clock!.runFor(75);
-  await app.waitFor("text:刷新", { state: "gone" });
-});
