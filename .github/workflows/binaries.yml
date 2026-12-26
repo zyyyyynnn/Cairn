@@ -95,5 +95,3 @@ jobs:
         uses: ./.github/actions/save-forge-cache # zizmor: ignore[self-repository]
         with:
           snapshot: ${{ steps.rust.outputs.snapshot }}
-      - name: Measure cold snapshot compression
-        run: ./xtask/measure-archive.ps1
