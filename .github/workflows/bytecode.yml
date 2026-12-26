@@ -36,7 +36,7 @@ jobs:
       - uses: ./.github/actions/setup-windows-rust # zizmor: ignore[self-repository]
         with:
           install-nsh: "true"
-          cache-lineage: dev-nsh
+          cache-lineage: dev-bytecode
       - name: Compile NSH bytecode
         id: bytecode
         env: &store
@@ -58,3 +58,9 @@ jobs:
       - name: Check desktop bindings
         env: *store
         run: ./scripts/xtask.ps1 ci-verify bindings
+      - name: Save Forge L1 cache
+        if: success() && github.ref == 'refs/heads/main'
+        uses: ./.github/actions/save-forge-cache # zizmor: ignore[self-repository]
+        with:
+          cache-lineage: dev-bytecode
+          max-size: 1400M

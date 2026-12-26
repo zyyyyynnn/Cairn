@@ -218,6 +218,8 @@ jobs:
           cache-save: "true"
       - name: Package and verify the release
         timeout-minutes: 2
+        env:
+          CAIRN_MSI_COMPRESSION: none
         run: ./target/package-input/CairnXtask.exe ci-release --smoke --bin-dir target/package-input
 
   system:

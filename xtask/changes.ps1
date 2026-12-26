@@ -43,14 +43,14 @@ $stages = @(
 $tests = @(
     if ($rust) {
         @{ stage = 'engine'; name = 'Engine & Tooling'; lineage = 'dev-engine'; save = $true; max_size = '900M' }
-        @{ stage = 'desktop'; name = 'Desktop & Setup'; lineage = 'dev-nsh'; save = $false; max_size = '2200M' }
+        @{ stage = 'desktop'; name = 'Desktop & Setup'; lineage = 'dev-desktop'; save = $true; max_size = '1200M' }
     }
 )
 
 $desktop = @(
     if ($ui) {
-        @{ stage = 'ui'; name = 'Desktop UI / Headless & Win32'; lineage = 'dev-nsh'; save = $true; max_size = '2200M' }
-        if (!$rust) { @{ stage = 'bindings'; name = 'Desktop Bindings'; lineage = 'dev-nsh'; save = $false; max_size = '2200M' } }
+        @{ stage = 'ui'; name = 'Desktop UI / Headless & Win32'; lineage = 'dev-ui'; save = $true; max_size = '2000M' }
+        if (!$rust) { @{ stage = 'bindings'; name = 'Desktop Bindings'; lineage = 'dev-bytecode'; save = $false; max_size = '1400M' } }
     }
 )
 "rust=$($rust.ToString().ToLowerInvariant())"
