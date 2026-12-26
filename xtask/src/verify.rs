@@ -95,14 +95,6 @@ fn run_tool(
 }
 
 #[cfg(feature = "gates")]
-fn run_cargo(workspace: &Path, mode: OutputMode, args: &[String]) -> Result<(), String> {
-    let cargo = env::var_os("CARGO").unwrap_or_else(|| OsString::from("cargo"));
-    let mut command = Command::new(cargo);
-    command.current_dir(workspace);
-    run_tool(command, mode, "cargo", args)
-}
-
-#[cfg(feature = "gates")]
 fn run_forge(
     workspace: &Path,
     home: &Path,
@@ -130,40 +122,8 @@ fn verify_forge_test_args(packages: &[String], verbose: bool) -> Vec<String> {
 }
 
 #[cfg(feature = "gates")]
-fn verify_test_args(packages: &[String], use_nextest: bool, verbose: bool) -> Vec<String> {
-    let mut args = if use_nextest {
-        let mut nextest = vec!["nextest".to_string(), "run".to_string()];
-        if verbose {
-            nextest.extend(["--status-level".to_string(), "pass".to_string()]);
-        }
-        nextest
-    } else {
-        vec!["test".to_string()]
-    };
-    args.extend(package_target_args(packages));
-    args.push("--all-features".to_string());
-    if !use_nextest && !verbose {
-        args.extend(["--".to_string(), "--quiet".to_string()]);
-    }
-    args
-}
-
-#[cfg(feature = "gates")]
 fn service_tests_selected(packages: &[String]) -> bool {
     packages.is_empty() || packages.iter().any(|package| package == "cairn-service")
-}
-
-#[cfg(feature = "gates")]
-fn has_cargo_nextest(workspace: &Path) -> bool {
-    let cargo = env::var_os("CARGO").unwrap_or_else(|| OsString::from("cargo"));
-    Command::new(cargo)
-        .args(["nextest", "--version"])
-        .current_dir(workspace)
-        .stdin(Stdio::null())
-        .stdout(Stdio::null())
-        .stderr(Stdio::null())
-        .status()
-        .is_ok_and(|status| status.success())
 }
 
 pub(crate) fn reports(workspace: &Path) -> PathBuf {
@@ -185,6 +145,13 @@ pub(crate) fn suite(workspace: &Path, suite: Suite, verbose: bool) -> Result<(),
     fs::create_dir_all(&reports).map_err(|err| err.to_string())?;
     let mut test = test_programs(workspace, suite)?;
     test.args(forge::TEST);
+    if suite == Suite::Engine && !verbose {
+        let cores = std::thread::available_parallelism()
+            .map_err(|e| e.to_string())?
+            .get();
+        let workers = cores + (cores / 2).min(2);
+        test.arg("--test-threads").arg(workers.to_string());
+    }
     if verbose {
         test.arg("--no-capture");
     }
@@ -225,15 +192,12 @@ pub(crate) struct Options {
     /// Skip test execution.
     #[arg(long, default_value_t = false)]
     skip_tests: bool,
-    /// Use Cargo for the worker build and tests, with nextest when available.
-    #[arg(long, default_value_t = false)]
-    cargo: bool,
     /// Show individual passing tests instead of concise summary output.
     #[arg(short = 'v', long, default_value_t = false)]
     verbose: bool,
 }
 
-fn clippy_args(packages: &[String], use_forge: bool) -> Vec<String> {
+fn clippy_args(packages: &[String]) -> Vec<String> {
     let mut clippy_args = vec!["clippy".to_string()];
     clippy_args.extend(package_target_args(packages));
     clippy_args.push("--all-features".to_string());
@@ -243,9 +207,7 @@ fn clippy_args(packages: &[String], use_forge: bool) -> Vec<String> {
         "-D".to_string(),
         "warnings".to_string(),
     ]);
-    if use_forge {
-        clippy_args.splice(1..1, forge::POLICY.iter().map(ToString::to_string));
-    }
+    clippy_args.splice(1..1, forge::POLICY.iter().map(ToString::to_string));
     clippy_args
 }
 
@@ -265,7 +227,7 @@ pub(crate) fn checks(workspace: &Path, suite: Option<Suite>) -> Result<(), Strin
                 clippy,
                 OutputMode::from_env(),
                 "forge",
-                &clippy_args(&packages, true),
+                &clippy_args(&packages),
             )?;
             execute(doc.env(crate::ci::nsh_bundle::DIRECTORY, dir))
         });
@@ -296,7 +258,6 @@ pub(crate) fn run(options: Options) -> bool {
         packages,
         keep_going,
         skip_tests,
-        cargo: force_cargo,
         verbose,
     } = options;
     let mode = OutputMode::from_env();
@@ -306,7 +267,7 @@ pub(crate) fn run(options: Options) -> bool {
         packages.join(", ")
     };
     print_title(mode, "Cairn Verify", Some(&scope_label));
-    let suites = packages.is_empty() && !skip_tests && !force_cargo;
+    let suites = packages.is_empty() && !skip_tests;
     let prebuild_worker = !skip_tests && !suites && service_tests_selected(&packages);
     let total = if suites {
         7
@@ -315,14 +276,9 @@ pub(crate) fn run(options: Options) -> bool {
     };
     let mut runner = StepRunner::new(mode, total);
 
-    let forge_home = if !force_cargo {
-        let Some(home) = forge::discover_forge_home(&workspace, None) else {
-            eprintln!("install Forge with scripts/install-forge.ps1");
-            return false;
-        };
-        Some(home)
-    } else {
-        None
+    let Some(home) = forge::discover_forge_home(&workspace, None) else {
+        eprintln!("install Forge with scripts/install-forge.ps1");
+        return false;
     };
 
     let fmt_args = vec![
@@ -330,35 +286,31 @@ pub(crate) fn run(options: Options) -> bool {
         "--all".to_string(),
         "--check".to_string(),
     ];
-    let ((fmt_elapsed, fmt_result), (gates_elapsed, gates_result), use_nextest) =
-        std::thread::scope(|scope| {
-            let fmt_handle = scope.spawn(|| {
-                let started = Instant::now();
-                let res = run_cargo_captured(&workspace, mode, &fmt_args);
-                (started.elapsed(), res)
-            });
-            let gates_handle = scope.spawn(|| {
-                let started = Instant::now();
-                let res = gates_table(&workspace, mode);
-                (started.elapsed(), res)
-            });
-            let nextest_handle = scope
-                .spawn(|| !skip_tests && forge_home.is_none() && has_cargo_nextest(&workspace));
-            let fmt_out = fmt_handle.join().unwrap_or_else(|_| {
-                (
-                    std::time::Duration::ZERO,
-                    Err("fmt thread panicked".to_string()),
-                )
-            });
-            let gates_out = gates_handle.join().unwrap_or_else(|_| {
-                (
-                    std::time::Duration::ZERO,
-                    Err("repository-gates thread panicked".to_string()),
-                )
-            });
-            let nextest = nextest_handle.join().unwrap_or(false);
-            (fmt_out, gates_out, nextest)
+    let ((fmt_elapsed, fmt_result), (gates_elapsed, gates_result)) = std::thread::scope(|scope| {
+        let fmt_handle = scope.spawn(|| {
+            let started = Instant::now();
+            let res = run_cargo_captured(&workspace, mode, &fmt_args);
+            (started.elapsed(), res)
         });
+        let gates_handle = scope.spawn(|| {
+            let started = Instant::now();
+            let res = gates_table(&workspace, mode);
+            (started.elapsed(), res)
+        });
+        let fmt_out = fmt_handle.join().unwrap_or_else(|_| {
+            (
+                std::time::Duration::ZERO,
+                Err("fmt thread panicked".to_string()),
+            )
+        });
+        let gates_out = gates_handle.join().unwrap_or_else(|_| {
+            (
+                std::time::Duration::ZERO,
+                Err("repository-gates thread panicked".to_string()),
+            )
+        });
+        (fmt_out, gates_out)
+    });
 
     runner.record_completed_step(
         "fmt",
@@ -386,20 +338,12 @@ pub(crate) fn run(options: Options) -> bool {
         return runner.finish();
     }
 
-    let clippy_args = clippy_args(&packages, forge_home.is_some());
-    let clippy_repro = format!(
-        "{} {}",
-        if force_cargo { "cargo" } else { "forge" },
-        clippy_args.join(" ")
-    );
+    let clippy_args = clippy_args(&packages);
     let clippy = runner.run_step(
         "clippy",
         "0 warnings",
-        Some(clippy_repro),
-        || match &forge_home {
-            Some(home) => run_forge(&workspace, home, mode, &clippy_args),
-            None => run_cargo(&workspace, mode, &clippy_args),
-        },
+        Some(format!("forge {}", clippy_args.join(" "))),
+        || run_forge(&workspace, &home, mode, &clippy_args),
     );
     if clippy.is_err() && !keep_going {
         return runner.finish();
@@ -442,60 +386,30 @@ pub(crate) fn run(options: Options) -> bool {
         return runner.finish();
     }
     if prebuild_worker {
-        let prebuild = if let Some(home) = &forge_home {
-            let args: Vec<_> = ["build"]
-                .iter()
-                .chain(forge::POLICY)
-                .chain(&["-p", "cairn-worker", "--bin", "CairnWorker"])
-                .map(ToString::to_string)
-                .collect();
-            let repro = format!("forge {}", args.join(" "));
-            runner.run_step(
-                "worker-prebuild",
-                "CairnWorker built (forge)",
-                Some(repro),
-                || run_forge(&workspace, home, mode, &args),
-            )
-        } else {
-            let args = vec![
-                "build".to_string(),
-                "-p".to_string(),
-                "cairn-worker".to_string(),
-                "--bin".to_string(),
-                "CairnWorker".to_string(),
-            ];
-            let repro = format!("cargo {}", args.join(" "));
-            runner.run_step("worker-prebuild", "CairnWorker built", Some(repro), || {
-                run_cargo(&workspace, mode, &args)
-            })
-        };
+        let args: Vec<_> = ["build"]
+            .iter()
+            .chain(forge::POLICY)
+            .chain(&["-p", "cairn-worker", "--bin", "CairnWorker"])
+            .map(ToString::to_string)
+            .collect();
+        let repro = format!("forge {}", args.join(" "));
+        let prebuild = runner.run_step(
+            "worker-prebuild",
+            "CairnWorker built (forge)",
+            Some(repro),
+            || run_forge(&workspace, &home, mode, &args),
+        );
         if prebuild.is_err() && !keep_going {
             return runner.finish();
         }
     }
 
     if !skip_tests {
-        let tests = if let Some(home) = &forge_home {
-            let args = verify_forge_test_args(&packages, verbose);
-            let repro = format!("forge {}", args.join(" "));
-            runner.run_step("test", "forge fast tests passed", Some(repro), || {
-                run_forge(&workspace, home, mode, &args)
-            })
-        } else {
-            let test_args = verify_test_args(&packages, use_nextest, verbose);
-            let test_repro = format!("cargo {}", test_args.join(" "));
-            let runner_label = if use_nextest {
-                "nextest passed"
-            } else {
-                "cargo test passed"
-            };
-            runner.run_step("test", runner_label, Some(test_repro), || {
-                run_cargo(&workspace, mode, &test_args)
-            })
-        };
-        if tests.is_err() && !keep_going {
-            return runner.finish();
-        }
+        let args = verify_forge_test_args(&packages, verbose);
+        let repro = format!("forge {}", args.join(" "));
+        let _ = runner.run_step("test", "forge fast tests passed", Some(repro), || {
+            run_forge(&workspace, &home, mode, &args)
+        });
     }
 
     runner.finish()
@@ -503,7 +417,7 @@ pub(crate) fn run(options: Options) -> bool {
 
 #[cfg(all(test, feature = "gates"))]
 mod tests {
-    use super::{service_tests_selected, verify_forge_test_args, verify_test_args};
+    use super::{service_tests_selected, verify_forge_test_args};
 
     #[test]
     fn worker_prebuild_scopes_to_service_test_selection() {
@@ -572,56 +486,19 @@ mod tests {
     }
 
     #[test]
-    fn verify_test_args_selects_nextest_when_available_or_falls_back_to_cargo_test() {
-        assert_eq!(
-            verify_test_args(&[], true, false),
-            vec!["nextest", "run", "--workspace", "--all-features"]
-        );
-        assert_eq!(
-            verify_test_args(&[], true, true),
-            vec![
-                "nextest",
-                "run",
-                "--status-level",
-                "pass",
-                "--workspace",
-                "--all-features"
-            ]
-        );
-        assert_eq!(
-            verify_test_args(&[], false, false),
-            vec!["test", "--workspace", "--all-features", "--", "--quiet"]
-        );
-        assert_eq!(
-            verify_test_args(&[], false, true),
-            vec!["test", "--workspace", "--all-features"]
-        );
-
-        let packages = vec!["cairn-core".to_string(), "cairn-ntfs".to_string()];
-        assert_eq!(
-            verify_test_args(&packages, true, false),
-            vec![
-                "nextest",
-                "run",
-                "-p",
-                "cairn-core",
-                "-p",
-                "cairn-ntfs",
-                "--all-features"
-            ]
-        );
-        assert_eq!(
-            verify_test_args(&packages, false, false),
-            vec![
-                "test",
-                "-p",
-                "cairn-core",
-                "-p",
-                "cairn-ntfs",
-                "--all-features",
-                "--",
-                "--quiet"
-            ]
-        );
+    fn verify_keeps_all_selected_packages_in_both_lint_and_test_commands() {
+        let packages = ["cairn-core".to_owned(), "cairn-ntfs".to_owned()];
+        for args in [
+            super::clippy_args(&packages),
+            verify_forge_test_args(&packages, false),
+        ] {
+            let selected: Vec<_> = args
+                .windows(2)
+                .filter(|pair| pair[0] == "-p")
+                .map(|pair| pair[1].as_str())
+                .collect();
+            assert_eq!(selected, ["cairn-core", "cairn-ntfs"]);
+            assert!(args.iter().any(|flag| flag == "--all-features"));
+        }
     }
 }

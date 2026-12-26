@@ -86,7 +86,10 @@ enum Commands {
     /// Plan verification from the checked-out merge
     ClassifyChanges,
     /// Run a verification stage locally or on a Windows runner
-    CiVerify { stage: ci::Stage },
+    CiVerify {
+        #[command(subcommand)]
+        stage: ci::Stage,
+    },
     /// Compile desktop bytecode for the current build
     CiBundles,
     /// Build a group of optimized binaries for packaging
@@ -106,8 +109,6 @@ enum Commands {
     },
     /// Inspect the packaged release and exercise the installed programs
     SmokeRelease,
-    /// Compare the independently enumerated Nextest inventory with Forge JUnit
-    CiReference { suite: test_groups::Suite },
     /// Run all fast repository gates (check-i18n, check-size, check-tests, check-comments, check-docs, check-hygiene, version governance, check-changelog)
     #[cfg(feature = "gates")]
     Check {
@@ -608,9 +609,6 @@ fn main() -> ExitCode {
     match cli.command {
         Commands::Cache(action) => finish_standalone(mode, "cache", Some(root), action.run(root)),
         Commands::Mutants(args) => finish_standalone(mode, "mutants", Some(root), args.run(root)),
-        Commands::CiReference { suite } => {
-            finish_standalone(mode, "ci-reference", Some(root), ci::reference(root, suite))
-        }
         Commands::ClassifyChanges => {
             finish_standalone(mode, "classify-changes", Some(root), ci::classify(root))
         }

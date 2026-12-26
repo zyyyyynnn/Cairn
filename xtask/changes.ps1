@@ -40,10 +40,11 @@ $stages = @(
     }
 )
 
+$inventory = $env:GITHUB_EVENT_NAME -eq 'pull_request'
 $tests = @(
     if ($rust) {
-        @{ stage = 'engine'; name = 'Engine & Tooling'; lineage = 'dev-engine'; save = $true }
-        @{ stage = 'desktop'; name = 'Desktop & Setup'; lineage = 'dev-desktop'; save = $true }
+        @{ stage = 'engine'; name = 'Engine & Tooling'; lineage = 'dev-engine'; save = $true; inventory = $inventory }
+        @{ stage = 'desktop'; name = 'Desktop & Setup'; lineage = 'dev-desktop'; save = $true; inventory = $inventory }
     }
 )
 

@@ -13,7 +13,14 @@ use std::path::Path;
 use std::process::Command;
 use std::{env, fs};
 
-#[derive(Clone, Copy, Debug, ValueEnum)]
+#[derive(Clone, Copy, Debug, clap::Args)]
+pub(crate) struct TestOptions {
+    /// Compare the Forge JUnit report with an independent Nextest inventory
+    #[arg(long)]
+    compare_inventory: bool,
+}
+
+#[derive(Clone, Copy, Debug, clap::Subcommand)]
 pub(crate) enum Stage {
     Quality,
     Automation,
@@ -22,8 +29,8 @@ pub(crate) enum Stage {
     EngineQuality,
     DependencyPolicy,
     DesktopQuality,
-    Engine,
-    Desktop,
+    Engine(TestOptions),
+    Desktop(TestOptions),
     Bindings,
     Ui,
     Headless,
@@ -39,7 +46,7 @@ pub(crate) fn classify(workspace: &Path) -> Result<(), String> {
     ]))
 }
 
-pub(crate) fn reference(workspace: &Path, suite: Suite) -> Result<(), String> {
+fn enumerate(workspace: &Path, suite: Suite) -> Result<(), String> {
     let reports = crate::verify::reports(workspace);
     fs::create_dir_all(&reports).map_err(|err| err.to_string())?;
     let name = suite.name();
@@ -54,13 +61,16 @@ pub(crate) fn reference(workspace: &Path, suite: Suite) -> Result<(), String> {
         .args(suite.args())
         .stdout(output);
     crate::forge_env::configure_dev(&mut cmd)?;
-    run(&mut cmd)?;
+    run(&mut cmd)
+}
+
+fn compare(workspace: &Path, suite: Suite) -> Result<(), String> {
     run(Command::new("pwsh").current_dir(workspace).args([
         "-NoProfile",
         "-File",
         "scripts/forge-validation.ps1",
         "-Suites",
-        name,
+        suite.name(),
     ]))
 }
 
@@ -69,6 +79,21 @@ fn report_store(workspace: &Path) -> Result<(), String> {
         forge::Store::Status.run(workspace)?;
     }
     Ok(())
+}
+
+fn test(workspace: &Path, suite: Suite, options: TestOptions) -> Result<(), String> {
+    if !options.compare_inventory {
+        return crate::verify::suite(workspace, suite, false);
+    }
+    std::thread::scope(|scope| {
+        let inventory = scope.spawn(|| enumerate(workspace, suite));
+        let tests = crate::verify::suite(workspace, suite, false);
+        inventory
+            .join()
+            .map_err(|_| "test inventory thread panicked")??;
+        tests
+    })?;
+    compare(workspace, suite)
 }
 
 pub(crate) fn verify(workspace: &Path, stage: Stage) -> Result<(), String> {
@@ -175,8 +200,8 @@ fn verify_stage(workspace: &Path, stage: Stage) -> Result<(), String> {
         Stage::DependencyPolicy => dependency_policy(workspace),
         Stage::DesktopQuality => crate::verify::checks(workspace, Some(Suite::Desktop)),
         Stage::Bindings => crate::nsh_hosts::check(workspace),
-        Stage::Engine => crate::verify::suite(workspace, Suite::Engine, false),
-        Stage::Desktop => crate::verify::suite(workspace, Suite::Desktop, false),
+        Stage::Engine(options) => test(workspace, Suite::Engine, options),
+        Stage::Desktop(options) => test(workspace, Suite::Desktop, options),
         Stage::Wrapper => {
             let exe = env::current_exe().map_err(|err| err.to_string())?;
             if env::var_os("FORGE_STORE_S3_BUCKET").is_some_and(|value| !value.is_empty()) {

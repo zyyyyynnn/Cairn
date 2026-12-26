@@ -109,7 +109,7 @@ jobs:
         uses: ./.github/actions/setup-windows-rust # zizmor: ignore[self-repository]
         with:
           install-workflow-lint: ${{ matrix.stage == 'engine-quality' || matrix.stage == 'automation' }}
-          install-inventory: ${{ github.event_name == 'pull_request' && (matrix.stage == 'engine' || matrix.stage == 'desktop') }}
+          install-inventory: ${{ matrix.inventory == true }}
           install-nsh: ${{ matrix.stage == 'headless' || matrix.stage == 'windows' || matrix.stage == 'bindings' }}
           cache-lineage: ${{ steps.host.outputs.cache-hit == 'true' && 'dev-ui-tools' || matrix.lineage }}
       - name: Verify
@@ -122,10 +122,7 @@ jobs:
           FORGE_STORE_S3_SECRET_ACCESS_KEY: ${{ secrets.FORGE_STORE_S3_SECRET_ACCESS_KEY }}
           FORGE_STORE_S3_SESSION_TOKEN: ${{ secrets.FORGE_STORE_S3_SESSION_TOKEN }}
           FORGE_STORE_S3_READ_ONLY: ${{ github.ref != 'refs/heads/main' }}
-        run: ./scripts/xtask.ps1 ci-verify ${{ matrix.stage }}
-      - name: Compare Forge JUnit with the Nextest inventory
-        if: github.event_name == 'pull_request' && (matrix.stage == 'engine' || matrix.stage == 'desktop')
-        run: ./scripts/xtask.ps1 ci-reference ${{ matrix.stage }}
+        run: ./scripts/xtask.ps1 ci-verify ${{ matrix.stage }} ${{ matrix.inventory && '--compare-inventory' || '' }}
       - name: Upload test reports
         if: always() && (matrix.stage == 'desktop' || matrix.stage == 'engine')
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
