@@ -271,7 +271,7 @@ pub(crate) fn build(
     output("directory", &dir.display().to_string())
 }
 
-pub(crate) fn output(name: &str, value: &str) -> Result<(), String> {
+fn output(name: &str, value: &str) -> Result<(), String> {
     if let Some(output) = env::var_os("GITHUB_OUTPUT") {
         use std::io::Write;
         let mut file = fs::OpenOptions::new()

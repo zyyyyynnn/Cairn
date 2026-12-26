@@ -104,14 +104,13 @@ jobs:
             desktop/.nsh/rust/.built
             desktop/target/debug/nsh-app-*-describe.exe
             desktop/target/debug/nsh-app-*-${{ matrix.stage == 'windows' && 'windows-host' || 'test' }}.exe
-          key: nsh-host-${{ matrix.stage }}-${{ hashFiles('rust-toolchain.toml', 'forge-toolchain.toml', 'desktop/.cargo/config.toml', 'Cargo.lock', 'xtask/nsh.lock') }}-${{ github.run_id }}
-          restore-keys: nsh-host-${{ matrix.stage }}-${{ hashFiles('rust-toolchain.toml', 'forge-toolchain.toml', 'desktop/.cargo/config.toml', 'Cargo.lock', 'xtask/nsh.lock') }}
+          key: nsh-host-${{ matrix.stage }}-${{ hashFiles('rust-toolchain.toml', 'forge-toolchain.toml', '.cargo/config.toml', 'desktop/.cargo/config.toml', 'Cargo.toml', 'Cargo.lock', 'xtask/nsh.lock', 'crates/**', 'desktop/ext/**', 'desktop/nsh.json') }}
       - id: rust
         uses: ./.github/actions/setup-windows-rust # zizmor: ignore[self-repository]
         with:
           install-nextest: ${{ github.event_name == 'pull_request' && (matrix.stage == 'engine' || matrix.stage == 'desktop') }}
           install-nsh: ${{ matrix.stage == 'headless' || matrix.stage == 'windows' || matrix.stage == 'bindings' }}
-          cache-lineage: ${{ steps.host.outputs.cache-matched-key && 'dev-ui-tools' || matrix.lineage }}
+          cache-lineage: ${{ steps.host.outputs.cache-hit == 'true' && 'dev-ui-tools' || matrix.lineage }}
       - name: Install actionlint
         if: matrix.stage == 'engine-quality' || matrix.stage == 'automation'
         shell: pwsh
@@ -129,7 +128,6 @@ jobs:
         with:
           tool: zizmor@1.33.1
       - name: Verify
-        id: verify
         env:
           CAIRN_BUNDLE_ARTIFACT: ${{ matrix.stage == 'desktop-quality' && 'desktop-bytecode' || '' }}
           CAIRN_ARTIFACT_TOKEN: ${{ matrix.stage == 'desktop-quality' && github.token || '' }}
@@ -151,7 +149,7 @@ jobs:
           path: target/reports/${{ matrix.stage }}.*
           if-no-files-found: ignore
       - name: Publish rebuilt NSH hosts
-        if: github.ref == 'refs/heads/main' && matrix.lineage == 'dev-ui' && steps.verify.outputs.nsh-built == 'true'
+        if: github.ref == 'refs/heads/main' && matrix.lineage == 'dev-ui' && steps.host.outputs.cache-hit != 'true'
         uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9
         with:
           path: *host-paths
