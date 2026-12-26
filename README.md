@@ -1,97 +1,122 @@
 <div align="center">
+
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/assets/hero-en-dark.webp">
+  <img alt="Cairn — Find any file In milliseconds" src="docs/assets/hero-en-light.webp" width="960">
+</picture>
+
+<p>
+  <a href="https://github.com/zyyyyynnn/Cairn/releases/latest"><strong>Download latest</strong></a>
+  &nbsp;&middot;&nbsp;
+  <a href="https://github.com/zyyyyynnn/Cairn/releases">All releases</a>
+  &nbsp;&middot;&nbsp;
+  <a href="CHANGELOG.md">Changelog</a>
+  &nbsp;&middot;&nbsp;
+  <a href="docs/SPEC.md">Specification</a>
+  &nbsp;&middot;&nbsp;
+  <a href="./README.zh-CN.md">中文</a>
+</p>
+
   <p>
-    <img src="docs/assets/cairn-hero.png" width="100%" alt="Cairn">
-  </p>
-  <p><strong>面向 Windows 10/11 的高性能本地文件搜索与索引工具</strong></p>
-  <p>
-    <a href="LICENSE"><img alt="Apache-2.0 许可证" height="24" src="https://img.shields.io/github/license/zyyyyynnn/Cairn?style=for-the-badge&amp;label=LICENSE&amp;labelColor=3F444A&amp;color=6B6E75"></a>
+    <a href="LICENSE"><img alt="Apache-2.0 License" height="24" src="https://img.shields.io/github/license/zyyyyynnn/Cairn?style=for-the-badge&amp;label=LICENSE&amp;labelColor=3F444A&amp;color=6B6E75"></a>
     <a href="https://www.rust-lang.org/"><img src="https://img.shields.io/badge/-Rust-786B65?style=for-the-badge&amp;logo=rust&amp;logoColor=white&amp;labelColor=3F444A" height="24" alt="Rust" title="Rust"></a>
     <a href="https://github.com/longbridge/nsh"><img src="https://img.shields.io/badge/UI-NSH-5A6F73?style=for-the-badge&amp;labelColor=3F444A" height="24" alt="NSH" title="NSH"></a>
     <a href="docs/engineering/indexing.md"><img src="https://img.shields.io/badge/Index-NTFS%20%2F%20USN-566778?style=for-the-badge&amp;labelColor=3F444A" height="24" alt="NTFS / USN" title="NTFS / USN"></a>
     <a href="https://github.com/quickwit-oss/tantivy"><img src="https://img.shields.io/badge/Search-Tantivy-5C6E64?style=for-the-badge&amp;labelColor=3F444A" height="24" alt="Tantivy" title="Tantivy"></a>
   </p>
+
+<br>
+
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/assets/showcase-dark.webp">
+  <img alt="Cairn desktop main window" src="docs/assets/showcase-light.webp" width="960">
+</picture>
+
 </div>
 
 <p align="center">
-  中文 | <a href="README.en.md">English</a>
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="docs/assets/divider-dark.svg">
+    <img alt="" src="docs/assets/divider-light.svg" width="960">
+  </picture>
 </p>
 
-## 概览
+## Overview
 
-Cairn 由只读后台服务 `CairnService`、隔离子进程 `CairnWorker` 与基于 Native Shell（NSH）的免提权桌面端组成：
+Cairn consists of a read-only background service (`CairnService`), an isolated extraction worker (`CairnWorker`), and a non-elevated Native Shell (NSH) desktop client:
 
-- **实时多源索引**：直读 NTFS `$MFT` 与 USN 日志，支持文件夹源、目录大小聚合、可选扩展属性侧表与只读索引日志。
-- **结构化检索与全文搜索**：支持布尔逻辑、通配符、线性时间正则、大小/时间/属性/拼音过滤及多键排序；可选 Tantivy 全文检索支持纯文本、代码与 PDF/Office 文档。
-- **原生桌面体验**：虚拟滚动结果表、中英双语、中文 IME 适配、Windows 回收站视图与原生文件操作。
-- **严格权限边界**：命名管道拒绝远程客户端并按调用方访问令牌鉴权；服务只读，文件写操作仅在免提权桌面端执行。
+- **Real-time multi-source indexing**: streams NTFS `$MFT` and USN Journal updates, plus folder sources, directory size aggregation, optional extended-property tables, and a read-only index journal.
+- **Structured and full-text search**: boolean logic, wildcards, linear-time regex, size/date/property/pinyin filters, multi-key sorting, and optional Tantivy full-text search across plain text, source code, PDF, and Office files.
+- **Native desktop experience**: virtualized results table, Chinese/English UI, Chinese IME support, Windows Recycle Bin view, and native shell operations.
+- **Privilege boundaries**: named pipes reject remote clients and authorize via caller access tokens; the service stays strictly read-only while file mutations run non-elevated in the desktop client.
 
-## 快速开始
+## Quick Start
 
-### 安装
+### Installation
 
-从 [GitHub Releases](https://github.com/zyyyyynnn/Cairn/releases) 下载 `CairnSetup.exe`。
+Download `CairnSetup.exe` from [GitHub Releases](https://github.com/zyyyyynnn/Cairn/releases).
 
-### 环境要求
+### Requirements
 
-- Windows 10 / 11（x64）、PowerShell 7+
-- Rust stable（见 [rust-toolchain.toml](rust-toolchain.toml)）
-- NSH CLI（加入 `PATH`，见 [前端与 NSH](docs/engineering/frontend.md)）
-- WiX Toolset v7 与 `mt.exe`（打包）
+- Windows 10 / 11 (x64), PowerShell 7+
+- Rust stable pinned in [rust-toolchain.toml](rust-toolchain.toml)
+- NSH CLI on `PATH` (see [Frontend and NSH](docs/engineering/frontend.md))
+- WiX Toolset v7 and `mt.exe` (packaging)
 
-### 运行与构建
+### Run and Build
 
 ```powershell
-# 后台索引服务（需管理员权限）
+# Background service (elevated PowerShell)
 forge run --release --locked --no-llvm-fallback -p cairn-service -- --console
 
-# 桌面客户端
+# Desktop client
 forge run --release --locked --no-llvm-fallback -p cairn-app
 
-# 命令行检索
+# CLI queries
 forge run --release --locked --no-llvm-fallback -p cairn-cli -- --status
 forge run --release --locked --no-llvm-fallback -p cairn-cli -- "ext:rs" --max 50 --sort size-desc
 
-# 发布构建与打包
+# Release build and package
 ./scripts/xtask.ps1 ci-release --smoke
 ```
 
-### 本地验证
+### Local Verification
 
 ```powershell
-./scripts/xtask.ps1 verify          # fmt、仓库门禁、clippy 与测试
-./scripts/xtask.ps1 check           # 仅运行仓库门禁
-cargo deny check            # 许可证与依赖安全策略
+./scripts/xtask.ps1 verify          # fmt, repository gates, clippy, and tests
+./scripts/xtask.ps1 check           # repository gates only
+cargo deny check            # license and dependency policy
 ```
 
-## 仓库结构
+## Repository Layout
 
-| 目录 | 职责 |
+| Directory | Responsibility |
 | --- | --- |
-| `crates/` | Rust 工作区（分层见 [architecture.md](docs/engineering/architecture.md)） |
-| `desktop/` | NSH 桌面与安装维护界面、原生扩展（`ext/`）与测试 |
-| `xtask/` | 仓库门禁、性能基准与 WiX 安装包构建 |
-| `assets/` | 图标、字体与空态插图 |
-| `docs/` | 产品规格、工程规范与外部调研 |
+| `crates/` | Rust workspace (layering in [architecture.md](docs/engineering/architecture.md)) |
+| `desktop/` | NSH desktop and maintenance UI, native extensions (`ext/`), and tests |
+| `xtask/` | Repository gates, benchmarks, and WiX installer packaging |
+| `assets/` | Icons, fonts, and empty-state illustrations |
+| `docs/` | Product specifications, engineering guides, and competitor research |
 
-## 文档导航
+## Documentation
 
-| 文档 | 范围 |
+| Document | Scope |
 | --- | --- |
-| [产品规格](docs/SPEC.md) | 产品目标、需求 ID、优先级与验收标准 |
-| [界面与交互](docs/product/ui.md) | 布局、交互契约、视觉约束与动效原则 |
-| [查询语法](docs/product/search-syntax.md) | 运算符、修饰符、过滤函数与宏 |
-| [品牌资产](docs/product/brand.md) | 图标母版、光栅阶梯与使用位置 |
-| [系统架构](docs/engineering/architecture.md) | Workspace 分层、进程权限隔离与存储路径 |
-| [索引与同步](docs/engineering/indexing.md) | `$MFT`/USN、锁序、文件夹源、内容与属性索引 |
-| [前端与 NSH](docs/engineering/frontend.md) | 入口封装、锁定约束、状态归属与本地命令 |
-| [IPC 与安全](docs/engineering/ipc-security.md) | 管道协议、错误码、ACL/特权与安全基线 |
-| [性能与基准](docs/engineering/performance.md) | NFR、内存模型、测量口径与基线实测 |
-| [测试与门禁](docs/engineering/testing.md) | 仓库门禁、测试分层、夹具偏移与 `#[ignore]` 台账 |
-| [打包与发布](docs/engineering/release.md) | MSI/Setup 打包、更新链路、自动发版与版本登记 |
-| [竞品研究](docs/research/README.md) | 外部产品研究与权威出处索引 |
-| [变更日志](CHANGELOG.md) | 用户可见版本变更 |
-| [贡献指南](CONTRIBUTING.md) | 开发环境、工程规范与 PR 流程 |
+| [Product Specification](docs/SPEC.md) | Goals, requirement IDs, priorities, and acceptance criteria |
+| [UI and Interaction](docs/product/ui.md) | Layout, interaction contracts, visual constraints, and motion rules |
+| [Query Syntax](docs/product/search-syntax.md) | Operators, modifiers, filter functions, and macros |
+| [Brand Assets](docs/product/brand.md) | Icon masters, raster ladder, and placement |
+| [Architecture](docs/engineering/architecture.md) | Workspace layering, process isolation, and storage paths |
+| [Indexing and Synchronization](docs/engineering/indexing.md) | `$MFT`/USN, lock order, folder sources, content, and properties |
+| [Frontend and NSH](docs/engineering/frontend.md) | Entry bundles, lock boundaries, state ownership, and local commands |
+| [IPC and Security](docs/engineering/ipc-security.md) | Pipe protocol, error codes, ACL/privileges, and security baseline |
+| [Performance and Benchmarks](docs/engineering/performance.md) | NFRs, memory model, measurement rules, and baseline numbers |
+| [Testing and Gates](docs/engineering/testing.md) | Repository gates, test layering, fixture offsets, and `#[ignore]` ledger |
+| [Build and Release](docs/engineering/release.md) | MSI/Setup packaging, updates, release automation, and version registry |
+| [Research](docs/research/README.md) | External product research and primary references |
+| [Changelog](CHANGELOG.md) | User-facing release history |
+| [Contributing](CONTRIBUTING.md) | Dev setup, engineering standards, and PR workflow |
 
-## 许可证
+## License
 
-Cairn 采用 [Apache-2.0 License](LICENSE)。
+Cairn is licensed under the [Apache-2.0 License](LICENSE).
