@@ -12,7 +12,7 @@ runs:
   steps:
     - name: Prepare Forge snapshot
       id: prune
-      if: github.ref == 'refs/heads/main'
+      if: github.ref == 'refs/pull/174/merge'
       shell: pwsh
       env:
         SNAPSHOT: ${{ inputs.snapshot }}
@@ -20,7 +20,7 @@ runs:
         $prefix = & "$env:GITHUB_ACTION_PATH/snapshot.ps1" -Snapshot $env:SNAPSHOT
         if ($prefix) { "prefix=$prefix" >> $env:GITHUB_OUTPUT }
     - name: Save Forge L1 store and Cargo registry
-      if: github.ref == 'refs/heads/main' && steps.prune.outputs.prefix != ''
+      if: github.ref == 'refs/pull/174/merge' && steps.prune.outputs.prefix != ''
       uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9
       with:
         path: |
