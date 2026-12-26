@@ -286,7 +286,7 @@ fn configured_command(
         .env("FORGE_STORE", store);
     crate::forge_env::configure_dev(&mut command)?;
     for key in [
-        "CAIRN_BUNDLE_TOKEN",
+        "CAIRN_ARTIFACT_TOKEN",
         "RUSTC_WRAPPER",
         "RUSTC_WORKSPACE_WRAPPER",
         "CARGO_BUILD_RUSTC_WRAPPER",

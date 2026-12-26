@@ -74,6 +74,7 @@ jobs:
     uses: ./.github/workflows/binaries.yml # zizmor: ignore[self-repository]
     with:
       ref: ${{ github.sha }}
+      smoke: true
     secrets: *store-secrets
 
   verify:
@@ -94,12 +95,23 @@ jobs:
         with:
           persist-credentials: false
           fetch-depth: 2
+      - name: Restore native NSH hosts
+        id: host
+        if: matrix.lineage == 'dev-ui'
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9
+        with:
+          path: &host-paths |
+            desktop/.nsh/rust/.built
+            desktop/target/debug/nsh-app-*-describe.exe
+            desktop/target/debug/nsh-app-*-${{ matrix.stage == 'windows' && 'windows-host' || 'test' }}.exe
+          key: nsh-host-${{ matrix.stage }}-${{ hashFiles('rust-toolchain.toml', 'forge-toolchain.toml', 'desktop/.cargo/config.toml', 'Cargo.lock', 'xtask/nsh.lock') }}-${{ github.run_id }}
+          restore-keys: nsh-host-${{ matrix.stage }}-${{ hashFiles('rust-toolchain.toml', 'forge-toolchain.toml', 'desktop/.cargo/config.toml', 'Cargo.lock', 'xtask/nsh.lock') }}
       - id: rust
         uses: ./.github/actions/setup-windows-rust # zizmor: ignore[self-repository]
         with:
           install-nextest: ${{ github.event_name == 'pull_request' && (matrix.stage == 'engine' || matrix.stage == 'desktop') }}
           install-nsh: ${{ matrix.stage == 'headless' || matrix.stage == 'windows' || matrix.stage == 'bindings' }}
-          cache-lineage: ${{ matrix.lineage }}
+          cache-lineage: ${{ steps.host.outputs.cache-matched-key && 'dev-engine' || matrix.lineage }}
       - name: Install actionlint
         if: matrix.stage == 'engine-quality' || matrix.stage == 'automation'
         shell: pwsh
@@ -116,19 +128,11 @@ jobs:
         uses: taiki-e/install-action@796b71f44efba433c90f3fb578eeb2fc2e0c364c # v2
         with:
           tool: zizmor@1.33.1
-      - name: Restore native NSH hosts
-        if: matrix.lineage == 'dev-ui'
-        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9
-        with:
-          path: |
-            desktop/.nsh/rust/.built
-            desktop/target/debug/nsh-app-*-describe.exe
-            desktop/target/debug/nsh-app-*-${{ matrix.stage == 'windows' && 'windows-host' || 'test' }}.exe
-          key: nsh-host-${{ matrix.stage }}-${{ hashFiles('rust-toolchain.toml', 'forge-toolchain.toml', 'desktop/.cargo/config.toml', 'Cargo.lock', 'xtask/nsh.lock') }}
       - name: Verify
+        id: verify
         env:
           CAIRN_BUNDLE_ARTIFACT: ${{ matrix.stage == 'desktop-quality' && 'desktop-bytecode' || '' }}
-          CAIRN_BUNDLE_TOKEN: ${{ matrix.stage == 'desktop-quality' && github.token || '' }}
+          CAIRN_ARTIFACT_TOKEN: ${{ matrix.stage == 'desktop-quality' && github.token || '' }}
           FORGE_STORE_S3_BUCKET: ${{ secrets.FORGE_STORE_S3_BUCKET }}
           FORGE_STORE_S3_ENDPOINT: ${{ secrets.FORGE_STORE_S3_ENDPOINT }}
           FORGE_STORE_S3_ACCESS_KEY_ID: ${{ secrets.FORGE_STORE_S3_ACCESS_KEY_ID }}
@@ -146,6 +150,12 @@ jobs:
           name: parity-tests-${{ matrix.stage }}
           path: target/reports/${{ matrix.stage }}.*
           if-no-files-found: ignore
+      - name: Publish rebuilt NSH hosts
+        if: github.ref == 'refs/heads/main' && matrix.lineage == 'dev-ui' && steps.verify.outputs.nsh-built == 'true'
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9
+        with:
+          path: *host-paths
+          key: ${{ steps.host.outputs.cache-primary-key }}
       - name: Publish Forge compiler identity
         if: github.ref == 'refs/heads/main' && matrix.stage == 'engine' && steps.rust.outputs.compiler-key != ''
         uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9
@@ -153,7 +163,7 @@ jobs:
           path: ${{ env.FORGE_HOME }}/cache/toolchain-*
           key: ${{ steps.rust.outputs.compiler-key }}
       - name: Save Forge L1 cache
-        if: success() && github.ref == 'refs/heads/main' && matrix.save == true
+        if: success() && github.ref == 'refs/heads/main' && matrix.save == true && !steps.host.outputs.cache-matched-key
         uses: ./.github/actions/save-forge-cache # zizmor: ignore[self-repository]
         with:
           cache-prefix: ${{ steps.rust.outputs.cache-prefix }}
@@ -213,28 +223,17 @@ jobs:
     steps: *verify-steps
 
   release:
-    needs: binaries
     name: Installer Package
-    runs-on: windows-latest
-    timeout-minutes: 7
+    needs: [changes, binaries]
+    if: ${{ !cancelled() && needs.changes.outputs.rust == 'true' }}
+    runs-on: ubuntu-latest
+    permissions: {}
+    timeout-minutes: 1
     steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
-        with:
-          persist-credentials: false
-          fetch-depth: 2
-      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
-        with:
-          pattern: release-*
-          merge-multiple: true
-          path: target/package-input
-      - uses: ./.github/actions/setup-wix # zizmor: ignore[self-repository]
-        with:
-          cache-save: "true"
-      - name: Package and verify the release
-        timeout-minutes: 2
+      - name: Require packaging and installation smoke tests
         env:
-          CAIRN_MSI_COMPRESSION: none
-        run: ./target/package-input/CairnXtask.exe ci-release --smoke --bin-dir target/package-input
+          VERIFIED: ${{ needs.binaries.outputs.verified }}
+        run: test "${{ needs.binaries.result }}" = success && test "$VERIFIED" = true
 
   system:
     name: Domain & System Test Suite

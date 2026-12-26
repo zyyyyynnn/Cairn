@@ -78,7 +78,11 @@ fn dispatch(role: &std::ffi::OsStr) -> Result<(), String> {
             forge.args(&args);
         }
     }
-    crate::run(&mut forge)
+    crate::run(&mut forge)?;
+    if role == "hosts" && args.first().is_some_and(|arg| arg == "build") {
+        crate::ci::output("nsh-built", "true")?;
+    }
+    Ok(())
 }
 
 fn unified_extension_check(

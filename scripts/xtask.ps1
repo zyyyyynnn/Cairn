@@ -47,7 +47,7 @@ function Invoke-CairnTool([string]$exe, [string[]]$arguments, [string]$targetOve
         $start.Environment['FORGE_CODEGEN_THREADS'] = '1'
     }
     if ($exe -eq $forge) {
-        [void]$start.Environment.Remove('CAIRN_BUNDLE_TOKEN')
+        [void]$start.Environment.Remove('CAIRN_ARTIFACT_TOKEN')
         if ($cacheCommand) {
             foreach ($name in @($start.Environment.Keys) -like 'FORGE_STORE_S3_*') {
                 [void]$start.Environment.Remove($name)

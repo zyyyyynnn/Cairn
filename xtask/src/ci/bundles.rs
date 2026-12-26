@@ -22,17 +22,17 @@ pub(crate) fn publish(workspace: &Path) -> Result<(), String> {
     output("directory", &dir.display().to_string())
 }
 
-fn receive(dir: &Path, name: &str, cancelled: Receiver<()>) -> Result<(), String> {
+pub(super) fn receive(dir: &Path, name: &str, cancelled: Receiver<()>) -> Result<(), String> {
     let repo = env::var("GITHUB_REPOSITORY").map_err(|e| e.to_string())?;
     let id = env::var("GITHUB_RUN_ID").map_err(|e| e.to_string())?;
-    let token = env::var_os("CAIRN_BUNDLE_TOKEN")
+    let token = env::var_os("CAIRN_ARTIFACT_TOKEN")
         .filter(|value| !value.is_empty())
-        .ok_or("missing bytecode download token")?;
+        .ok_or("missing artifact download token")?;
     let gh = || {
         let mut command = Command::new("gh");
         command
             .env("GH_TOKEN", &token)
-            .env_remove("CAIRN_BUNDLE_TOKEN");
+            .env_remove("CAIRN_ARTIFACT_TOKEN");
         command
     };
     let endpoint = format!("repos/{repo}/actions/runs/{id}/artifacts?name={name}");

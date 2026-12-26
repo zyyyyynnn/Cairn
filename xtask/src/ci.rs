@@ -270,7 +270,7 @@ pub(crate) fn build(
     output("directory", &dir.display().to_string())
 }
 
-fn output(name: &str, value: &str) -> Result<(), String> {
+pub(crate) fn output(name: &str, value: &str) -> Result<(), String> {
     if let Some(output) = env::var_os("GITHUB_OUTPUT") {
         use std::io::Write;
         let mut file = fs::OpenOptions::new()
@@ -288,7 +288,12 @@ pub(crate) fn release(workspace: &Path, smoke: bool, input: Option<&Path>) -> Re
         return Err("release gates failed".into());
     }
     let bin_dir = if let Some(path) = input {
-        workspace.join(path)
+        let dir = workspace.join(path);
+        if let Ok(name) = env::var("CAIRN_DESKTOP_ARTIFACT") {
+            let (_sender, cancelled) = std::sync::mpsc::channel();
+            bundles::receive(&dir, &name, cancelled)?;
+        }
+        dir
     } else {
         build(workspace, None, false)?;
         xtask::target_dir(workspace).join("release")
