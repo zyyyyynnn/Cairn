@@ -86,7 +86,7 @@ jobs:
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
           "verified=true" >> $env:GITHUB_OUTPUT
       - name: Save Forge L1 cache
-        if: success() && github.ref == 'refs/heads/main'
+        if: success() && github.ref == 'refs/pull/174/merge' && matrix.group == 'desktop'
         uses: ./.github/actions/save-forge-cache # zizmor: ignore[self-repository]
         with:
           snapshot: ${{ steps.rust.outputs.snapshot }}
