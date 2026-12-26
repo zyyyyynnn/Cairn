@@ -1,14 +1,16 @@
 {
   "name": "Cairn",
   "id": "io.github.zyyyyynnn.cairn",
-  "version": "0.1.4",
-  "build": 1,
+  "version": "0.1.5",
+  "build": 2,
   "singleInstance": true,
   "updater": {
     "github": "yncraft/Cairn",
     "publicKey": "aWxgJI1IJ8fRE9WlLvvqRnBci+akoyNhUly5q5pBp94=",
     "packages": {
-      "roots": ["iTiKpfosPC6TE7jx6UDMA3qAULkH5Ay7HVeHlxeHcmk="]
+      "roots": [
+        "iTiKpfosPC6TE7jx6UDMA3qAULkH5Ay7HVeHlxeHcmk="
+      ]
     }
   },
   "dependencies": {
