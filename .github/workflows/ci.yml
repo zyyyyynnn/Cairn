@@ -137,6 +137,12 @@ jobs:
           name: parity-tests-${{ matrix.stage }}
           path: target/reports/${{ matrix.stage }}.*
           if-no-files-found: ignore
+      - name: Publish Forge compiler identity
+        if: github.ref == 'refs/heads/main' && matrix.stage == 'engine' && steps.rust.outputs.compiler-key != ''
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9
+        with:
+          path: ${{ env.FORGE_HOME }}/cache/toolchain-*
+          key: ${{ steps.rust.outputs.compiler-key }}
       - name: Save Forge L1 cache
         if: success() && github.ref == 'refs/heads/main' && matrix.save == true
         uses: ./.github/actions/save-forge-cache # zizmor: ignore[self-repository]

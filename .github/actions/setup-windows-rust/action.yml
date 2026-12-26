@@ -17,6 +17,9 @@ inputs:
     default: ""
 
 outputs:
+  compiler-key:
+    description: Forge toolchain identity missing from this runner image
+    value: ${{ steps.compiler.outputs.cache-hit != 'true' && steps.compiler.outputs.cache-primary-key || '' }}
   cache-prefix:
     description: Publication prefix for this toolchain, workload and dependency graph
     value: ${{ steps.snapshot.outputs.prefix }}
@@ -31,6 +34,7 @@ runs:
   using: "composite"
   steps:
     - name: Setup Windows Rust environment and tools
+      id: tools
       shell: pwsh
       env:
         INSTALL_NSH: ${{ inputs.install-nsh }}
@@ -109,6 +113,7 @@ runs:
           if ($null -ne $nshPs) { $nshPs.Dispose() }
         }
 
+        "image=$env:ImageVersion" >> $env:GITHUB_OUTPUT
         "CARGO_HOME=$cargoHome" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
         "RUSTUP_HOME=$rustupHome" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
         "FORGE_HOME=$forgeHome" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
@@ -123,6 +128,12 @@ runs:
       uses: taiki-e/install-action@796b71f44efba433c90f3fb578eeb2fc2e0c364c
       with:
         tool: cargo-nextest
+    - name: Restore Forge compiler identity
+      id: compiler
+      uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9
+      with:
+        path: ${{ env.FORGE_HOME }}/cache/toolchain-*
+        key: forge-toolchain-windows-${{ steps.tools.outputs.image }}-${{ hashFiles('rust-toolchain.toml', 'forge-toolchain.toml') }}
     - name: Restore Forge L1 store and Cargo registry
       id: restore
       if: inputs.cache-lineage != ''
