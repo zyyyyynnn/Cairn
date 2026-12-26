@@ -15,7 +15,6 @@ $stats = Join-Path $store 'v2/stats.log'
 if (Test-Path -LiteralPath $stats) { Remove-Item -LiteralPath $stats }
 New-Item -ItemType Directory -Force -Path $bin, "$cargo/registry/cache", "$cargo/registry/index", $store | Out-Null
 @(
-    "CAIRN_COLD_RUN=$env:CAIRN_COLD_RUN"
     "CAIRN_RUST_CHANNEL=$($tools.Channel)"
     "RUSTUP_HOME=$($tools.RustupHome)"
     "FORGE_HOME=$($tools.ForgeHome)"

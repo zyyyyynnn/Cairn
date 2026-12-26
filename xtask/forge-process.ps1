@@ -9,8 +9,6 @@ $start = [Diagnostics.ProcessStartInfo]::new(($Bootstrap ? $Bootstrap : $Task))
 [void]$start.Environment.Remove('FORGE_CODEGEN_THREADS')
 if ($PSCmdlet.ParameterSetName -eq 'Bootstrap') {
     [void]$start.Environment.Remove('CAIRN_ARTIFACT_TOKEN')
-}
-if ($Bootstrap -or $env:CAIRN_COLD_RUN -eq 'true') {
     foreach ($name in @($start.Environment.Keys) -like 'FORGE_STORE_S3_*') {
         [void]$start.Environment.Remove($name)
     }

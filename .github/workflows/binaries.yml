@@ -57,7 +57,7 @@ jobs:
           CAIRN_ENGINE_ARTIFACT: ${{ inputs.smoke && matrix.group == 'desktop' && 'release-engine' || '' }}
           CAIRN_BUNDLE_ARTIFACT: ${{ matrix.group == 'desktop' && 'desktop-bytecode' || '' }}
           CAIRN_ARTIFACT_TOKEN: ${{ matrix.group == 'desktop' && github.token || '' }}
-          FORGE_STORE_S3_BUCKET: ${{ secrets.FORGE_STORE_S3_BUCKET }}
+          FORGE_STORE_S3_BUCKET: ${{ github.event.inputs.cold != 'true' && secrets.FORGE_STORE_S3_BUCKET || '' }}
           FORGE_STORE_S3_ENDPOINT: ${{ secrets.FORGE_STORE_S3_ENDPOINT }}
           FORGE_STORE_S3_ACCESS_KEY_ID: ${{ secrets.FORGE_STORE_S3_ACCESS_KEY_ID }}
           FORGE_STORE_S3_SECRET_ACCESS_KEY: ${{ secrets.FORGE_STORE_S3_SECRET_ACCESS_KEY }}

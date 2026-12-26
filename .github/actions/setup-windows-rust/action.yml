@@ -65,7 +65,6 @@ runs:
     - name: Activate Windows toolchain
       shell: pwsh
       env:
-        CAIRN_COLD_RUN: ${{ github.event.inputs.cold == 'true' }}
         INSTALLER: ${{ steps.tools.outputs.process }}
       run: '& "$env:GITHUB_ACTION_PATH/activate.ps1" -Installer $env:INSTALLER'
     - name: Restore Forge compiler identity
