@@ -27,15 +27,8 @@ use std::path::PathBuf;
 use std::time::Duration;
 use tempfile::tempdir;
 
-fn cairn_worker_exe() -> PathBuf {
-    let exe = std::env::current_exe().expect("resolve service test executable");
-    let worker = format!("CairnWorker{}", std::env::consts::EXE_SUFFIX);
-    exe.ancestors()
-        .skip(1)
-        .map(|dir| dir.join(&worker))
-        .find(|file| file.is_file())
-        .expect("build CairnWorker alongside the service tests")
-}
+#[path = "../../cairn-shared/test_worker.rs"]
+mod test_worker;
 
 fn minimal_png_bytes(width: u32, height: u32) -> Vec<u8> {
     let mut out = vec![0x89, b'P', b'N', b'G', 0x0D, 0x0A, 0x1A, 0x0A];
@@ -143,7 +136,7 @@ fn run_property_extraction_after_rescan(
         })
     });
     engine
-        .run_property_extraction_with_worker(&cairn_worker_exe(), Duration::from_secs(10))
+        .run_property_extraction_with_worker(&test_worker::executable(), Duration::from_secs(10))
         .expect("isolated extraction");
 }
 
@@ -626,7 +619,7 @@ fn property_index_extracts_through_real_worker_and_recovers_from_corrupt_files()
     let cancel = CancellationToken::new();
     engine.set_property_index_enabled(true);
     engine
-        .run_property_extraction_with_worker(&cairn_worker_exe(), Duration::from_secs(10))
+        .run_property_extraction_with_worker(&test_worker::executable(), Duration::from_secs(10))
         .expect("isolated extraction");
 
     let prop_status = engine.property_index_status();
@@ -695,7 +688,7 @@ fn property_index_extracts_through_real_worker_and_recovers_from_corrupt_files()
     wait_for_folder_scans(&engine, 2);
     wait_for_property_refresh_epoch(&engine, second_source_id, 1);
     engine
-        .run_property_extraction_with_worker(&cairn_worker_exe(), Duration::from_secs(10))
+        .run_property_extraction_with_worker(&test_worker::executable(), Duration::from_secs(10))
         .expect("isolated extraction");
     assert_property_query_total(&engine, "dimensions:800x600", 1);
 
@@ -714,7 +707,7 @@ fn property_index_extracts_through_real_worker_and_recovers_from_corrupt_files()
         ContentIndexState::Backfilling { .. }
     ));
     engine
-        .run_property_extraction_with_worker(&cairn_worker_exe(), Duration::from_secs(10))
+        .run_property_extraction_with_worker(&test_worker::executable(), Duration::from_secs(10))
         .expect("isolated extraction");
     let reenabled = engine.property_index_status();
     assert_eq!(reenabled.state, ContentIndexState::Ready);
@@ -730,7 +723,7 @@ fn property_index_extracts_through_real_worker_and_recovers_from_corrupt_files()
     config.excluded_paths = vec![canonical_good];
     engine.update_config(config);
     engine
-        .run_property_extraction_with_worker(&cairn_worker_exe(), Duration::from_secs(10))
+        .run_property_extraction_with_worker(&test_worker::executable(), Duration::from_secs(10))
         .expect("isolated extraction");
     assert_eq!(engine.property_index_status().indexed_records, 1);
     assert_property_query_total(&engine, "dimensions:640x480", 0);
