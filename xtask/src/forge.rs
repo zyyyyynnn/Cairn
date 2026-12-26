@@ -241,17 +241,21 @@ pub(crate) fn clear_dev_env(command: &mut Command) {
 
 #[cfg(windows)]
 fn configure_msvc(command: &mut Command) -> Result<(), String> {
-    const CC: &str = "CC_x86_64_pc_windows_msvc";
-    if ["CC_x86_64-pc-windows-msvc", CC, "TARGET_CC", "CC"]
-        .iter()
-        .any(|name| env::var_os(name).is_some())
+    if [
+        "CC_x86_64-pc-windows-msvc",
+        "CC_x86_64_pc_windows_msvc",
+        "HOST_CC",
+        "CC",
+    ]
+    .iter()
+    .any(|name| env::var_os(name).is_some())
     {
         return Ok(());
     }
 
     let cl = find_msvc_tools::find_tool("x86_64-pc-windows-msvc", "cl.exe")
         .ok_or("MSVC x64 compiler not found")?;
-    command.env(CC, cl.path());
+    command.env("HOST_CC", cl.path());
     for (key, value) in cl.env() {
         if key == "INCLUDE" {
             command.env(key, value);
@@ -501,7 +505,7 @@ mod tests {
 
     #[test]
     #[cfg(windows)]
-    fn native_builds_resolve_the_compiler_without_importing_linker_search_paths() {
+    fn host_c_compiler_does_not_override_forge_assembly_or_linker_inputs() {
         let tmp = tempfile::tempdir().unwrap();
         let cmd = invocation(tmp.path(), &["build"]).unwrap();
         let setting = |name: &str| {
@@ -513,10 +517,12 @@ mod tests {
         assert!(
             setting("CC_x86_64_pc_windows_msvc").is_some()
                 || setting("CC_x86_64-pc-windows-msvc").is_some()
-                || setting("TARGET_CC").is_some()
+                || setting("HOST_CC").is_some()
                 || setting("CC").is_some()
         );
-        assert!(!cmd.get_envs().any(|(key, _)| key == "LIB"));
+        for (key, _) in cmd.get_envs() {
+            assert!(key != "LIB" && key != "CC" && !key.to_string_lossy().starts_with("CC_"));
+        }
     }
 
     #[test]
