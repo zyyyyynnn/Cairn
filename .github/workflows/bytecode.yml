@@ -59,7 +59,7 @@ jobs:
         env: *store
         run: ./scripts/xtask.ps1 ci-verify bindings
       - name: Save Forge L1 cache
-        if: success() && github.ref == 'refs/pull/174/merge'
+        if: success() && github.ref == 'refs/heads/main'
         uses: ./.github/actions/save-forge-cache # zizmor: ignore[self-repository]
         with:
           snapshot: ${{ steps.rust.outputs.snapshot }}
