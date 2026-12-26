@@ -89,6 +89,7 @@ runs:
         $cargoBin | Out-File -FilePath $env:GITHUB_PATH -Encoding utf8 -Append
         $tools.Bin | Add-Content -LiteralPath $env:GITHUB_PATH
     - name: Restore Forge compiler identity
+      if: github.ref != 'refs/pull/167/merge'
       id: compiler
       uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9
       with:
@@ -96,7 +97,7 @@ runs:
         key: forge-toolchain-windows-${{ steps.tools.outputs.image }}-${{ hashFiles('rust-toolchain.toml', 'forge-toolchain.toml') }}
     - name: Restore Forge L1 store and Cargo registry
       id: restore
-      if: inputs.cache-lineage != ''
+      if: github.ref != 'refs/pull/167/merge'
       uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9
       with:
         path: |
